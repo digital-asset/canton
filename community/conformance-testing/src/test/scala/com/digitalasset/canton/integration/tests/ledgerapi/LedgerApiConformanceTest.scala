@@ -178,6 +178,8 @@ object LedgerApiConformanceBase {
     "VettingIT:PVListVettedPackagesMultiSynchronizer",
     "VettingIT:PVListVettedPackagesPagination",
     "StateServiceMultiSyncIT",
+    "UpdateServiceStreamsIT:TXStreamFilterByContractIdReassignmentsProjections",
+    "UpdateServiceStreamsIT:TXStreamFilterByContractIdReassignmentsAndTransactions",
   )
   private val disabledTests = Seq(
     // Exclude tests which are run separately below

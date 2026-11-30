@@ -507,6 +507,7 @@ sealed trait GracefulRejectsIntegrationTest
                 ),
                 filtersForAnyParty = None,
                 verbose = false,
+                filtersByContractId = None,
               )
             ),
             TRANSACTION_SHAPE_ACS_DELTA,

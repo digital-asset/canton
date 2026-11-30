@@ -17,6 +17,8 @@ import scala.concurrent.duration.*
   *   default finite processing timeout
   * @param network
   *   timeout for things related to networking
+  * @param networkSendRequest
+  *   network timeout specific to sending requests to a sequencer
   * @param shutdownProcessing
   *   timeout used for shutdown of some processing where we'd like to keep the result (long)
   * @param shutdownNetwork
@@ -57,6 +59,7 @@ final case class ProcessingTimeout(
     io: NonNegativeDuration = DefaultProcessingTimeouts.io,
     default: NonNegativeDuration = DefaultProcessingTimeouts.default,
     network: NonNegativeDuration = DefaultProcessingTimeouts.network,
+    networkSendRequest: NonNegativeDuration = DefaultProcessingTimeouts.networkSendRequest,
     shutdownProcessing: NonNegativeDuration = DefaultProcessingTimeouts.shutdownProcessing,
     shutdownNetwork: NonNegativeDuration = DefaultProcessingTimeouts.shutdownNetwork,
     shutdownShort: NonNegativeDuration = DefaultProcessingTimeouts.shutdownShort,
@@ -88,6 +91,8 @@ object DefaultProcessingTimeouts {
   val default: NonNegativeDuration = NonNegativeDuration.tryFromDuration(1.minute)
 
   val network: NonNegativeDuration = NonNegativeDuration.tryFromDuration(2.minute)
+
+  val networkSendRequest: NonNegativeDuration = NonNegativeDuration.tryFromDuration(15.seconds)
 
   val shutdownNetwork: NonNegativeDuration = NonNegativeDuration.tryFromDuration(9.seconds)
 

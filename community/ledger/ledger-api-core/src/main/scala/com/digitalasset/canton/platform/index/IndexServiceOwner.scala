@@ -153,6 +153,7 @@ final class IndexServiceOwner(
         updateServiceConfig = updateServiceConfig,
         maxRejectedCompletionsByHash = config.maxRejectedCompletionsByHash,
         acsFilteringParallelism = config.acsFilteringParallelism,
+        lapiContractStore = participantContractStore,
       )
     } yield new TimedIndexService(indexService, metrics)
   }
@@ -269,6 +270,9 @@ final class IndexServiceOwner(
       completionsPageSize = config.completionsPageSize,
       activeContractsServiceStreamsConfig = config.activeContractsServiceStreams,
       updatesStreamsConfig = config.updatesStreams,
+      hostedPartiesStreamsConfig = config.hostedPartiesStreams,
+      stringInterning = stringInterning,
+      participantId = participantId,
       globalMaxEventIdQueries = config.globalMaxEventIdQueries,
       globalMaxEventPayloadQueries = config.globalMaxEventPayloadQueries,
       tracer = tracer,

@@ -531,7 +531,7 @@ class InvalidTopologyBroadcastIntegrationTest
       import env.*
 
       val maxKeys =
-        if (testedProtocolVersion >= ProtocolVersion.newBoundsOnPV37)
+        if (testedProtocolVersion >= ProtocolVersion.v37)
           testedTopologyLimits.maxSigningKeysPerEntity.unwrap
         else MaxKeys.unwrap
 

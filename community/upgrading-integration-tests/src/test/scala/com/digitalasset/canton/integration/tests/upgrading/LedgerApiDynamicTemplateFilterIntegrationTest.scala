@@ -197,6 +197,7 @@ abstract class LedgerApiDynamicTemplateFilterIntegrationTest
           ),
           filtersForAnyParty = None,
           verbose = true,
+          filtersByContractId = None,
         )
       ),
       transactionShape = TRANSACTION_SHAPE_ACS_DELTA,

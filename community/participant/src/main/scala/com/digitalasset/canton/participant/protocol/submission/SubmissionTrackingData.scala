@@ -4,6 +4,7 @@
 package com.digitalasset.canton.participant.protocol.submission
 
 import cats.syntax.option.*
+import cats.syntax.traverse.*
 import com.digitalasset.canton.ProtoDeserializationError.FieldNotSet
 import com.digitalasset.canton.config.RequireTypes.NonNegativeLong
 import com.digitalasset.canton.crypto.Hash
@@ -43,12 +44,11 @@ import com.google.rpc.status.Status
 import java.util.UUID
 import scala.annotation.unused
 
-/** The data of an in-flight unsequenced submission that suffices to produce a rejection reason.
-  * This data is persisted in the
-  * [[com.digitalasset.canton.participant.store.InFlightSubmissionStore]] for unsequenced
-  * submissions and updated when the corresponding a
+/** The data of an in-flight submission that suffices to produce a rejection reason. This data is
+  * persisted in the [[com.digitalasset.canton.participant.store.InFlightSubmissionStore]] until the
+  * submission's completion is published and updated when the corresponding
   * [[com.digitalasset.canton.sequencing.protocol.DeliverError]] is processed or the submission
-  * could not be sent to the sequencer.
+  * could not be sent to the sequencer or the delivered submission cannot be processed normally.
   */
 trait SubmissionTrackingData
     extends Product
@@ -61,14 +61,32 @@ trait SubmissionTrackingData
 
   protected def toProtoV30: v30.SubmissionTrackingData
 
+  /** The max sequencing time of the
+    * [[com.digitalasset.canton.sequencing.protocol.SubmissionRequest]]. Optional because it can be
+    * older tracking data for which the max sequencing time was never recorded.
+    */
+  def maxSequencingTimeO: Option[CantonTimestamp]
+
   /** Produce a rejection event for the unsequenced submission using the given record time. */
-  def rejectionEvent(recordTime: CantonTimestamp, messageUuid: UUID)(implicit
+  def unsequencedRejectionEvent(recordTime: CantonTimestamp, messageUuid: UUID)(implicit
       loggingContext: NamedLoggingContext,
       traceContext: TraceContext,
   ): UnSequencedCommandRejected
 
+  /** Produce a rejection event for the sequenced submission whose request yields no
+    * [[com.digitalasset.canton.ledger.participant.state.Update]].
+    *
+    * @param trafficCost
+    *   The traffic cost incurred by the sequencing of the request
+    */
+  def sequencedRejectionEvent(
+      recordTime: CantonTimestamp,
+      reasonTemplate: Update.CommandRejected.FinalReason,
+      trafficCost: NonNegativeLong,
+  )(implicit traceContext: TraceContext): Update.SequencedCommandRejected
+
   /** Update the tracking data so that the deliver error [[com.google.rpc.status.Status]] can be
-    * taken into account by [[rejectionEvent]].
+    * taken into account by [[unsequencedRejectionEvent]].
     *
     * @param timestamp
     *   The sequencer timestamp of the [[com.digitalasset.canton.sequencing.protocol.DeliverError]].
@@ -92,7 +110,7 @@ object SubmissionTrackingData
 
   val versioningTable: VersioningTable = VersioningTable(
     ProtoVersion(30) -> VersionedProtoCodec
-      .storage(ReleaseProtocolVersion(ProtocolVersion.v36), v30.SubmissionTrackingData)(
+      .storage(ReleaseProtocolVersion(ProtocolVersion.minimum), v30.SubmissionTrackingData)(
         supportedProtoVersion(_)(fromProtoV30),
         _.toProtoV30,
       )
@@ -224,6 +242,7 @@ final case class TransactionSubmissionTrackingData(
     rejectionCause: SubmissionTrackingData.RejectionCause,
     synchronizerId: PhysicalSynchronizerId,
     transactionHash: Option[Hash],
+    override val maxSequencingTimeO: Option[CantonTimestamp],
 )(
     override val representativeProtocolVersion: RepresentativeProtocolVersion[
       SubmissionTrackingData.type
@@ -231,7 +250,7 @@ final case class TransactionSubmissionTrackingData(
 ) extends SubmissionTrackingData
     with HasLoggerName {
 
-  override def rejectionEvent(
+  override def unsequencedRejectionEvent(
       recordTime: CantonTimestamp,
       messageUuid: UUID,
   )(implicit
@@ -253,6 +272,21 @@ final case class TransactionSubmissionTrackingData(
       traceContext = traceContext,
     )
   }
+
+  override def sequencedRejectionEvent(
+      recordTime: CantonTimestamp,
+      reasonTemplate: Update.CommandRejected.FinalReason,
+      trafficCost: NonNegativeLong,
+  )(implicit traceContext: TraceContext): Update.SequencedCommandRejected =
+    Update.SequencedCommandRejected(
+      completionInfo = completionInfo.copy(paidTrafficCost = trafficCost),
+      reasonTemplate = reasonTemplate,
+      synchronizerId = synchronizerId.logical,
+      recordTime = recordTime,
+      isTransaction = true,
+      transactionHash = transactionHash,
+      traceContext = traceContext,
+    )
 
   override def updateOnNotSequenced(
       timestamp: CantonTimestamp,
@@ -277,6 +311,7 @@ final case class TransactionSubmissionTrackingData(
       physicalSynchronizerId = synchronizerId.toProtoPrimitive,
       transactionHash =
         transactionHash.fold(com.google.protobuf.ByteString.EMPTY)(_.getCryptographicEvidence),
+      maxSequencingTime = maxSequencingTimeO.map(_.toProtoPrimitive),
     )
     v30.SubmissionTrackingData(v30.SubmissionTrackingData.Tracking.Transaction(transactionTracking))
   }
@@ -293,12 +328,14 @@ object TransactionSubmissionTrackingData
       rejectionCause: SubmissionTrackingData.RejectionCause,
       synchronizerId: PhysicalSynchronizerId,
       transactionHash: Option[Hash],
+      maxSequencingTime: CantonTimestamp,
   ): TransactionSubmissionTrackingData =
     new TransactionSubmissionTrackingData(
       completionInfo,
       rejectionCause,
       synchronizerId,
       transactionHash,
+      maxSequencingTimeO = Some(maxSequencingTime),
     )(SubmissionTrackingData.protocolVersionRepresentativeFor(synchronizerId.protocolVersion))
 
   def fromProtoV30(
@@ -312,6 +349,7 @@ object TransactionSubmissionTrackingData
       causeP,
       synchronizerIdP,
       transactionHashP,
+      maxSequencingTimeP,
     ) = tracking
     for {
       completionInfo <- ProtoConverter.parseRequired(
@@ -329,17 +367,20 @@ object TransactionSubmissionTrackingData
         "physical_synchronizer_id",
       )
       txHash <- Hash.fromProtoPrimitiveOption(transactionHashP)
+      maxSequencingTimeO <- maxSequencingTimeP.traverse(CantonTimestamp.fromProtoPrimitive)
     } yield TransactionSubmissionTrackingData(
       completionInfo,
       cause,
       synchronizerId,
       txHash,
+      maxSequencingTimeO,
     )(representativeProtocolVersion)
   }
 
   override protected val pretty: Pretty[TransactionSubmissionTrackingData] = prettyOfClass(
     param("completion info", _.completionInfo),
     param("rejection cause", _.rejectionCause),
+    paramIfDefined("max sequencing time", _.maxSequencingTimeO),
   )
 }
 
@@ -348,6 +389,7 @@ final case class ReassignmentSubmissionTrackingData(
     completionInfo: CompletionInfo,
     rejectionCause: SubmissionTrackingData.RejectionCause,
     synchronizerId: PhysicalSynchronizerId,
+    override val maxSequencingTimeO: Option[CantonTimestamp],
 )(
     override val representativeProtocolVersion: RepresentativeProtocolVersion[
       SubmissionTrackingData.type
@@ -355,7 +397,7 @@ final case class ReassignmentSubmissionTrackingData(
 ) extends SubmissionTrackingData
     with HasLoggerName {
 
-  override def rejectionEvent(
+  override def unsequencedRejectionEvent(
       recordTime: CantonTimestamp,
       messageUuid: UUID,
   )(implicit
@@ -377,6 +419,21 @@ final case class ReassignmentSubmissionTrackingData(
     )
   }
 
+  override def sequencedRejectionEvent(
+      recordTime: CantonTimestamp,
+      reasonTemplate: Update.CommandRejected.FinalReason,
+      trafficCost: NonNegativeLong,
+  )(implicit traceContext: TraceContext): Update.SequencedCommandRejected =
+    Update.SequencedCommandRejected(
+      completionInfo = completionInfo.copy(paidTrafficCost = trafficCost),
+      reasonTemplate = reasonTemplate,
+      synchronizerId = synchronizerId.logical,
+      recordTime = recordTime,
+      isTransaction = false,
+      transactionHash = None,
+      traceContext = traceContext,
+    )
+
   override def updateOnNotSequenced(
       timestamp: CantonTimestamp,
       reason: Status,
@@ -397,6 +454,7 @@ final case class ReassignmentSubmissionTrackingData(
       completionInfo = SerializableCompletionInfo(completionInfo).toProtoV30.some,
       rejectionCause = rejectionCause.toProtoV30.some,
       physicalSynchronizerId = synchronizerId.toProtoPrimitive,
+      maxSequencingTime = maxSequencingTimeO.map(_.toProtoPrimitive),
     )
     v30.SubmissionTrackingData(
       v30.SubmissionTrackingData.Tracking.Reassignment(reassignmentTracking)
@@ -414,11 +472,13 @@ object ReassignmentSubmissionTrackingData
       completionInfo: CompletionInfo,
       rejectionCause: SubmissionTrackingData.RejectionCause,
       synchronizerId: PhysicalSynchronizerId,
+      maxSequencingTime: CantonTimestamp,
   ): ReassignmentSubmissionTrackingData =
     new ReassignmentSubmissionTrackingData(
       completionInfo,
       rejectionCause,
       synchronizerId,
+      maxSequencingTimeO = Some(maxSequencingTime),
     )(SubmissionTrackingData.protocolVersionRepresentativeFor(synchronizerId.protocolVersion))
 
   def fromProtoV30(
@@ -427,8 +487,12 @@ object ReassignmentSubmissionTrackingData
         SubmissionTrackingData.type
       ],
   ): ParsingResult[ReassignmentSubmissionTrackingData] = {
-    val v30.ReassignmentSubmissionTrackingData(completionInfoP, causeP, synchronizerIdP) =
-      tracking
+    val v30.ReassignmentSubmissionTrackingData(
+      completionInfoP,
+      causeP,
+      synchronizerIdP,
+      maxSequencingTimeP,
+    ) = tracking
     for {
       completionInfo <- ProtoConverter.parseRequired(
         SerializableCompletionInfo.fromProtoV30,
@@ -444,15 +508,18 @@ object ReassignmentSubmissionTrackingData
         synchronizerIdP,
         "physical_synchronizer_id",
       )
+      maxSequencingTimeO <- maxSequencingTimeP.traverse(CantonTimestamp.fromProtoPrimitive)
     } yield ReassignmentSubmissionTrackingData(
       completionInfo,
       cause,
       synchronizerId,
+      maxSequencingTimeO,
     )(representativeProtocolVersion)
   }
 
   override protected val pretty: Pretty[ReassignmentSubmissionTrackingData] = prettyOfClass(
     param("completion info", _.completionInfo),
     param("rejection cause", _.rejectionCause),
+    paramIfDefined("max sequencing time", _.maxSequencingTimeO),
   )
 }

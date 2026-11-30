@@ -103,6 +103,10 @@ trait AcsCommitmentToolingIntegrationTest
         ConfigTransforms.updateMaxDeduplicationDurations(maxCommandDeduplicationDuration),
         ConfigTransforms.enableMultiSynchronizerTopologyFeatureFlag,
         ConfigTransforms.enableOldAcsCommitmentProcessor,
+        // The test holds back P2's first ACS commitments via the `ProgrammableSequencer` for longer than the default
+        // slow future warning timeout, so the supervised `GrpcSequencerService` send processing would log a warning
+        _.focus(_.parameters.timeouts.processing.slowFutureWarn)
+          .replace(config.NonNegativeDuration.ofSeconds(30)),
       )
       .updateTestingConfig(
         _.focus(_.commitmentSendDelay).replace(
@@ -602,6 +606,7 @@ trait AcsCommitmentToolingIntegrationTest
 
         logger.info("Send a commitment, which will cover the five intervals.")
         participant1.testing.fetch_synchronizer_times()
+        participant1.health.ping(participant2, synchronizerId = Some(daId))
 
         val (_, _, cmtOverFiveIntervals) = eventually() {
           val p1Computed = participant1.commitments

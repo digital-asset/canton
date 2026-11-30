@@ -14,6 +14,10 @@ import com.daml.ledger.api.v2.update_service.{
 import com.digitalasset.canton.data.Offset
 import com.digitalasset.canton.ledger.api.messages.update
 import com.digitalasset.canton.ledger.api.messages.update.UpdatesPageToken
+import com.digitalasset.canton.ledger.api.validation.FormatValidator.{
+  AllowContractIdFilters,
+  RejectContractIdFilters,
+}
 import com.digitalasset.canton.ledger.api.validation.ValidationErrors.{
   invalidArgument,
   missingField,
@@ -21,6 +25,7 @@ import com.digitalasset.canton.ledger.api.validation.ValidationErrors.{
 import com.digitalasset.canton.ledger.api.validation.ValueValidator.*
 import com.digitalasset.canton.ledger.error.groups.RequestValidationErrors
 import com.digitalasset.canton.logging.ErrorLoggingContext
+import com.digitalasset.canton.platform.apiserver.services.RequestWithReadAsParty
 import com.digitalasset.canton.platform.config.UpdateServiceConfig
 import com.digitalasset.canton.protocol.UpdateId
 import com.digitalasset.daml.lf.data.Ref.ParticipantId
@@ -61,14 +66,14 @@ object UpdateServiceRequestValidator {
     )
 
   def validate(
-      req: GetUpdatesRequest,
+      req: RequestWithReadAsParty[GetUpdatesRequest],
       ledgerEnd: Option[Offset],
   )(implicit
       errorLoggingContext: ErrorLoggingContext,
       sizeLimitsConfig: LedgerApiSizeLimitsConfig,
   ): Result[update.GetUpdatesRequest] =
     for {
-      partial <- commonValidations(req)
+      partial <- commonValidations(req.request)
       _ <- ParticipantOffsetValidator.offsetIsBeforeEnd(
         "Begin",
         partial.begin,
@@ -79,8 +84,11 @@ object UpdateServiceRequestValidator {
         partial.end,
         ledgerEnd,
       )
-      updateFormatProto <- requirePresence(req.updateFormat, "update_format")
-      updateFormat <- FormatValidator.validate(updateFormatProto)
+      updateFormatProto <- requirePresence(req.request.updateFormat, "update_format")
+      updateFormat <- FormatValidator.validate(
+        updateFormatProto,
+        AllowContractIdFilters(req.readAsParty),
+      )
     } yield {
       update.GetUpdatesRequest(
         partial.begin,
@@ -99,7 +107,7 @@ object UpdateServiceRequestValidator {
     for {
       offset <- ParticipantOffsetValidator.validatePositive(req.offset, "offset")
       updateFormatProto <- requirePresence(req.updateFormat, "update_format")
-      updateFormat <- FormatValidator.validate(updateFormatProto)
+      updateFormat <- FormatValidator.validate(updateFormatProto, RejectContractIdFilters)
     } yield {
       update.GetUpdateByOffsetRequest(
         offset = offset,
@@ -118,7 +126,7 @@ object UpdateServiceRequestValidator {
       updateIdStr <- requireLedgerString(req.updateId)
       updateId <- UpdateId.fromLedgerString(updateIdStr).left.map(e => invalidArgument(e.message))
       updateFormatProto <- requirePresence(req.updateFormat, "update_format")
-      updateFormat <- FormatValidator.validate(updateFormatProto)
+      updateFormat <- FormatValidator.validate(updateFormatProto, RejectContractIdFilters)
     } yield {
       update.GetUpdateByIdRequest(
         updateId = updateId,
@@ -145,7 +153,7 @@ object UpdateServiceRequestValidator {
           sizeLimitsConfig.publicLapiSizeConfig.getUpdateByHashRequest.transactionHashSizeLimit,
       )
       updateFormatProto <- requirePresence(req.updateFormat, "update_format")
-      updateFormat <- FormatValidator.validate(updateFormatProto)
+      updateFormat <- FormatValidator.validate(updateFormatProto, RejectContractIdFilters)
     } yield {
       update.GetUpdateByHashRequest(
         hash = req.transactionHash,
@@ -154,7 +162,7 @@ object UpdateServiceRequestValidator {
     }
 
   def validateUpdatesPageRequest(
-      req: GetUpdatesPageRequest,
+      req: RequestWithReadAsParty[GetUpdatesPageRequest],
       ledgerEnd: Option[Offset],
       participantId: ParticipantId,
       updateServiceConfig: UpdateServiceConfig,
@@ -162,18 +170,18 @@ object UpdateServiceRequestValidator {
       errorLoggingContext: ErrorLoggingContext,
       sizeLimitsConfig: LedgerApiSizeLimitsConfig,
   ): Result[update.GetUpdatesPageRequest] = for {
-    token <- UpdatesPageToken.validateToken(req, participantId)
-    endOffsetInRequest <- req.endOffsetInclusive.traverse(
+    token <- UpdatesPageToken.validateToken(req.request, participantId)
+    endOffsetInRequest <- req.request.endOffsetInclusive.traverse(
       ParticipantOffsetValidator.validatePositive(_, "endOffsetInclusive")
     )
-    beginExclInRequest <- req.beginOffsetExclusive.traverse(
+    beginExclInRequest <- req.request.beginOffsetExclusive.traverse(
       ParticipantOffsetValidator
         .validateNonNegative(_, "beginOffsetExclusive")
     )
     maxPageSize <- FieldValidator.validatePageSize(
       updateServiceConfig.maxUpdatesPageSize.value,
       updateServiceConfig.defaultUpdatesPageSize.value,
-      req.maxPageSize,
+      req.request.maxPageSize,
     )
     _ <- ParticipantOffsetValidator.offsetIsBeforeEnd(
       "endOffsetInclusive",
@@ -194,10 +202,13 @@ object UpdateServiceRequestValidator {
           .asGrpcError,
       )
     }
-    updateFormatProto <- requirePresence(req.updateFormat, "update_format")
-    updateFormat <- FormatValidator.validate(updateFormatProto)
+    updateFormatProto <- requirePresence(req.request.updateFormat, "update_format")
+    updateFormat <- FormatValidator.validate(
+      updateFormatProto,
+      AllowContractIdFilters(req.readAsParty),
+    )
     continueStreamFromIncl <- token.traverse(t =>
-      if (req.descendingOrder) {
+      if (req.request.descendingOrder) {
         t.lowestPageOffsetExclusive.toRight(
           RequestValidationErrors.InvalidUpdatesPageToken
             .Reject("Page token not from descendingOrder=true request")
@@ -219,8 +230,9 @@ object UpdateServiceRequestValidator {
     continueStreamFromIncl = continueStreamFromIncl,
     maxPageSize = maxPageSize,
     updateFormat = updateFormat,
-    descendingOrder = req.descendingOrder,
-    requestChecksum = token.map(_.requestChecksum).getOrElse(UpdatesPageToken.requestChecksum(req)),
+    descendingOrder = req.request.descendingOrder,
+    requestChecksum =
+      token.map(_.requestChecksum).getOrElse(UpdatesPageToken.requestChecksum(req.request)),
     participantChecksum = token
       .map(_.participantIdChecksum)
       .getOrElse(UpdatesPageToken.participantChecksum(participantId)),

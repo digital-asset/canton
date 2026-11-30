@@ -220,6 +220,7 @@ class JsonListLimitTest
               filtersByParty = Map(party.unwrap -> Filters(Nil)),
               filtersForAnyParty = None,
               verbose = true,
+              filtersByContractId = None,
             )
           ),
           transactionShape = TRANSACTION_SHAPE_ACS_DELTA,
@@ -257,5 +258,6 @@ class JsonListLimitTest
     ),
     filtersForAnyParty = None,
     verbose = false,
+    filtersByContractId = None,
   )
 }

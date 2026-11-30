@@ -29,6 +29,7 @@ import com.digitalasset.canton.ledger.api.sizeconfig.v2.{
 import com.digitalasset.canton.ledger.api.util.{PageTokenUtils, UpdateFormatHashUtils}
 import com.digitalasset.canton.ledger.api.{CumulativeFilter, InterfaceFilter, TemplateFilter}
 import com.digitalasset.canton.logging.{ErrorLoggingContext, NoLogging}
+import com.digitalasset.canton.platform.apiserver.services.RequestWithReadAsParty
 import com.digitalasset.canton.platform.config.UpdateServiceConfig
 import com.digitalasset.daml.lf.data.Ref
 import com.digitalasset.daml.lf.data.Ref.NameTypeConRef
@@ -36,6 +37,8 @@ import com.google.protobuf.ByteString
 import io.grpc.Status.Code.*
 import org.mockito.MockitoSugar
 import org.scalatest.wordspec.AnyWordSpec
+
+import UpdateServiceRequestValidatorTest.RequestWithReadAsPartyOps
 
 class UpdateServiceRequestValidatorTest
     extends AnyWordSpec
@@ -106,6 +109,7 @@ class UpdateServiceRequestValidatorTest
                   filtersByParty = filtersByParty,
                   filtersForAnyParty = None,
                   verbose = verbose,
+                  filtersByContractId = None,
                 )
               ),
               transactionShape = TransactionShape.TRANSACTION_SHAPE_ACS_DELTA,
@@ -118,6 +122,7 @@ class UpdateServiceRequestValidatorTest
               filtersByParty = filtersByParty,
               filtersForAnyParty = None,
               verbose = false,
+              filtersByContractId = None,
             )
           ),
         includeTopologyEvents = None,
@@ -144,6 +149,7 @@ class UpdateServiceRequestValidatorTest
                   filtersByParty = Map(party -> Filters(Nil)),
                   filtersForAnyParty = None,
                   verbose = false,
+                  filtersByContractId = None,
                 )
               ),
               transactionShape = TransactionShape.TRANSACTION_SHAPE_ACS_DELTA,
@@ -168,6 +174,7 @@ class UpdateServiceRequestValidatorTest
                   filtersByParty = Map(party -> Filters(Nil)),
                   filtersForAnyParty = None,
                   verbose = false,
+                  filtersByContractId = None,
                 )
               ),
               transactionShape = TransactionShape.TRANSACTION_SHAPE_ACS_DELTA,
@@ -185,7 +192,9 @@ class UpdateServiceRequestValidatorTest
     "validating regular requests" should {
 
       "accept simple requests" in {
-        inside(UpdateServiceRequestValidator.validate(txReq, ledgerEnd)) { case Right(req) =>
+        inside(
+          UpdateServiceRequestValidator.validate(txReq.withReadAsAnyParty, ledgerEnd)
+        ) { case Right(req) =>
           req.startExclusive shouldBe None
           req.endInclusive shouldBe offset
           val filtersByParty =
@@ -198,20 +207,26 @@ class UpdateServiceRequestValidatorTest
       }
 
       "accept simple requests for reassignments" in {
-        inside(UpdateServiceRequestValidator.validate(reassignmentsReq, ledgerEnd)) {
-          case Right(req) =>
-            req.startExclusive shouldBe None
-            req.endInclusive shouldBe offset
-            val filtersByParty =
-              req.updateFormat.includeReassignments.value.filtersByParty
-            filtersByParty should have size 1
-            req.updateFormat.includeReassignments.value.verbose shouldEqual verbose
+        inside(
+          UpdateServiceRequestValidator.validate(
+            reassignmentsReq.withReadAsAnyParty,
+            ledgerEnd,
+          )
+        ) { case Right(req) =>
+          req.startExclusive shouldBe None
+          req.endInclusive shouldBe offset
+          val filtersByParty =
+            req.updateFormat.includeReassignments.value.filtersByParty
+          filtersByParty should have size 1
+          req.updateFormat.includeReassignments.value.verbose shouldEqual verbose
         }
 
       }
 
       "include no reassignments if include_transactions_and_reassignments is not set" in {
-        inside(UpdateServiceRequestValidator.validate(txReq, ledgerEnd)) { case Right(req) =>
+        inside(
+          UpdateServiceRequestValidator.validate(txReq.withReadAsAnyParty, ledgerEnd)
+        ) { case Right(req) =>
           req.updateFormat.includeReassignments shouldBe None
         }
       }
@@ -220,17 +235,20 @@ class UpdateServiceRequestValidatorTest
         val transactionFormat = txReq.updateFormat.value.includeTransactions.value
         inside(
           UpdateServiceRequestValidator.validate(
-            txReq.update(
-              _.updateFormat.optionalIncludeTransactions := None,
-              _.updateFormat.includeTransactionsAndReassignments := transactionFormat,
-            ),
+            txReq
+              .update(
+                _.updateFormat.optionalIncludeTransactions := None,
+                _.updateFormat.includeTransactionsAndReassignments := transactionFormat,
+              )
+              .withReadAsAnyParty,
             ledgerEnd,
           )
         ) { case Right(req) =>
-          inside(UpdateServiceRequestValidator.validate(txReq, ledgerEnd)) {
-            case Right(reqWithTransactionsOnly) =>
-              req.updateFormat.includeTransactions shouldBe
-                reqWithTransactionsOnly.updateFormat.includeTransactions
+          inside(
+            UpdateServiceRequestValidator.validate(txReq.withReadAsAnyParty, ledgerEnd)
+          ) { case Right(reqWithTransactionsOnly) =>
+            req.updateFormat.includeTransactions shouldBe
+              reqWithTransactionsOnly.updateFormat.includeTransactions
           }
           req.updateFormat.includeReassignments shouldBe Some(
             req.updateFormat.includeTransactions.value.eventFormat
@@ -245,7 +263,8 @@ class UpdateServiceRequestValidatorTest
             updatesReqBuilder(
               transactionTemplateIdsO = None,
               reassignmentsTemplateIdsO = Some(Seq(templateId)),
-            ).update(_.updateFormat.includeTransactionsAndReassignments := transactionFormat),
+            ).update(_.updateFormat.includeTransactionsAndReassignments := transactionFormat)
+              .withReadAsAnyParty,
             ledgerEnd,
           ),
           code = INVALID_ARGUMENT,
@@ -259,7 +278,9 @@ class UpdateServiceRequestValidatorTest
         val transactionFormat = txReq.updateFormat.value.includeTransactions.value
         requestMustFailWith(
           request = UpdateServiceRequestValidator.validate(
-            txReq.update(_.updateFormat.includeTransactionsAndReassignments := transactionFormat),
+            txReq
+              .update(_.updateFormat.includeTransactionsAndReassignments := transactionFormat)
+              .withReadAsAnyParty,
             ledgerEnd,
           ),
           code = INVALID_ARGUMENT,
@@ -272,9 +293,11 @@ class UpdateServiceRequestValidatorTest
       "return the correct error without filters in the event format of transactions" in {
         mustFailWithoutFilters(
           UpdateServiceRequestValidator.validate(
-            txReq.update(
-              _.updateFormat.includeTransactions.eventFormat.filtersByParty := Map.empty
-            ),
+            txReq
+              .update(
+                _.updateFormat.includeTransactions.eventFormat.filtersByParty := Map.empty
+              )
+              .withReadAsAnyParty,
             ledgerEnd,
           )
         )
@@ -283,9 +306,11 @@ class UpdateServiceRequestValidatorTest
       "return the correct error without filters in the event format of reassignments" in {
         mustFailWithoutFilters(
           UpdateServiceRequestValidator.validate(
-            reassignmentsReq.update(
-              _.updateFormat.includeReassignments.filtersByParty := Map.empty
-            ),
+            reassignmentsReq
+              .update(
+                _.updateFormat.includeReassignments.filtersByParty := Map.empty
+              )
+              .withReadAsAnyParty,
             ledgerEnd,
           )
         )
@@ -294,24 +319,26 @@ class UpdateServiceRequestValidatorTest
       "return the correct error on empty interfaceId in interfaceFilter" in {
         requestMustFailWith(
           request = UpdateServiceRequestValidator.validate(
-            txReq.update(
-              _.updateFormat.includeTransactions.eventFormat.filtersByParty.modify(_.map {
-                case (p, f) =>
-                  p -> f.update(
-                    _.cumulative := Seq(
-                      ProtoCumulativeFilter(
-                        IdentifierFilter.InterfaceFilter(
-                          ProtoInterfaceFilter(
-                            interfaceId = None,
-                            includeInterfaceView = true,
-                            includeCreatedEventBlob = false,
+            txReq
+              .update(
+                _.updateFormat.includeTransactions.eventFormat.filtersByParty.modify(_.map {
+                  case (p, f) =>
+                    p -> f.update(
+                      _.cumulative := Seq(
+                        ProtoCumulativeFilter(
+                          IdentifierFilter.InterfaceFilter(
+                            ProtoInterfaceFilter(
+                              interfaceId = None,
+                              includeInterfaceView = true,
+                              includeCreatedEventBlob = false,
+                            )
                           )
                         )
                       )
                     )
-                  )
-              })
-            ),
+                })
+              )
+              .withReadAsAnyParty,
             ledgerEnd,
           ),
           code = INVALID_ARGUMENT,
@@ -324,20 +351,22 @@ class UpdateServiceRequestValidatorTest
       "return the correct error on empty templateId in templateFilter" in {
         requestMustFailWith(
           request = UpdateServiceRequestValidator.validate(
-            txReq.update(
-              _.updateFormat.includeTransactions.eventFormat.filtersByParty.modify(_.map {
-                case (p, f) =>
-                  p -> f.update(
-                    _.cumulative := Seq(
-                      ProtoCumulativeFilter(
-                        IdentifierFilter.TemplateFilter(
-                          ProtoTemplateFilter(templateId = None, includeCreatedEventBlob = true)
+            txReq
+              .update(
+                _.updateFormat.includeTransactions.eventFormat.filtersByParty.modify(_.map {
+                  case (p, f) =>
+                    p -> f.update(
+                      _.cumulative := Seq(
+                        ProtoCumulativeFilter(
+                          IdentifierFilter.TemplateFilter(
+                            ProtoTemplateFilter(templateId = None, includeCreatedEventBlob = true)
+                          )
                         )
                       )
                     )
-                  )
-              })
-            ),
+                })
+              )
+              .withReadAsAnyParty,
             ledgerEnd,
           ),
           code = INVALID_ARGUMENT,
@@ -350,9 +379,11 @@ class UpdateServiceRequestValidatorTest
       "return the correct error on unspecified transaction shape" in {
         requestMustFailWith(
           request = UpdateServiceRequestValidator.validate(
-            txReq.update(
-              _.updateFormat.includeTransactions.transactionShape := TransactionShape.TRANSACTION_SHAPE_UNSPECIFIED
-            ),
+            txReq
+              .update(
+                _.updateFormat.includeTransactions.transactionShape := TransactionShape.TRANSACTION_SHAPE_UNSPECIFIED
+              )
+              .withReadAsAnyParty,
             ledgerEnd,
           ),
           code = INVALID_ARGUMENT,
@@ -365,10 +396,12 @@ class UpdateServiceRequestValidatorTest
       "return the correct error on unrecognized transaction shape" in {
         requestMustFailWith(
           request = UpdateServiceRequestValidator.validate(
-            txReq.update(
-              _.updateFormat.includeTransactions.transactionShape :=
-                TransactionShape.Unrecognized(unrecognizedValue = 4)
-            ),
+            txReq
+              .update(
+                _.updateFormat.includeTransactions.transactionShape :=
+                  TransactionShape.Unrecognized(unrecognizedValue = 4)
+              )
+              .withReadAsAnyParty,
             ledgerEnd,
           ),
           code = INVALID_ARGUMENT,
@@ -381,11 +414,13 @@ class UpdateServiceRequestValidatorTest
       "return the correct error on invalid party for topology events" in {
         requestMustFailWith(
           request = UpdateServiceRequestValidator.validate(
-            txReq.update(
-              _.updateFormat.includeTopologyEvents.includeParticipantAuthorizationEvents.parties := Seq(
-                "notParseableString@"
+            txReq
+              .update(
+                _.updateFormat.includeTopologyEvents.includeParticipantAuthorizationEvents.parties := Seq(
+                  "notParseableString@"
+                )
               )
-            ),
+              .withReadAsAnyParty,
             ledgerEnd,
           ),
           code = INVALID_ARGUMENT,
@@ -399,7 +434,7 @@ class UpdateServiceRequestValidatorTest
       "return the correct error when begin offset is after ledger end" in {
         requestMustFailWith(
           request = UpdateServiceRequestValidator.validate(
-            txReq.withBeginExclusive(ledgerEnd.value.unwrap + 10L),
+            txReq.withBeginExclusive(ledgerEnd.value.unwrap + 10L).withReadAsAnyParty,
             ledgerEnd,
           ),
           code = OUT_OF_RANGE,
@@ -412,7 +447,7 @@ class UpdateServiceRequestValidatorTest
       "return the correct error when end offset is after ledger end" in {
         requestMustFailWith(
           request = UpdateServiceRequestValidator.validate(
-            txReq.withEndInclusive(ledgerEnd.value.unwrap + 10),
+            txReq.withEndInclusive(ledgerEnd.value.unwrap + 10).withReadAsAnyParty,
             ledgerEnd,
           ),
           code = OUT_OF_RANGE,
@@ -425,7 +460,7 @@ class UpdateServiceRequestValidatorTest
       "return the correct error when begin offset is negative" in {
         requestMustFailWith(
           request = UpdateServiceRequestValidator.validate(
-            txReq.withBeginExclusive(-100L),
+            txReq.withBeginExclusive(-100L).withReadAsAnyParty,
             ledgerEnd,
           ),
           code = INVALID_ARGUMENT,
@@ -439,7 +474,7 @@ class UpdateServiceRequestValidatorTest
       "return the correct error when end offset is zero" in {
         requestMustFailWith(
           request = UpdateServiceRequestValidator.validate(
-            txReq.withEndInclusive(0L),
+            txReq.withEndInclusive(0L).withReadAsAnyParty,
             ledgerEnd,
           ),
           code = INVALID_ARGUMENT,
@@ -453,7 +488,7 @@ class UpdateServiceRequestValidatorTest
       "return the correct error when end offset is negative" in {
         requestMustFailWith(
           request = UpdateServiceRequestValidator.validate(
-            txReq.withEndInclusive(-100L),
+            txReq.withEndInclusive(-100L).withReadAsAnyParty,
             ledgerEnd,
           ),
           code = INVALID_ARGUMENT,
@@ -466,7 +501,8 @@ class UpdateServiceRequestValidatorTest
 
       "return the correct error when package id is used in filters" in {
         requestMustFailWith(
-          request = UpdateServiceRequestValidator.validate(txReqWithId, ledgerEnd),
+          request =
+            UpdateServiceRequestValidator.validate(txReqWithId.withReadAsAnyParty, ledgerEnd),
           code = INVALID_ARGUMENT,
           description =
             "INVALID_FIELD(8,0): The submitted command has a field with invalid value: Invalid field packageId: Received an identifier with package ID packageId, but expected a package name.",
@@ -477,7 +513,7 @@ class UpdateServiceRequestValidatorTest
       "tolerate missing end" in {
         inside(
           UpdateServiceRequestValidator.validate(
-            txReq.update(_.optionalEndInclusive := None),
+            txReq.update(_.optionalEndInclusive := None).withReadAsAnyParty,
             ledgerEnd,
           )
         ) { case Right(req) =>
@@ -495,12 +531,14 @@ class UpdateServiceRequestValidatorTest
       "tolerate empty filters_inclusive" in {
         inside(
           UpdateServiceRequestValidator.validate(
-            txReq.update(
-              _.updateFormat.includeTransactions.eventFormat.filtersByParty.modify(_.map {
-                case (p, f) =>
-                  p -> f.update(_.cumulative := Seq(ProtoCumulativeFilter.defaultInstance))
-              })
-            ),
+            txReq
+              .update(
+                _.updateFormat.includeTransactions.eventFormat.filtersByParty.modify(_.map {
+                  case (p, f) =>
+                    p -> f.update(_.cumulative := Seq(ProtoCumulativeFilter.defaultInstance))
+                })
+              )
+              .withReadAsAnyParty,
             ledgerEnd,
           )
         ) { case Right(req) =>
@@ -520,12 +558,14 @@ class UpdateServiceRequestValidatorTest
       "tolerate missing filters_inclusive" in {
         inside(
           UpdateServiceRequestValidator.validate(
-            txReq.update(
-              _.updateFormat.includeTransactions.eventFormat.filtersByParty.modify(_.map {
-                case (p, f) =>
-                  p -> f.update(_.cumulative := Seq())
-              })
-            ),
+            txReq
+              .update(
+                _.updateFormat.includeTransactions.eventFormat.filtersByParty.modify(_.map {
+                  case (p, f) =>
+                    p -> f.update(_.cumulative := Seq())
+                })
+              )
+              .withReadAsAnyParty,
             ledgerEnd,
           )
         ) { case Right(req) =>
@@ -543,42 +583,45 @@ class UpdateServiceRequestValidatorTest
       }
 
       "tolerate all fields filled out" in {
-        inside(UpdateServiceRequestValidator.validate(txReq, ledgerEnd)) { case Right(req) =>
-          req.startExclusive shouldEqual None
-          req.endInclusive shouldEqual offset
-          hasExpectedFilters(req)
-          req.updateFormat.includeTransactions.value.eventFormat.verbose shouldEqual verbose
+        inside(UpdateServiceRequestValidator.validate(txReq.withReadAsAnyParty, ledgerEnd)) {
+          case Right(req) =>
+            req.startExclusive shouldEqual None
+            req.endInclusive shouldEqual offset
+            hasExpectedFilters(req)
+            req.updateFormat.includeTransactions.value.eventFormat.verbose shouldEqual verbose
         }
       }
 
       "current definition populate the right api request" in {
         val result = UpdateServiceRequestValidator.validate(
-          updatesReqBuilder(Some(Seq.empty)).update(
-            _.updateFormat.includeTransactions.eventFormat.filtersByParty :=
-              Map(
-                party -> Filters(
-                  Seq(
-                    ProtoCumulativeFilter(
-                      IdentifierFilter.InterfaceFilter(
-                        ProtoInterfaceFilter(
-                          interfaceId = Some(templateId),
-                          includeInterfaceView = true,
-                          includeCreatedEventBlob = true,
-                        )
-                      )
-                    )
-                  )
-                    ++
-                      Seq(
-                        ProtoCumulativeFilter(
-                          IdentifierFilter.TemplateFilter(
-                            ProtoTemplateFilter(Some(templateId), includeCreatedEventBlob = true)
+          updatesReqBuilder(Some(Seq.empty))
+            .update(
+              _.updateFormat.includeTransactions.eventFormat.filtersByParty :=
+                Map(
+                  party -> Filters(
+                    Seq(
+                      ProtoCumulativeFilter(
+                        IdentifierFilter.InterfaceFilter(
+                          ProtoInterfaceFilter(
+                            interfaceId = Some(templateId),
+                            includeInterfaceView = true,
+                            includeCreatedEventBlob = true,
                           )
                         )
                       )
+                    )
+                      ++
+                        Seq(
+                          ProtoCumulativeFilter(
+                            IdentifierFilter.TemplateFilter(
+                              ProtoTemplateFilter(Some(templateId), includeCreatedEventBlob = true)
+                            )
+                          )
+                        )
+                  )
                 )
-              )
-          ),
+            )
+            .withReadAsAnyParty,
           ledgerEnd,
         )
         result.map(
@@ -613,7 +656,9 @@ class UpdateServiceRequestValidatorTest
       "allow request with missing end_offset when descending_order is false" in {
         inside(
           UpdateServiceRequestValidator.validate(
-            txReq.update(_.optionalEndInclusive := None, _.descendingOrder := false),
+            txReq
+              .update(_.optionalEndInclusive := None, _.descendingOrder := false)
+              .withReadAsAnyParty,
             ledgerEnd,
           )
         ) { case Right(req) =>
@@ -631,7 +676,7 @@ class UpdateServiceRequestValidatorTest
       "return correct error when end_offset is zero and descending_order is false" in {
         requestMustFailWith(
           request = UpdateServiceRequestValidator.validate(
-            txReq.withEndInclusive(0L).withDescendingOrder(false),
+            txReq.withEndInclusive(0L).withDescendingOrder(false).withReadAsAnyParty,
             ledgerEnd,
           ),
           code = INVALID_ARGUMENT,
@@ -645,7 +690,7 @@ class UpdateServiceRequestValidatorTest
       "allow descending_order true when end_offset is present and positive" in {
         inside(
           UpdateServiceRequestValidator.validate(
-            txReq.update(_.descendingOrder := true),
+            txReq.update(_.descendingOrder := true).withReadAsAnyParty,
             ledgerEnd,
           )
         ) { case Right(req) =>
@@ -661,7 +706,8 @@ class UpdateServiceRequestValidatorTest
           request = UpdateServiceRequestValidator.validate(
             txReq
               .update(_.optionalEndInclusive := None)
-              .update(_.descendingOrder := true),
+              .update(_.descendingOrder := true)
+              .withReadAsAnyParty,
             ledgerEnd,
           ),
           code = INVALID_ARGUMENT,
@@ -674,7 +720,7 @@ class UpdateServiceRequestValidatorTest
       "return correct error when end_offset is zero and descending_order is true" in {
         requestMustFailWith(
           request = UpdateServiceRequestValidator.validate(
-            txReq.withEndInclusive(0L).update(_.descendingOrder := true),
+            txReq.withEndInclusive(0L).update(_.descendingOrder := true).withReadAsAnyParty,
             ledgerEnd,
           ),
           code = INVALID_ARGUMENT,
@@ -691,7 +737,7 @@ class UpdateServiceRequestValidatorTest
       "reject event formats exceeding the total filters limit across transactions and reassignments" in {
         val maxTotalFilters = 1
         // a template wildcard per event format: each event format is within the limit on its own
-        val eventFormat = EventFormat(Map(party -> Filters(Nil)), None, verbose = false)
+        val eventFormat = EventFormat(Map(party -> Filters(Nil)), None, verbose = false, None)
         requestMustFailWith(
           request = UpdateServiceRequestValidator.validate(
             GetUpdatesRequest(
@@ -711,7 +757,7 @@ class UpdateServiceRequestValidatorTest
                 )
               ),
               descendingOrder = false,
-            ),
+            ).withReadAsAnyParty,
             ledgerEnd,
           )(
             noLogging,
@@ -756,6 +802,17 @@ class UpdateServiceRequestValidatorTest
           UpdateServiceRequestValidator.validateUpdateById(
             updateByIdReq.update(
               _.updateFormat.includeTransactions.eventFormat.filtersByParty := Map.empty
+            )
+          )
+        )
+      }
+
+      "return the correct error with contract id filters in the event format of transactions" in {
+        mustRejectContractIdFilters(
+          UpdateServiceRequestValidator.validateUpdateById(
+            updateByIdReq.update(
+              _.updateFormat.includeTransactions.eventFormat.filtersByParty := Map.empty,
+              _.updateFormat.includeTransactions.eventFormat.optionalFiltersByContractId := protoContractIdFilter,
             )
           )
         )
@@ -810,6 +867,17 @@ class UpdateServiceRequestValidatorTest
         )
       }
 
+      "return the correct error with contract id filters in the event format of transactions" in {
+        mustRejectContractIdFilters(
+          UpdateServiceRequestValidator.validateUpdateByOffset(
+            txByOffsetReq.update(
+              _.updateFormat.includeTransactions.eventFormat.filtersByParty := Map.empty,
+              _.updateFormat.includeTransactions.eventFormat.optionalFiltersByContractId := protoContractIdFilter,
+            )
+          )
+        )
+      }
+
     }
 
     "validating transaction by hash requests" should {
@@ -831,6 +899,20 @@ class UpdateServiceRequestValidatorTest
         )(noLogging, sizeLimitsConfigWithLimits)
 
       byteSizeLimit("transaction_hash", limit = maxTransactionHashBytes)(validateUpdateByHash)
+
+      "return the correct error with contract id filters in the event format of transactions" in {
+        mustRejectContractIdFilters(
+          UpdateServiceRequestValidator.validateUpdateByHash(
+            GetUpdateByHashRequest(
+              transactionHash = bytes(maxTransactionHashBytes),
+              updateFormat = updateByIdReq.updateFormat,
+            ).update(
+              _.updateFormat.includeTransactions.eventFormat.filtersByParty := Map.empty,
+              _.updateFormat.includeTransactions.eventFormat.optionalFiltersByContractId := protoContractIdFilter,
+            )
+          )(noLogging, sizeLimitsConfigWithLimits)
+        )
+      }
     }
   }
 
@@ -928,9 +1010,11 @@ class UpdateServiceRequestValidatorTest
       )
 
       val result = UpdateServiceRequestValidator.validateUpdatesPageRequest(
-        req = request.update(
-          _.pageToken := token.toByteString
-        ),
+        req = request
+          .update(
+            _.pageToken := token.toByteString
+          )
+          .withReadAsAnyParty,
         ledgerEnd = Some(Offset.tryFromLong(100L)),
         participantId = participant,
         updateServiceConfig = UpdateServiceConfig(),
@@ -949,7 +1033,8 @@ class UpdateServiceRequestValidatorTest
             updateFormat = buildUpdateFormat(Some(Seq(templateId)), None),
             descendingOrder = false,
             pageToken = None,
-          ).update(_.updateFormat.includeTransactions.eventFormat.filtersByParty := Map.empty),
+          ).update(_.updateFormat.includeTransactions.eventFormat.filtersByParty := Map.empty)
+            .withReadAsAnyParty,
           ledgerEnd = Some(Offset.tryFromLong(100L)),
           participantId = participant,
           updateServiceConfig = UpdateServiceConfig(),
@@ -978,9 +1063,11 @@ class UpdateServiceRequestValidatorTest
 
       byteSizeLimit("page_token", limit = tokenBytes.size())(numberOfBytes =>
         UpdateServiceRequestValidator.validateUpdatesPageRequest(
-          req = request.update(
-            _.pageToken := tokenBytes.concat(bytes(numberOfBytes - tokenBytes.size()))
-          ),
+          req = request
+            .update(
+              _.pageToken := tokenBytes.concat(bytes(numberOfBytes - tokenBytes.size()))
+            )
+            .withReadAsAnyParty,
           ledgerEnd = Some(Offset.tryFromLong(100L)),
           participantId = participant,
           updateServiceConfig = UpdateServiceConfig(),
@@ -997,9 +1084,11 @@ class UpdateServiceRequestValidatorTest
         descendingOrder = false,
       )
       val result = UpdateServiceRequestValidator.validateUpdatesPageRequest(
-        req = request.update(
-          _.pageToken := ByteString.copyFrom(Array[Byte](1, 2, 3, 4, 5, 6, 7, 8, 9, 10))
-        ),
+        req = request
+          .update(
+            _.pageToken := ByteString.copyFrom(Array[Byte](1, 2, 3, 4, 5, 6, 7, 8, 9, 10))
+          )
+          .withReadAsAnyParty,
         ledgerEnd = Some(Offset.tryFromLong(100L)),
         participantId = participant,
         updateServiceConfig = UpdateServiceConfig(),
@@ -1020,8 +1109,9 @@ class UpdateServiceRequestValidatorTest
         updateFormat = buildUpdateFormat(Some(Seq(templateId)), None),
         descendingOrder = false,
       )
-      val request =
-        requestInitial.update(_.pageToken := tokenInitial.update(_.version := 1024).toByteString)
+      val request = requestInitial
+        .update(_.pageToken := tokenInitial.update(_.version := 1024).toByteString)
+        .withReadAsAnyParty
 
       val result = UpdateServiceRequestValidator.validateUpdatesPageRequest(
         req = request,
@@ -1050,7 +1140,8 @@ class UpdateServiceRequestValidatorTest
         _.participantIdChecksum := com.digitalasset.canton.ledger.api.messages.update.UpdatesPageToken
           .participantChecksum(Ref.ParticipantId.assertFromString("otherparticipant"))
       )
-      val request = requestInitial.update(_.pageToken := token.toByteString)
+      val request =
+        requestInitial.update(_.pageToken := token.toByteString).withReadAsAnyParty
 
       val result = UpdateServiceRequestValidator.validateUpdatesPageRequest(
         req = request,
@@ -1081,7 +1172,8 @@ class UpdateServiceRequestValidatorTest
         updateFormat = buildUpdateFormat(Some(Seq(templateId)), None),
         descendingOrder = false,
       )
-      val request = requestInitial.update(_.pageToken := token.toByteString)
+      val request =
+        requestInitial.update(_.pageToken := token.toByteString).withReadAsAnyParty
 
       val result = UpdateServiceRequestValidator.validateUpdatesPageRequest(
         req = request,
@@ -1120,7 +1212,8 @@ class UpdateServiceRequestValidatorTest
         updateFormat = updateFormat,
         descendingOrder = false,
       )
-      val request = requestInitial.update(_.pageToken := token.toByteString)
+      val request =
+        requestInitial.update(_.pageToken := token.toByteString).withReadAsAnyParty
 
       val result = UpdateServiceRequestValidator.validateUpdatesPageRequest(
         req = request,
@@ -1150,7 +1243,8 @@ class UpdateServiceRequestValidatorTest
         highestPageOffsetInclusive = 10L,
         participant,
       )
-      val request = requestInitial.update(_.pageToken := previousVersionToken.toByteString)
+      val request =
+        requestInitial.update(_.pageToken := previousVersionToken.toByteString).withReadAsAnyParty
 
       val result = UpdateServiceRequestValidator.validateUpdatesPageRequest(
         req = request,
@@ -1174,7 +1268,8 @@ class UpdateServiceRequestValidatorTest
         updateFormat = buildUpdateFormat(Some(Seq(templateId)), None),
         descendingOrder = false,
       )
-      val request = requestInitial.update(_.pageToken := token.toByteString)
+      val request =
+        requestInitial.update(_.pageToken := token.toByteString).withReadAsAnyParty
 
       val result = UpdateServiceRequestValidator.validateUpdatesPageRequest(
         req = request,
@@ -1199,7 +1294,8 @@ class UpdateServiceRequestValidatorTest
         updateFormat = buildUpdateFormat(Some(Seq(templateId)), None),
         descendingOrder = false,
       )
-      val request = requestInitial.update(_.pageToken := token.toByteString)
+      val request =
+        requestInitial.update(_.pageToken := token.toByteString).withReadAsAnyParty
 
       val result = UpdateServiceRequestValidator.validateUpdatesPageRequest(
         req = request,
@@ -1224,7 +1320,7 @@ class UpdateServiceRequestValidatorTest
         updateFormat = buildUpdateFormat(Some(Seq(templateId)), None),
         descendingOrder = false,
         pageToken = None,
-      )
+      ).withReadAsAnyParty
 
       inside(
         UpdateServiceRequestValidator.validateUpdatesPageRequest(
@@ -1240,7 +1336,7 @@ class UpdateServiceRequestValidatorTest
         validated.maxPageSize shouldBe UpdateServiceConfig().defaultUpdatesPageSize.value
         validated.descendingOrder shouldBe false
         validated.requestChecksum shouldBe com.digitalasset.canton.ledger.api.messages.update.UpdatesPageToken
-          .requestChecksum(request)
+          .requestChecksum(request.request)
         validated.participantChecksum shouldBe com.digitalasset.canton.ledger.api.messages.update.UpdatesPageToken
           .participantChecksum(participant)
         validated.updateFormat.includeTransactions.value.eventFormat.filtersByParty should have size 1
@@ -1257,7 +1353,8 @@ class UpdateServiceRequestValidatorTest
         tokenLowestOffsetExclusive = 5L,
         tokenHighestOffsetExclusive = 10L,
       )
-      val request = requestInitial.update(_.pageToken := token.toByteString)
+      val request =
+        requestInitial.update(_.pageToken := token.toByteString).withReadAsAnyParty
 
       inside(
         UpdateServiceRequestValidator.validateUpdatesPageRequest(
@@ -1287,7 +1384,8 @@ class UpdateServiceRequestValidatorTest
         tokenLowestOffsetExclusive = 5L,
         tokenHighestOffsetExclusive = 10L,
       )
-      val request = requestInitial.update(_.pageToken := token.toByteString)
+      val request =
+        requestInitial.update(_.pageToken := token.toByteString).withReadAsAnyParty
 
       inside(
         UpdateServiceRequestValidator.validateUpdatesPageRequest(
@@ -1307,5 +1405,34 @@ class UpdateServiceRequestValidatorTest
       }
     }
 
+    "calculate the same checksum all the time" in {
+      val request = GetUpdatesPageRequest(
+        beginOffsetExclusive = Some(3L),
+        endOffsetInclusive = Some(20L),
+        maxPageSize = Some(17),
+        updateFormat = buildUpdateFormat(Some(Seq(templateId)), Some(Seq(templateId))),
+        descendingOrder = true,
+        pageToken = None,
+      )
+      com.digitalasset.canton.ledger.api.messages.update.UpdatesPageToken
+        .requestChecksum(request) should equal(
+        ByteString.copyFrom(Array[Byte](-63, -67, 35, 85))
+      )
+
+      val requestWithContractIdFilters = request.update(
+        _.updateFormat.includeTransactions.eventFormat.optionalFiltersByContractId := protoContractIdFilter
+      )
+      com.digitalasset.canton.ledger.api.messages.update.UpdatesPageToken
+        .requestChecksum(requestWithContractIdFilters) should equal(
+        ByteString.copyFrom(Array[Byte](-19, -72, 106, -1))
+      )
+    }
+
+  }
+}
+
+object UpdateServiceRequestValidatorTest {
+  implicit class RequestWithReadAsPartyOps[R](val request: R) extends AnyVal {
+    def withReadAsAnyParty = RequestWithReadAsParty(request, None)
   }
 }

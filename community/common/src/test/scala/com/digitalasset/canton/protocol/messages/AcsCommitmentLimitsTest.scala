@@ -304,7 +304,7 @@ class AcsCommitmentLimitsTest extends AnyWordSpec with BaseTest with AcsCommitme
 
 sealed trait AcsCommitmentLimitsFixtures { this: BaseTest =>
 
-  protected def limitsEnforced = testedProtocolVersion >= ProtocolVersion.newBoundsOnPV37
+  protected def limitsEnforced = testedProtocolVersion >= ProtocolVersion.v37
   protected def pvv = ProtocolVersionValidation(testedProtocolVersion)
   protected def psidDomain = physicalSynchronizerId.copy(protocolVersion = testedProtocolVersion)
   protected def psidPrimitive = psidDomain.toProtoPrimitive

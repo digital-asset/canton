@@ -72,7 +72,7 @@ object AcsCommitmentSummaryProtocolMessage
   override def name: String = "AcsCommitmentSummaryProtocolMessage"
 
   val versioningTable: VersioningTable = VersioningTable(
-    ProtoVersion(32) -> VersionedProtoCodec(ProtocolVersion.v36)(
+    ProtoVersion(32) -> VersionedProtoCodec(ProtocolVersion.minimum)(
       v32.AcsCommitmentSummaryProtocolMessage
     )(
       supportedProtoVersionPVV(_)(fromProtoV32),
@@ -93,7 +93,7 @@ object AcsCommitmentSummaryProtocolMessage
         acsCommitmentSummary.toByteString,
         "acs_commitment_summary",
         pvv,
-        ValidationParam(ProtocolVersion.newBoundsOnPV37 -> sizeLimit),
+        ValidationParam(ProtocolVersion.v37 -> sizeLimit),
       )
       .leftMap(_.message)
       .map(_ =>
@@ -116,7 +116,7 @@ object AcsCommitmentSummaryProtocolMessage
         "acs_commitment_summary",
         pvv,
         ValidationParam(
-          ProtocolVersion.newBoundsOnPV37 -> context.synchronizerLimits.acsCommitmentLimits.maxCommitmentSummarySizeBytes
+          ProtocolVersion.v37 -> context.synchronizerLimits.acsCommitmentLimits.maxCommitmentSummarySizeBytes
         ),
       )(AcsCommitmentSummary.fromByteString(pvv, context, _))
 

@@ -95,14 +95,14 @@ final class EnvelopeOperationsTest extends BaseTestWordSpec with ScalaCheckPrope
       )
     }
 
-    "reject an envelope whose number of signatures exceeds maxSignaturesPerEnvelope (PV >= newBoundsOnPV37)" in {
+    "reject an envelope whose number of signatures exceeds maxSignaturesPerEnvelope (PV >= v37)" in {
       val (batch, _) = envelopeBatchWithSignatures(3)
       val protoBatch = batch.toProtoV32
       val tightLimits = synchronizerLimitsWithMaxSignaturesPerEnvelope(2)
 
       Batch
         .fromProtoV32(
-          ProtocolVersionValidation.PV(ProtocolVersion.newBoundsOnPV37),
+          ProtocolVersionValidation.PV(ProtocolVersion.v37),
           BatchDeserializationContext(DecompressionPolicy.HardcodedDefault, tightLimits),
           protoBatch,
         )
@@ -114,14 +114,14 @@ final class EnvelopeOperationsTest extends BaseTestWordSpec with ScalaCheckPrope
       )
     }
 
-    "accept an envelope whose number of signatures is within maxSignaturesPerEnvelope (PV >= newBoundsOnPV37)" in {
+    "accept an envelope whose number of signatures is within maxSignaturesPerEnvelope (PV >= v37)" in {
       val (batch, _) = envelopeBatchWithSignatures(3)
       val protoBatch = batch.toProtoV32
       val sufficientLimits = synchronizerLimitsWithMaxSignaturesPerEnvelope(3)
 
       Batch
         .fromProtoV32(
-          ProtocolVersionValidation.PV(ProtocolVersion.newBoundsOnPV37),
+          ProtocolVersionValidation.PV(ProtocolVersion.v37),
           BatchDeserializationContext(DecompressionPolicy.HardcodedDefault, sufficientLimits),
           protoBatch,
         )
@@ -132,7 +132,7 @@ final class EnvelopeOperationsTest extends BaseTestWordSpec with ScalaCheckPrope
         .signatures should have size 3
     }
 
-    "not enforce maxSignaturesPerEnvelope in (PV < newBoundsOnPV37)" in {
+    "not enforce maxSignaturesPerEnvelope in (PV < v37)" in {
       val (batch, _) = envelopeBatchWithSignatures(3)
       val protoBatch = batch.toProtoV32
       val tightLimits = synchronizerLimitsWithMaxSignaturesPerEnvelope(2)

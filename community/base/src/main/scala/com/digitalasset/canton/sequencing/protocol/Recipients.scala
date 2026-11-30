@@ -95,7 +95,7 @@ object Recipients extends PrettyPrintingCompanion[Recipients] {
       recipients = Recipients(recipientsNonEmpty)
       _ <- ProtoValidation.validateCondition(
         pvv,
-        ValidationParam(ProtocolVersion.newBoundsOnPV37 -> maxRecipientsPerEnvelope),
+        ValidationParam(ProtocolVersion.v37 -> maxRecipientsPerEnvelope),
       )(
         max => recipients.allRecipients.sizeIs <= max.value,
         max =>

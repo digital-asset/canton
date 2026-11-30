@@ -85,11 +85,11 @@ object AcsCommitment
 
   val digestValidationParam: ValidationParam[PositiveInt] =
     ValidationParam(
-      ProtocolVersion.newBoundsOnPV37 -> PositiveInt.tryCreate(MaxDigestSizeBytes)
+      ProtocolVersion.v37 -> PositiveInt.tryCreate(MaxDigestSizeBytes)
     )
 
   override val versioningTable: VersioningTable = VersioningTable(
-    ProtoVersion(32) -> VersionedProtoCodec(ProtocolVersion.v36)(
+    ProtoVersion(32) -> VersionedProtoCodec(ProtocolVersion.minimum)(
       v32.AcsCommitment
     )(
       supportedProtoVersionMemoizedPVV(_)(fromProtoV32),

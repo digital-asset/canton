@@ -31,6 +31,8 @@ import com.daml.ledger.api.v2.command_completion_service.{
   GetCompletionsRequest,
 }
 import com.daml.ledger.api.v2.command_service.{
+  SubmitAndWaitForReassignmentRequest,
+  SubmitAndWaitForReassignmentResponse,
   SubmitAndWaitForTransactionRequest,
   SubmitAndWaitForTransactionResponse,
   SubmitAndWaitRequest,
@@ -67,6 +69,10 @@ import com.daml.ledger.api.v2.state_service.{
   GetActiveContractsPageResponse,
   GetActiveContractsRequest,
   GetActiveContractsResponse,
+  GetHostedPartiesPageRequest,
+  GetHostedPartiesPageResponse,
+  GetHostedPartiesRequest,
+  GetHostedPartiesResponse,
   GetLedgerEndResponse,
 }
 import com.daml.ledger.api.v2.topology_transaction.TopologyTransaction
@@ -330,6 +336,19 @@ trait ParticipantTestContext extends UserManagementTestContext {
       verbose: Boolean = false,
   ): TransactionFormat
 
+  /** Create an EventFormat which selects only the events of the given contract ids. */
+  def eventFormatByContractIds(
+      contractIds: Seq[ContractId[?]],
+      includeCreatedEventBlob: Boolean,
+      includeInterfaceViews: Seq[Identifier] = Seq.empty,
+  ): EventFormat
+
+  def transactionsByContractId(
+      contractIds: Set[ContractId[?]],
+      includeCreatedEventBlob: Boolean,
+      transactionShape: TransactionShape = AcsDelta,
+  ): TransactionFormat
+
   def filters(
       templateIds: Seq[Identifier] = Seq.empty,
       interfaceFilters: Seq[(Identifier, IncludeInterfaceView)] = Seq.empty,
@@ -382,6 +401,11 @@ trait ParticipantTestContext extends UserManagementTestContext {
       request: GetUpdatesRequest,
       clue: Option[String] = None,
   ): Future[Vector[Transaction]]
+
+  def updatesWithVariants(
+      request: GetUpdatesRequest,
+      clue: Option[String] = None,
+  ): Future[Vector[GetUpdatesResponse.Update]]
 
   def transactionsByTemplateId(
       templateId: Identifier,
@@ -615,6 +639,9 @@ trait ParticipantTestContext extends UserManagementTestContext {
   def submitAndWaitForTransaction(
       request: SubmitAndWaitForTransactionRequest
   ): Future[SubmitAndWaitForTransactionResponse]
+  def submitAndWaitForReassignment(
+      request: SubmitAndWaitForReassignmentRequest
+  ): Future[SubmitAndWaitForReassignmentResponse]
   def submitRequestAndTolerateGrpcError[T](
       errorCode: ErrorCode,
       submitAndWaitGeneric: ParticipantTestContext => Future[T],
@@ -729,6 +756,14 @@ trait ParticipantTestContext extends UserManagementTestContext {
       synchronizerId: SynchronizerId,
       recordTime: Timestamp,
   ): Future[Offset]
+
+  def getHostedParties(
+      request: GetHostedPartiesRequest
+  ): Future[Vector[GetHostedPartiesResponse]]
+
+  def getHostedPartiesPage(
+      request: GetHostedPartiesPageRequest
+  ): Future[GetHostedPartiesPageResponse]
 }
 
 object ParticipantTestContext {

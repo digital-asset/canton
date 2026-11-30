@@ -8,7 +8,7 @@ import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
 import com.digitalasset.canton.crypto.Hash
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.discard.Implicits.DiscardOps
-import com.digitalasset.canton.protocol.BftOrdererLimits
+import com.digitalasset.canton.protocol.BftOrdererLimitsView
 import com.digitalasset.canton.synchronizer.metrics.SequencerMetrics
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.BftSequencerBaseTest
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.BftSequencerBaseTest.FakeSigner
@@ -20,7 +20,10 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.mod
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.PbftBlockState.*
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.SegmentState.computeLeaderOfView
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.data.EpochStore.Block
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.validation.ViewChangeMessageValidator
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.validation.{
+  PbftMessageValidatorImpl,
+  ViewChangeMessageValidator,
+}
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.BftOrderingIdentifiers.{
   BftNodeId,
   BlockNumber,
@@ -147,7 +150,7 @@ class SegmentStateTest extends AsyncWordSpec with BftSequencerBaseTest {
         IssConsensusModule
           .parseNetworkMessage(
             ProtocolVersionValidation.AlwaysValidation,
-            BftOrdererLimits.default,
+            BftOrdererLimitsView.default,
             legacySignedNewView.toProtoV1,
             sender,
           )
@@ -163,7 +166,16 @@ class SegmentStateTest extends AsyncWordSpec with BftSequencerBaseTest {
       currentNewView.prePrepares.foreach(_.message.actualSender shouldBe None)
       legacySignedNewView.message.prePrepares.foreach(_.message.actualSender shouldBe Some(sender))
 
-      val validator = new ViewChangeMessageValidator(fullMembership, slotNumbers)
+      val validator = new ViewChangeMessageValidator(
+        fullMembership,
+        slotNumbers,
+        new PbftMessageValidatorImpl(
+          Segment(myId, slotNumbers),
+          Epoch(epochInfo, fullMembership, fullMembership),
+          metrics,
+          fullMembership.orderingTopology.sequencingParameters,
+        )(fail(_)),
+      )
       validator.validateNewViewMessage(legacySignedNewView.message) shouldBe Right(())
       validator.validateNewViewMessage(currentNewView) shouldBe Right(())
       legacySignedNewView.message.viewChanges.foreach { legacyViewChange =>
@@ -171,7 +183,7 @@ class SegmentStateTest extends AsyncWordSpec with BftSequencerBaseTest {
           IssConsensusModule
             .parseNetworkMessage(
               ProtocolVersionValidation.AlwaysValidation,
-              BftOrdererLimits.default,
+              BftOrdererLimitsView.default,
               legacyViewChange.toProtoV1,
               sender,
             )
@@ -207,7 +219,7 @@ class SegmentStateTest extends AsyncWordSpec with BftSequencerBaseTest {
               CommitCertificate
                 .fromProto(
                   ProtocolVersionValidation.AlwaysValidation,
-                  BftOrdererLimits.default,
+                  BftOrdererLimitsView.default,
                   certificate.toProto,
                 )
                 .value,
@@ -266,7 +278,7 @@ class SegmentStateTest extends AsyncWordSpec with BftSequencerBaseTest {
       val parsedRetransmissionResponse = RetransmissionResponse
         .fromProto(
           ProtocolVersionValidation.AlwaysValidation,
-          BftOrdererLimits.default,
+          BftOrdererLimitsView.default,
           sender,
           legacyRetransmissionResponse.toProto.message.retransmissionResponse.value,
         )
@@ -1101,6 +1113,129 @@ class SegmentStateTest extends AsyncWordSpec with BftSequencerBaseTest {
         )
       )
       segment.getViewChangeState.get(view3) shouldBe None
+    }
+
+    "reject a NewView with an invalid bottom canonical commit set before storage" in {
+      val segment = createSegmentState()
+      val nextView = ViewNumber(1)
+      val invalidBlock = slotNumbers(1)
+      val invalidPrePrepare = PrePrepare
+        .create(
+          BlockMetadata(epochInfo.number, invalidBlock),
+          nextView,
+          OrderingBlock.empty,
+          CanonicalCommitSet(
+            Set(createCommit(invalidBlock, 0, otherId1, createPrePrepare(0, 0, myId).message.hash))
+          ),
+          otherId1,
+        )
+        .fakeSign
+      val prePrepares = slotNumbers.map { block =>
+        if (block == invalidBlock) invalidPrePrepare
+        else createBottomPrePrepare(block, nextView, otherId1)
+      }
+      val viewChanges = Seq(myId, otherId1, otherId2).map { node =>
+        createViewChange(nextView, node)
+      }
+      val newView = createNewView(nextView, otherId1, viewChanges, prePrepares)
+
+      assertLogs(
+        segment.processEvent(PbftSignedNetworkMessage(newView)),
+        log => {
+          log.level shouldBe WARN
+          log.message should include("received invalid PbftViewChangeMessage")
+          log.message should include("canonical commit set")
+        },
+      ) shouldBe empty
+      segment.currentView shouldBe ViewNumber.First
+      segment.getViewChangeState.get(nextView) shouldBe None
+
+      val previousBlockHash = createPrePrepare(slotNumbers.head1, 0, myId).message.hash
+      val validPrePrepare = PrePrepare
+        .create(
+          BlockMetadata(epochInfo.number, invalidBlock),
+          nextView,
+          OrderingBlock.empty,
+          CanonicalCommitSet(
+            Seq(myId, otherId1, otherId2)
+              .map(node => createCommit(slotNumbers.head1, 0, node, previousBlockHash))
+              .toSet
+          ),
+          otherId1,
+        )
+        .fakeSign
+      val validNewView = createNewView(
+        nextView,
+        otherId1,
+        viewChanges,
+        prePrepares.map(pp =>
+          if (pp.message.blockMetadata.blockNumber == invalidBlock) validPrePrepare else pp
+        ),
+      )
+      val results = assertLogs(
+        segment.processEvent(PbftSignedNetworkMessage(validNewView)),
+        _.message should include("moving from view number 0 to 1"),
+      )
+      results should contain(
+        ViewChangeCompleted(blockMetaData, nextView, Some(StoreViewChangeMessage(validNewView)))
+      )
+    }
+
+    "ignore NewView storage for a block whose certified pre-prepare was rejected" in {
+      val segment = createSegmentState()
+      val nextView = ViewNumber(1)
+      val invalidBlock = slotNumbers(1)
+      val invalidPrePrepare = PrePrepare
+        .create(
+          BlockMetadata(epochInfo.number, invalidBlock),
+          ViewNumber.First,
+          OrderingBlock.empty,
+          CanonicalCommitSet(
+            Set(createCommit(invalidBlock, 0, otherId1, createPrePrepare(0, 0, myId).message.hash))
+          ),
+          myId,
+        )
+        .fakeSign
+      val certificate = PrepareCertificate(
+        invalidPrePrepare,
+        Seq(myId, otherId1, otherId2).map(node =>
+          createPrepare(invalidBlock, 0, node, invalidPrePrepare.message.hash)
+        ),
+      )
+      val viewChanges = Seq(myId, otherId1, otherId2).map { node =>
+        ViewChange.create(blockMetaData, nextView, Seq(certificate), node).fakeSign
+      }
+      val prePrepares = slotNumbers.map { block =>
+        if (block == invalidBlock) invalidPrePrepare
+        else createBottomPrePrepare(block, nextView, otherId1)
+      }
+      val newView = createNewView(nextView, otherId1, viewChanges, prePrepares)
+      val results = assertLogs(
+        segment.processEvent(PbftSignedNetworkMessage(newView)),
+        _.message should include("moving from view number 0 to 1"),
+        _.message should include("PrePrepare validation failed"),
+      )
+      val accepted = prePrepares.filterNot(_.message.blockMetadata.blockNumber == invalidBlock)
+      results shouldBe Seq(
+        ViewChangeCompleted(blockMetaData, nextView, Some(StoreViewChangeMessage(newView)))
+      ) ++ accepted.map(pp =>
+        SignPbftMessage(
+          createPrepare(
+            pp.message.blockMetadata.blockNumber,
+            nextView,
+            myId,
+            pp.message.hash,
+          ).message
+        )
+      )
+      val prepares = accepted.map(pp =>
+        createPrepare(pp.message.blockMetadata.blockNumber, nextView, myId, pp.message.hash)
+      )
+      prepares.foreach(prepare =>
+        assertNoLogs(segment.processEvent(PbftSignedNetworkMessage(prepare))) shouldBe empty
+      )
+      assertNoLogs(segment.processEvent(createNewViewStored(nextView))) shouldBe
+        prepares.map(prepare => SendPbftMessage(prepare, None, traceContext))
     }
 
     "use the NewView proposal instead of a conflicting queued PrePrepare" in {

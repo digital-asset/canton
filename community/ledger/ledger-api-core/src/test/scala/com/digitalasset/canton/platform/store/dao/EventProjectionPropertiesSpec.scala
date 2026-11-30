@@ -4,14 +4,20 @@
 package com.digitalasset.canton.platform.store.dao
 
 import com.digitalasset.canton.ledger.api.{
+  ContractIdFilter,
+  ContractIdFilters,
   CumulativeFilter,
   EventFormat,
   InterfaceFilter,
   TemplateFilter,
   TemplateWildcardFilter,
 }
-import com.digitalasset.canton.platform.store.dao.EventProjectionProperties.Projection
+import com.digitalasset.canton.platform.store.dao.EventProjectionProperties.{
+  ContractIdProjections,
+  Projection,
+}
 import com.digitalasset.canton.platform.store.dao.EventProjectionPropertiesSpec.Scope
+import com.digitalasset.daml.lf.crypto.Hash
 import com.digitalasset.daml.lf.data.Ref
 import com.digitalasset.daml.lf.data.Ref.{
   FullIdentifier,
@@ -20,6 +26,7 @@ import com.digitalasset.daml.lf.data.Ref.{
   NameTypeConRef,
   Party,
 }
+import com.digitalasset.daml.lf.value.Value.ContractId
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -99,6 +106,7 @@ class EventProjectionPropertiesSpec extends AnyFlatSpec with Matchers {
       ),
       filtersForAnyParty = Some(CumulativeFilter.templateWildcardFilter(true)),
       verbose = true,
+      filtersByContractId = None,
     )
     val testee = EventProjectionProperties(
       eventFormat = transactionFilter,
@@ -141,6 +149,7 @@ class EventProjectionPropertiesSpec extends AnyFlatSpec with Matchers {
           filtersByParty = Map(party -> templateFilters),
           filtersForAnyParty = Some(interfaceFilters),
           verbose = true,
+          filtersByContractId = None,
         )
 
       private val eventProjectionProperties = EventProjectionProperties(
@@ -193,6 +202,7 @@ class EventProjectionPropertiesSpec extends AnyFlatSpec with Matchers {
           filtersByParty = Map(party -> interfaceFilters),
           filtersForAnyParty = Some(templateFilters),
           verbose = true,
+          filtersByContractId = None,
         )
 
       private val eventProjectionProperties = EventProjectionProperties(
@@ -244,12 +254,14 @@ class EventProjectionPropertiesSpec extends AnyFlatSpec with Matchers {
         filtersByParty = Map(party -> templateFilters),
         filtersForAnyParty = Some(interfaceFilters),
         verbose = true,
+        filtersByContractId = None,
       )
     private val transactionFilterSwapped =
       EventFormat(
         filtersByParty = Map(party -> interfaceFilters),
         filtersForAnyParty = Some(templateFilters),
         verbose = true,
+        filtersByContractId = None,
       )
 
     private val eventProjectionProperties = EventProjectionProperties(
@@ -269,6 +281,156 @@ class EventProjectionPropertiesSpec extends AnyFlatSpec with Matchers {
     )
     eventProjectionPropertiesSwapped.render(Set(party), template1) shouldBe Projection(
       interfaces = Set(iface1),
+      createdEventBlob = true,
+    )
+  }
+
+  behavior of "ContractIdProjections"
+
+  it should "compute interface implementors for interfaces referenced in projections" in new Scope {
+    contractIdProjections.interfaceImplementors shouldBe Map(
+      iface1 -> Set(template1),
+      iface2 -> Set(template1, template2, template3),
+    )
+  }
+
+  it should "not compute any implementors if no interfaces are referenced" in new Scope {
+    ContractIdProjections
+      .withImplementors(
+        projections = Map(cid1 -> Projection(createdEventBlob = true)),
+        interfaceImplementedBy = _ => fail("should not be called"),
+      )
+      .interfaceImplementors shouldBe Map.empty
+  }
+
+  it should "render nothing for a contract id without projection" in new Scope {
+    contractIdProjections.render(template1, cid4) shouldBe None
+  }
+
+  it should "render the projection of the contract id" in new Scope {
+    contractIdProjections.render(template1, cid3) shouldBe Some(
+      Projection(Set.empty, createdEventBlob = true)
+    )
+    contractIdProjections.render(template1, cid2) shouldBe Some(
+      Projection(Set(iface1, iface2), createdEventBlob = true)
+    )
+  }
+
+  it should "only render the interfaces implemented by the template" in new Scope {
+    contractIdProjections.render(template3, cid1) shouldBe Some(
+      Projection(Set.empty, createdEventBlob = false)
+    )
+    contractIdProjections.render(template3, cid2) shouldBe Some(
+      Projection(Set(iface2), createdEventBlob = true)
+    )
+    contractIdProjections.render(id, cid2) shouldBe Some(
+      Projection(Set.empty, createdEventBlob = true)
+    )
+  }
+
+  behavior of "projecting by contract id"
+
+  it should "render the same as without contract id if there are no contract id projections" in new Scope {
+    private val eventProjectionProperties = EventProjectionProperties(
+      eventFormat = templateWildcardFilter(includeCreatedEventBlob = true),
+      interfaceImplementedBy = interfaceImpl,
+      resolveTypeConRef = noTemplatesForPackageName,
+    )
+    eventProjectionProperties.render(Set(party), template1, cid1) shouldBe
+      eventProjectionProperties.render(Set(party), template1)
+    eventProjectionProperties.render(Set(party), template1, cid1) shouldBe Projection(
+      Set.empty,
+      createdEventBlob = true,
+    )
+  }
+
+  it should "render the contract id projection when there are no party filters" in new Scope {
+    private val eventProjectionProperties = EventProjectionProperties(
+      verbose = true,
+      contractIdProjections = contractIdProjections,
+    )(EventProjectionProperties.UseOriginalViewPackageId)
+
+    eventProjectionProperties.render(Set(party), template1, cid2) shouldBe Projection(
+      Set(iface1, iface2),
+      createdEventBlob = true,
+    )
+    eventProjectionProperties.render(Set(party), template3, cid2) shouldBe Projection(
+      Set(iface2),
+      createdEventBlob = true,
+    )
+    eventProjectionProperties.render(Set(party), template1, cid4) shouldBe Projection(
+      Set.empty,
+      createdEventBlob = false,
+    )
+  }
+
+  behavior of "building contract id projections from the event format"
+
+  it should "have no contract id projections if there are no contract id filters" in new Scope {
+    EventProjectionProperties(
+      eventFormat = templateWildcardFilter(includeCreatedEventBlob = true),
+      interfaceImplementedBy = interfaceImpl,
+      resolveTypeConRef = noTemplatesForPackageName,
+    ).contractIdProjections shouldBe ContractIdProjections.empty
+  }
+
+  it should "build the contract id projections from the contract id filters" in new Scope {
+    private val eventProjectionProperties = EventProjectionProperties(
+      eventFormat = contractIdFilters(
+        ContractIdFilter(cid1, includeCreatedEventBlob = false, Seq(iface1Ref)),
+        ContractIdFilter(cid2, includeCreatedEventBlob = true, Seq(iface1Ref, iface2Ref)),
+        ContractIdFilter(cid3, includeCreatedEventBlob = true, Seq.empty),
+      ),
+      interfaceImplementedBy = interfaceImpl,
+      resolveTypeConRef = noTemplatesForPackageName,
+    )
+
+    eventProjectionProperties.contractIdProjections shouldBe contractIdProjections
+    eventProjectionProperties.witnessTemplateProjections shouldBe Map.empty
+  }
+
+  it should "render the interface views and created event blob requested by the contract id filters" in new Scope {
+    private val eventProjectionProperties = EventProjectionProperties(
+      eventFormat = contractIdFilters(
+        ContractIdFilter(cid1, includeCreatedEventBlob = true, Seq(iface1Ref, iface2Ref)),
+        ContractIdFilter(cid2, includeCreatedEventBlob = false, Seq(iface1Ref)),
+      ),
+      interfaceImplementedBy = interfaceImpl,
+      resolveTypeConRef = noTemplatesForPackageName,
+    )
+
+    eventProjectionProperties.render(Set(party), template1, cid1) shouldBe Projection(
+      Set(iface1, iface2),
+      createdEventBlob = true,
+    )
+    // iface1 is not implemented by template3
+    eventProjectionProperties.render(Set(party), template3, cid1) shouldBe Projection(
+      Set(iface2),
+      createdEventBlob = true,
+    )
+    eventProjectionProperties.render(Set(party), template3, cid2) shouldBe Projection(
+      Set.empty,
+      createdEventBlob = false,
+    )
+    eventProjectionProperties.render(Set(party), template1, cid3) shouldBe Projection()
+  }
+
+  it should "merge the projections of multiple filters for the same contract id" in new Scope {
+    private val eventProjectionProperties = EventProjectionProperties(
+      eventFormat = contractIdFilters(
+        ContractIdFilter(cid1, includeCreatedEventBlob = false, Seq(iface1Ref)),
+        ContractIdFilter(cid1, includeCreatedEventBlob = true, Seq(iface2Ref)),
+        ContractIdFilter(cid1, includeCreatedEventBlob = false, Seq.empty),
+      ),
+      interfaceImplementedBy = interfaceImpl,
+      resolveTypeConRef = noTemplatesForPackageName,
+    )
+
+    eventProjectionProperties.contractIdProjections.projections shouldBe Map(
+      cid1 -> Projection(Set(iface1, iface2), createdEventBlob = true)
+    )
+    eventProjectionProperties.render(Set(party), template1, cid1) shouldBe Projection(
+      Set(iface1, iface2),
       createdEventBlob = true,
     )
   }
@@ -296,12 +458,14 @@ class EventProjectionPropertiesSpec extends AnyFlatSpec with Matchers {
             filtersByParty = Map(party -> filters),
             filtersForAnyParty = None,
             verbose = true,
+            filtersByContractId = None,
           )
         case true =>
           EventFormat(
             filtersByParty = Map.empty,
             filtersForAnyParty = Some(filters),
             verbose = true,
+            filtersByContractId = None,
           )
       }
       private val eventProjectionProperties = EventProjectionProperties(
@@ -339,12 +503,14 @@ class EventProjectionPropertiesSpec extends AnyFlatSpec with Matchers {
             filtersByParty = Map(party -> filters),
             filtersForAnyParty = None,
             verbose = true,
+            filtersByContractId = None,
           )
         case true =>
           EventFormat(
             filtersByParty = Map.empty,
             filtersForAnyParty = Some(filters),
             verbose = true,
+            filtersByContractId = None,
           )
       }
       private val eventProjectionProperties = EventProjectionProperties(
@@ -382,12 +548,14 @@ class EventProjectionPropertiesSpec extends AnyFlatSpec with Matchers {
             filtersByParty = Map(party -> filters),
             filtersForAnyParty = None,
             verbose = true,
+            filtersByContractId = None,
           )
         case true =>
           EventFormat(
             filtersByParty = Map.empty,
             filtersForAnyParty = Some(filters),
             verbose = true,
+            filtersByContractId = None,
           )
       }
       EventProjectionProperties(
@@ -420,12 +588,14 @@ class EventProjectionPropertiesSpec extends AnyFlatSpec with Matchers {
             filtersByParty = Map(party -> filters),
             filtersForAnyParty = None,
             verbose = true,
+            filtersByContractId = None,
           )
         case true =>
           EventFormat(
             filtersByParty = Map.empty,
             filtersForAnyParty = Some(filters),
             verbose = true,
+            filtersByContractId = None,
           )
       }
       EventProjectionProperties(
@@ -458,12 +628,14 @@ class EventProjectionPropertiesSpec extends AnyFlatSpec with Matchers {
             filtersByParty = Map(party -> filters),
             filtersForAnyParty = None,
             verbose = true,
+            filtersByContractId = None,
           )
         case true =>
           EventFormat(
             filtersByParty = Map.empty,
             filtersForAnyParty = Some(filters),
             verbose = true,
+            filtersByContractId = None,
           )
       }
       EventProjectionProperties(
@@ -501,12 +673,14 @@ class EventProjectionPropertiesSpec extends AnyFlatSpec with Matchers {
             filtersByParty = Map(party -> filters),
             filtersForAnyParty = None,
             verbose = true,
+            filtersByContractId = None,
           )
         case true =>
           EventFormat(
             filtersByParty = Map.empty,
             filtersForAnyParty = Some(filters),
             verbose = true,
+            filtersByContractId = None,
           )
       }
 
@@ -552,7 +726,7 @@ class EventProjectionPropertiesSpec extends AnyFlatSpec with Matchers {
             templateWildcardFilter = None,
           )
         private val transactionFilter =
-          EventFormat(Map(party -> filter1), Some(filter2), verbose = true)
+          EventFormat(Map(party -> filter1), Some(filter2), verbose = true, None)
         private val eventProjectionProperties = EventProjectionProperties(
           eventFormat = transactionFilter,
           interfaceImplementedBy = interfaceImpl,
@@ -613,6 +787,7 @@ class EventProjectionPropertiesSpec extends AnyFlatSpec with Matchers {
             ),
             filtersForAnyParty = None,
             verbose = true,
+            filtersByContractId = None,
           )
         case true =>
           EventFormat(
@@ -621,6 +796,7 @@ class EventProjectionPropertiesSpec extends AnyFlatSpec with Matchers {
             ),
             filtersForAnyParty = Some(filter1),
             verbose = true,
+            filtersByContractId = None,
           )
       }
 
@@ -660,12 +836,14 @@ class EventProjectionPropertiesSpec extends AnyFlatSpec with Matchers {
             filtersByParty = Map(party -> filters),
             filtersForAnyParty = None,
             verbose = true,
+            filtersByContractId = None,
           )
         case true =>
           EventFormat(
             filtersByParty = Map.empty,
             filtersForAnyParty = Some(filters),
             verbose = true,
+            filtersByContractId = None,
           )
       }
       private val eventProjectionProperties = EventProjectionProperties(
@@ -709,12 +887,14 @@ class EventProjectionPropertiesSpec extends AnyFlatSpec with Matchers {
             filtersByParty = Map(party -> filters),
             filtersForAnyParty = None,
             verbose = true,
+            filtersByContractId = None,
           )
         case true =>
           EventFormat(
             filtersByParty = Map.empty,
             filtersForAnyParty = Some(filters),
             verbose = true,
+            filtersByContractId = None,
           )
       }
       private val eventProjectionProperties = EventProjectionProperties(
@@ -761,12 +941,14 @@ class EventProjectionPropertiesSpec extends AnyFlatSpec with Matchers {
             filtersByParty = Map(party -> filters),
             filtersForAnyParty = None,
             verbose = true,
+            filtersByContractId = None,
           )
         case true =>
           EventFormat(
             filtersByParty = Map.empty,
             filtersForAnyParty = Some(filters),
             verbose = true,
+            filtersByContractId = None,
           )
       }
       private val eventProjectionProperties = EventProjectionProperties(
@@ -804,12 +986,14 @@ class EventProjectionPropertiesSpec extends AnyFlatSpec with Matchers {
             filtersByParty = Map(party -> filters),
             filtersForAnyParty = None,
             verbose = true,
+            filtersByContractId = None,
           )
         case true =>
           EventFormat(
             filtersByParty = Map.empty,
             filtersForAnyParty = Some(filters),
             verbose = true,
+            filtersByContractId = None,
           )
       }
       private val eventProjectionProperties = EventProjectionProperties(
@@ -859,12 +1043,14 @@ class EventProjectionPropertiesSpec extends AnyFlatSpec with Matchers {
             filtersByParty = Map(party -> filters),
             filtersForAnyParty = None,
             verbose = true,
+            filtersByContractId = None,
           )
         case true =>
           EventFormat(
             filtersByParty = Map.empty,
             filtersForAnyParty = Some(filters),
             verbose = true,
+            filtersByContractId = None,
           )
       }
 
@@ -902,12 +1088,14 @@ class EventProjectionPropertiesSpec extends AnyFlatSpec with Matchers {
               filtersByParty = Map(party -> filters),
               filtersForAnyParty = None,
               verbose = true,
+              filtersByContractId = None,
             )
           case true =>
             EventFormat(
               filtersByParty = Map.empty,
               filtersForAnyParty = Some(filters),
               verbose = true,
+              filtersByContractId = None,
             )
         }
 
@@ -962,12 +1150,14 @@ class EventProjectionPropertiesSpec extends AnyFlatSpec with Matchers {
             filtersByParty = Map(party -> filters),
             filtersForAnyParty = None,
             verbose = true,
+            filtersByContractId = None,
           )
         case true =>
           EventFormat(
             filtersByParty = Map.empty,
             filtersForAnyParty = Some(filters),
             verbose = true,
+            filtersByContractId = None,
           )
       }
       EventProjectionProperties(
@@ -1009,12 +1199,14 @@ class EventProjectionPropertiesSpec extends AnyFlatSpec with Matchers {
             filtersByParty = Map(party -> filters),
             filtersForAnyParty = None,
             verbose = true,
+            filtersByContractId = None,
           )
         case true =>
           EventFormat(
             filtersByParty = Map.empty,
             filtersForAnyParty = Some(filters),
             verbose = true,
+            filtersByContractId = None,
           )
       }
 
@@ -1050,12 +1242,14 @@ class EventProjectionPropertiesSpec extends AnyFlatSpec with Matchers {
             filtersByParty = Map(party -> filters),
             filtersForAnyParty = None,
             verbose = true,
+            filtersByContractId = None,
           )
         case true =>
           EventFormat(
             filtersByParty = Map.empty,
             filtersForAnyParty = Some(filters),
             verbose = true,
+            filtersByContractId = None,
           )
       }
       private val eventProjectionProperties = EventProjectionProperties(
@@ -1142,10 +1336,29 @@ object EventProjectionPropertiesSpec {
     val party: Party = Party.assertFromString("party")
     val party2: Party = Party.assertFromString("party2")
     val party3: Party = Party.assertFromString("party3")
+    val cid1: ContractId = ContractId.V1(Hash.hashPrivateKey("cid1"))
+    val cid2: ContractId = ContractId.V1(Hash.hashPrivateKey("cid2"))
+    val cid3: ContractId = ContractId.V1(Hash.hashPrivateKey("cid3"))
+    val cid4: ContractId = ContractId.V1(Hash.hashPrivateKey("cid4"))
+    lazy val contractIdProjections: ContractIdProjections = ContractIdProjections.withImplementors(
+      projections = Map(
+        cid1 -> Projection(interfaces = Set(iface1)),
+        cid2 -> Projection(interfaces = Set(iface1, iface2), createdEventBlob = true),
+        cid3 -> Projection(createdEventBlob = true),
+      ),
+      interfaceImplementedBy = interfaceImpl,
+    )
+    def contractIdFilters(filters: ContractIdFilter*): EventFormat = EventFormat(
+      filtersByParty = Map.empty,
+      filtersForAnyParty = None,
+      verbose = true,
+      filtersByContractId = Some(ContractIdFilters(readAsParty = None, filters = filters)),
+    )
     val noFilter = EventFormat(
       filtersByParty = Map(),
       filtersForAnyParty = None,
       verbose = true,
+      filtersByContractId = None,
     )
     def templateWildcardFilter(includeCreatedEventBlob: Boolean = false) = EventFormat(
       filtersByParty = Map(
@@ -1158,6 +1371,7 @@ object EventProjectionPropertiesSpec {
       ),
       filtersForAnyParty = None,
       verbose = true,
+      filtersByContractId = None,
     )
     def templateWildcardPartyWildcardFilter(includeCreatedEventBlob: Boolean = false) =
       EventFormat(
@@ -1171,6 +1385,7 @@ object EventProjectionPropertiesSpec {
           )
         ),
         verbose = true,
+        filtersByContractId = None,
       )
     val emptyCumulativeFilters = EventFormat(
       filtersByParty = Map(
@@ -1183,6 +1398,7 @@ object EventProjectionPropertiesSpec {
       ),
       filtersForAnyParty = None,
       verbose = true,
+      filtersByContractId = None,
     )
     val emptyCumulativePartyWildcardFilters = EventFormat(
       filtersByParty = Map.empty,
@@ -1194,6 +1410,7 @@ object EventProjectionPropertiesSpec {
         )
       ),
       verbose = true,
+      filtersByContractId = None,
     )
   }
 }
