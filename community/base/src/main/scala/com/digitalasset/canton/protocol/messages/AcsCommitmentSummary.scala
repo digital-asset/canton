@@ -89,7 +89,7 @@ object AcsCommitmentSummary
   override def name: String = "AcsCommitmentSummary"
 
   override val versioningTable: VersioningTable = VersioningTable(
-    ProtoVersion(32) -> VersionedProtoCodec(ProtocolVersion.v36)(v32.AcsCommitmentSummary)(
+    ProtoVersion(32) -> VersionedProtoCodec(ProtocolVersion.minimum)(v32.AcsCommitmentSummary)(
       supportedProtoVersionMemoizedPVV(_)(AcsCommitmentSummary.fromProtoV32),
       _.toProtoV32,
     )
@@ -113,7 +113,7 @@ object AcsCommitmentSummary
           "addressed_counterparticipants",
           pvv,
           ValidationParam(
-            ProtocolVersion.newBoundsOnPV37 -> limits.maxAddressedCounterparticipants
+            ProtocolVersion.v37 -> limits.maxAddressedCounterparticipants
           ),
         )
         .leftMap(_.message)
@@ -123,7 +123,7 @@ object AcsCommitmentSummary
           "unsent_digests",
           pvv,
           ValidationParam(
-            ProtocolVersion.newBoundsOnPV37 -> limits.maxUnsentDigests
+            ProtocolVersion.v37 -> limits.maxUnsentDigests
           ),
         )
         .leftMap(_.message)
@@ -160,7 +160,7 @@ object AcsCommitmentSummary
         "addressed_counterparticipants",
         pvv,
         ValidationParam(
-          ProtocolVersion.newBoundsOnPV37 -> limits.maxAddressedCounterparticipants
+          ProtocolVersion.v37 -> limits.maxAddressedCounterparticipants
         ),
       )
       addressedCounterparticipants <- parseRequiredNonEmpty(
@@ -177,7 +177,7 @@ object AcsCommitmentSummary
           "unsent_digests",
           pvv,
           ValidationParam(
-            ProtocolVersion.newBoundsOnPV37 -> limits.maxUnsentDigests
+            ProtocolVersion.v37 -> limits.maxUnsentDigests
           ),
         )((element, _) => DigestForCounterparticipant.fromProtoV32(pvv, element))
       batchIndex <- NonNegativeInt.create(protoMsg.batchIndex).leftMap { error =>

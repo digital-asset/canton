@@ -229,6 +229,7 @@ class Env(
       logEventDetails = false,
       topologyStateForInitializationService,
       BaseTest.testedProtocolVersion,
+      futureSupervisor = futureSupervisor,
     ) {
       override def getTrafficStateForMember(
           request: v30.GetTrafficStateForMemberRequest
@@ -558,6 +559,7 @@ class GrpcSequencerIntegrationTest
             logEventDetails = false,
             topologyStateForInitializationService,
             BaseTest.testedProtocolVersion,
+            futureSupervisor = futureSupervisor,
           ) {
             override def getTrafficStateForMember(
                 request: v30.GetTrafficStateForMemberRequest

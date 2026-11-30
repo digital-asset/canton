@@ -17,6 +17,7 @@ public final class EventFormat {
   private final Map<String, Filter> partyToFilters;
   private final Optional<Filter> anyPartyFilterO;
   private final boolean verbose;
+  private final Optional<ContractIdFilter> contractIdFilter;
 
   public static EventFormat fromProto(TransactionFilterOuterClass.EventFormat eventFormat) {
     Map<String, TransactionFilterOuterClass.Filters> partyToFilters =
@@ -34,7 +35,12 @@ public final class EventFormat {
             ? Optional.empty()
             : Optional.of(convertedAnyPartyFilter);
 
-    return new EventFormat(converted, anyPartyFilterO, eventFormat.getVerbose());
+    Optional<ContractIdFilter> contractIdFilter =
+        eventFormat.hasFiltersByContractId()
+            ? Optional.of(ContractIdFilter.fromProto(eventFormat.getFiltersByContractId()))
+            : Optional.empty();
+
+    return new EventFormat(converted, anyPartyFilterO, eventFormat.getVerbose(), contractIdFilter);
   }
 
   public TransactionFilterOuterClass.EventFormat toProto() {
@@ -51,6 +57,8 @@ public final class EventFormat {
 
     builder.setVerbose(verbose);
 
+    this.contractIdFilter.ifPresent(value -> builder.setFiltersByContractId(value.toProto()));
+
     return builder.build();
   }
 
@@ -66,13 +74,33 @@ public final class EventFormat {
     return anyPartyFilterO;
   }
 
+  public Optional<ContractIdFilter> getContractIdFilter() {
+    return contractIdFilter;
+  }
+
   public EventFormat(
       @NonNull Map<@NonNull String, @NonNull Filter> partyToFilters,
       @NonNull Optional<@NonNull Filter> anyPartyFilterO,
       boolean verbose) {
+    this(partyToFilters, anyPartyFilterO, verbose, Optional.empty());
+  }
+
+  public EventFormat(
+      @NonNull Map<@NonNull String, @NonNull Filter> partyToFilters,
+      @NonNull Optional<@NonNull Filter> anyPartyFilterO,
+      boolean verbose,
+      @NonNull Optional<@NonNull ContractIdFilter> contractIdFilter) {
     this.partyToFilters = partyToFilters;
     this.anyPartyFilterO = anyPartyFilterO;
     this.verbose = verbose;
+    this.contractIdFilter = contractIdFilter;
+  }
+
+  /** Creates an event format matching only the events of the contract ids in the given filter. */
+  public static EventFormat byContractIds(
+      @NonNull ContractIdFilter contractIdFilter, boolean verbose) {
+    return new EventFormat(
+        Collections.emptyMap(), Optional.empty(), verbose, Optional.of(contractIdFilter));
   }
 
   public boolean getVerbose() {
@@ -118,6 +146,8 @@ public final class EventFormat {
         + anyPartyFilterO
         + ", verbose="
         + verbose
+        + ", contractIdFilter="
+        + contractIdFilter
         + '}';
   }
 
@@ -128,11 +158,12 @@ public final class EventFormat {
     EventFormat that = (EventFormat) o;
     return verbose == that.verbose
         && Objects.equals(partyToFilters, that.partyToFilters)
-        && Objects.equals(anyPartyFilterO, that.anyPartyFilterO);
+        && Objects.equals(anyPartyFilterO, that.anyPartyFilterO)
+        && Objects.equals(contractIdFilter, that.contractIdFilter);
   }
 
   @Override
   public int hashCode() {
-    return Objects.hash(partyToFilters, anyPartyFilterO, verbose);
+    return Objects.hash(partyToFilters, anyPartyFilterO, verbose, contractIdFilter);
   }
 }

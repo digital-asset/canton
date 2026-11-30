@@ -662,12 +662,14 @@ class TransactionServiceFiltersIT(testDars: TestDars) extends LedgerTestSuite {
           filtersByParty = Map(party.getValue -> filters),
           filtersForAnyParty = None,
           verbose = true,
+          filtersByContractId = None,
         )
       case None =>
         EventFormat(
           filtersByParty = Map.empty,
           filtersForAnyParty = Some(filters),
           verbose = true,
+          filtersByContractId = None,
         )
     }
   }
@@ -729,9 +731,23 @@ class TransactionServiceFiltersIT(testDars: TestDars) extends LedgerTestSuite {
       case None => t2.filtersForAnyParty
     },
     verbose = t1.verbose || t2.verbose,
+    filtersByContractId = t1.filtersByContractId match {
+      case None => t2.filtersByContractId
+      case Some(filter1) =>
+        t2.filtersByContractId match {
+          case None => Some(filter1)
+          case Some(filter2) => Some(mergeContractFilters(filter1, filter2))
+        }
+    },
   )
 
   private def mergeFilters(f1: Filters, f2: Filters): Filters =
     Filters(f1.cumulative ++ f2.cumulative)
 
+  private def mergeContractFilters(f1: ContractIdFilter, f2: ContractIdFilter): ContractIdFilter =
+    ContractIdFilter(
+      contractId = f1.contractId ++ f2.contractId,
+      includeCreatedEventBlob = f1.includeCreatedEventBlob || f2.includeCreatedEventBlob,
+      includeInterfaceViews = f1.includeInterfaceViews ++ f2.includeInterfaceViews,
+    )
 }

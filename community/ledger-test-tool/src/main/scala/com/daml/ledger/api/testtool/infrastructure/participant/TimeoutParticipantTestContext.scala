@@ -28,6 +28,8 @@ import com.daml.ledger.api.v2.command_completion_service.{
   GetCompletionsRequest,
 }
 import com.daml.ledger.api.v2.command_service.{
+  SubmitAndWaitForReassignmentRequest,
+  SubmitAndWaitForReassignmentResponse,
   SubmitAndWaitForTransactionRequest,
   SubmitAndWaitForTransactionResponse,
   SubmitAndWaitRequest,
@@ -64,6 +66,10 @@ import com.daml.ledger.api.v2.state_service.{
   GetActiveContractsPageResponse,
   GetActiveContractsRequest,
   GetActiveContractsResponse,
+  GetHostedPartiesPageRequest,
+  GetHostedPartiesPageResponse,
+  GetHostedPartiesRequest,
+  GetHostedPartiesResponse,
   GetLedgerEndResponse,
 }
 import com.daml.ledger.api.v2.topology_transaction.TopologyTransaction
@@ -446,6 +452,20 @@ class TimeoutParticipantTestContext(timeoutScaleFactor: Double, delegate: Partic
     verbose,
   )
 
+  override def eventFormatByContractIds(
+      contractIds: Seq[ContractId[?]],
+      includeCreatedEventBlob: Boolean,
+      includeInterfaceViews: Seq[Identifier] = Seq.empty,
+  ): EventFormat =
+    delegate.eventFormatByContractIds(contractIds, includeCreatedEventBlob, includeInterfaceViews)
+
+  override def transactionsByContractId(
+      contractIds: Set[ContractId[?]],
+      includeCreatedEventBlob: Boolean,
+      transactionShape: TransactionShape = AcsDelta,
+  ): TransactionFormat =
+    delegate.transactionsByContractId(contractIds, includeCreatedEventBlob, transactionShape)
+
   override def filters(
       templateIds: Seq[Identifier],
       interfaceFilters: Seq[(Identifier, IncludeInterfaceView)],
@@ -818,6 +838,12 @@ class TimeoutParticipantTestContext(timeoutScaleFactor: Double, delegate: Partic
     s"Submit and wait for transaction request $request",
     delegate.submitAndWaitForTransaction(request),
   )
+  override def submitAndWaitForReassignment(
+      request: SubmitAndWaitForReassignmentRequest
+  ): Future[SubmitAndWaitForReassignmentResponse] = withTimeout(
+    s"Submit and wait for reassignment request $request",
+    delegate.submitAndWaitForReassignment(request),
+  )
   override def submitRequestAndTolerateGrpcError[T](
       errorToTolerate: ErrorCode,
       submitAndWaitGeneric: ParticipantTestContext => Future[T],
@@ -987,6 +1013,15 @@ class TimeoutParticipantTestContext(timeoutScaleFactor: Double, delegate: Partic
       delegate.transactionsWithVariants(request, clue),
     )
 
+  override def updatesWithVariants(
+      request: GetUpdatesRequest,
+      clue: Option[String] = None,
+  ): Future[Vector[GetUpdatesResponse.Update]] =
+    withTimeout(
+      s"Updates for request $request",
+      delegate.updatesWithVariants(request, clue),
+    )
+
   override def getLedgerEnd(sequencerIds: Seq[String]): Future[GetLedgerEndResponse] = withTimeout(
     "Get ledger end request",
     delegate.getLedgerEnd(sequencerIds),
@@ -1002,5 +1037,19 @@ class TimeoutParticipantTestContext(timeoutScaleFactor: Double, delegate: Partic
   ): Future[Offset] = withTimeout(
     "Convert record time to offset",
     delegate.convertRecordTimeToOffset(synchronizerId, recordTime),
+  )
+
+  override def getHostedParties(
+      request: GetHostedPartiesRequest
+  ): Future[Vector[GetHostedPartiesResponse]] = withTimeout(
+    "Get hosted parties",
+    delegate.getHostedParties(request),
+  )
+
+  override def getHostedPartiesPage(
+      request: GetHostedPartiesPageRequest
+  ): Future[GetHostedPartiesPageResponse] = withTimeout(
+    "Get hosted parties page",
+    delegate.getHostedPartiesPage(request),
   )
 }

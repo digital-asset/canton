@@ -5,6 +5,7 @@ package com.digitalasset.canton.participant.protocol.submission
 
 import com.digitalasset.canton.BaseTest
 import com.digitalasset.canton.config.RequireTypes.NonNegativeLong
+import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.participant.DefaultParticipantStateValues
 import com.digitalasset.canton.topology.SynchronizerId
 
@@ -18,5 +19,6 @@ object TestSubmissionTrackingData {
       SubmissionTrackingData.TimeoutCause,
       SynchronizerId.tryFromString("da::default").toPhysical,
       transactionHash = None,
+      maxSequencingTime = CantonTimestamp.MaxValue,
     )
 }

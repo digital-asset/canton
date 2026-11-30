@@ -25,7 +25,7 @@ final case class ClosedCompressedEnvelope(
     deferredDecompression: DeferredDecompression,
     // The negotiated validation from the batch this envelope was parsed out of.
     pvv: ProtocolVersionValidation,
-    // Bound on the "signatures" field of the decompressed envelope for protocol >= newBoundsOnPV37
+    // Bound on the "signatures" field of the decompressed envelope for protocol >= v37
     maxSignaturesPerEnvelope: PositiveInt,
 ) extends ClosedEnvelope {
   // Internal cache in case we need to uncompress more than once.
@@ -57,7 +57,7 @@ final case class ClosedCompressedEnvelope(
         protoEnvelope.signatures,
         "signatures",
         pvv,
-        ValidationParam(ProtocolVersion.newBoundsOnPV37 -> maxSignaturesPerEnvelope),
+        ValidationParam(ProtocolVersion.v37 -> maxSignaturesPerEnvelope),
       )((element, _) => Signature.fromProtoV30(pvv, element))
   } yield ClosedUncompressedEnvelope.create(
     protoEnvelope.content,

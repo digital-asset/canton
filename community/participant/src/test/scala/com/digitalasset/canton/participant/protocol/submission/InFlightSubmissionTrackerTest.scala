@@ -53,6 +53,7 @@ class InFlightSubmissionTrackerTest extends AsyncWordSpec with BaseTest {
           completionInfo,
           SubmissionTrackingData.TimeoutCause,
           submissionSynchronizerId.toPhysical,
+          CantonTimestamp.Epoch.plusSeconds(10),
         ),
       ),
       submissionTraceContext = TraceContext.empty,
@@ -102,13 +103,13 @@ class InFlightSubmissionTrackerTest extends AsyncWordSpec with BaseTest {
         _ <- store
           .observeSequencing(
             synchronizerId,
-            Map(sequenced.messageId -> SequencedSubmission(sequencedAt)),
+            Map(sequenced.messageId -> sequencedAt),
           )
           .failOnShutdown
         _ <- store
           .observeSequencing(
             otherSynchronizerId,
-            Map(sequencedOnOtherSynchronizer.messageId -> SequencedSubmission(sequencedAt)),
+            Map(sequencedOnOtherSynchronizer.messageId -> sequencedAt),
           )
           .failOnShutdown
         _ <- tracker

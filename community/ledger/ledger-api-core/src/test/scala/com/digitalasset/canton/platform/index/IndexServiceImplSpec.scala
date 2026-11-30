@@ -6,6 +6,8 @@ package com.digitalasset.canton.platform.index
 import cats.implicits.catsSyntaxSemigroup
 import cats.syntax.either.*
 import com.daml.ledger.api.v2.update_service.GetUpdateResponse
+import com.digitalasset.canton.concurrent.DirectExecutionContext
+import com.digitalasset.canton.concurrent.DirectExecutionContext.directExecutionContext
 import com.digitalasset.canton.data.Offset
 import com.digitalasset.canton.ledger.api.TransactionShape.AcsDelta
 import com.digitalasset.canton.ledger.api.messages.update.GetUpdatesPageRequest
@@ -27,6 +29,7 @@ import com.digitalasset.canton.logging.{
 }
 import com.digitalasset.canton.platform.index.IndexServiceImpl.*
 import com.digitalasset.canton.platform.index.IndexServiceImplSpec.Scope
+import com.digitalasset.canton.platform.store.LedgerApiContractStore
 import com.digitalasset.canton.platform.store.cache.OffsetCheckpoint
 import com.digitalasset.canton.platform.store.dao.EventProjectionProperties
 import com.digitalasset.canton.platform.store.dao.EventProjectionProperties.{
@@ -92,10 +95,12 @@ class IndexServiceImplSpec
             filtersByParty = Map.empty,
             filtersForAnyParty = None,
             verbose = true,
+            filtersByContractId = None,
           )
         ),
         interfaceViewPackageUpgrade = EventProjectionProperties.UseOriginalViewPackageId,
-      )
+        lapiContractStore = mock[LedgerApiContractStore],
+      ).futureValue
     memoFunc() shouldBe None
   }
 
@@ -111,18 +116,21 @@ class IndexServiceImplSpec
       ),
       filtersForAnyParty = None,
       verbose = true,
+      filtersByContractId = None,
     )
     // subscribing to iface1
     val memoFuncTransactions = memoizedInternalUpdateFormat(
       getPackageMetadataSnapshot = getPackageMetadata,
       updateFormat = updateFormatForTransactions(eventFormat),
       interfaceViewPackageUpgrade = EventProjectionProperties.UseOriginalViewPackageId,
-    )
+      lapiContractStore = mock[LedgerApiContractStore],
+    ).futureValue
     val memoFuncReassignments = memoizedInternalUpdateFormat(
       getPackageMetadataSnapshot = getPackageMetadata,
       updateFormat = updateFormatForReassignments(eventFormat),
       interfaceViewPackageUpgrade = EventProjectionProperties.UseOriginalViewPackageId,
-    )
+      lapiContractStore = mock[LedgerApiContractStore],
+    ).futureValue
     memoFuncTransactions() shouldBe None // no template implementing iface1
     memoFuncReassignments() shouldBe None // no template implementing iface1
     // template1 implements iface1
@@ -150,7 +158,7 @@ class IndexServiceImplSpec
     currentPackageMetadata = packageMetadata_iface1_template1 |+| packageMetadata_iface1_template2
 
     val internalEventFormat1 = InternalEventFormat(
-      templatePartiesFilter = TemplatePartiesFilter(
+      eventFilter = TemplatePartiesFilter(
         relation = Map(
           template1 -> Some(Set(party)),
           template2 -> Some(Set(party)),
@@ -182,6 +190,7 @@ class IndexServiceImplSpec
         filtersByParty = Map.empty,
         filtersForAnyParty = None,
         verbose = false,
+        filtersByContractId = None,
       )
     ) shouldBe Some(Set.empty)
   }
@@ -198,6 +207,7 @@ class IndexServiceImplSpec
         ),
         filtersForAnyParty = None,
         verbose = false,
+        filtersByContractId = None,
       )
     ) shouldBe Some(Set.empty)
 
@@ -212,6 +222,7 @@ class IndexServiceImplSpec
           )
         ),
         verbose = false,
+        filtersByContractId = None,
       )
     ) shouldBe Some(Set.empty)
 
@@ -223,6 +234,7 @@ class IndexServiceImplSpec
         filtersByParty = Map(party -> CumulativeFilter.templateWildcardFilter()),
         filtersForAnyParty = None,
         verbose = false,
+        filtersByContractId = None,
       )
     ) shouldBe Some(Set(party))
 
@@ -237,6 +249,7 @@ class IndexServiceImplSpec
         ),
         filtersForAnyParty = None,
         verbose = false,
+        filtersByContractId = None,
       )
     ) shouldBe Some(Set(party))
 
@@ -245,6 +258,7 @@ class IndexServiceImplSpec
         filtersByParty = Map.empty,
         filtersForAnyParty = Some(CumulativeFilter.templateWildcardFilter()),
         verbose = false,
+        filtersByContractId = None,
       )
     ) shouldBe None
 
@@ -259,6 +273,7 @@ class IndexServiceImplSpec
           )
         ),
         verbose = false,
+        filtersByContractId = None,
       )
     ) shouldBe None
   }
@@ -272,6 +287,7 @@ class IndexServiceImplSpec
         ),
         filtersForAnyParty = None,
         verbose = false,
+        filtersByContractId = None,
       )
     ) shouldBe Some(
       Set(
@@ -292,6 +308,7 @@ class IndexServiceImplSpec
         ),
         filtersForAnyParty = None,
         verbose = false,
+        filtersByContractId = None,
       )
     ) shouldBe Some(Set(party))
   }
@@ -305,6 +322,7 @@ class IndexServiceImplSpec
         ),
         filtersForAnyParty = Some(CumulativeFilter.templateWildcardFilter()),
         verbose = false,
+        filtersByContractId = None,
       )
     ) shouldBe None
 
@@ -320,6 +338,7 @@ class IndexServiceImplSpec
         ),
         filtersForAnyParty = Some(CumulativeFilter.templateWildcardFilter()),
         verbose = false,
+        filtersByContractId = None,
       )
     ) shouldBe None
   }
@@ -331,6 +350,7 @@ class IndexServiceImplSpec
           filtersByParty = Map(party -> CumulativeFilter(Set(), Set(), None)),
           filtersForAnyParty = None,
           verbose = false,
+          filtersByContractId = None,
         )
       )
 
@@ -339,6 +359,7 @@ class IndexServiceImplSpec
         filtersByParty = Map.empty,
         filtersForAnyParty = Some(CumulativeFilter(Set(), Set(), None)),
         verbose = false,
+        filtersByContractId = None,
       )
     )
   }
@@ -352,6 +373,7 @@ class IndexServiceImplSpec
         filtersByParty = Map.empty,
         filtersForAnyParty = None,
         verbose = false,
+        filtersByContractId = None,
       ),
     ) shouldBe Map.empty
   }
@@ -363,6 +385,7 @@ class IndexServiceImplSpec
         filtersByParty = Map(party -> CumulativeFilter.templateWildcardFilter()),
         filtersForAnyParty = None,
         verbose = false,
+        filtersByContractId = None,
       ),
     ) shouldBe Map.empty
 
@@ -372,6 +395,7 @@ class IndexServiceImplSpec
         filtersByParty = Map.empty,
         filtersForAnyParty = Some(CumulativeFilter.templateWildcardFilter()),
         verbose = false,
+        filtersByContractId = None,
       ),
     ) shouldBe Map.empty
 
@@ -381,6 +405,7 @@ class IndexServiceImplSpec
         filtersByParty = Map(party -> CumulativeFilter.templateWildcardFilter()),
         filtersForAnyParty = Some(CumulativeFilter.templateWildcardFilter()),
         verbose = false,
+        filtersByContractId = None,
       ),
     ) shouldBe Map.empty
   }
@@ -395,6 +420,7 @@ class IndexServiceImplSpec
         ),
         filtersForAnyParty = Some(CumulativeFilter.templateWildcardFilter()),
         verbose = false,
+        filtersByContractId = None,
       ),
     ) shouldBe Map.empty
 
@@ -411,6 +437,7 @@ class IndexServiceImplSpec
         ),
         filtersForAnyParty = None,
         verbose = false,
+        filtersByContractId = None,
       ),
     ) shouldBe Map(
       template1 -> Some(Set(party2))
@@ -428,6 +455,7 @@ class IndexServiceImplSpec
         ),
         filtersForAnyParty = Some(CumulativeFilter.templateWildcardFilter()),
         verbose = false,
+        filtersByContractId = None,
       ),
     ) shouldBe Map(
       template1 -> Some(Set(party2))
@@ -441,6 +469,7 @@ class IndexServiceImplSpec
         filtersByParty = Map(party -> CumulativeFilter(Set(), Set(), None)),
         filtersForAnyParty = None,
         verbose = false,
+        filtersByContractId = None,
       ),
     ) shouldBe Map.empty
 
@@ -450,6 +479,7 @@ class IndexServiceImplSpec
         filtersByParty = Map.empty,
         filtersForAnyParty = Some(CumulativeFilter(Set(), Set(), None)),
         verbose = false,
+        filtersByContractId = None,
       ),
     ) shouldBe Map.empty
   }
@@ -461,6 +491,7 @@ class IndexServiceImplSpec
         filtersByParty = Map(party -> CumulativeFilter(Set(template1Filter), Set(), None)),
         filtersForAnyParty = None,
         verbose = false,
+        filtersByContractId = None,
       ),
     ) shouldBe Map(template1 -> Some(Set(party)))
 
@@ -470,6 +501,7 @@ class IndexServiceImplSpec
         filtersByParty = Map.empty,
         filtersForAnyParty = Some(CumulativeFilter(Set(template1Filter), Set(), None)),
         verbose = false,
+        filtersByContractId = None,
       ),
     ) shouldBe Map(template1 -> None)
   }
@@ -481,6 +513,7 @@ class IndexServiceImplSpec
         filtersByParty = Map(party -> CumulativeFilter(Set(), Set(iface1Filter), None)),
         filtersForAnyParty = None,
         verbose = false,
+        filtersByContractId = None,
       ),
     ) shouldBe Map.empty
 
@@ -490,6 +523,7 @@ class IndexServiceImplSpec
         filtersByParty = Map.empty,
         filtersForAnyParty = Some(CumulativeFilter(Set(), Set(iface1Filter), None)),
         verbose = false,
+        filtersByContractId = None,
       ),
     ) shouldBe Map.empty
   }
@@ -501,6 +535,7 @@ class IndexServiceImplSpec
         filtersByParty = Map(party -> CumulativeFilter(Set(), Set(iface1Filter), None)),
         filtersForAnyParty = None,
         verbose = false,
+        filtersByContractId = None,
       ),
     ) shouldBe Map(template1 -> Some(Set(party)))
 
@@ -510,6 +545,7 @@ class IndexServiceImplSpec
         filtersByParty = Map.empty,
         filtersForAnyParty = Some(CumulativeFilter(Set(), Set(iface1Filter), None)),
         verbose = false,
+        filtersByContractId = None,
       ),
     ) shouldBe Map(template1 -> None)
   }
@@ -523,6 +559,7 @@ class IndexServiceImplSpec
         ),
         filtersForAnyParty = None,
         verbose = false,
+        filtersByContractId = None,
       ),
     ) shouldBe Map(template1 -> Some(Set(party)), template2 -> Some(Set(party)))
 
@@ -534,6 +571,7 @@ class IndexServiceImplSpec
           CumulativeFilter(Set(template1Filter), Set(iface1Filter), None)
         ),
         verbose = false,
+        filtersByContractId = None,
       ),
     ) shouldBe Map(template1 -> None, template2 -> None)
 
@@ -556,6 +594,7 @@ class IndexServiceImplSpec
         ),
         filtersForAnyParty = None,
         verbose = false,
+        filtersByContractId = None,
       ),
     ) shouldBe Map(
       template1 -> Some(Set(party)),
@@ -587,6 +626,7 @@ class IndexServiceImplSpec
           )
         ),
         verbose = false,
+        filtersByContractId = None,
       ),
     ) shouldBe Map(
       template1 -> Some(Set(party)),
@@ -618,6 +658,7 @@ class IndexServiceImplSpec
           )
         ),
         verbose = false,
+        filtersByContractId = None,
       ),
     ) shouldBe Map(
       template1 -> None
@@ -632,6 +673,7 @@ class IndexServiceImplSpec
         filtersByParty = Map.empty,
         filtersForAnyParty = None,
         verbose = false,
+        filtersByContractId = None,
       ),
       PackageMetadata(),
     ) shouldBe Either.unit
@@ -645,6 +687,7 @@ class IndexServiceImplSpec
         filtersByParty = Map(party -> filters),
         filtersForAnyParty = None,
         verbose = false,
+        filtersByContractId = None,
       ),
       PackageMetadata(packageNameMap = Map(packageName1 -> packageResolutionForTemplate1)),
     ).left.value shouldBe RequestValidationErrors.NotFound.NoTemplatesForPackageNameAndQualifiedName
@@ -657,6 +700,7 @@ class IndexServiceImplSpec
         filtersByParty = Map.empty,
         filtersForAnyParty = Some(filters),
         verbose = false,
+        filtersByContractId = None,
       ),
       PackageMetadata(packageNameMap = Map(packageName1 -> packageResolutionForTemplate1)),
     ).left.value shouldBe RequestValidationErrors.NotFound.NoTemplatesForPackageNameAndQualifiedName
@@ -673,6 +717,7 @@ class IndexServiceImplSpec
         filtersByParty = Map(party -> filters),
         filtersForAnyParty = None,
         verbose = false,
+        filtersByContractId = None,
       ),
       PackageMetadata(packageNameMap = Map(packageName1 -> packageResolutionForTemplate1)),
     ).left.value shouldBe RequestValidationErrors.NotFound.NoInterfaceForPackageNameAndQualifiedName
@@ -685,6 +730,7 @@ class IndexServiceImplSpec
         filtersByParty = Map.empty,
         filtersForAnyParty = Some(filters),
         verbose = false,
+        filtersByContractId = None,
       ),
       PackageMetadata(packageNameMap = Map(packageName1 -> packageResolutionForTemplate1)),
     ).left.value shouldBe RequestValidationErrors.NotFound.NoInterfaceForPackageNameAndQualifiedName
@@ -706,6 +752,7 @@ class IndexServiceImplSpec
         ),
         filtersForAnyParty = None,
         verbose = false,
+        filtersByContractId = None,
       ),
       PackageMetadata(),
     ).left.value shouldBe RequestValidationErrors.NotFound.PackageNamesNotFound.Reject(
@@ -732,6 +779,7 @@ class IndexServiceImplSpec
         ),
         filtersForAnyParty = None,
         verbose = false,
+        filtersByContractId = None,
       ),
       PackageMetadata(
         interfaces = Set(iface1Id),
@@ -765,6 +813,7 @@ class IndexServiceImplSpec
         ),
         filtersForAnyParty = None,
         verbose = false,
+        filtersByContractId = None,
       ),
       PackageMetadata(
         interfaces = Set(iface1Id),
@@ -790,6 +839,7 @@ class IndexServiceImplSpec
         filtersByParty = Map(party -> filters),
         filtersForAnyParty = None,
         verbose = false,
+        filtersByContractId = None,
       ),
       PackageMetadata(
         interfaces = Set(iface1Id),
@@ -803,6 +853,7 @@ class IndexServiceImplSpec
         filtersByParty = Map.empty,
         filtersForAnyParty = Some(filters),
         verbose = false,
+        filtersByContractId = None,
       ),
       PackageMetadata(
         interfaces = Set(iface1Id),
@@ -821,6 +872,7 @@ class IndexServiceImplSpec
         ),
         filtersForAnyParty = None,
         verbose = false,
+        filtersByContractId = None,
       ),
       PackageMetadata(
         templates = Set(template1Id),
@@ -845,6 +897,7 @@ class IndexServiceImplSpec
         ),
         filtersForAnyParty = None,
         verbose = false,
+        filtersByContractId = None,
       ),
       PackageMetadata(
         templates = Set(template1Id),
@@ -860,6 +913,7 @@ class IndexServiceImplSpec
   behavior of "IndexServiceImpl.invalidTemplateOrInterfaceMessage"
 
   private implicit val errorLoggingContext: ErrorLoggingContext = NoLogging
+  private implicit val executionContext: DirectExecutionContext = directExecutionContext
   it should "provide no message if the list of invalid templates or interfaces is empty" in new Scope {
     RequestValidationErrors.NotFound.TemplateOrInterfaceIdsNotFound
       .Reject(List.empty)
@@ -1510,6 +1564,7 @@ class IndexServiceImplSpec
       filtersByParty = Map.empty,
       filtersForAnyParty = None,
       verbose = false,
+      filtersByContractId = None,
     )
   )
 

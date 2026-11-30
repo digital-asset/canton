@@ -74,7 +74,6 @@ import com.digitalasset.canton.participant.protocol.{
   ProtocolProcessor,
   TransactionProcessor,
 }
-import com.digitalasset.canton.participant.store.ReassignmentStore.ReassignmentStoreError
 import com.digitalasset.canton.participant.sync.SyncServiceError.SyncServiceAlarm
 import com.digitalasset.canton.platform.apiserver.services.command.TrafficEnforcementBackend.TrafficRegistration
 import com.digitalasset.canton.platform.apiserver.services.command.{
@@ -538,6 +537,7 @@ private[reassignment] trait ReassignmentProcessingSteps[
               batch,
               rootHash,
               completionInfo(paidTrafficCost = NonNegativeLong.zero),
+              maxSequencingTime,
             ): PreparedBatch,
         )
 
@@ -548,7 +548,7 @@ private[reassignment] trait ReassignmentProcessingSteps[
         trackingData: Option[SubmissionTrackingData]
     ): SubmissionResult =
       submissionFailure(trackingData.collect {
-        case ReassignmentSubmissionTrackingData(_, CauseWithTemplate(template), _) =>
+        case ReassignmentSubmissionTrackingData(_, CauseWithTemplate(template), _, _) =>
           template.status
       })
 
@@ -594,6 +594,7 @@ private[reassignment] trait ReassignmentProcessingSteps[
         completionInfo(paidTrafficCost = NonNegativeLong.zero),
         rejectionCause,
         psid.unwrap,
+        maxSequencingTime,
       )
 
     private def internalErrorTrackingData(throwable: Throwable): SubmissionTrackingData =
@@ -622,6 +623,7 @@ private[reassignment] trait ReassignmentProcessingSteps[
       override val batch: Batch[DefaultOpenEnvelope],
       override val rootHash: RootHash,
       completionInfo: CompletionInfo,
+      maxSequencingTime: CantonTimestamp,
   ) extends PreparedBatch {
     override def pendingSubmissionId: RootHash = rootHash
 
@@ -642,7 +644,12 @@ private[reassignment] trait ReassignmentProcessingSteps[
           // Traffic enforcement already decided what the client should see, this only renders it.
           CauseWithTemplate(RpcStatus.fromJavaProto(reason.asGrpcStatus))
       }
-      ReassignmentSubmissionTrackingData.create(completionInfo, rejectionCause, psid.unwrap)
+      ReassignmentSubmissionTrackingData.create(
+        completionInfo,
+        rejectionCause,
+        psid.unwrap,
+        maxSequencingTime,
+      )
     }
   }
 
@@ -1169,14 +1176,6 @@ object ReassignmentProcessingSteps {
       )
       NoStakeholders(contracts)
     }
-  }
-
-  final case class ReassignmentStoreFailed(
-      reassignmentId: ReassignmentId,
-      error: ReassignmentStoreError,
-  ) extends ReassignmentProcessorError {
-    override def message: String =
-      s"Cannot reassign `$reassignmentId`: internal reassignment store error"
   }
 
   final case class EncryptionError(

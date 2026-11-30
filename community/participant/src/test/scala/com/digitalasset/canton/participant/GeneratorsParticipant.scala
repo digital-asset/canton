@@ -100,7 +100,7 @@ final class GeneratorsParticipant(
     for {
       actAs <- boundedListGen[LfPartyId]
       userId <- Arbitrary.arbitrary[LedgerUserId]
-      commandId <- ledgerSubmissionIdArb.arbitrary
+      commandId <- ledgerStringArb.arbitrary
       optDedupPeriod <- Gen.option(Arbitrary.arbitrary[DeduplicationPeriod])
       submissionId <- Gen.option(lfSubmissionIdArb.arbitrary)
       trafficCost <- Arbitrary.arbitrary[NonNegativeLong]
@@ -133,11 +133,17 @@ final class GeneratorsParticipant(
       rejectionCause <- Arbitrary.arbitrary[RejectionCause]
       physicalSynchronizerId <- Arbitrary.arbitrary[PhysicalSynchronizerId]
       transactionHash <- Gen.option(Arbitrary.arbitrary[Hash])
-    } yield TransactionSubmissionTrackingData.create(
+      maxSequencingTimeO <- Gen.option(Arbitrary.arbitrary[CantonTimestamp])
+    } yield TransactionSubmissionTrackingData(
       completionInfo,
       rejectionCause,
       physicalSynchronizerId,
-      transactionHash = transactionHash,
+      transactionHash,
+      maxSequencingTimeO,
+    )(
+      SubmissionTrackingData.protocolVersionRepresentativeFor(
+        physicalSynchronizerId.protocolVersion
+      )
     )
 
   val reassignmentSubmissionTrackingDataGen: Gen[ReassignmentSubmissionTrackingData] =
@@ -145,10 +151,16 @@ final class GeneratorsParticipant(
       completionInfo <- Arbitrary.arbitrary[CompletionInfo]
       rejectionCause <- Arbitrary.arbitrary[RejectionCause]
       physicalSynchronizerId <- Arbitrary.arbitrary[PhysicalSynchronizerId]
-    } yield ReassignmentSubmissionTrackingData.create(
+      maxSequencingTimeO <- Gen.option(Arbitrary.arbitrary[CantonTimestamp])
+    } yield ReassignmentSubmissionTrackingData(
       completionInfo,
       rejectionCause,
       physicalSynchronizerId,
+      maxSequencingTimeO,
+    )(
+      SubmissionTrackingData.protocolVersionRepresentativeFor(
+        physicalSynchronizerId.protocolVersion
+      )
     )
 
   implicit val submissionTrackingDataArg: Arbitrary[SubmissionTrackingData] =

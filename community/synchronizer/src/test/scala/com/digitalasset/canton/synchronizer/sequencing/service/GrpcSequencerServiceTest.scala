@@ -194,6 +194,7 @@ final class GrpcSequencerServiceTest
         BaseTest.testedProtocolVersion,
         maxItemsInTopologyResponse = PositiveInt.tryCreate(maxItemsInTopologyBatch),
         acknowledgementsConflateWindow = Some(acknowledgementsConflateWindow),
+        futureSupervisor = futureSupervisor,
       )
   }
 

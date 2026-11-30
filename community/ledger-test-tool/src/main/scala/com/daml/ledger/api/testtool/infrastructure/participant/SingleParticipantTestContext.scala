@@ -44,6 +44,8 @@ import com.daml.ledger.api.v2.command_completion_service.{
   GetCompletionsRequest,
 }
 import com.daml.ledger.api.v2.command_service.{
+  SubmitAndWaitForReassignmentRequest,
+  SubmitAndWaitForReassignmentResponse,
   SubmitAndWaitForTransactionRequest,
   SubmitAndWaitForTransactionResponse,
   SubmitAndWaitRequest,
@@ -792,12 +794,14 @@ final class SingleParticipantTestContext private[participant] (
           filtersByParty = Map.empty,
           filtersForAnyParty = Some(fs),
           verbose = verbose,
+          filtersByContractId = None,
         )
       case Some(parties) =>
         EventFormat(
           filtersByParty = parties.map(party => party.getValue -> fs).toMap,
           filtersForAnyParty = None,
           verbose = verbose,
+          filtersByContractId = None,
         )
     }
   }
@@ -818,6 +822,35 @@ final class SingleParticipantTestContext private[participant] (
           interfaceFilters = interfaceFilters,
         )
       ),
+      transactionShape = toProto(transactionShape),
+    )
+
+  override def eventFormatByContractIds(
+      contractIds: Seq[ContractId[?]],
+      includeCreatedEventBlob: Boolean,
+      includeInterfaceViews: Seq[Identifier] = Seq.empty,
+  ): EventFormat =
+    EventFormat(
+      filtersByParty = Map.empty,
+      filtersForAnyParty = None,
+      verbose = false,
+      filtersByContractId = Option.when(contractIds.nonEmpty)(
+        ContractIdFilter(
+          contractId = contractIds.map(_.contractId),
+          includeCreatedEventBlob = includeCreatedEventBlob,
+          includeInterfaceViews =
+            includeInterfaceViews.map(id => v1.Identifier.fromJavaProto(id.toProto)),
+        )
+      ),
+    )
+
+  override def transactionsByContractId(
+      contractIds: Set[ContractId[?]],
+      includeCreatedEventBlob: Boolean,
+      transactionShape: TransactionShape = AcsDelta,
+  ): TransactionFormat =
+    TransactionFormat(
+      eventFormat = Some(eventFormatByContractIds(contractIds.toSeq, includeCreatedEventBlob)),
       transactionShape = toProto(transactionShape),
     )
 
@@ -1052,6 +1085,13 @@ final class SingleParticipantTestContext private[participant] (
   ): Future[Vector[Transaction]] =
     transactionsWithVariants(request, services.update.getUpdates, clue)
       .map(_.flatMap(_.update.transaction))
+
+  override def updatesWithVariants(
+      request: GetUpdatesRequest,
+      clue: Option[String] = None,
+  ): Future[Vector[GetUpdatesResponse.Update]] =
+    transactionsWithVariants(request, services.update.getUpdates, clue)
+      .map(_.map(_.update))
 
   override def transactionsByTemplateId(
       templateId: Identifier,
@@ -1509,6 +1549,7 @@ final class SingleParticipantTestContext private[participant] (
               filtersByParty = actAs.map(_.getValue -> Filters(Nil)).toMap,
               filtersForAnyParty = None,
               verbose = true,
+              filtersByContractId = None,
             )
           ),
           transactionShape = toProto(transactionShape),
@@ -1655,6 +1696,11 @@ final class SingleParticipantTestContext private[participant] (
       request: SubmitAndWaitForTransactionRequest
   ): Future[SubmitAndWaitForTransactionResponse] =
     services.command.submitAndWaitForTransaction(request)
+
+  override def submitAndWaitForReassignment(
+      request: SubmitAndWaitForReassignmentRequest
+  ): Future[SubmitAndWaitForReassignmentResponse] =
+    services.command.submitAndWaitForReassignment(request)
 
   /** This addresses a narrow case in which we tolerate a single occurrence of a specific and
     * transient (and rare) error by retrying only a single time.
@@ -1941,6 +1987,17 @@ final class SingleParticipantTestContext private[participant] (
           .withSynchronizerId(synchronizerId.toProtoPrimitive)
       )
       .map(o => Offset.tryFromLong(o.offset))
+
+  override def getHostedParties(
+      request: GetHostedPartiesRequest
+  ): Future[Vector[GetHostedPartiesResponse]] = new StreamConsumer[GetHostedPartiesResponse](
+    services.state.getHostedParties(request, _)
+  ).all()
+
+  override def getHostedPartiesPage(
+      request: GetHostedPartiesPageRequest
+  ): Future[GetHostedPartiesPageResponse] =
+    services.state.getHostedPartiesPage(request)
 }
 
 object SingleParticipantTestContext {

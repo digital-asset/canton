@@ -16,7 +16,12 @@ import com.digitalasset.canton.crypto.{
   v30 as cryptoV30,
 }
 import com.digitalasset.canton.data.CantonTimestamp
-import com.digitalasset.canton.protocol.{TestSynchronizerParameters, TopologyLimits, v30}
+import com.digitalasset.canton.protocol.{
+  TestSynchronizerParameters,
+  TopologyLimits,
+  TopologyLimitsView,
+  v30,
+}
 import com.digitalasset.canton.serialization.HasCryptographicEvidenceTest
 import com.digitalasset.canton.topology.*
 import com.digitalasset.canton.topology.transaction.*
@@ -318,11 +323,11 @@ final class TopologyTransactionTest
 
     // The newest supported version on which the locally defined bounds do not apply yet
     lazy val pvBeforeValidationBound: ProtocolVersion =
-      ProtocolVersion.supported.forgetNE.filter(_ < ProtocolVersion.newBoundsOnPV37).max
+      ProtocolVersion.supported.forgetNE.filter(_ < ProtocolVersion.v37).max
 
     // The newest supported version on which the bounds of the next protocol version do not apply yet
     lazy val pvBeforeNextValidationBound: ProtocolVersion =
-      ProtocolVersion.supported.forgetNE.filter(_ < ProtocolVersion.nextValidationBoundPV).max
+      ProtocolVersion.supported.forgetNE.filter(_ < ProtocolVersion.v38).max
 
     "synchronizer trust certificate feature flags bounded" should {
 
@@ -360,17 +365,17 @@ final class TopologyTransactionTest
         )
       }
 
-      "apply the limit from ProtocolVersion.newBoundsOnPV37" in {
+      "apply the limit from ProtocolVersion.v37" in {
         SynchronizerTrustCertificate
           .fromProtoV30(
-            ProtocolVersionValidation(ProtocolVersion.newBoundsOnPV37),
+            ProtocolVersionValidation(ProtocolVersion.v37),
             certificateP(max + 1),
           )
           .left
           .value shouldBe a[ProtoDeserializationError.InvariantViolation]
       }
 
-      "not apply the limit before ProtocolVersion.newBoundsOnPV37" in {
+      "not apply the limit before ProtocolVersion.v37" in {
         SynchronizerTrustCertificate
           .fromProtoV30(ProtocolVersionValidation(pvBeforeValidationBound), certificateP(max + 1))
           .value
@@ -434,17 +439,17 @@ final class TopologyTransactionTest
         )
       }
 
-      "apply the limit from ProtocolVersion.newBoundsOnPV37" in {
+      "apply the limit from ProtocolVersion.v37" in {
         DelegationRestriction
           .fromProtoV30(
-            ProtocolVersionValidation(ProtocolVersion.newBoundsOnPV37),
+            ProtocolVersionValidation(ProtocolVersion.v37),
             restrictionP(max + 1),
           )
           .left
           .value shouldBe a[ProtoDeserializationError.InvariantViolation]
       }
 
-      "not apply the limit before ProtocolVersion.newBoundsOnPV37" in {
+      "not apply the limit before ProtocolVersion.v37" in {
         DelegationRestriction
           .fromProtoV30(ProtocolVersionValidation(pvBeforeValidationBound), restrictionP(max + 1))
           .value shouldBe Some(CanSignSpecificMappings(TopologyMapping.Code.NamespaceDelegation))
@@ -454,7 +459,9 @@ final class TopologyTransactionTest
     "decentralized namespace owners bounded by the synchronizer's topology limits" should {
 
       val limits =
-        TopologyLimits.default.copy(maxOwnersPerDecentralizedNamespace = PositiveInt.three)
+        TopologyLimitsView.default.copy(limits =
+          TopologyLimits.default.copy(maxOwnersPerDecentralizedNamespace = PositiveInt.three)
+        )
       val max = limits.maxOwnersPerDecentralizedNamespace.unwrap
 
       def definitionP(ownerCount: Int): v30.DecentralizedNamespaceDefinition =
@@ -482,10 +489,10 @@ final class TopologyTransactionTest
         )
       }
 
-      "apply the limit from ProtocolVersion.newBoundsOnPV37" in {
+      "apply the limit from ProtocolVersion.v37" in {
         DecentralizedNamespaceDefinition
           .fromProtoV30(
-            ProtocolVersionValidation(ProtocolVersion.newBoundsOnPV37),
+            ProtocolVersionValidation(ProtocolVersion.v37),
             limits,
             definitionP(max + 1),
           )
@@ -493,7 +500,7 @@ final class TopologyTransactionTest
           .value shouldBe a[ProtoDeserializationError.InvariantViolation]
       }
 
-      "not apply the limit before ProtocolVersion.newBoundsOnPV37" in {
+      "not apply the limit before ProtocolVersion.v37" in {
         DecentralizedNamespaceDefinition
           .fromProtoV30(
             ProtocolVersionValidation(pvBeforeValidationBound),
@@ -535,7 +542,9 @@ final class TopologyTransactionTest
             .futureValueUS
         )
 
-      val limits = TopologyLimits.default.copy(maxSigningKeysPerEntity = PositiveInt.three)
+      val limits = TopologyLimitsView.default.copy(limits =
+        TopologyLimits.default.copy(maxSigningKeysPerEntity = PositiveInt.three)
+      )
 
       def ownerToKeyP(keys: Seq[SigningPublicKey]): v30.OwnerToKeyMapping =
         v30.OwnerToKeyMapping(
@@ -593,10 +602,12 @@ final class TopologyTransactionTest
         )
       }
 
-      "bound the keys to MaxKeys until ProtocolVersion.newBoundsOnPV37" in {
+      "bound the keys to MaxKeys until ProtocolVersion.v37" in {
         val keys = signingKeys(MaxKeys.unwrap + 1)
         val higher =
-          TopologyLimits.default.copy(maxSigningKeysPerEntity = PositiveInt.tryCreate(keys.size))
+          TopologyLimitsView.default.copy(limits =
+            TopologyLimits.default.copy(maxSigningKeysPerEntity = PositiveInt.tryCreate(keys.size))
+          )
         val exceeded =
           s"repeated or map field has ${keys.size} elements, exceeding the maximum of $MaxKeys"
 
@@ -621,11 +632,11 @@ final class TopologyTransactionTest
         }
       }
 
-      "apply a synchronizer limit below MaxKeys from ProtocolVersion.newBoundsOnPV37" in {
+      "apply a synchronizer limit below MaxKeys from ProtocolVersion.v37" in {
         val keys = signingKeys(limits.maxSigningKeysPerEntity.unwrap + 1)
         val exceeded =
           s"repeated or map field has ${keys.size} elements, exceeding the maximum of ${limits.maxSigningKeysPerEntity.unwrap}"
-        val nextBound = ProtocolVersionValidation(ProtocolVersion.newBoundsOnPV37)
+        val nextBound = ProtocolVersionValidation(ProtocolVersion.v37)
 
         OwnerToKeyMapping
           .fromProtoV30(nextBound, limits, ownerToKeyP(keys))
@@ -658,7 +669,9 @@ final class TopologyTransactionTest
       "take the limit from the caller, not from a constant" in {
         val keys = signingKeys(limits.maxSigningKeysPerEntity.unwrap + 1)
         val higher =
-          TopologyLimits.default.copy(maxSigningKeysPerEntity = PositiveInt.tryCreate(keys.size))
+          TopologyLimitsView.default.copy(limits =
+            TopologyLimits.default.copy(maxSigningKeysPerEntity = PositiveInt.tryCreate(keys.size))
+          )
 
         OwnerToKeyMapping
           .fromProtoV30(ProtocolVersionValidation.AlwaysValidation, higher, ownerToKeyP(keys))
@@ -675,7 +688,7 @@ final class TopologyTransactionTest
           threshold = PositiveInt.one.unwrap,
         )
 
-      "bound the party signing keys to MaxKeys before ProtocolVersion.newBoundsOnPV37" in {
+      "bound the party signing keys to MaxKeys before ProtocolVersion.v37" in {
         val keys = signingKeys(MaxKeys.unwrap + 1)
         val higher = PositiveInt.tryCreate(keys.size)
 
@@ -690,9 +703,9 @@ final class TopologyTransactionTest
         }
       }
 
-      "bound the party signing keys by the caller's limit from ProtocolVersion.newBoundsOnPV37" in {
+      "bound the party signing keys by the caller's limit from ProtocolVersion.v37" in {
         val keys = signingKeys(MaxKeys.unwrap + 1)
-        val nextBound = ProtocolVersionValidation(ProtocolVersion.newBoundsOnPV37)
+        val nextBound = ProtocolVersionValidation(ProtocolVersion.v37)
 
         SigningKeysWithThreshold
           .fromProtoV30(nextBound, PositiveInt.tryCreate(keys.size), partySigningKeysP(keys))
@@ -709,7 +722,9 @@ final class TopologyTransactionTest
 
     "hosting participants bounded by the synchronizer's topology limits" should {
 
-      val limits = TopologyLimits.default.copy(maxHostingParticipantsPerParty = PositiveInt.three)
+      val limits = TopologyLimitsView.default.copy(limits =
+        TopologyLimits.default.copy(maxHostingParticipantsPerParty = PositiveInt.three)
+      )
       val max = limits.maxHostingParticipantsPerParty.unwrap
 
       def mappingP(participantCount: Int): v30.PartyToParticipant =
@@ -744,10 +759,10 @@ final class TopologyTransactionTest
         )
       }
 
-      "apply the limit from ProtocolVersion.newBoundsOnPV37" in {
+      "apply the limit from ProtocolVersion.v37" in {
         PartyToParticipant
           .fromProtoV30(
-            ProtocolVersionValidation(ProtocolVersion.newBoundsOnPV37),
+            ProtocolVersionValidation(ProtocolVersion.v37),
             limits,
             mappingP(max + 1),
           )
@@ -755,7 +770,7 @@ final class TopologyTransactionTest
           .value shouldBe a[ProtoDeserializationError.InvariantViolation]
       }
 
-      "not apply the limit before ProtocolVersion.newBoundsOnPV37" in {
+      "not apply the limit before ProtocolVersion.v37" in {
         PartyToParticipant
           .fromProtoV30(
             ProtocolVersionValidation(pvBeforeValidationBound),
@@ -769,7 +784,9 @@ final class TopologyTransactionTest
 
     "vetted packages bounded by the synchronizer's topology limits" should {
 
-      val limits = TopologyLimits.default.copy(maxVettedPackagesPerParticipant = PositiveInt.three)
+      val limits = TopologyLimitsView.default.copy(limits =
+        TopologyLimits.default.copy(maxVettedPackagesPerParticipant = PositiveInt.three)
+      )
       val max = limits.maxVettedPackagesPerParticipant.unwrap
 
       def mappingP(packageIdCount: Int, packageCount: Int): v30.VettedPackages =
@@ -815,7 +832,7 @@ final class TopologyTransactionTest
       "apply the limit from ProtocolVersion.nextValidationBoundPV" in {
         VettedPackages
           .fromProtoV30(
-            ProtocolVersionValidation(ProtocolVersion.nextValidationBoundPV),
+            ProtocolVersionValidation(ProtocolVersion.v38),
             limits,
             mappingP(0, max + 1),
           )
@@ -837,7 +854,7 @@ final class TopologyTransactionTest
 
     "sequencer synchronizer state bounded by the synchronizer's topology limits" should {
 
-      val limits = TopologyLimits.default.copy(maxSequencersPerSynchronizer = PositiveInt.three)
+      val limits = TopologyLimitsView.default.copy(maxSequencersPerSynchronizer = PositiveInt.three)
       val max = limits.maxSequencersPerSynchronizer.unwrap
 
       def sequencers(prefix: String, count: Int): Seq[SequencerId] =
@@ -874,7 +891,7 @@ final class TopologyTransactionTest
 
       "apply the limit from ProtocolVersion.nextValidationBoundPV" in {
         parse(
-          ProtocolVersionValidation(ProtocolVersion.nextValidationBoundPV),
+          ProtocolVersionValidation(ProtocolVersion.v38),
           max + 1,
           0,
         ).left.value shouldBe a[
@@ -893,7 +910,9 @@ final class TopologyTransactionTest
 
     "mediator synchronizer state bounded by the synchronizer's topology limits" should {
 
-      val limits = TopologyLimits.default.copy(maxMediatorsPerGroup = PositiveInt.three)
+      val limits = TopologyLimitsView.default.copy(limits =
+        TopologyLimits.default.copy(maxMediatorsPerGroup = PositiveInt.three)
+      )
       val max = limits.maxMediatorsPerGroup.unwrap
 
       def mediators(prefix: String, count: Int): Seq[MediatorId] =
@@ -931,7 +950,7 @@ final class TopologyTransactionTest
 
       "apply the limit from ProtocolVersion.nextValidationBoundPV" in {
         parse(
-          ProtocolVersionValidation(ProtocolVersion.nextValidationBoundPV),
+          ProtocolVersionValidation(ProtocolVersion.v38),
           max + 1,
           0,
         ).left.value shouldBe a[
@@ -950,9 +969,11 @@ final class TopologyTransactionTest
 
     "signed topology transaction signatures bounded by the synchronizer's topology limits" should {
 
-      val limits = TopologyLimits.default.copy(
-        maxSignaturesPerTransaction = PositiveInt.three,
-        maxTransactionHashesPerMultiSignature = PositiveInt.two,
+      val limits = TopologyLimitsView.default.copy(limits =
+        TopologyLimits.default.copy(
+          maxSignaturesPerTransaction = PositiveInt.three,
+          maxTransactionHashesPerMultiSignature = PositiveInt.two,
+        )
       )
       val maxSignatures = limits.maxSignaturesPerTransaction.unwrap
       val maxHashes = limits.maxTransactionHashesPerMultiSignature.unwrap
@@ -1025,11 +1046,11 @@ final class TopologyTransactionTest
 
       "apply the limits from ProtocolVersion.nextValidationBoundPV" in {
         parse(
-          ProtocolVersionValidation(ProtocolVersion.nextValidationBoundPV),
+          ProtocolVersionValidation(ProtocolVersion.v38),
           signedTopoTxP(maxSignatures + 1, Seq.empty),
         ).left.value shouldBe a[ProtoDeserializationError.InvariantViolation]
         parse(
-          ProtocolVersionValidation(ProtocolVersion.nextValidationBoundPV),
+          ProtocolVersionValidation(ProtocolVersion.v38),
           signedTopoTxP(0, Seq(multiTxSigP(maxHashes + 1, 1))),
         ).left.value shouldBe a[ProtoDeserializationError.InvariantViolation]
       }
@@ -1085,7 +1106,9 @@ final class TopologyTransactionTest
 
     "signed topology transactions bounded by the synchronizer's topology limits" should {
 
-      val limits = TopologyLimits.default.copy(maxTransactionsPerBroadcast = PositiveInt.three)
+      val limits = TopologyLimitsView.default.copy(limits =
+        TopologyLimits.default.copy(maxTransactionsPerBroadcast = PositiveInt.three)
+      )
       val max = limits.maxTransactionsPerBroadcast.unwrap
       val signedTx = SignedTopologyTransaction.withSignatures(
         mk(NamespaceDelegation.tryCreate(uid.namespace, publicKey, CanSignAllMappings)),
@@ -1121,7 +1144,7 @@ final class TopologyTransactionTest
 
       "apply the limit from ProtocolVersion.nextValidationBoundPV" in {
         parse(
-          ProtocolVersionValidation(ProtocolVersion.nextValidationBoundPV),
+          ProtocolVersionValidation(ProtocolVersion.v38),
           max + 1,
         ).left.value shouldBe a[
           ProtoDeserializationError.InvariantViolation
@@ -1139,7 +1162,9 @@ final class TopologyTransactionTest
     "lsu sequencer connection successor endpoints bounded by the synchronizer's topology limits" should {
 
       val limits =
-        TopologyLimits.default.copy(maxEndpointsPerSequencerConnection = PositiveInt.three)
+        TopologyLimitsView.default.copy(limits =
+          TopologyLimits.default.copy(maxEndpointsPerSequencerConnection = PositiveInt.three)
+        )
       val max = limits.maxEndpointsPerSequencerConnection.unwrap
 
       def successorP(endpointCount: Int): v30.LsuSequencerConnectionSuccessor =
@@ -1176,7 +1201,7 @@ final class TopologyTransactionTest
 
       "apply the limit from ProtocolVersion.nextValidationBoundPV" in {
         parse(
-          ProtocolVersionValidation(ProtocolVersion.nextValidationBoundPV),
+          ProtocolVersionValidation(ProtocolVersion.v38),
           max + 1,
         ).left.value shouldBe a[
           ProtoDeserializationError.InvariantViolation

@@ -73,6 +73,13 @@ trait InFlightSubmissionStore extends AutoCloseable {
       traceContext: TraceContext
   ): FutureUnlessShutdown[Seq[InFlightSubmission[SequencedSubmission]]]
 
+  /** Returns the tracking data of the in-flight submission on the given synchronizer whose
+    * sequencing was observed by [[observeSequencing]] at the given time, if known.
+    */
+  def lookupSequencedTrackingData(synchronizerId: SynchronizerId, sequencingTime: CantonTimestamp)(
+      implicit traceContext: TraceContext
+  ): FutureUnlessShutdown[Option[SubmissionTrackingData]]
+
   /** Returns one of the in-flight submissions with the given
     * [[com.digitalasset.canton.topology.SynchronizerId]] and
     * [[com.digitalasset.canton.sequencing.protocol.MessageId]], if any.
@@ -123,11 +130,12 @@ trait InFlightSubmissionStore extends AutoCloseable {
   /** Moves the submissions to the given synchronizer with the given
     * [[com.digitalasset.canton.sequencing.protocol.MessageId]]s from
     * [[com.digitalasset.canton.participant.protocol.submission.UnsequencedSubmission]] to
-    * [[com.digitalasset.canton.participant.protocol.submission.SequencedSubmission]].
+    * [[com.digitalasset.canton.participant.protocol.submission.SequencedSubmission]] at the given
+    * sequencing times. Their tracking data remains available via [[lookupSequencedTrackingData]].
     */
   def observeSequencing(
       synchronizerId: SynchronizerId,
-      submissions: Map[MessageId, SequencedSubmission],
+      submissions: Map[MessageId, CantonTimestamp],
   )(implicit
       traceContext: TraceContext
   ): FutureUnlessShutdown[Unit]
@@ -139,7 +147,7 @@ trait InFlightSubmissionStore extends AutoCloseable {
     * If a [[com.digitalasset.canton.participant.protocol.submission.SequencedSubmission]] with the
     * given [[com.digitalasset.canton.protocol.RootHash]] already exists:
     *
-    *   - if the given submission was sequenced '''earlier''' than the existing one, it replaces it;
+    *   - if the given sequencing time is '''earlier''' than the existing one, it replaces it;
     *   - otherwise, this call will be ignored.
     *
     * As this method is called from the asynchronous part of message processing, this behavior
@@ -167,7 +175,7 @@ trait InFlightSubmissionStore extends AutoCloseable {
     */
   def observeSequencedRootHash(
       rootHash: RootHash,
-      submission: SequencedSubmission,
+      sequencingTime: CantonTimestamp,
   )(implicit
       traceContext: TraceContext
   ): FutureUnlessShutdown[Unit]

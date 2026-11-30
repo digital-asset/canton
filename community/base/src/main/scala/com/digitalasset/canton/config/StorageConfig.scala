@@ -8,8 +8,9 @@ import com.digitalasset.canton.config.RequireTypes.{PositiveInt, PositiveNumeric
 import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
 import com.digitalasset.canton.logging.{NamedLogging, TracedLogger}
 import com.digitalasset.canton.tracing.TraceContext
-import com.typesafe.config.{Config, ConfigFactory, ConfigValueFactory}
+import com.typesafe.config.{Config, ConfigFactory, ConfigObject, ConfigValueFactory}
 
+import java.util.Locale
 import scala.jdk.CollectionConverters.*
 
 /** Various database related settings
@@ -345,10 +346,7 @@ sealed trait DbConfig extends StorageConfig with PrettyPrinting {
 
   override protected def pretty: Pretty[DbConfig] =
     prettyOfClass(
-      param(
-        "config",
-        _.config.toString.replaceAll("\"password\":\".*?\"", "\"password\":\"???\"").unquoted,
-      ),
+      param("config", c => DbConfig.hideConfidential(c.config).toString.unquoted),
       param("parameters", _.parameters),
     )
 }
@@ -468,7 +466,7 @@ object DbConfig {
             assertOnString(c, "url", _.contains(":mem:"))
           if (isInMemory && !containsOption(c, "DB_CLOSE_DELAY", "-1")) {
             logger.warn(
-              s"Given H2 config is in-memory and does not contain DB_CLOSE_DELAY=-1. Automatically added this to avoid accidentally losing all data. $c"
+              "Given H2 config is in-memory and does not contain DB_CLOSE_DELAY=-1. Automatically added this to avoid accidentally losing all data."
             )
             c.withValue("properties.DB_CLOSE_DELAY", ConfigValueFactory.fromAnyRef("-1"))
           } else c
@@ -504,15 +502,33 @@ object DbConfig {
       c
   }
 
-  /** strip the password and the url out of the config object */
+  /** Masks every value whose key contains "password" or "url" (ignoring case), at the root and in
+    * `properties`. This covers the keys that Slick, HikariCP and the JDBC drivers accept, such as
+    * `jdbcUrl`, `properties.URL` and `properties.sslpassword`. URLs are masked in full because they
+    * can embed credentials.
+    */
   def hideConfidential(config: Config): Config = {
-    val hidden = ConfigValueFactory.fromAnyRef("****")
-    val replace = Seq("password", "properties.password", "url", "properties.url")
-    replace.foldLeft(config) { case (acc, path) =>
-      if (acc.hasPath(path))
-        acc.withValue(path, hidden)
-      else acc
-    }
+    val root = maskConfidentialKeys(config.root())
+    Option(root.get("properties"))
+      .collect { case properties: ConfigObject =>
+        root.withValue("properties", maskConfidentialKeys(properties))
+      }
+      .getOrElse(root)
+      .toConfig
+  }
+
+  private def maskConfidentialKeys(obj: ConfigObject): ConfigObject =
+    obj
+      .keySet()
+      .asScala
+      .filter(isConfidentialKey)
+      .foldLeft(obj)((acc, key) =>
+        acc.withValue(key, ConfigValueFactory.fromAnyRef(Confidential.Mask))
+      )
+
+  private def isConfidentialKey(key: String): Boolean = {
+    val lowerCaseKey = key.toLowerCase(Locale.ROOT)
+    lowerCaseKey.contains("password") || lowerCaseKey.contains("url")
   }
 
 }

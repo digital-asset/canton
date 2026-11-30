@@ -724,6 +724,7 @@ class ParticipantRestartCausalityIntegrationTest extends ParticipantRestartTest 
       filtersByParty = partyIds.map(_.toLf -> Filters(Nil)).toMap,
       filtersForAnyParty = None,
       verbose = false,
+      filtersByContractId = None,
     )
     UpdateFormat(
       includeTransactions = Some(
@@ -1234,7 +1235,6 @@ class ParticipantRestartRealClockIntegrationTest extends ParticipantRestartTest 
           .filter(_._1) shouldBe empty
       }
 
-      // TODO(#34818): Enable this test to also run for PV36 onwards
       if (testedProtocolVersion <= ProtocolVersion.v35) {
         eventually(20.seconds) {
           val optSafeTs = stateInspection1.noOutstandingCommitmentsTs(daName, CantonTimestamp.now())
@@ -1760,6 +1760,16 @@ abstract class ParticipantRestartStaticTimeIntegrationTestBase(
           environment.simClock.value.advance(java.time.Duration.ofDays(365))
 
           eventually(timeUntilSuccess = 60.seconds) {
+            // Get a fresh time proof sequenced on each attempt. The first block ordered after the
+            // clock advance may still carry the old BFT time, and with static time participant1
+            // does not request another time proof by itself, so the timeouts would never trigger.
+            // The small advance makes the last received time proof stale on the participant clock
+            // and exceeds the time tracker's patience duration (500ms), so that
+            // fetch_synchronizer_time requests a new one instead of returning the cached one.
+            environment.simClock.value.advance(java.time.Duration.ofSeconds(1))
+            participant1.testing
+              .fetch_synchronizer_time(daId, config.NonNegativeDuration.ofSeconds(5))
+              .discard
             participant1.ledger_api.completions
               .list(
                 partyId = party,
@@ -2611,6 +2621,7 @@ class ParticipantRestartPruningIntegrationTest extends ParticipantRestartTest {
               filtersByParty = Map(participant1.adminParty.toLf -> Filters(Nil)),
               filtersForAnyParty = None,
               verbose = false,
+              filtersByContractId = None,
             )
           ),
           transactionShape = TRANSACTION_SHAPE_ACS_DELTA,

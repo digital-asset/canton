@@ -7,6 +7,7 @@ import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.lifecycle.{FutureUnlessShutdown, PromiseUnlessShutdown}
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
+import com.digitalasset.canton.serialization.ProtoConverter
 import com.digitalasset.canton.synchronizer.metrics.BftOrderingMetrics
 import com.digitalasset.canton.synchronizer.metrics.BftOrderingMetrics.updateTimer
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.bindings.canton.topology.SequencerNodeId
@@ -109,18 +110,9 @@ abstract class P2PGrpcStreamingReceiver(
   }
 
   final override def onNext(message: BftOrderingMessage): Unit = {
+    val receivedAt = Instant.now()
     implicit val traceContext: TraceContext = TraceContext.fromW3CTraceParent(message.traceContext)
     logger.trace(s"Received gRPC message from '$remotePeerId': $message")
-    message.sentAt.foreach(sendInstant =>
-      updateTimer(
-        metrics.p2p.send.grpcLatency,
-        Duration.between(sendInstant.asJavaInstant, Instant.now),
-      )(
-        metricsContext.withExtraLabels(
-          metrics.p2p.send.labels.SourceSequencer -> message.sentBy
-        )
-      )
-    )
     // Reuse the `ConnectionOpened` message as a low-frequency application-level RTT echo: the prober
     //  measures the round-trip time and the reflector echoes the probe back (see `isRttProber`).
     if (rttEnabled && message.body.exists(_.message.isConnectionOpened))
@@ -158,8 +150,10 @@ abstract class P2PGrpcStreamingReceiver(
     }
 
     sequencerIdPromiseUS.futureUS
-      .map { sequencerId =>
-        if (validateNodeId(message, sequencerId)) {
+      .map { sequencerIdFromAuthentication =>
+        if (
+          validateNodeIdAndRecordGrpcLatency(message, receivedAt, sequencerIdFromAuthentication)
+        ) {
           logger.trace(
             s"Forwarding gRPC message from '$remotePeerId' to p2p network input module: $message"
           )
@@ -172,33 +166,54 @@ abstract class P2PGrpcStreamingReceiver(
       .discard
   }
 
-  private def validateNodeId(message: BftOrderingMessage, sequencerId: SequencerId)(implicit
+  private def validateNodeIdAndRecordGrpcLatency(
+      message: BftOrderingMessage,
+      receivedAt: Instant,
+      sequencerIdFromAuthentication: SequencerId,
+  )(implicit
       traceContext: TraceContext
   ): Boolean = {
+    val bftNodeId = SequencerNodeId.toBftNodeId(sequencerIdFromAuthentication)
+
     def emitNonCompliance(
         metrics: BftOrderingMetrics
-    )(from: BftNodeId)(implicit mc: MetricsContext): Unit = {
+    )(implicit mc: MetricsContext): Unit = {
       val mcWithLabels = mc.withExtraLabels(
-        metrics.security.noncompliant.labels.Sequencer -> from,
+        metrics.security.noncompliant.labels.Sequencer -> bftNodeId,
         metrics.security.noncompliant.labels.violationType.Key ->
           metrics.security.noncompliant.labels.violationType.values.WrongGrpcMessageSentByBftNodeId,
       )
       metrics.security.noncompliant.behavior.mark()(mcWithLabels)
     }
 
-    val bftNodeId = SequencerNodeId.toBftNodeId(sequencerId)
-
-    if (bftNodeId != message.sentBy) {
+    val sentByMatch = bftNodeId == message.sentBy
+    if (!sentByMatch) {
       // Signature verification uses the `from` field (a.k.a. original sender) from the underlying (signed) message,
       //  so validating the `sentBy` field from the top-level message is fine.
       val msg =
-        s"Sequencer ID (`$sequencerId`) from authentication and `sentBy` (`${message.sentBy}`) " +
+        s"Sequencer ID (`$sequencerIdFromAuthentication`) from authentication and `sentBy` (`${message.sentBy}`) " +
           s"do not match in gRPC message from '$remotePeerId'"
       logger.warn(msg)
-      emitNonCompliance(metrics)(bftNodeId)
+      emitNonCompliance(metrics)
       onError(new RuntimeException(msg))
-      false
-    } else true
+    } else {
+      // Record the gRPC latency from the remote wall-clock time the message was sent
+      //  to the local wall-clock time it was received (assuming they are synchronized enough),
+      //  labeling it by the authenticated source sequencer ID.
+      message.sentAt
+        .flatMap(ProtoConverter.InstantConverter.fromProtoPrimitive(_).toOption)
+        .foreach { sendInstant =>
+          updateTimer(
+            metrics.p2p.send.grpcLatency,
+            Duration.between(sendInstant, receivedAt),
+          )(
+            metricsContext.withExtraLabels(
+              metrics.p2p.send.labels.SourceSequencer -> bftNodeId
+            )
+          )
+        }
+    }
+    sentByMatch
   }
 
   final override def onError(t: Throwable): Unit =

@@ -53,7 +53,7 @@ message ActiveContract {
 
 // Compared with v30, adds the max sequencing time
 message ReassignmentSubmitterMetadata {
-  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.AlphaProtoVersion";
+  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.StableProtoVersion";
 
   string submitter = 1;
   string submitting_participant_uid = 2;
@@ -66,7 +66,7 @@ message ReassignmentSubmitterMetadata {
 
 // Compared with v30, uses v31.ReassignmentSubmitterMetadata
 message UnassignmentCommonData {
-  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.AlphaProtoVersion";
+  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.StableProtoVersion";
 
   com.digitalasset.canton.crypto.v30.Salt salt = 1;
   string source_physical_synchronizer_id = 2;
@@ -81,7 +81,7 @@ message UnassignmentCommonData {
 
 // Compared with v30, uses v31.ReassignmentSubmitterMetadata
 message AssignmentCommonData {
-  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.AlphaProtoVersion";
+  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.StableProtoVersion";
 
   com.digitalasset.canton.crypto.v30.Salt salt = 1;
   string source_physical_synchronizer_id = 8;

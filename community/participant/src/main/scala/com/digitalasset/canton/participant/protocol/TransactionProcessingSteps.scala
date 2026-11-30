@@ -15,7 +15,7 @@ import com.digitalasset.canton.data.*
 import com.digitalasset.canton.data.LightTransactionViewTree.ToFullViewTreesResult
 import com.digitalasset.canton.data.ViewType.TransactionViewType
 import com.digitalasset.canton.discard.Implicits.*
-import com.digitalasset.canton.error.TransactionError
+import com.digitalasset.canton.error.{TransactionError, TransactionRoutingError}
 import com.digitalasset.canton.ledger.participant.state.*
 import com.digitalasset.canton.ledger.participant.state.Update.ContractInfo
 import com.digitalasset.canton.ledger.participant.state.Update.TransactionAccepted.RepresentativePackageId.SameAsContractPackageId
@@ -218,6 +218,7 @@ class TransactionProcessingSteps(
       wfTransaction,
       disclosedContracts,
       _,
+      reassignContracts,
     ) = submissionParam
 
     val now = clock.now
@@ -239,6 +240,7 @@ class TransactionProcessingSteps(
         recentSnapshot,
         ephemeralState.contractLookup,
         disclosedContracts,
+        reassignContracts,
         now,
         maxSequencingTime,
       )
@@ -296,6 +298,7 @@ class TransactionProcessingSteps(
       recentSnapshot: SynchronizerSnapshotSyncCryptoApi,
       contractLookup: ContractLookup { type ContractsCreatedAtTime <: CreationTime.CreatedAt },
       disclosedContracts: Map[LfContractId, ContractInstance],
+      reassignContracts: () => EitherT[FutureUnlessShutdown, TransactionRoutingError, Unit],
       override val approximateTimestampForSigning: CantonTimestamp,
       override val maxSequencingTime: CantonTimestamp,
   )(implicit traceContext: TraceContext)
@@ -373,6 +376,7 @@ class TransactionProcessingSteps(
         SubmissionTrackingData.CauseWithTemplate(error),
         psid,
         transactionHash = submitterInfo.transactionHash,
+        maxSequencingTime = maxSequencingTime,
       )
 
     override def submissionId: Option[LedgerSubmissionId] = submitterInfo.submissionId
@@ -404,6 +408,12 @@ class TransactionProcessingSteps(
                 causeWithTemplate(msg, MalformedSubmitter(rawSubmitter))
               )
           )
+
+        // The contracts are reassigned only once the submission is in flight and deduplicated,
+        // so that a duplicate submission does not compete for the contracts.
+        _ <- reassignContracts().leftMap[SubmissionTrackingData.RejectionCause](
+          SubmissionTrackingData.CauseWithTemplate(_)
+        )
 
         confirmationRequestTimer = metrics.protocolMessages.confirmationRequestCreation
         protocolLimits = staticSynchronizerParameters.synchronizerLimits.transactionProtocolLimits
@@ -463,6 +473,7 @@ class TransactionProcessingSteps(
           // so no traffic cost has been charged
           submitterInfoWithDedupPeriod.toCompletionInfo(paidTrafficCost = NonNegativeLong.zero),
           transactionHash = submitterInfo.transactionHash,
+          maxSequencingTime = maxSequencingTime,
         ): PreparedBatch
       }
 
@@ -476,6 +487,7 @@ class TransactionProcessingSteps(
           rejectionCause,
           psid,
           transactionHash = submitterInfo.transactionHash,
+          maxSequencingTime = maxSequencingTime,
         )
         Success(Outcome(Left(trackingData)))
       }
@@ -501,6 +513,7 @@ class TransactionProcessingSteps(
         SubmissionTrackingData.TimeoutCause,
         psid,
         transactionHash = submitterInfo.transactionHash,
+        maxSequencingTime = maxSequencingTime,
       )
 
     override def embedInFlightSubmissionTrackerError(
@@ -550,6 +563,7 @@ class TransactionProcessingSteps(
       override val rootHash: RootHash,
       completionInfo: CompletionInfo,
       transactionHash: Option[Hash],
+      maxSequencingTime: CantonTimestamp,
   ) extends PreparedBatch {
     override def pendingSubmissionId: Unit = ()
 
@@ -576,6 +590,7 @@ class TransactionProcessingSteps(
         rejectionCause,
         psid,
         transactionHash = transactionHash,
+        maxSequencingTime = maxSequencingTime,
       )
     }
   }
@@ -1433,7 +1448,7 @@ class TransactionProcessingSteps(
     } yield commitAndContractsAndEvent
 
   override def getCommitSetAndContractsToBeStoredAndEventFactory(
-      event: WithOpeningErrors[AggregatedSignedContent[Deliver[Batch[DefaultOpenEnvelope]]]],
+      resultTs: CantonTimestamp,
       verdict: Verdict,
       pendingRequestData: RequestType#PendingRequestData,
       pendingSubmissionDataO: Option[PendingSubmissionData],
@@ -1445,7 +1460,6 @@ class TransactionProcessingSteps(
     TransactionProcessorError,
     CommitAndStoreContractsAndPublishEvent,
   ] = {
-    val ts = event.event.content.timestamp
     val submitterMetaO = pendingRequestData.transactionValidationResult.submitterMetadataO
     val completionInfoO = submitterMetaO.flatMap(
       completionInfoFromSubmitterMetadataO(
@@ -1573,7 +1587,7 @@ class TransactionProcessingSteps(
         .leftMap(SynchronizerParametersError(psid, _))
 
       _ <-
-        (if (ts <= maxDecisionTime) EitherT.pure[Future, TransactionProcessorError](())
+        (if (resultTs <= maxDecisionTime) EitherT.pure[Future, TransactionProcessorError](())
          else
            EitherT.right[TransactionProcessorError](
              Future.failed(new IllegalArgumentException("Timeout message after decision time"))
@@ -1581,7 +1595,7 @@ class TransactionProcessingSteps(
 
       resultTopologySnapshot <- EitherT
         .right[TransactionProcessorError](
-          crypto.ips.awaitSnapshot(ts)
+          crypto.ips.awaitSnapshot(resultTs)
         )
 
       mediatorActiveAtResultTs <- EitherT
@@ -1648,6 +1662,7 @@ object TransactionProcessingSteps {
       transaction: WellFormedTransaction[WithoutSuffixes],
       disclosedContracts: Map[LfContractId, ContractInstance],
       accounting: SubmissionAccounting,
+      reassignContracts: () => EitherT[FutureUnlessShutdown, TransactionRoutingError, Unit],
   )
 
   final case class ParsedTransactionRequest(

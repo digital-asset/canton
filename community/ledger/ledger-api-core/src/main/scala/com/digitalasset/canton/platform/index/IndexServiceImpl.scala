@@ -3,14 +3,12 @@
 
 package com.digitalasset.canton.platform.index
 
-import cats.instances.option.*
-import cats.syntax.all.*
 import com.daml.ledger.api.v2.command_completion_service.{
   CompletionStreamResponse,
   GetCompletionByHashResponse,
 }
 import com.daml.ledger.api.v2.event_query_service.GetEventsByContractIdResponse
-import com.daml.ledger.api.v2.state_service.GetActiveContractsResponse
+import com.daml.ledger.api.v2.state_service.{GetActiveContractsResponse, GetHostedPartiesResponse}
 import com.daml.ledger.api.v2.update_service.GetUpdateResponse.Update
 import com.daml.ledger.api.v2.update_service.{
   GetUpdateResponse,
@@ -27,6 +25,7 @@ import com.digitalasset.canton.data.{CantonTimestamp, Offset}
 import com.digitalasset.canton.health.HealthStatus
 import com.digitalasset.canton.ledger.api.messages.state.AcsRangeInfo
 import com.digitalasset.canton.ledger.api.messages.update.{GetUpdatesPageRequest, UpdatesPageToken}
+import com.digitalasset.canton.ledger.api.util.PageTokenUtils
 import com.digitalasset.canton.ledger.api.{
   CumulativeFilter,
   EventFormat,
@@ -62,6 +61,7 @@ import com.digitalasset.canton.platform.config.{
 }
 import com.digitalasset.canton.platform.index.IndexServiceImpl.*
 import com.digitalasset.canton.platform.index.IndexServiceOwner.GetPackagePreferenceForViewsUpgrading
+import com.digitalasset.canton.platform.store.LedgerApiContractStore
 import com.digitalasset.canton.platform.store.backend.LedgerEnd
 import com.digitalasset.canton.platform.store.backend.common.UpdatePointwiseQueries.LookupKey
 import com.digitalasset.canton.platform.store.cache.{LedgerEndCache, OffsetCheckpoint}
@@ -123,6 +123,7 @@ private[index] class IndexServiceImpl(
     updateServiceConfig: UpdateServiceConfig,
     maxRejectedCompletionsByHash: Int,
     acsFilteringParallelism: Int,
+    lapiContractStore: LedgerApiContractStore,
 ) extends IndexService
     with NamedLogging {
 
@@ -171,10 +172,13 @@ private[index] class IndexServiceImpl(
                   getPackageMetadataSnapshot = getPackageMetadataSnapshot,
                   updateFormat = updateFormat,
                   interfaceViewPackageUpgrade,
-                )
+                  lapiContractStore,
+                )(implicitly, executionContext)
               (startInclusive, endInclusive) =>
                 val baseSource =
-                  Source(memoInternalUpdateFormat().toList)
+                  Source
+                    .future(memoInternalUpdateFormat)
+                    .mapConcat(_().toList)
                     .flatMapConcat { internalUpdateFormat =>
                       updatesReader
                         .getUpdates(
@@ -258,6 +262,7 @@ private[index] class IndexServiceImpl(
         filtersForAnyParty =
           Option.when(stakeholders1.isEmpty)(CumulativeFilter.templateWildcardFilter()),
         verbose = false,
+        filtersByContractId = None, // TODO (#36902) implement contract id filter for ACS
       )
     val synchronizerIdString = synchronizerId.toProtoPrimitive
 
@@ -423,23 +428,29 @@ private[index] class IndexServiceImpl(
         )
       } yield {
         val activeContractsSource =
-          Source(
-            eventFormatProjection(
-              eventFormat,
-              currentPackageMetadata,
-              interfaceViewPackageUpgrade,
-            ).toList
-          ).flatMapConcat { case InternalEventFormat(templateFilter, eventProjectionProperties) =>
-            ledgerDao.updateReader
-              .getActiveContracts(
-                activeAt = activeAt,
-                filter = templateFilter,
-                eventProjectionProperties = eventProjectionProperties,
-                rangeInfo = rangeInfo,
-                configOverrides = configOverrides,
-                includeIncompleteReassignments = includeIncompleteReassignments,
-              )
-          }
+          Source
+            .future(
+              lookupInternalContractIds(Seq(eventFormat), lapiContractStore)(errorLoggingContext)
+            )
+            .mapConcat(internalContractIds =>
+              eventFormatProjection(
+                eventFormat,
+                currentPackageMetadata,
+                interfaceViewPackageUpgrade,
+                internalContractIds,
+              ).toList
+            )
+            .flatMapConcat { case InternalEventFormat(templateFilter, eventProjectionProperties) =>
+              ledgerDao.updateReader
+                .getActiveContracts(
+                  activeAt = activeAt,
+                  filter = templateFilter,
+                  eventProjectionProperties = eventProjectionProperties,
+                  rangeInfo = rangeInfo,
+                  configOverrides = configOverrides,
+                  includeIncompleteReassignments = includeIncompleteReassignments,
+                )
+            }
         activeContractsSource
           .buffered(metrics.index.activeContractsBufferSize, LedgerApiStreamsBufferSize)
       }
@@ -466,17 +477,18 @@ private[index] class IndexServiceImpl(
         Future.failed,
         _ => {
           // even though memoization is not needed here, we are re-using the function
-          val internalUpdateFormatO = memoizedInternalUpdateFormat(
+          memoizedInternalUpdateFormat(
             getPackageMetadataSnapshot = getPackageMetadataSnapshot,
             updateFormat = updateFormat,
             interfaceViewPackageUpgrade = interfaceViewPackageUpgrade,
-          ).apply()
-
-          internalUpdateFormatO match {
-            case Some(internalUpdateFormat) =>
-              updatesReader.lookupUpdateBy(lookupKey, internalUpdateFormat)
-            case None => Future.successful(None)
-          }
+            lapiContractStore,
+          )(implicitly, executionContext)
+            .map(_.apply())(executionContext)
+            .flatMap {
+              case Some(internalUpdateFormat) =>
+                updatesReader.lookupUpdateBy(lookupKey, internalUpdateFormat)
+              case None => Future.successful(None)
+            }(executionContext)
         },
       )
   }
@@ -492,14 +504,18 @@ private[index] class IndexServiceImpl(
       .fold(
         Future.failed,
         _ =>
-          ledgerDao.eventsReader.getEventsByContractId(
-            contractId = contractId,
-            internalEventFormatO = eventFormatProjection(
-              eventFormat,
-              currentPackageMetadata,
-              interfaceViewPackageUpgrade,
-            ),
-          ),
+          lookupInternalContractIds(Seq(eventFormat), lapiContractStore)
+            .flatMap(internalContractIds =>
+              ledgerDao.eventsReader.getEventsByContractId(
+                contractId = contractId,
+                internalEventFormatO = eventFormatProjection(
+                  eventFormat,
+                  currentPackageMetadata,
+                  interfaceViewPackageUpgrade,
+                  internalContractIds,
+                ),
+              )
+            )(executionContext),
       )
   }
 
@@ -569,6 +585,17 @@ private[index] class IndexServiceImpl(
   ): Future[Option[Offset]] =
     ledgerDao.updateReader
       .highestOffsetBeforeOrFirstAt(synchronizerId, recordTime)
+
+  override def hostedParties(
+      filter: IndexerHostedPartyFilter,
+      validAt: Offset,
+      fromExcl: Option[Ref.Party],
+      limit: Option[Int],
+      continuationChecksum: PageTokenUtils.Checksum,
+  )(implicit
+      loggingContext: LoggingContextWithTrace
+  ): Source[GetHostedPartiesResponse, NotUsed] =
+    ledgerDao.hostedParties(filter, validAt, fromExcl, limit, continuationChecksum)
 
   private def between[A](
       startExclusive: Option[Offset],
@@ -756,28 +783,35 @@ private[index] class IndexServiceImpl(
       getPackageMetadataSnapshot(contextualizedErrorLogger),
     )(
       (
-        calculatedEndInclusive.filter(_ >= beginInclusive),
-        memoizedInternalUpdateFormat(
-          getPackageMetadataSnapshot = getPackageMetadataSnapshot,
-          updateFormat = getUpdatesPageRequest.updateFormat,
-          interfaceViewPackageUpgrade,
-        )(contextualizedErrorLogger)(),
-      ).tupled match {
-        case None => Future.successful(Seq.empty)
-        case Some((endInclusive, internalUpdateFormat)) =>
-          Spans.setCurrentSpanAttribute(SpanAttribute.OffsetFrom, beginInclusive.toDecimalString)
-          Spans.setCurrentSpanAttribute(SpanAttribute.OffsetTo, endInclusive.toDecimalString)
-          updatesReader
-            .getUpdates(
-              offsetRange = OffsetRange(beginInclusive, endInclusive),
-              internalUpdateFormat = internalUpdateFormat,
-              descendingOrder = getUpdatesPageRequest.descendingOrder,
-              skipPruningChecks = skipPruningChecks,
-              limit = Some(limit),
-            )
-            .collect { case (_, ProtoUpdate(Some(response), _)) => response }
-            .runWith(Sink.seq)(materializer)
-      }
+        calculatedEndInclusive.filter(_ >= beginInclusive) match {
+          case None => Future.successful(Seq.empty)
+          case Some(endInclusive) =>
+            Spans.setCurrentSpanAttribute(SpanAttribute.OffsetFrom, beginInclusive.toDecimalString)
+            Spans.setCurrentSpanAttribute(SpanAttribute.OffsetTo, endInclusive.toDecimalString)
+            Source
+              .future(
+                memoizedInternalUpdateFormat(
+                  getPackageMetadataSnapshot = getPackageMetadataSnapshot,
+                  updateFormat = getUpdatesPageRequest.updateFormat,
+                  interfaceViewPackageUpgrade,
+                  lapiContractStore,
+                )(contextualizedErrorLogger, executionContext)
+              )
+              .mapConcat(_().toList)
+              .flatMapConcat(format =>
+                updatesReader
+                  .getUpdates(
+                    offsetRange = OffsetRange(beginInclusive, endInclusive),
+                    internalUpdateFormat = format,
+                    descendingOrder = getUpdatesPageRequest.descendingOrder,
+                    skipPruningChecks = skipPruningChecks,
+                    limit = Some(limit),
+                  )
+              )
+              .collect { case (_, ProtoUpdate(Some(response), _)) => response }
+              .runWith(Sink.seq)(materializer)
+        }
+      )
     )
   }
 
@@ -974,6 +1008,17 @@ object IndexServiceImpl {
           )
     }
 
+    apiEventFormat.filtersByContractId.iterator
+      .flatMap(_.filters)
+      .flatMap(_.includeInterfaceViews)
+      .foreach(
+        checkNameTypeConRef(
+          metadata.interfaces,
+          packageNamesWithNoInterfacesForQualifiedNameBuilder += _,
+          unknownPackageNames += _,
+        )
+      )
+
     val packageNames = unknownPackageNames.result()
     val packageNamesWithNoTemplatesForQualifiedName =
       packageNamesWithNoTemplatesForQualifiedNameBuilder.result()
@@ -1070,9 +1115,23 @@ object IndexServiceImpl {
       getPackageMetadataSnapshot: ErrorLoggingContext => PackageMetadata,
       updateFormat: UpdateFormat,
       interfaceViewPackageUpgrade: InterfaceViewPackageUpgrade,
+      lapiContractStore: LedgerApiContractStore,
   )(implicit
-      contextualizedErrorLogger: ErrorLoggingContext
-  ): () => Option[InternalUpdateFormat] = {
+      contextualizedErrorLogger: ErrorLoggingContext,
+      executionContext: ExecutionContext,
+  ): Future[() => Option[InternalUpdateFormat]] = for {
+    internalContractIds <- lookupInternalContractIds(
+      updateFormat.includeTransactions.map(_.eventFormat).toList ++
+        updateFormat.includeReassignments.toList,
+      lapiContractStore,
+    )
+  } yield {
+    // the format cannot match any event if it contains contract id filters and none of their
+    // contract ids (across transactions and reassignments) could be resolved
+    val noContractIdResolved =
+      (updateFormat.includeTransactions.flatMap(_.eventFormat.filtersByContractId).nonEmpty ||
+        updateFormat.includeReassignments.flatMap(_.filtersByContractId).nonEmpty) &&
+        internalContractIds.isEmpty
     @volatile var metadata: PackageMetadata = null
     @volatile var internalTransactionFormat: Option[InternalTransactionFormat] = None
     @volatile var reassignmentsInternalEventFormat: Option[InternalEventFormat] = None
@@ -1085,6 +1144,7 @@ object IndexServiceImpl {
             eventFormat = transactionFormat.eventFormat,
             metadata = metadata,
             interfaceViewPackageUpgrade = interfaceViewPackageUpgrade,
+            internalContractIds = internalContractIds,
           ).map(internalEventFormat =>
             InternalTransactionFormat(
               internalEventFormat = internalEventFormat,
@@ -1097,6 +1157,7 @@ object IndexServiceImpl {
             eventFormat = eventFormat,
             metadata = metadata,
             interfaceViewPackageUpgrade = interfaceViewPackageUpgrade,
+            internalContractIds = internalContractIds,
           )
         )
       }
@@ -1104,10 +1165,11 @@ object IndexServiceImpl {
       val topologyEvents = updateFormat.includeTopologyEvents
 
       if (
-        internalTransactionFormat.isEmpty &&
-        reassignmentsInternalEventFormat.isEmpty &&
-        topologyEvents.isEmpty &&
-        updateFormat.includeAcsCommitments.isEmpty
+        noContractIdResolved || // We need to consider noContractIdResolved as a separate case: if no ids were resolved, internal update format is not empty with contract id filters.
+        (internalTransactionFormat.isEmpty &&
+          reassignmentsInternalEventFormat.isEmpty &&
+          topologyEvents.isEmpty &&
+          updateFormat.includeAcsCommitments.isEmpty)
       )
         None
       else
@@ -1121,18 +1183,47 @@ object IndexServiceImpl {
         )
   }
 
+  /** The only asynchronous step of computing the internal formats: resolves all the contract ids of
+    * the contract filters of the given event formats with a single lookup.
+    */
+  private def lookupInternalContractIds(
+      eventFormats: Seq[EventFormat],
+      lapiContractStore: LedgerApiContractStore,
+  )(implicit contextualizedErrorLogger: ErrorLoggingContext): Future[Map[ContractId, Long]] = {
+    val contractIds =
+      eventFormats.flatMap(_.filtersByContractId).flatMap(_.filters).map(_.contractId).toSet
+    if (contractIds.isEmpty) Future.successful(Map.empty)
+    else
+      lapiContractStore.lookupBatchedInternalIdsNonReadThrough(contractIds)(
+        contextualizedErrorLogger.traceContext
+      )
+  }
+
   private def eventFormatProjection(
       eventFormat: EventFormat,
       metadata: PackageMetadata,
       interfaceViewPackageUpgrade: InterfaceViewPackageUpgrade,
+      internalContractIds: Map[ContractId, Long],
   )(implicit contextualizedErrorLogger: ErrorLoggingContext): Option[InternalEventFormat] = {
+    val contractFilter: Option[ContractIdEventFilter] =
+      eventFormat.filtersByContractId.map { contractFilters =>
+        val contractIds = contractFilters.filters.map(_.contractId).toSet
+        ContractIdEventFilter(
+          contractIds = internalContractIds.view.filterKeys(contractIds).toMap,
+          readAsParty = contractFilters.readAsParty.map(_.toSet),
+        )
+      }
     val templateFilter: Map[NameTypeConRef, Option[Set[Party]]] =
       IndexServiceImpl.templateFilter(metadata, eventFormat)
 
     val templateWildcardFilter: Option[Set[Party]] =
       IndexServiceImpl.wildcardFilter(eventFormat)
 
-    if (templateFilter.isEmpty && templateWildcardFilter.fold(false)(_.isEmpty)) {
+    if (
+      templateFilter.isEmpty && templateWildcardFilter.fold(false)(
+        _.isEmpty
+      ) && contractFilter.isEmpty
+    ) {
       None
     } else {
       val eventProjectionProperties = EventProjectionProperties(
@@ -1144,10 +1235,14 @@ object IndexServiceImpl {
       )
       Some(
         InternalEventFormat(
-          templatePartiesFilter = TemplatePartiesFilter(
-            relation = templateFilter,
-            templateWildcardParties = templateWildcardFilter,
-          ),
+          eventFilter = contractFilter match {
+            case Some(filter) => filter
+            case None =>
+              TemplatePartiesFilter(
+                relation = templateFilter,
+                templateWildcardParties = templateWildcardFilter,
+              )
+          },
           eventProjectionProperties = eventProjectionProperties,
         )
       )

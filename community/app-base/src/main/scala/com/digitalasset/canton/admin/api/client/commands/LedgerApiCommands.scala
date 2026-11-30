@@ -2187,6 +2187,7 @@ object LedgerApiCommands {
                     )
                   ),
                   verbose = true,
+                  filtersByContractId = None,
                 )
               )
             ),
@@ -2320,6 +2321,7 @@ object LedgerApiCommands {
                           .toMap,
                         filtersForAnyParty = None,
                         verbose = true,
+                        filtersByContractId = None,
                       )
                     )
                   ),
@@ -2597,7 +2599,7 @@ object LedgerApiCommands {
         Right(
           GetActiveContractsRequest(
             activeAtOffset = activeAtOffset,
-            eventFormat = Some(EventFormat(parties.map((_, filter)).toMap, None, verbose)),
+            eventFormat = Some(EventFormat(parties.map((_, filter)).toMap, None, verbose, None)),
             streamContinuationToken = None,
             includeIncompleteReassignments = includeIncompleteReassignments,
           )
@@ -2812,6 +2814,7 @@ object LedgerApiCommands {
           filtersForAnyParty = Option.when(requestingParties.isEmpty)(filters),
           filtersByParty = requestingParties.map(_ -> filters).toMap,
           verbose = true,
+          filtersByContractId = None,
         )
         Right(
           GetEventsByContractIdRequest(

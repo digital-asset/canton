@@ -858,6 +858,7 @@ class ActiveContractsServiceIT(testDars: TestDars) extends LedgerTestSuite {
                     filtersByParty = filtersByParty,
                     filtersForAnyParty = filtersForAnyParty,
                     verbose = true,
+                    filtersByContractId = None,
                   )
                 ),
                 activeAtOffset = end,
@@ -928,6 +929,7 @@ class ActiveContractsServiceIT(testDars: TestDars) extends LedgerTestSuite {
           filtersByParty = Map(party.getValue -> Filters(Nil)),
           filtersForAnyParty = None,
           verbose = false,
+          filtersByContractId = None,
         )
       )
     for {
@@ -973,6 +975,7 @@ class ActiveContractsServiceIT(testDars: TestDars) extends LedgerTestSuite {
           filtersByParty = Map(party.getValue -> Filters(Nil)),
           filtersForAnyParty = None,
           verbose = false,
+          filtersByContractId = None,
         )
       )
     for {
@@ -1010,6 +1013,7 @@ class ActiveContractsServiceIT(testDars: TestDars) extends LedgerTestSuite {
           filtersByParty = Map(party.getValue -> Filters(Nil)),
           filtersForAnyParty = None,
           verbose = false,
+          filtersByContractId = None,
         )
       )
     for {
@@ -1049,6 +1053,7 @@ class ActiveContractsServiceIT(testDars: TestDars) extends LedgerTestSuite {
           filtersByParty = Map(party.getValue -> Filters(Nil)),
           filtersForAnyParty = None,
           verbose = false,
+          filtersByContractId = None,
         )
       )
     for {
@@ -1069,6 +1074,31 @@ class ActiveContractsServiceIT(testDars: TestDars) extends LedgerTestSuite {
   })
 
   test(
+    "AcsFilterByContractIdIsRejected",
+    "Fail when the event format contains a filter by contract ID",
+    partyAllocation = allocate(SingleParty),
+  )(implicit ec => { case Participants(Participant(ledger, Seq(party))) =>
+    for {
+      dummy <- ledger.create(party, new Dummy(party))
+      end <- ledger.currentEnd()
+      failure <- ledger
+        .activeContracts(
+          GetActiveContractsRequest(
+            eventFormat = Some(ledger.eventFormatByContractIds(Seq(dummy), false)),
+            activeAtOffset = end,
+            streamContinuationToken = None,
+            includeIncompleteReassignments = false,
+          )
+        )
+        .mustFail("ACS with a contract id filter")
+    } yield assertGrpcError(
+      failure,
+      RequestValidationErrors.InvalidArgument,
+      Some("filtersByContractId not allowed for this type of request"),
+    )
+  })
+
+  test(
     "ActiveAtOffsetAfterLedgerEnd",
     "Fail when active_at_offset is after the ledger end offset",
     partyAllocation = allocate(SingleParty),
@@ -1080,6 +1110,7 @@ class ActiveContractsServiceIT(testDars: TestDars) extends LedgerTestSuite {
           filtersByParty = Map(party.getValue -> Filters(Nil)),
           filtersForAnyParty = None,
           verbose = false,
+          filtersByContractId = None,
         )
       )
     for {
@@ -1200,7 +1231,9 @@ class ActiveContractsServiceIT(testDars: TestDars) extends LedgerTestSuite {
         .mustFailWith(
           "event format without filters",
           RequestValidationErrors.InvalidArgument,
-          Some("filtersByParty and filtersForAnyParty cannot be empty simultaneously"),
+          Some(
+            "filtersByParty, filtersForAnyParty and filtersByContractId cannot be empty simultaneously"
+          ),
         )
     } yield ()
   })
@@ -1428,7 +1461,9 @@ class ActiveContractsServiceIT(testDars: TestDars) extends LedgerTestSuite {
         .mustFailWith(
           "event format without filters",
           RequestValidationErrors.InvalidArgument,
-          Some("filtersByParty and filtersForAnyParty cannot be empty simultaneously"),
+          Some(
+            "filtersByParty, filtersForAnyParty and filtersByContractId cannot be empty simultaneously"
+          ),
         )
     } yield ()
   })
