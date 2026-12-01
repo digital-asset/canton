@@ -104,6 +104,10 @@ trait AcsCommitmentToolingIntegrationTest
         ConfigTransforms.disableNewAcsCommitmentProcessorPipeline,
         // TODO(#35107) Disable the old processor, enable the new pipeline and fix the test
         ConfigTransforms.enableOldAcsCommitmentProcessor,
+        // The test holds back P2's first ACS commitments via the `ProgrammableSequencer` for longer than the default
+        // slow future warning timeout, so the supervised `GrpcSequencerService` send processing would log a warning
+        _.focus(_.parameters.timeouts.processing.slowFutureWarn)
+          .replace(config.NonNegativeDuration.ofSeconds(30)),
       )
       .updateTestingConfig(
         _.focus(_.commitmentSendDelay).replace(

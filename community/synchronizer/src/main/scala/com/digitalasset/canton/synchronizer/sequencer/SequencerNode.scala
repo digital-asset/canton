@@ -832,6 +832,7 @@ class SequencerNodeBootstrap(
             topologyStateForInitializationService,
             loggerFactory,
             config.acknowledgementsConflateWindow,
+            futureSupervisor,
           )
           _ = sequencerServiceCell.putIfAbsent(sequencerService)
 

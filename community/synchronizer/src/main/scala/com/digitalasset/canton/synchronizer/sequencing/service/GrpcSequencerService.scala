@@ -12,6 +12,7 @@ import com.daml.metrics.api.MetricsContext
 import com.daml.nameof.NameOf.functionFullName
 import com.digitalasset.canton.ProtoDeserializationError
 import com.digitalasset.canton.ProtoDeserializationError.ProtoDeserializationFailure
+import com.digitalasset.canton.concurrent.FutureSupervisor
 import com.digitalasset.canton.config.CantonRequireTypes.String73
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, NonNegativeNumeric, PositiveInt}
 import com.digitalasset.canton.config.{PositiveFiniteDuration, ProcessingTimeout}
@@ -155,6 +156,7 @@ object GrpcSequencerService {
       topologyStateForInitializationService: TopologyStateForInitializationService,
       loggerFactory: NamedLoggerFactory,
       acknowledgementsConflateWindow: Option[PositiveFiniteDuration] = None,
+      futureSupervisor: FutureSupervisor,
   )(implicit
       executionContext: ExecutionContext,
       esf: ExecutionSequencerFactory,
@@ -185,6 +187,7 @@ object GrpcSequencerService {
       topologyStateForInitializationService,
       protocolVersion,
       acknowledgementsConflateWindow = acknowledgementsConflateWindow,
+      futureSupervisor = futureSupervisor,
     )
 
   private sealed trait WrappedAcknowledgeRequest extends Product with Serializable {
@@ -219,6 +222,7 @@ class GrpcSequencerService(
     protocolVersion: ProtocolVersion,
     maxItemsInTopologyResponse: PositiveInt = PositiveInt.tryCreate(100),
     acknowledgementsConflateWindow: Option[PositiveFiniteDuration] = None,
+    futureSupervisor: FutureSupervisor,
 )(implicit ec: ExecutionContext, esf: ExecutionSequencerFactory, materializer: Materializer)
     extends v30.SequencerServiceGrpc.SequencerService
     with NamedLogging
@@ -330,7 +334,16 @@ class GrpcSequencerService(
       _ <- sequencer.sendAsyncSigned(request)
     } yield v30.SendAsyncResponse()
 
-    val resET = synchronizeWithClosing(functionFullName)(sendET.leftMap { err =>
+    lazy val supervisedSendET = EitherT(
+      futureSupervisor.supervisedUS(
+        s"Sending submission request by $senderFromMetadata",
+        warnAfter = timeouts.slowFutureWarn.duration,
+      )(
+        sendET.value
+      )
+    )
+
+    val resET = synchronizeWithClosing(functionFullName)(supervisedSendET.leftMap { err =>
       logger.info(s"Rejecting submission request by $senderFromMetadata with $err")
       err.toCantonRpcError
     })
