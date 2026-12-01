@@ -22,7 +22,7 @@ runs:
         if [[ "$REPOSITORY" == "DACH-NY/canton" ]]; then
           echo "runner=dach-ny-canton" >> "$GITHUB_OUTPUT"
         elif [[ "$REPOSITORY" == "digital-asset/canton" ]]; then
-          echo "runner=digital-asset-canton" >> "$GITHUB_OUTPUT"
+          echo "runner=3.30usd-48cpu-180gb-beta">> "$GITHUB_OUTPUT"
         else
           echo "runner=ubuntu-latest" >> "$GITHUB_OUTPUT"
         fi
