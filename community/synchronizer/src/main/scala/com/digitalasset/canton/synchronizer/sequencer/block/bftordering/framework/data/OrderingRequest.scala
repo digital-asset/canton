@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data
 
+import cats.syntax.traverse.*
 import com.digitalasset.canton.crypto.HashBuilder
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.logging.TracedLogger
@@ -11,6 +12,7 @@ import com.digitalasset.canton.logging.pretty.{
   PrettyPrintingCompanion,
   PrettyPrintingFromCompanion,
 }
+import com.digitalasset.canton.serialization.ProtoConverter
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.synchronizer.block.BlockFormat
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.integration.canton.SupportedVersions
@@ -193,18 +195,22 @@ object OrderingRequestBatch extends VersioningCompanion[OrderingRequestBatch] {
   ): ParsingResult[OrderingRequestBatch] =
     for {
       rpv <- protocolVersionRepresentativeFor(SupportedVersions.ProtoData30)
-      requests = batch.orderingRequests.map { protoOrderingRequest =>
-        Traced.fromPair[OrderingRequest](
-          (
-            OrderingRequest(
-              protoOrderingRequest.tag,
-              protoOrderingRequest.messageId,
-              protoOrderingRequest.payload,
-              protoOrderingRequest.orderingStartInstant.map(_.asJavaInstant),
-            ),
-            OrderingRequest.traceContextFromProtoString(protoOrderingRequest.traceContext),
+      requests <- batch.orderingRequests.traverse { protoOrderingRequest =>
+        protoOrderingRequest.orderingStartInstant
+          .traverse(ProtoConverter.InstantConverter.fromProtoPrimitive)
+          .map(orderingStartInstant =>
+            Traced.fromPair[OrderingRequest](
+              (
+                OrderingRequest(
+                  protoOrderingRequest.tag,
+                  protoOrderingRequest.messageId,
+                  protoOrderingRequest.payload,
+                  orderingStartInstant,
+                ),
+                OrderingRequest.traceContextFromProtoString(protoOrderingRequest.traceContext),
+              )
+            )
           )
-        )
       }
     } yield OrderingRequestBatch(
       requests,

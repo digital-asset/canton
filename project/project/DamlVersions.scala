@@ -7,11 +7,11 @@ object DamlVersions {
 
   /** The version of the daml compiler (and in most cases of the daml libraries as well).
     */
-  val version: String = "3.7.0-snapshot.20261009.14869.0.vbf965b99"
+  val version: String = "3.7.4"
 
   /** The dpm registry to install daml components from.
     */
-  val dpm_registry: String = "europe-docker.pkg.dev/da-images/public-unstable"
+  val dpm_registry: String = "europe-docker.pkg.dev/da-images/public"
 
   /** Custom Daml artifacts override version.
     */

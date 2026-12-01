@@ -1236,14 +1236,6 @@ class ProtocolProcessorTest
         .thenReturn(EitherT.rightT(()))
       sut
         .processResultInternal1(
-          NoOpeningErrors(
-            SignedContent(
-              mock[Deliver[Batch[DefaultOpenEnvelope]]],
-              Signature.noSignature,
-              None,
-              testedProtocolVersion,
-            )
-          ),
           mockSignedProtocolMessage,
           requestId,
           timestamp,

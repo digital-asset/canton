@@ -611,6 +611,23 @@ class CantonConfigTest extends AnyWordSpec with BaseTest {
       )
     }
 
+    "not leak database secrets under alternative Slick, Hikari or JDBC driver keys" in {
+      val jdbcUrlPassword = "top-level-jdbc-url-leak-canary"
+      val dataSourceUrlPassword = "data-source-url-leak-canary"
+      val sslPassword = "ssl-password-leak-canary"
+
+      assertNoLeakage(
+        Seq(jdbcUrlPassword, dataSourceUrlPassword, sslPassword),
+        s"""
+           |canton.participants.participant.storage.config {
+           |  jdbcUrl = "jdbc:postgresql://localhost:5432/canton?password=$jdbcUrlPassword"
+           |  properties.URL = "jdbc:postgresql://localhost:5432/canton?password=$dataSourceUrlPassword"
+           |  properties.sslpassword = "$sslPassword"
+           |}
+           |""".stripMargin,
+      )
+    }
+
     "not leak database passwords with in-memory storage" in {
       val dbPassword = "memory-storage-password-leak-canary"
 

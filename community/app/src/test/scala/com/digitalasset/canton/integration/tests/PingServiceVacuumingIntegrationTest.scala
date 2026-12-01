@@ -37,11 +37,15 @@ class PingServiceVacuumingIntegrationTest
 
   override lazy val environmentDefinition: EnvironmentDefinition =
     EnvironmentDefinition.P3_S1M1
-      .addConfigTransform(
+      .addConfigTransforms(
         ConfigTransforms.updateAllParticipantConfigs_(
           _.focus(_.parameters.adminWorkflow.pingResponseTimeout)
             .replace(config.NonNegativeFiniteDuration.ofSeconds(10))
-        )
+        ),
+        // `holdMessagesByP2` holds back P2's submissions via the `ProgrammableSequencer` for longer than the default
+        // slow future warning timeout, so the supervised `GrpcSequencerService` send processing would log a warning
+        _.focus(_.parameters.timeouts.processing.slowFutureWarn)
+          .replace(config.NonNegativeDuration.ofSeconds(30)),
       )
       .withSetup { implicit env =>
         import env.*

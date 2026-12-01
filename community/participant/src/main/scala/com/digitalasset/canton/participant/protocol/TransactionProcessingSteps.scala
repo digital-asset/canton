@@ -1417,7 +1417,7 @@ class TransactionProcessingSteps(
     } yield commitAndContractsAndEvent
 
   override def getCommitSetAndContractsToBeStoredAndEventFactory(
-      event: WithOpeningErrors[SignedContent[Deliver[Batch[DefaultOpenEnvelope]]]],
+      resultTs: CantonTimestamp,
       verdict: Verdict,
       pendingRequestData: RequestType#PendingRequestData,
       pendingSubmissionMap: PendingSubmissions,
@@ -1429,7 +1429,6 @@ class TransactionProcessingSteps(
     TransactionProcessorError,
     CommitAndStoreContractsAndPublishEvent,
   ] = {
-    val ts = event.event.content.timestamp
     val submitterMetaO = pendingRequestData.transactionValidationResult.submitterMetadataO
     val completionInfoO = submitterMetaO.flatMap(
       completionInfoFromSubmitterMetadataO(
@@ -1557,7 +1556,7 @@ class TransactionProcessingSteps(
         .leftMap(SynchronizerParametersError(psid, _))
 
       _ <-
-        (if (ts <= maxDecisionTime) EitherT.pure[Future, TransactionProcessorError](())
+        (if (resultTs <= maxDecisionTime) EitherT.pure[Future, TransactionProcessorError](())
          else
            EitherT.right[TransactionProcessorError](
              Future.failed(new IllegalArgumentException("Timeout message after decision time"))
@@ -1565,7 +1564,7 @@ class TransactionProcessingSteps(
 
       resultTopologySnapshot <- EitherT
         .right[TransactionProcessorError](
-          crypto.ips.awaitSnapshot(ts)
+          crypto.ips.awaitSnapshot(resultTs)
         )
 
       mediatorActiveAtResultTs <- EitherT

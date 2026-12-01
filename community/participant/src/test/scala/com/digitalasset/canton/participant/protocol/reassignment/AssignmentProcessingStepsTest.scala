@@ -959,8 +959,7 @@ final class AssignmentProcessingStepsTest
       PublishUpdateViaRecordOrderPublisher.noop,
       trafficCost = NonNegativeLong.tryCreate(123L),
     )
-    val mockDeliver = mock[Deliver[Batch[DefaultOpenEnvelope]]]
-    when(mockDeliver.timestamp).thenReturn(CantonTimestamp.Epoch)
+    val resultTs = CantonTimestamp.Epoch
 
     "succeed without errors" in {
 
@@ -971,9 +970,7 @@ final class AssignmentProcessingStepsTest
         result <- valueOrFail(
           assignmentProcessingSteps
             .getCommitSetAndContractsToBeStoredAndEventFactory(
-              NoOpeningErrors(
-                SignedContent(mockDeliver, Signature.noSignature, None, testedProtocolVersion)
-              ),
+              resultTs,
               Verdict.Approve.create(testedProtocolVersion),
               pendingRequestData,
               state.pendingAssignmentSubmissions,
@@ -993,9 +990,7 @@ final class AssignmentProcessingStepsTest
             valueOrFail(
               assignmentProcessingSteps
                 .getCommitSetAndContractsToBeStoredAndEventFactory(
-                  NoOpeningErrors(
-                    SignedContent(mockDeliver, Signature.noSignature, None, testedProtocolVersion)
-                  ),
+                  resultTs,
                   Verdict.Approve.create(testedProtocolVersion),
                   // request used MediatorGroupIndex.zero
                   pendingRequestData
@@ -1031,9 +1026,7 @@ final class AssignmentProcessingStepsTest
           valueOrFail(
             assignmentProcessingSteps
               .getCommitSetAndContractsToBeStoredAndEventFactory(
-                NoOpeningErrors(
-                  SignedContent(mockDeliver, Signature.noSignature, None, testedProtocolVersion)
-                ),
+                resultTs,
                 Verdict.Approve.create(testedProtocolVersion),
                 failingAssignmentValidation,
                 state.pendingAssignmentSubmissions,
@@ -1055,9 +1048,7 @@ final class AssignmentProcessingStepsTest
         (_persistentState, state) = deps
         result <- steps
           .getCommitSetAndContractsToBeStoredAndEventFactory(
-            NoOpeningErrors(
-              SignedContent(mockDeliver, Signature.noSignature, None, testedProtocolVersion)
-            ),
+            resultTs,
             Verdict.Approve.create(testedProtocolVersion),
             pendingAssignment,
             state.pendingAssignmentSubmissions,
@@ -1176,9 +1167,7 @@ final class AssignmentProcessingStepsTest
           valueOrFail(
             assignmentProcessingSteps
               .getCommitSetAndContractsToBeStoredAndEventFactory(
-                NoOpeningErrors(
-                  SignedContent(mockDeliver, Signature.noSignature, None, testedProtocolVersion)
-                ),
+                resultTs,
                 Verdict.Approve.create(testedProtocolVersion),
                 reassigningParticipantData,
                 state.pendingAssignmentSubmissions,
@@ -1198,9 +1187,7 @@ final class AssignmentProcessingStepsTest
           valueOrFail(
             assignmentProcessingSteps
               .getCommitSetAndContractsToBeStoredAndEventFactory(
-                NoOpeningErrors(
-                  SignedContent(mockDeliver, Signature.noSignature, None, testedProtocolVersion)
-                ),
+                resultTs,
                 Verdict.Approve.create(testedProtocolVersion),
                 pendingRequestData,
                 state.pendingAssignmentSubmissions,

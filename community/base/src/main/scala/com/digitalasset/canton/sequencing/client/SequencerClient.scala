@@ -733,7 +733,7 @@ abstract class SequencerClientImpl(
       traceContext: TraceContext,
       metricsContext: MetricsContext,
   ): EitherT[FutureUnlessShutdown, SendAsyncClientError, Unit] = {
-    val timeout = timeouts.network.duration
+    val timeout = timeouts.networkSendRequest.duration
     val messageId = signedRequest.content.messageId
 
     import SequencerClientImpl.AmplifiedSendState as State
