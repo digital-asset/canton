@@ -103,6 +103,10 @@ trait AcsCommitmentToolingIntegrationTest
         ConfigTransforms.updateMaxDeduplicationDurations(maxCommandDeduplicationDuration),
         ConfigTransforms.enableMultiSynchronizerTopologyFeatureFlag,
         ConfigTransforms.enableOldAcsCommitmentProcessor,
+        // The test holds back P2's first ACS commitments via the `ProgrammableSequencer` for longer than the default
+        // slow future warning timeout, so the supervised `GrpcSequencerService` send processing would log a warning
+        _.focus(_.parameters.timeouts.processing.slowFutureWarn)
+          .replace(config.NonNegativeDuration.ofSeconds(30)),
       )
       .updateTestingConfig(
         _.focus(_.commitmentSendDelay).replace(
@@ -152,6 +156,14 @@ trait AcsCommitmentToolingIntegrationTest
           p.dars.upload(CantonExamplesPath, synchronizerId = acmeId)
         }
         passTopologyRegistrationTimeout()
+        // The BFT block time is derived from the previous block's commits, so the first block after a
+        // sim clock jump can still carry a time from before it. Wait until both synchronizers sequence
+        // at the new time, so that the first contract of the first test does not land in an earlier
+        // commitment period than the test expects.
+        val now = environment.simClock.value.now
+        Seq(sequencer1, sequencer2).foreach(
+          TestUtils.waitForTargetTimeOnSequencer(_, now, logger)
+        )
       }
 
   "Commitment retrieval inspection" should {
@@ -777,6 +789,7 @@ trait AcsCommitmentToolingIntegrationTest
         }
 
         simClock.advance(pruningTimeout)
+        TestUtils.waitForTargetTimeOnSequencer(sequencer1, simClock.now, logger)
         logger.info(
           "Participant1 deploy some more contracts to advance the clean replay, so that it can prune past data"
         )

@@ -184,6 +184,10 @@ object HouseRules extends AutoPlugin {
       Compile / compile / javacOptions += "-Werror", // only for compile task, but not for doc task
       scalacOptions ++= Seq("-encoding", "UTF-8", "-language:postfixOps"),
       scalacOptions ++= scalaOptionsForCompileScope.value ++ unusedSymbolsChecks.value,
+      // Reuse compiler plugin class loaders (semanticdb, kind-projector, wartremover) across compiler runs
+      scalacOptions ++= onScalaVersion(scala213 =
+        Seq("-Ycache-plugin-class-loader:last-modified")
+      ).value,
       Test / scalacOptions --= scalacOptionsToDisableForTests,
       libraryDependencies ++= onScalaVersion(
         scala213 = Seq(

@@ -119,7 +119,7 @@ import com.google.rpc.status.Status as RpcStatus
 import monocle.PLens
 
 import scala.collection.immutable.SortedMap
-import scala.concurrent.{ExecutionContext, Future}
+import scala.concurrent.ExecutionContext
 import scala.util.{Failure, Success}
 
 /** The transaction processor that coordinates the Canton transaction protocol.
@@ -376,6 +376,7 @@ class TransactionProcessingSteps(
         SubmissionTrackingData.CauseWithTemplate(error),
         psid,
         transactionHash = submitterInfo.transactionHash,
+        maxSequencingTime = maxSequencingTime,
       )
 
     override def submissionId: Option[LedgerSubmissionId] = submitterInfo.submissionId
@@ -472,6 +473,7 @@ class TransactionProcessingSteps(
           // so no traffic cost has been charged
           submitterInfoWithDedupPeriod.toCompletionInfo(paidTrafficCost = NonNegativeLong.zero),
           transactionHash = submitterInfo.transactionHash,
+          maxSequencingTime = maxSequencingTime,
         ): PreparedBatch
       }
 
@@ -485,6 +487,7 @@ class TransactionProcessingSteps(
           rejectionCause,
           psid,
           transactionHash = submitterInfo.transactionHash,
+          maxSequencingTime = maxSequencingTime,
         )
         Success(Outcome(Left(trackingData)))
       }
@@ -510,6 +513,7 @@ class TransactionProcessingSteps(
         SubmissionTrackingData.TimeoutCause,
         psid,
         transactionHash = submitterInfo.transactionHash,
+        maxSequencingTime = maxSequencingTime,
       )
 
     override def embedInFlightSubmissionTrackerError(
@@ -559,6 +563,7 @@ class TransactionProcessingSteps(
       override val rootHash: RootHash,
       completionInfo: CompletionInfo,
       transactionHash: Option[Hash],
+      maxSequencingTime: CantonTimestamp,
   ) extends PreparedBatch {
     override def pendingSubmissionId: Unit = ()
 
@@ -585,6 +590,7 @@ class TransactionProcessingSteps(
         rejectionCause,
         psid,
         transactionHash = transactionHash,
+        maxSequencingTime = maxSequencingTime,
       )
     }
   }
@@ -771,6 +777,7 @@ class TransactionProcessingSteps(
       engineController: EngineController,
       decisionTimeTickRequest: SynchronizerTimeTracker.TickRequest,
       publishUpdate: PublishUpdateViaRecordOrderPublisher[SequencedEventUpdate],
+      submissionTopologySnapshotO: Option[TopologySnapshot],
   )(implicit
       traceContext: TraceContext
   ): EitherT[
@@ -905,6 +912,7 @@ class TransactionProcessingSteps(
             getEngineAbortStatus = () => engineController.abortStatus,
             reInterpretedTopLevelViews,
             usedAndCreated.hostedOnboardingPartiesO,
+            submissionTopologySnapshotO = submissionTopologySnapshotO,
           )
 
         internalConsistencyResultET = EitherT(
@@ -1442,7 +1450,7 @@ class TransactionProcessingSteps(
     } yield commitAndContractsAndEvent
 
   override def getCommitSetAndContractsToBeStoredAndEventFactory(
-      event: WithOpeningErrors[AggregatedSignedContent[Deliver[Batch[DefaultOpenEnvelope]]]],
+      resultTs: CantonTimestamp,
       verdict: Verdict,
       pendingRequestData: RequestType#PendingRequestData,
       pendingSubmissionDataO: Option[PendingSubmissionData],
@@ -1454,7 +1462,6 @@ class TransactionProcessingSteps(
     TransactionProcessorError,
     CommitAndStoreContractsAndPublishEvent,
   ] = {
-    val ts = event.event.content.timestamp
     val submitterMetaO = pendingRequestData.transactionValidationResult.submitterMetadataO
     val completionInfoO = submitterMetaO.flatMap(
       completionInfoFromSubmitterMetadataO(
@@ -1561,15 +1568,15 @@ class TransactionProcessingSteps(
       TransactionProcessorError,
       CommitAndStoreContractsAndPublishEvent,
     ] =
-      (for {
-        eventO <- EitherT.fromEither[Future](
+      for {
+        eventO <- EitherT.fromEither[FutureUnlessShutdown](
           createRejectionEvent(RejectionArgs(pendingRequestData, errorDetails))
         )
       } yield CommitAndStoreContractsAndPublishEvent(
         None,
         Seq(),
         eventO.map(event => _ => _ => event),
-      )).mapK(FutureUnlessShutdown.outcomeK)
+      )
 
     for {
       topologySnapshot <- EitherT
@@ -1582,15 +1589,18 @@ class TransactionProcessingSteps(
         .leftMap(SynchronizerParametersError(psid, _))
 
       _ <-
-        (if (ts <= maxDecisionTime) EitherT.pure[Future, TransactionProcessorError](())
-         else
-           EitherT.right[TransactionProcessorError](
-             Future.failed(new IllegalArgumentException("Timeout message after decision time"))
-           )).mapK(FutureUnlessShutdown.outcomeK)
+        if (resultTs <= maxDecisionTime)
+          EitherT.pure[FutureUnlessShutdown, TransactionProcessorError](())
+        else
+          EitherT.right[TransactionProcessorError](
+            FutureUnlessShutdown.failed[Unit](
+              new IllegalArgumentException("Timeout message after decision time")
+            )
+          )
 
       resultTopologySnapshot <- EitherT
         .right[TransactionProcessorError](
-          crypto.ips.awaitSnapshot(ts)
+          crypto.ips.awaitSnapshot(resultTs)
         )
 
       mediatorActiveAtResultTs <- EitherT

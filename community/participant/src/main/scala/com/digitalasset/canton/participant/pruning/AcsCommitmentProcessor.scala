@@ -718,16 +718,23 @@ class AcsCommitmentProcessor private (
           )
         }
         val crossesCheckpoint =
+          // a boundary beyond the timestamp range is never crossed
           if (
-            toc.timestamp > prevCheckpointBoundary
-              .plusSeconds(commitmentCheckpointInterval.duration.toSeconds)
+            prevCheckpointBoundary
+              .safeAdd(commitmentCheckpointInterval.asJava)
+              .exists(toc.timestamp > _)
           ) {
             prevCheckpointBoundary =
               previousBoundary(toc.timestamp, commitmentCheckpointInterval.duration.toSeconds)
             true
           } else false
         val crossesInterval = reconIntervalLength.exists { len =>
-          if (toc.timestamp > prevIntervalBoundary.plusSeconds(len)) {
+          // a boundary beyond the timestamp range is never crossed
+          if (
+            prevIntervalBoundary
+              .safeAdd(java.time.Duration.ofSeconds(len))
+              .exists(toc.timestamp > _)
+          ) {
             prevIntervalBoundary = previousBoundary(toc.timestamp, len)
             true
           } else false
@@ -1154,10 +1161,11 @@ class AcsCommitmentProcessor private (
       for {
         // store running commitments for checkpointing
         _ <-
+          // a checkpoint boundary beyond the timestamp range is never crossed
           if (
-            toc.timestamp > lastCheckpointTs.plusSeconds(
-              commitmentCheckpointInterval.duration.toSeconds
-            )
+            lastCheckpointTs
+              .safeAdd(commitmentCheckpointInterval.asJava)
+              .exists(toc.timestamp > _)
           ) {
             val checkpointTs = checkpointBefore(toc.timestamp)
             // snapshot still needs to run on the publish queue, so it needs to be taken here, not lower

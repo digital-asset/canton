@@ -19,13 +19,4 @@ trait IndexEventQueryService extends LedgerEndService {
       contractId: ContractId,
       eventFormat: EventFormat,
   )(implicit loggingContext: LoggingContextWithTrace): Future[GetEventsByContractIdResponse]
-
-  // TODO(i16065): Re-enable getEventsByContractKey tests
-//  def getEventsByContractKey(
-//      contractKey: Value,
-//      templateId: Ref.Identifier,
-//      requestingParties: Set[Ref.Party],
-//      endExclusiveSeqId: Option[Long],
-//  )(implicit loggingContext: LoggingContextWithTrace): Future[GetEventsByContractKeyResponse]
-
 }

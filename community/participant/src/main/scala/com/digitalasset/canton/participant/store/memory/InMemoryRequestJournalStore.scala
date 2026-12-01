@@ -48,7 +48,7 @@ class InMemoryRequestJournalStore(protected val loggerFactory: NamedLoggerFactor
           Try(MapsUtil.tryPutIdempotent(requestTable, data.rc, data))
         }
       })
-    FutureUnlessShutdown.outcomeF(Future.fromTry(result))
+    FutureUnlessShutdown.fromTry(result)
   }
 
   override def query(rc: RequestCounter)(implicit

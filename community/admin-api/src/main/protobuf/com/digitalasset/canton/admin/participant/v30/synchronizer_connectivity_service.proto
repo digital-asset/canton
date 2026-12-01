@@ -283,6 +283,19 @@ message PerformManualLsuRequest {
 
     SynchronizerConnectionConfig config = 5;
   }
+
+  // Overrides of safety checks. Unspecified or unknown values are rejected.
+  repeated LsuForceFlag force_flags = 6;
 }
 
 message PerformManualLsuResponse {}
+
+// Overrides a safety check of a logical synchronizer upgrade (manual or late).
+enum LsuForceFlag {
+  // Default value; requests with it are rejected.
+  LSU_FORCE_FLAG_UNSPECIFIED = 0;
+
+  // By default, the serial of the successor must be the serial of the current physical synchronizer plus one.
+  // With this flag, any successor serial is accepted.
+  LSU_FORCE_FLAG_ALLOW_NON_CONSECUTIVE_SERIAL = 1;
+}

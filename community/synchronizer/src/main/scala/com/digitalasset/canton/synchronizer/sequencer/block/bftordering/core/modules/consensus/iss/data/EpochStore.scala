@@ -28,6 +28,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   ViewChange,
 }
 import com.digitalasset.canton.tracing.{TraceContext, Traced}
+import com.digitalasset.canton.version.ProtocolVersion
 import com.digitalasset.nonempty.NonEmpty
 import com.google.common.annotations.VisibleForTesting
 
@@ -158,6 +159,7 @@ object EpochStore {
   def apply(
       batchAggregatorConfig: BatchAggregatorConfig,
       storage: Storage,
+      protocolVersion: ProtocolVersion,
       timeouts: ProcessingTimeout,
       loggerFactory: NamedLoggerFactory,
   )(implicit ec: ExecutionContext): EpochStore[PekkoEnv] & EpochStoreReader[PekkoEnv] =
@@ -165,7 +167,13 @@ object EpochStore {
       case _: MemoryStorage =>
         new InMemoryEpochStore()
       case dbStorage: DbStorage =>
-        new DbEpochStore(batchAggregatorConfig, dbStorage, timeouts, loggerFactory)(ec)
+        new DbEpochStore(
+          batchAggregatorConfig,
+          dbStorage,
+          protocolVersion,
+          timeouts,
+          loggerFactory,
+        )
     }
 
   final case class NumberOfRecords(

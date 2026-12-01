@@ -5,13 +5,12 @@ package com.digitalasset.canton.health
 
 import com.digitalasset.canton.lifecycle.{HasRunOnClosing, OnShutdownRunner}
 import com.digitalasset.canton.logging.TracedLogger
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.Pretty
 import org.slf4j.event.Level
 
 /** Refines the state of a [[HealthElement]] to [[ToComponentHealthState]] */
 trait HealthQuasiComponent extends HealthElement {
-  override type State <: ToComponentHealthState & PrettyPrinting
-  override protected def prettyState: Pretty[State] = Pretty[State]
+  override type State <: ToComponentHealthState
 
   def isFailed: Boolean = getState.toComponentHealthState.isFailed
   def isOk: Boolean = getState.toComponentHealthState.isOk
@@ -28,6 +27,7 @@ trait HealthComponent extends HealthQuasiComponent {
   override type State = ComponentHealthState
 
   override def closingState: ComponentHealthState = ComponentHealthState.ShutdownState
+  override protected def prettyState: Pretty[ComponentHealthState] = Pretty[ComponentHealthState]
   override protected def stateLoggingLevel(state: ComponentHealthState): Level = state.logLevel
 }
 

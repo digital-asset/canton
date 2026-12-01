@@ -476,6 +476,7 @@ private[reassignment] class AssignmentProcessingSteps(
       engineController: EngineController,
       decisionTimeTickRequest: SynchronizerTimeTracker.TickRequest,
       publishUpdate: PublishUpdateViaRecordOrderPublisher[SequencedEventUpdate],
+      submissionTopologySnapshotO: Option[TopologySnapshot],
   )(implicit
       traceContext: TraceContext
   ): EitherT[
@@ -559,7 +560,7 @@ private[reassignment] class AssignmentProcessingSteps(
   }
 
   override def getCommitSetAndContractsToBeStoredAndEventFactory(
-      event: WithOpeningErrors[AggregatedSignedContent[Deliver[Batch[DefaultOpenEnvelope]]]],
+      resultTs: CantonTimestamp,
       verdict: Verdict,
       pendingRequestData: PendingAssignment,
       pendingSubmissionDataO: Option[PendingSubmissionData],
@@ -620,7 +621,6 @@ private[reassignment] class AssignmentProcessingSteps(
       // Additional validation requested during security audit as DIA-003-013.
       // Activeness of the mediator already gets checked in Phase 3,
       // this additional validation covers the case that the mediator gets deactivated between Phase 3 and Phase 7.
-      resultTs = event.event.content.timestamp
       topologySnapshotAtTs <- EitherT(
         targetCrypto.ips.awaitSnapshot(resultTs).map(snapshot => Either.right(Target(snapshot)))
       )

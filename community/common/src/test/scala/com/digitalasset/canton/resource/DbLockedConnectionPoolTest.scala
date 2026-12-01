@@ -12,7 +12,7 @@ import com.digitalasset.canton.resource.DbLockedConnection.State
 import com.digitalasset.canton.store.db.*
 import com.digitalasset.canton.time.{Clock, SimClock, WallClock}
 import com.digitalasset.canton.tracing.TraceContext
-import com.digitalasset.canton.{BaseTest, CloseableTest, HasExecutorService}
+import com.digitalasset.canton.{BaseTest, CloseableTest, HasExecutorService, RequiresPostgresSuite}
 import org.scalatest.wordspec.FixtureAsyncWordSpec
 import org.scalatest.{Assertion, FutureOutcome}
 import org.slf4j.event.Level
@@ -305,7 +305,9 @@ trait DbLockedConnectionPoolTest
   }
 }
 
-class DbLockedConnectionPoolTestPostgres extends DbLockedConnectionPoolTest {
+class DbLockedConnectionPoolTestPostgres
+    extends DbLockedConnectionPoolTest
+    with RequiresPostgresSuite {
 
   override protected lazy val setup: PostgresDbStorageSetup =
     DbStorageSetup.postgres(loggerFactory)(executorService)

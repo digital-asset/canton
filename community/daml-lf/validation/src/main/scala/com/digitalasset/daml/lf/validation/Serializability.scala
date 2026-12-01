@@ -3,6 +3,8 @@
 
 package com.digitalasset.daml.lf.validation
 
+import cats.Eval
+import cats.syntax.flatMap.*
 import com.digitalasset.daml.lf.data.ImmArray
 import com.digitalasset.daml.lf.data.Ref.{Identifier, PackageId, QualifiedName}
 import com.digitalasset.daml.lf.language.Ast.*
@@ -31,37 +33,41 @@ private[validation] object Serializability {
 
     def checkType(): Unit = checkType(typeToSerialize)
 
-    def checkType(typ0: Type): Unit = typ0 match {
+    def checkType(typ: Type): Unit = checkTypeEval(typ).value
+
+    private def nestedCheckTypeEval(typ: Type): Eval[Unit] = Eval.defer(checkTypeEval(typ))
+
+    private def checkTypeEval(typ0: Type): Eval[Unit] = typ0 match {
       case TApp(TBuiltin(BTContractId), _) =>
-      /* Nothing to check. */
+        /* Nothing to check. */
+        Eval.Unit
       case TVar(name) =>
-        if (!vars(name)) unserializable(URFreeVar(name))
+        if (!vars(name)) unserializable(URFreeVar(name)) else Eval.Unit
       case TNat(_) =>
         unserializable(URNat)
       case TSynApp(syn, _) => unserializable(URTypeSyn(syn))
       case TTyCon(tycon) =>
         handleLookup(ctx, pkgInterface.lookupDefinition(tycon)) match {
-          case DDataType(true, _, _) => ()
+          case DDataType(true, _, _) => Eval.Unit
           case _ => unserializable(URDataType(tycon))
         }
       case TApp(TBuiltin(BTNumeric), TNat(_)) =>
+        Eval.Unit
       case TApp(TBuiltin(BTList), tArg) =>
-        checkType(tArg)
+        nestedCheckTypeEval(tArg)
       case TApp(TBuiltin(BTOptional), tArg) =>
-        checkType(tArg)
+        nestedCheckTypeEval(tArg)
       case TApp(TBuiltin(BTTextMap), tArg) =>
-        checkType(tArg)
+        nestedCheckTypeEval(tArg)
       case TApp(TApp(TBuiltin(BTGenMap), tKeys), tValues) =>
-        checkType(tKeys)
-        checkType(tValues)
+        nestedCheckTypeEval(tKeys) >> nestedCheckTypeEval(tValues)
       case TApp(tyfun, targ) =>
-        checkType(tyfun)
-        checkType(targ)
+        nestedCheckTypeEval(tyfun) >> nestedCheckTypeEval(targ)
       case TBuiltin(builtinType) =>
         builtinType match {
           case BTInt64 | BTText | BTTimestamp | BTDate | BTParty | BTBool | BTUnit |
               BTAnyException | BTUint256 =>
-            ()
+            Eval.Unit
           case BTNumeric =>
             unserializable(URNumeric)
           case BTList =>

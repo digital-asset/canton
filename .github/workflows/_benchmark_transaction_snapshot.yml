@@ -1,0 +1,148 @@
+name: Benchmark Transaction Snapshot
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: GitHub Actions runner label
+        required: true
+        type: string
+      snapshot_version:
+        description: Daml-LF snapshot version in the gs://daml-lf-snapshot-data bucket
+        default: "94db88e"
+        type: string
+      min_transaction_nodes:
+        description: Minimum number of transaction nodes required by the benchmark.
+        default: 0
+        type: number
+      min_fetch_nodes:
+        description: Minimum number of fetch nodes required by the benchmark.
+        default: 0
+        type: number
+      min_steps:
+        description: Minimum number of steps required by the benchmark.
+        default: 0
+        type: number
+      persist_benchmarking_result:
+        description: Whether to persist the generated benchmarking results back to GCS.
+        default: true
+        type: boolean
+    secrets:
+      DATADOG_API_KEY:
+        required: false
+      SLACK_WEBHOOK_TEAM_CANTON_INTERNAL:
+        required: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  benchmark_transaction_snapshot:
+    name: Benchmark Transaction Snapshot
+    runs-on: ${{ inputs.runner }}
+    env:
+      DATADOG_API_KEY: ${{ secrets.DATADOG_API_KEY }}
+      SLACK_WEBHOOK_TEAM_CANTON_INTERNAL: ${{ secrets.SLACK_WEBHOOK_TEAM_CANTON_INTERNAL }}
+      EXECUTOR_JVM_HEAP_SIZE: 14000M
+      SNAPSHOT_VERSION: ${{ inputs.snapshot_version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with: {fetch-depth: 0}
+
+      - name: Setup temporary workspace
+        uses: ./.github/actions/utils/setup_tmp_workspace
+
+      - name: Restore compile and sbt caches
+        uses: ./.github/actions/build/restore_compile_sbt_caches
+
+      - name: Setup GCP credentials for Daml-LF snapshots
+        uses: ./.github/actions/test/setup_gcp_daml
+
+      - name: Download snapshot
+        uses: ./.github/actions/nix/nix_script_run
+        env:
+          CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE: ${{ env.GOOGLE_APPLICATION_CREDENTIALS }}
+          SNAPSHOT_DIR_BASE: ${{ env.TMP_WORKSPACE }}/daml-lf-snapshot-data
+        with:
+          command: |
+            set -euo pipefail
+            export SNAPSHOT_DIR="$SNAPSHOT_DIR_BASE/$SNAPSHOT_VERSION"
+            mkdir -p "$SNAPSHOT_DIR"
+            gcloud storage cp --recursive "gs://daml-lf-snapshot-data/$SNAPSHOT_VERSION" "$SNAPSHOT_DIR_BASE"
+
+            snapshot_file="$(find "$SNAPSHOT_DIR" -maxdepth 1 -type f -name 'snapshot-*.bin' | head -n 1)"
+            if [[ -z "$snapshot_file" ]]; then
+              echo "No snapshot binary found under $SNAPSHOT_DIR" >&2
+              exit 1
+            fi
+
+            {
+              echo "SNAPSHOT_FILE=$snapshot_file"
+              echo "SNAPSHOT_DIR=$SNAPSHOT_DIR"
+              echo "SNAPSHOT_DIR_BASE=$SNAPSHOT_DIR_BASE"
+            } >> "$GITHUB_ENV"
+
+      - name: Extract snapshot choices
+        uses: ./.github/actions/nix/nix_run
+        env:
+          STANDALONE: "True"
+          EXECUTOR_NUM_CPUS: "1"
+          FAIL_ON_ERROR_IN_OUTPUT: "false"
+          TIMEOUT: "1h"
+          MIN_FETCH_NODE_COUNT: ${{ inputs.min_fetch_nodes }}
+          MIN_TX_NODE_COUNT: ${{ inputs.min_transaction_nodes }}
+          MIN_STEP_COUNT: ${{ inputs.min_steps }}
+        with:
+          command: >-
+            ./scripts/ci/sbt-ci-wrapper.sh dumpClassPath
+            "daml-lf-snapshot/testOnly com.digitalasset.daml.lf.testing.snapshot.ExtractSnapshotChoices"
+
+      - name: Run Replay benchmark
+        uses: ./.github/actions/nix/nix_script_run
+        env:
+          EXECUTOR_NUM_CPUS: "1"
+          TIMEOUT: "90m"
+        with:
+          command: |
+            mkdir -p "$SNAPSHOT_DIR/results/$GITHUB_SHA/$GITHUB_RUN_NUMBER"
+            BENCHMARKING_RESULT_FILE="$SNAPSHOT_DIR/results/$GITHUB_SHA/$GITHUB_RUN_NUMBER/benchmarking-results.json"
+            echo "BENCHMARKING_RESULT_FILE=$BENCHMARKING_RESULT_FILE" >> "$GITHUB_ENV"
+            CHOICE_NAMES=$(paste -sd, "${SNAPSHOT_FILE}.choices")
+            benchmark_command="daml-lf-snapshot/Jmh/run ReplayBenchmark -p entriesFile=$SNAPSHOT_FILE"
+            benchmark_command+=" -p choiceName=$CHOICE_NAMES -p darDir=$SNAPSHOT_DIR/dars"
+            benchmark_command+=" -rff $BENCHMARKING_RESULT_FILE -rf json"
+            ./scripts/ci/sbt-ci-wrapper.sh dumpClassPath "$benchmark_command"
+
+      - name: Upload benchmark results to GCS
+        if: inputs.persist_benchmarking_result && github.ref == 'refs/heads/main'
+        uses: ./.github/actions/nix/nix_script_run
+        env:
+          CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE: ${{ env.GOOGLE_APPLICATION_CREDENTIALS }}
+        with:
+          command: |
+            set -euo pipefail
+            gcloud storage cp --recursive "$SNAPSHOT_DIR/results" "gs://daml-lf-snapshot-data/$SNAPSHOT_VERSION"
+
+      - name: Save benchmark log as artifact
+        if: always() && env.BENCHMARKING_RESULT_FILE != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: benchmark-results-${{ github.run_number }}-${{ github.run_attempt }}
+          path: ${{ env.BENCHMARKING_RESULT_FILE }}
+          if-no-files-found: ignore
+
+      - name: Post transaction snapshot metrics to Datadog
+        if: always() && env.BENCHMARKING_RESULT_FILE != '' && github.ref == 'refs/heads/main'
+        uses: ./.github/actions/test/post_transaction_snapshot_metrics
+        with:
+          result-file: ${{ env.BENCHMARKING_RESULT_FILE }}
+          snapshot-version: ${{ inputs.snapshot_version }}
+
+      - name: Notify Slack on failure
+        if: failure() && github.repository == 'DACH-NY/canton'
+        uses: ./.github/actions/slack/slack_notify_failure_with_volunteer
+        with:
+          webhook_url: ${{ env.SLACK_WEBHOOK_TEAM_CANTON_INTERNAL }}
+          failed_job: benchmark_transaction_snapshot
+          fixed_volunteer: U03K3A3UAGY

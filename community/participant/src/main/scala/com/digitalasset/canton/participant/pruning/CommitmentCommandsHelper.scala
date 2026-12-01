@@ -32,6 +32,7 @@ import com.digitalasset.canton.version.{
   HasVersionedWrapper,
   ProtoVersion,
   ProtocolVersion,
+  ProtocolVersionValidation,
 }
 import com.digitalasset.canton.{ProtoDeserializationError, ReassignmentCounter}
 import com.digitalasset.daml.lf.data.Bytes
@@ -41,7 +42,7 @@ import upickle.default.*
 
 import java.util.Base64
 import scala.annotation.unused
-import scala.concurrent.{ExecutionContext, Future}
+import scala.concurrent.ExecutionContext
 
 @SuppressWarnings(Array("org.wartremover.warts.Null"))
 object JsonCodecs {
@@ -74,10 +75,17 @@ object JsonCodecs {
       s => ReassignmentCounter(s.toLong),
     )
 
+  // Reads back the JSON the console writes from its own participant's inspection response.
+  @SuppressWarnings(Array("com.digitalasset.canton.NoProtocolVersionValidation"))
   implicit val reassignmentIdRW: ReadWriter[ReassignmentId] =
     readwriter[String].bimap[ReassignmentId](
       reassignmentId => reassignmentId.toProtoPrimitive,
-      ReassignmentId.tryCreate,
+      s =>
+        ReassignmentId
+          .fromProtoPrimitive(s, ProtocolVersionValidation.NoValidation)
+          .valueOr(err =>
+            throw new IllegalArgumentException(s"Invalid ReassignmentId: ${err.message}")
+          ),
     )
 }
 
@@ -323,13 +331,9 @@ object CommitmentInspectContract
                   }
               }
             case _change: ActivenessChangeDetail.HasReassignmentCounter =>
-              FutureUnlessShutdown.outcomeF(
-                Future.successful(ContractCreated(): ContractState)
-              )
+              FutureUnlessShutdown.pure(ContractCreated(): ContractState)
             case _ =>
-              FutureUnlessShutdown.outcomeF(
-                Future.successful(ContractArchived(): ContractState)
-              )
+              FutureUnlessShutdown.pure(ContractArchived(): ContractState)
           }
         }.sequence
       }
@@ -659,7 +663,10 @@ object ContractAssigned
     val reassignmentIdE = assigned.reassignmentId match {
       case Some(reassignmentId) =>
         for {
-          reassignmentId <- ReassignmentId.fromProtoPrimitive(reassignmentId.id)
+          reassignmentId <- ReassignmentId.fromProtoPrimitive(
+            reassignmentId.id,
+            ProtocolVersionValidation.AlwaysValidation,
+          )
         } yield Some(reassignmentId)
       case None => Right(None: Option[ReassignmentId])
     }
@@ -680,7 +687,7 @@ final case class ContractUnassigned(
     // the reassignment counter the contract had on the source synchronizer *before* the reassignment op
     // it represents the transfer data reassignment counter - 1
     reassignmentCounterSrc: ReassignmentCounter,
-    // None if the assignation was changed usign the repair service, or if the transfer store has been pruned
+    // None if the assignation was changed using the repair service, or if the transfer store has been pruned
     reassignmentId: Option[ReassignmentId],
 ) extends ContractInactive
     with HasVersionedWrapper[ContractUnassigned] {
@@ -727,7 +734,10 @@ object ContractUnassigned
       reassignmentIdE = unassigned.reassignmentId match {
         case Some(reassignmentId) =>
           for {
-            reassignmentId <- ReassignmentId.fromProtoPrimitive(reassignmentId.id)
+            reassignmentId <- ReassignmentId.fromProtoPrimitive(
+              reassignmentId.id,
+              ProtocolVersionValidation.AlwaysValidation,
+            )
           } yield Some(reassignmentId)
         case None => Right(None: Option[ReassignmentId])
       }

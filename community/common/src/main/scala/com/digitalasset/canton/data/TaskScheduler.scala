@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.data
 
+import cats.syntax.eq.*
 import com.daml.metrics.api.MetricHandle.Counter
 import com.daml.metrics.api.MetricHandle.Gauge.CloseableGauge
 import com.daml.nameof.NameOf.functionFullName
@@ -393,7 +394,7 @@ class TaskScheduler[Task <: TimedTask](
               )
             )
         case InsertedValue(oldTimestamp) =>
-          if (oldTimestamp != timestamp)
+          if (oldTimestamp =!= timestamp)
             ErrorUtil.internalError(
               new IllegalArgumentException(
                 s"Timestamp $timestamp for sequencer counter $sequencerCounter differs from timestamp $oldTimestamp that was signalled before."

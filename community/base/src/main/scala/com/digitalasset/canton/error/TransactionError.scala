@@ -5,7 +5,11 @@ package com.digitalasset.canton.error
 
 import com.digitalasset.base.error.ErrorCode
 import com.digitalasset.canton.logging.ErrorLoggingContext
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 
 trait TransactionError extends CantonBaseError {
 
@@ -18,15 +22,21 @@ trait TransactionError extends CantonBaseError {
   final override def definiteAnswerO: Option[Boolean] = Some(definiteAnswer)
 }
 
-trait TransactionErrorPrettyPrinting extends TransactionError with PrettyPrinting {
-  override protected def pretty: Pretty[this.type] =
-    this.prettyOfString(_ =>
-      this.code.toMsg(
-        cause,
+trait TransactionErrorPrettyPrinting extends TransactionError with PrettyPrintingFromCompanion {
+  override def prettyCompanion: PrettyPrintingCompanion[TransactionErrorPrettyPrinting] =
+    TransactionErrorPrettyPrinting
+}
+
+object TransactionErrorPrettyPrinting
+    extends PrettyPrintingCompanion[TransactionErrorPrettyPrinting] {
+  override protected val pretty: Pretty[TransactionErrorPrettyPrinting] =
+    prettyOfString(error =>
+      error.code.toMsg(
+        error.cause,
         correlationId = None,
         limit = None,
       ) + "; " + ErrorLoggingContext.formatContextAsString(
-        context
+        error.context
       )
     )
 }

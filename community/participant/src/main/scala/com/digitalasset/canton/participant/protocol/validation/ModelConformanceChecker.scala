@@ -116,6 +116,7 @@ class ModelConformanceChecker(
       getEngineAbortStatus: GetEngineAbortStatus,
       reInterpretedTopLevelViews: LazyAsyncReInterpretationMap,
       hostedOnboardingPartiesO: Option[HostedOnboardingParties],
+      submissionTopologySnapshotO: Option[TopologySnapshot] = None,
   )(implicit
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, ErrorWithSubTransaction[ViewEffect], Result] = {
@@ -164,6 +165,7 @@ class ModelConformanceChecker(
               preparationTime,
               submittingParticipantO,
               topologySnapshot,
+              submissionTopologySnapshotO,
               getEngineAbortStatus,
               reInterpretedTopLevelViews,
               protocolVersion,
@@ -364,6 +366,7 @@ class ModelConformanceChecker(
       preparationTime: CantonTimestamp,
       submitterMetadataO: Option[SubmitterMetadata],
       topologySnapshot: TopologySnapshot,
+      submissionTopologySnapshotO: Option[TopologySnapshot],
       getEngineAbortStatus: GetEngineAbortStatus,
       reInterpretedTopLevelViewsET: LazyAsyncReInterpretationMap,
       protocolVersion: ProtocolVersion,
@@ -406,7 +409,12 @@ class ModelConformanceChecker(
         _,
       ) = lfTxAndMetadata
 
-      _ <- checkTxPackageVetting(topologySnapshot, lfTx, metadata.ledgerTime)
+      _ <- checkTxPackageVetting(
+        topologySnapshot,
+        submissionTopologySnapshotO,
+        lfTx,
+        metadata.ledgerTime,
+      )
 
       wfTx <- EitherT.fromEither[FutureUnlessShutdown](
         WellFormedTransaction
@@ -464,20 +472,45 @@ class ModelConformanceChecker(
   // Checks package vetting for entire (sub) transaction so also checks subview vetting
   private def checkTxPackageVetting(
       snapshot: TopologySnapshot,
+      submissionTopologySnapshotO: Option[TopologySnapshot],
       tx: LfVersionedTransaction,
       ledgerTime: CantonTimestamp,
   )(implicit traceContext: TraceContext): EitherT[FutureUnlessShutdown, Error, Unit] = {
     val requiredPackagesByParty: Map[LfPartyId, Set[LfPackageId]] = Blinding.partyPackages(tx)
-    UsableSynchronizers
-      .checkRequiredPackagesByParty(
-        snapshot,
-        requiredPackagesByParty,
-        ledgerTime,
-      )
-      .leftMap { unknown =>
-        val unvetted = Relation.from(unknown.map(ut => ut.participantId -> ut.packageId))
-        UnvettedPackages(unvetted)
-      }
+    EitherT(
+      UsableSynchronizers
+        .checkRequiredPackagesByParty(
+          snapshot,
+          requiredPackagesByParty,
+          ledgerTime,
+        )
+        .value
+        .flatMap {
+          case Right(()) => FutureUnlessShutdown.pure(Right(()))
+          case Left(unknown) =>
+            val unvetted = Relation.from(unknown.map(ut => ut.participantId -> ut.packageId))
+            submissionTopologySnapshotO match {
+              case Some(submissionSnapshot) =>
+                UsableSynchronizers
+                  .checkRequiredPackagesByParty(
+                    submissionSnapshot,
+                    requiredPackagesByParty,
+                    ledgerTime,
+                  )
+                  .value
+                  .map {
+                    case Left(_) =>
+                      Left(UnvettedPackages(unvetted, dueToTopologyChange = false))
+                    case Right(()) =>
+                      Left(UnvettedPackages(unvetted, dueToTopologyChange = true))
+                  }
+              case None =>
+                FutureUnlessShutdown.pure(
+                  Left(UnvettedPackages(unvetted, dueToTopologyChange = false))
+                )
+            }
+        }
+    )
   }
 
   /** Background:
@@ -754,7 +787,8 @@ object ModelConformanceChecker {
   }
 
   final case class UnvettedPackages(
-      unvetted: Map[ParticipantId, Set[PackageId]]
+      unvetted: Map[ParticipantId, Set[PackageId]],
+      dueToTopologyChange: Boolean = false,
   ) extends Error {
     override def prettyCompanion: PrettyPrintingCompanion[UnvettedPackages] = UnvettedPackages
   }

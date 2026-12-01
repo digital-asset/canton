@@ -110,7 +110,6 @@ private[participant] object AutomaticAssignment {
             targetTopology,
             SubmissionAccounting.participantAdmin(participantId.adminParty.toLf),
           )
-          .mapK(FutureUnlessShutdown.outcomeK)
         completionF <- EitherT.fromEither[FutureUnlessShutdown](submissionResult match {
           case AssignmentProcessingSteps.AssignmentSubmitted(completionF) => Right(completionF)
           case notSubmitted =>

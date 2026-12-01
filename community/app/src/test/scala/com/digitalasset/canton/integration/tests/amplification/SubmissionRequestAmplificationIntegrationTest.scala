@@ -708,7 +708,7 @@ object SubmissionRequestAmplificationIntegrationTest {
   )
 }
 
-class SubmissionRequestAmplificationReferenceIntegrationTestPostgres
+class SubmissionRequestAmplificationIntegrationTestPostgres
     extends SubmissionRequestAmplificationIntegrationTest {
 
   registerPlugin(new UsePostgres(loggerFactory))

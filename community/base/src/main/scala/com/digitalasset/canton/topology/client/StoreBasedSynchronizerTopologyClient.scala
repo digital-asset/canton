@@ -35,7 +35,7 @@ import com.google.common.annotations.VisibleForTesting
 import java.time.Duration as JDuration
 import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
 import scala.concurrent.duration.Duration
-import scala.concurrent.{ExecutionContext, Future, Promise}
+import scala.concurrent.{ExecutionContext, Promise}
 import scala.math.Ordering.Implicits.*
 import scala.util.Success
 import scala.util.control.NonFatal
@@ -216,7 +216,7 @@ class StoreBasedSynchronizerTopologyClient(
   )(implicit
       traceContext: TraceContext
   ): Unit = {
-    logger.debug(
+    logger.trace(
       s"Head update requested: sequenced=$sequencedTimestamp, effective=$effectiveTimestamp, approx=$approximateTimestamp, topologyChange=$topologyChange"
     )
     val curHead =
@@ -240,10 +240,6 @@ class StoreBasedSynchronizerTopologyClient(
       sequencerCounter: SequencerCounter,
       transactions: Seq[GenericSignedTopologyTransaction],
   )(implicit traceContext: TraceContext): FutureUnlessShutdown[Unit] = {
-    logger.debug(
-      s"Observed: sequenced=$sequencedTimestamp, effective=$effectiveTimestamp, numTransactions=${transactions.size}"
-    )
-
     // Advance the head timestamps; the head approximate timestamp can be advanced to the observed sequenced timestamp.
     updateHeadInternal(
       sequencedTimestamp,
@@ -419,16 +415,6 @@ class StoreBasedSynchronizerTopologyClient(
     )(logger)
     super.onClosed()
   }
-
-  override def await(condition: TopologySnapshot => Future[Boolean], timeout: Duration)(implicit
-      traceContext: TraceContext
-  ): FutureUnlessShutdown[Boolean] =
-    scheduleAwait(
-      currentSnapshotApproximation.flatMap(snapshot =>
-        FutureUnlessShutdown.outcomeF(condition(snapshot))
-      ),
-      timeout,
-    )
 
   override def awaitUS(
       condition: TopologySnapshot => FutureUnlessShutdown[Boolean],

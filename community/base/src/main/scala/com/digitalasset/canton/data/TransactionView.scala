@@ -480,7 +480,15 @@ object TransactionView
       )
       participantData <- MerkleTree.fromProtoOptionV30NoMerkleSeq(
         protoView.viewParticipantData,
-        ViewParticipantData.fromByteString(pvv, (hashOps, expectedProtocolVersion), _),
+        ViewParticipantData.fromByteString(
+          pvv,
+          ViewParticipantDataDeserializationContext(
+            hashOps,
+            expectedProtocolVersion,
+            transactionLimits,
+          ),
+          _,
+        ),
       )
 
       subViews <- TransactionSubviews.fromProtoV30(

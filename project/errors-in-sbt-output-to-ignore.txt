@@ -36,6 +36,7 @@ protobuf/lib/google/rpc/error_details\.proto
 
 # Name of the sbt command
 ^".*testOnly .*"
+^".*testManyTimes .*"
 ^checkErrors$
 
 # Sometimes SBT can't auth at Azure and re-try it

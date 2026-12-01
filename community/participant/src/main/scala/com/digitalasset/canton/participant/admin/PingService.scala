@@ -369,7 +369,7 @@ object PingService {
       if (archived.nonEmpty) {
         FutureUtil.doNotAwait(
           clock
-            .scheduleAfter(
+            .scheduleAfterCancelledOnShutdown(
               action = _ => {
                 // slowly remove contracts from acs such that we would detect duplicate responses
                 archived.foreach(contract => acs.remove(contract.contractId.contractId).discard)

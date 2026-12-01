@@ -8,6 +8,7 @@ import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeLong, PositiveInt}
 import com.digitalasset.canton.crypto.provider.symbolic.SymbolicCrypto
 import com.digitalasset.canton.data.CantonTimestamp
+import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.lifecycle.{FutureUnlessShutdown, UnlessShutdown}
 import com.digitalasset.canton.logging.NamedLoggerFactory
 import com.digitalasset.canton.metrics.{
@@ -138,7 +139,8 @@ class SendTrackerTest extends AnyWordSpec with BaseTest with MetricsUtils with F
 
   private val initialTrafficState = TrafficState.empty
   private def mkSendTracker(
-      timeoutHandler: MessageId => Unit = _ => ()
+      timeoutHandler: MessageId => Unit = _ => (),
+      initialState: TrafficState = initialTrafficState,
   ): Env = {
     val store = new InMemorySendTrackerStore()
     val topologyClient =
@@ -151,7 +153,7 @@ class SendTrackerTest extends AnyWordSpec with BaseTest with MetricsUtils with F
       DefaultTestIdentities.participant1,
       loggerFactory,
       topologyClient,
-      initialTrafficState,
+      initialState,
       testedProtocolVersion,
       new EventCostCalculator(loggerFactory),
       new TrafficConsumptionMetrics(MetricName("test"), metricsFactory(histogramInventory)),
@@ -258,6 +260,27 @@ class SendTrackerTest extends AnyWordSpec with BaseTest with MetricsUtils with F
       )
       // But not the event agnostic metrics
       assertNotInContext("test.extra-traffic-consumed", "test")
+    }
+
+    "set the extra traffic purchased metric from the initial traffic state" in {
+      mkSendTracker(initialState =
+        initialTrafficState.copy(
+          extraTrafficPurchased = NonNegativeLong.tryCreate(42),
+          serial = Some(PositiveInt.one),
+        )
+      ).discard
+
+      assertLongValue("test.extra-traffic-purchased", 42L)
+      assertInContext(
+        "test.extra-traffic-purchased",
+        "member",
+        DefaultTestIdentities.participant1.toString,
+      )
+      assertInContext(
+        "test.extra-traffic-purchased",
+        "synchronizer",
+        DefaultTestIdentities.physicalSynchronizerId.toString,
+      )
     }
 
     "not re-export metrics when replaying events older than current state" in {

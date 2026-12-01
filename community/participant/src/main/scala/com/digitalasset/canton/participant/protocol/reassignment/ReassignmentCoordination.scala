@@ -175,11 +175,15 @@ class ReassignmentCoordination(
       accounting: SubmissionAccounting,
   )(implicit
       traceContext: TraceContext
-  ): EitherT[Future, ReassignmentProcessorError, AssignmentProcessingSteps.SubmissionResult] = {
+  ): EitherT[
+    FutureUnlessShutdown,
+    ReassignmentProcessorError,
+    AssignmentProcessingSteps.SubmissionResult,
+  ] = {
     logger.debug(s"Triggering automatic assignment of reassignment `$reassignmentId`")
 
-    for {
-      inSubmission <- EitherT.fromEither[Future](
+    val submitted = for {
+      inSubmission <- EitherT.fromEither[FutureUnlessShutdown](
         reassignmentSubmissionFor(targetSynchronizerId.unwrap).toRight(
           UnknownPhysicalSynchronizer(targetSynchronizerId.unwrap, "When submitting assignment")
         )
@@ -191,10 +195,9 @@ class ReassignmentCoordination(
           targetTopology,
           accounting,
         )
-        .mapK(FutureUnlessShutdown.outcomeK)
         .semiflatMap(Predef.identity)
-        .onShutdown(Left(ApplicationShutdown))
     } yield submissionResult
+    EitherT(submitted.value.transformOnShutdown(Left(ApplicationShutdown)))
   }
 
   private[reassignment] def getStaticSynchronizerParameter[T[_]: SingletonTraverse](
@@ -367,7 +370,7 @@ trait ReassignmentSubmissionHandle {
       accounting: SubmissionAccounting,
   )(implicit
       traceContext: TraceContext
-  ): EitherT[Future, ReassignmentProcessorError, FutureUnlessShutdown[
+  ): EitherT[FutureUnlessShutdown, ReassignmentProcessorError, FutureUnlessShutdown[
     AssignmentProcessingSteps.SubmissionResult
   ]]
 }

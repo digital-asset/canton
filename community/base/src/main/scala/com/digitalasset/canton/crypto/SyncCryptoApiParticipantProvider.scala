@@ -233,7 +233,8 @@ object SyncCryptoClient {
           )
           currentApproximateTimestamp
         case Some(previousTimestamp) =>
-          if (desiredTimestamp <= previousTimestamp.immediateSuccessor)
+          // the successor of `MaxValue` lies beyond every desired timestamp
+          if (previousTimestamp.safeImmediateSuccessor.forall(desiredTimestamp <= _))
             desiredTimestamp
           else {
             import scala.Ordered.orderingToOrdered

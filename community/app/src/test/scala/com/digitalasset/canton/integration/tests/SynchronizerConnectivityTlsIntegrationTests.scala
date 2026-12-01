@@ -63,7 +63,7 @@ trait SynchronizerConnectivityTlsIntegrationTests
 //class SynchronizerConnectivityTlsReferenceIntegrationTestsDefault
 //  extends SynchronizerConnectivityTlsIntegrationTests
 
-class SynchronizerConnectivityTlsReferenceIntegrationTestsPostgres
+class SynchronizerConnectivityTlsIntegrationTestsPostgres
     extends SynchronizerConnectivityTlsIntegrationTests {
   registerPlugin(new UsePostgres(loggerFactory))
   registerPlugin(

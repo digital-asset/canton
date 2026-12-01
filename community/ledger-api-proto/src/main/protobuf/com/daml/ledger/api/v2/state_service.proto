@@ -18,6 +18,7 @@ option java_package = "com.daml.ledger.api.v2";
 // Allows clients to get state from the ledger.
 service StateService {
   // Returns a stream of the snapshot of the active contracts and incomplete (un)assignments at a ledger offset.
+  // This endpoint does not accept ``filters_by_contract_id`` in ``EventFormat``.
   // Once the stream of GetActiveContractsResponses completes,
   // the client SHOULD begin streaming updates from the update service,
   // starting at the GetActiveContractsRequest.active_at_offset specified in this request.
@@ -31,6 +32,7 @@ service StateService {
   rpc GetActiveContracts(GetActiveContractsRequest) returns (stream GetActiveContractsResponse);
 
   // Returns a page of the snapshot of the active contracts and incomplete (un)assignments at a ledger offset.
+  // This endpoint does not accept ``filters_by_contract_id`` in ``EventFormat``.
   // Once all pages are fetched by repeated calls to ``GetActiveContractsPage``,
   // the client SHOULD begin retrieving updates from the update service,
   // starting at the ``GetActiveContractsPageResponse``.``active_at_offset`` specified in this request.

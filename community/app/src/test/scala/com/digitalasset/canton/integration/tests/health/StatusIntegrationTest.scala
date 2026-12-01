@@ -178,7 +178,7 @@ sealed trait StatusIntegrationTest
   }
 }
 
-final class StatusReferenceIntegrationTestPostgres extends StatusIntegrationTest {
+final class StatusIntegrationTestPostgres extends StatusIntegrationTest {
   registerPlugin(new UsePostgres(loggerFactory))
   registerPlugin(new UseBftSequencer(loggerFactory))
 }

@@ -140,16 +140,13 @@ final class AcsReplicationSourceParticipantProcessor private (
         (),
         "Target participant has not initialized source participant",
       )
-      previousMaxOrdinalInclusive = processorStore.contractOrdinalToSendUpToExclusive.unwrap - 1
-      // Check that the target participant is requesting higher contract ordinals.
-      _ <- EitherT.cond[FutureUnlessShutdown](
-        maxContractOrdinalInclusive.unwrap > previousMaxOrdinalInclusive,
-        (),
-        s"Target participant requested contract ordinals that are not strictly increasing $maxContractOrdinalInclusive compared to previous ordinal $previousMaxOrdinalInclusive",
+      contractOrdinalToSendUpToExclusive <- EitherT.fromEither[FutureUnlessShutdown](
+        AcsReplicationSourceParticipantProcessor.contractOrdinalToSendUpToExclusive(
+          processorStore.contractOrdinalToSendUpToExclusive,
+          maxContractOrdinalInclusive,
+        )
       )
-      _ = processorStore.setContractOrdinalToSendUpToExclusive(
-        maxContractOrdinalInclusive + NonNegativeLong.one // +1 for inclusive to exclusive
-      )
+      _ = processorStore.setContractOrdinalToSendUpToExclusive(contractOrdinalToSendUpToExclusive)
     } yield progressAcsReplication()
   }
 
@@ -327,7 +324,9 @@ final class AcsReplicationSourceParticipantProcessor private (
       cryptoClient <- EitherT.fromEither[FutureUnlessShutdown](
         getCryptoClient.toRight(s"Need crypto client for signing")
       )
-      // Use signing key valid at the ACS snapshot asOf timestamp.
+      // Use the signing key valid at asOf, which both participants agree on, so that a key
+      // rotation during the replication does not fail it. The digest is sent only over the
+      // authenticated channel, which uses the participants' current keys.
       snapshot <- EitherT.right[String](cryptoClient.snapshot(asOf))
       acsDigestHash = Hash
         .build(HashPurpose.AcsReplicationDigest, HashAlgorithm.Sha256)
@@ -357,6 +356,32 @@ final class AcsReplicationSourceParticipantProcessor private (
 }
 
 object AcsReplicationSourceParticipantProcessor {
+
+  /** Validates the contract ordinal requested by the target participant and converts it to the
+    * exclusive upper bound that the source participant tracks. Separate function for unit testing.
+    *
+    * @param currentExclusive
+    *   The exclusive contract ordinal up to which the source participant has been asked to send.
+    * @param requestedMaxInclusive
+    *   The inclusive contract ordinal requested by the untrusted target participant.
+    * @return
+    *   The new exclusive upper bound, or an error if the requested ordinal is not strictly
+    *   increasing or is too large to have an exclusive upper bound.
+    */
+  private[acsreplication] def contractOrdinalToSendUpToExclusive(
+      currentExclusive: NonNegativeLong,
+      requestedMaxInclusive: NonNegativeLong,
+  ): Either[String, NonNegativeLong] =
+    for {
+      // Check that the target participant is requesting higher contract ordinals.
+      _ <- Either.cond(
+        requestedMaxInclusive.unwrap >= currentExclusive.unwrap,
+        (),
+        s"Target participant requested contract ordinals that are not strictly increasing $requestedMaxInclusive compared to previous ordinal ${currentExclusive.unwrap - 1}",
+      )
+      value <- NonNegativeLong.create(requestedMaxInclusive.unwrap + 1L).leftMap(_.message)
+    } yield value
+
   def initialize(
       psid: PhysicalSynchronizerId,
       partyId: PartyId,

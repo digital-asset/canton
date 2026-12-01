@@ -11,12 +11,13 @@ import com.digitalasset.transcode.utils.propertygenerators.SchemaGenerator
 import zio.test.*
 import zio.test.Assertion.*
 import zio.test.TestAspect.samples
+import zio.test.quiet.QuietTestReporter
 import zio.{Chunk, durationInt}
 
 import scala.language.reflectiveCalls
 import scala.util.Try
 
-trait CodecCommonSpec[P] extends ZIOSpecDefault:
+trait CodecCommonSpec[P] extends ZIOSpecDefault, QuietTestReporter:
 
   val schemaProcessor: CodecVisitor[P] | SchemaVisitor.WithResult[Dictionary[Codec[P]]]
 

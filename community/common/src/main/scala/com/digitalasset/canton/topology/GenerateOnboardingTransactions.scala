@@ -4,6 +4,7 @@
 package com.digitalasset.canton.topology
 
 import cats.data.{EitherT, OptionT}
+import cats.syntax.eq.*
 import cats.syntax.foldable.*
 import com.digitalasset.canton.concurrent.FutureSupervisor
 import com.digitalasset.canton.config.CantonRequireTypes.InstanceName
@@ -117,7 +118,7 @@ final case class GenerateOnboardingTransactions(
       // create intermediate certificate if desired
       topologySigningKey <-
         if (
-          generateIntermediateKey && rootTopologySigningKey.fingerprint == nodeId.namespace.fingerprint
+          generateIntermediateKey && rootTopologySigningKey.fingerprint === nodeId.namespace.fingerprint
         ) {
           loggingContext.info("Creating intermediate certificate for node")
           for {
@@ -169,7 +170,7 @@ final case class GenerateOnboardingTransactions(
 
       // participants need also an encryption key
       keys <-
-        if (member.code == ParticipantId.Code) {
+        if (member.code === ParticipantId.Code) {
           for {
             encryptionKey <- GenerateOnboardingTransactions.KeyHelper
               .getOrCreateEncryptionKey(crypto)(s"$instanceName-encryption")

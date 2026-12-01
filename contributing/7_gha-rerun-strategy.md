@@ -57,8 +57,10 @@ without letting flakes silently pass on `main`.
   so there is no automatic long rerun on `main` or in the merge queue. A failed check in the
   merge queue already ejects the PR, so a green rerun there would never merge anyway.
 - Policy gate: for Canton Build Required, if `Compile` or `Static Tests` failed, the rerun
-  is skipped entirely. Those failures are deterministic and not worth retrying. Timeouts
-  and cancellations are treated as failures for this decision.
+  is skipped entirely. Those failures are deterministic and not worth retrying. The same holds
+  for `Added Tests: Flakiness` and `Added Tests: PV Dev`: a test that a PR adds
+  and that fails there is flaky or broken, and a rerun would hide it. Timeouts and
+  cancellations are treated as failures for this decision.
 
 # When is a failure retried?
 
@@ -70,13 +72,14 @@ without letting flakes silently pass on `main`.
 | `push` to a tag (`v*`)              | no                       | no                              |
 | `succeed_on_error=true` job         | no                       | n/a                             |
 | `Compile` or `Static Tests` failed  | n/a (that job)           | no (whole workflow skipped)     |
+| An `Added Tests` check failed       | no                       | no (whole workflow skipped)     |
 
 # How many chances does a flaky test get on a PR?
 
 - Attempt 1: first run, then in-job failed-only rerun. That is 2 executions.
 - Attempt 2, started only if the whole workflow was red on attempt 1 and no blocked job
-  (`Compile` / `Static Tests`) failed: first run, then in-job failed-only rerun. That is
-  2 more executions.
+  (`Compile` / `Static Tests` / an `Added Tests` check) failed: first run, then in-job
+  failed-only rerun. That is 2 more executions.
 - Worst case: **4 executions** of a flaky class before the PR check stays red.
 
 A deterministic failure in `Compile` or `Static Tests` short-circuits layer 2, so those
@@ -127,7 +130,7 @@ flowchart TD
     E -- No --> RED
     RED --> F{"Workflow concluded failure<br/>on attempt #1? (PR event)"}
     F -- "No / already attempt #2" --> ZRED[PR check red]
-    F -- Yes --> G{"Compile or Static Tests failed?"}
+    F -- Yes --> G{"Compile, Static Tests or an<br/>Added Tests check failed?"}
     G -- Yes --> ZRED
     G -- No --> H["Rerun Failed Jobs workflow<br/>gh run rerun --failed  →  attempt #2"]
     H --> A2["Failed jobs re-run in attempt #2<br/>(each shard = first run + in-job rerun again)"]

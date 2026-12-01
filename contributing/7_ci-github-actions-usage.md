@@ -34,6 +34,8 @@ and `Canton Build Required` still passes. This is expected.
 - `UNRELEASED.md` and `CONTRIBUTING.md` at the repository root
 - `release-notes/*.md`
 - `contributing/*.md` and `contributing/*.png`
+- `release/*.md`
+- `.claude/skills/*.md`, including Markdown in skill subdirectories
 
 The source of truth is the `git diff-tree` path list in the
 `Detect release notes and contributor docs-only changes` step of
@@ -81,6 +83,28 @@ git commit --allow-empty -m "Run full CI"
 ```
 
 With `ci:full`, marking the pull request ready also skips the reuse and reruns every test.
+
+---
+
+# Tests added in a pull request
+
+On a pull request, `Canton Build Required` also checks the test classes declared in test
+files that the pull request adds. Changed or renamed test files do not count.
+
+- `Added Tests: Select` picks the classes. Its summary lists them, and any classes left
+  out over the limit.
+- `Added Tests: Flakiness` runs up to 3 of them (integration tests first) 50 times
+  (10 runners × 5 repetitions), on the same protocol version and with the same tests as the
+  PR-gating test job. It catches flaky tests before they reach `main`.
+- `Added Tests: PV Dev` runs up to 10 of them once on protocol version dev, which
+  pull requests do not test otherwise. It runs only on pull requests to `main`.
+
+Both checks block the pull request, and a failure of either is not rerun automatically: an
+added test that fails there is flaky or broken, and a rerun would only hide it. Fix the test.
+Other failed jobs of the same run then need a manual rerun.
+
+To reproduce a failure, run the test with the `Manual Test Many Times` workflow, see
+[Run a Test Many Times](5_ci-usage.md#run-a-test-many-times).
 
 ---
 

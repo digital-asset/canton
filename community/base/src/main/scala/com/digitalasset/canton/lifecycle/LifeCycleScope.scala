@@ -7,7 +7,11 @@ import cats.Eval
 import com.digitalasset.canton.Uninhabited
 import com.digitalasset.canton.discard.Implicits.*
 import com.digitalasset.canton.lifecycle.UnlessShutdown.{AbortedDueToShutdown, Outcome}
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.{LazyValWithContext, Thereafter, TracedLazyVal}
 import com.google.common.annotations.VisibleForTesting
@@ -61,12 +65,11 @@ private[lifecycle] final class LifeCycleScopeImpl[Discriminator](
     private[lifecycle] override val managers: Set[LifeCycleManager]
 ) extends HasSynchronizeWithClosing
     with LifeCycleScope[Discriminator]
-    with PrettyPrinting {
+    with PrettyPrintingFromCompanion {
 
   import LifeCycleScopeImpl.*
 
-  override protected def pretty: Pretty[this.type] =
-    prettyNode("LifeCycleScope", param("managers", _.managers.map(_.name.unquoted)))
+  override def prettyCompanion: PrettyPrintingCompanion[LifeCycleScopeImpl[?]] = LifeCycleScopeImpl
 
   override def isClosing: Boolean = managers.exists(_.isClosing)
 
@@ -129,7 +132,10 @@ private[lifecycle] final class LifeCycleScopeImpl[Discriminator](
     this.asInstanceOf[LifeCycleScopeImpl[DD]]
 }
 
-private[lifecycle] object LifeCycleScopeImpl {
+private[lifecycle] object LifeCycleScopeImpl
+    extends PrettyPrintingCompanion[LifeCycleScopeImpl[?]] {
+  override protected val pretty: Pretty[LifeCycleScopeImpl[?]] =
+    prettyNode("LifeCycleScope", param("managers", _.managers.map(_.name.unquoted)))
 
   /** The empty scope without managers. This is not very useful for synchronizing on, but is the
     * neutral element in the scope monoid defined by taking unions of [[LifeCycleManager]]s.

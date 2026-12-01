@@ -739,7 +739,7 @@ class RemoteParticipantReference(environment: ConsoleEnvironment, override val n
     with RemoteInstanceReference {
 
   override protected[console] def adminApiToken: Option[String] =
-    config.adminApiToken.orElse(config.token)
+    config.adminApiToken.orElse(config.token).map(_.unwrap)
 
   @Help.Summary("Return remote participant config")
   def config: RemoteParticipantConfig =
@@ -752,10 +752,11 @@ class RemoteParticipantReference(environment: ConsoleEnvironment, override val n
       name,
       command,
       config.clientLedgerApi,
-      config.token,
+      ledgerApiToken,
     )
 
-  override protected[console] def ledgerApiToken: Option[String] = config.token
+  override protected[console] def ledgerApiToken: Option[String] =
+    config.token.map(_.unwrap)
 
   private lazy val testing_ = new ParticipantTestingGroup(this, consoleEnvironment, loggerFactory)
 
@@ -1228,7 +1229,11 @@ abstract class SequencerReference(
     )
     def prune_with_retention_period(retentionPeriod: FiniteDuration): String = {
       val status = this.status()
-      val pruningTimestamp = status.now.minus(retentionPeriod.toJava)
+      val pruningTimestamp = status.now
+        .safeSubtract(retentionPeriod.toJava)
+        .valueOr(err =>
+          this.consoleEnvironment.raiseError(s"Invalid retention period $retentionPeriod: $err")
+        )
 
       prune_at(pruningTimestamp)
     }
@@ -1245,7 +1250,11 @@ abstract class SequencerReference(
         dryRun: Boolean,
     ): String = {
       val status = this.status()
-      val pruningTimestamp = status.now.minus(retentionPeriod.toJava)
+      val pruningTimestamp = status.now
+        .safeSubtract(retentionPeriod.toJava)
+        .valueOr(err =>
+          this.consoleEnvironment.raiseError(s"Invalid retention period $retentionPeriod: $err")
+        )
 
       force_prune_at(pruningTimestamp, dryRun)
     }

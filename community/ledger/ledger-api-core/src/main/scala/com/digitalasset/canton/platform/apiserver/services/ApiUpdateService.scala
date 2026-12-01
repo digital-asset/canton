@@ -64,7 +64,7 @@ final class ApiUpdateService(
       logger.debug(s"Received new update request $request.")
       Source.single(updateService.currentLedgerEnd()).flatMapConcat { ledgerEnd =>
         val validation =
-          UpdateServiceRequestValidator.validate(request.request, ledgerEnd.map(_.lastOffset))
+          UpdateServiceRequestValidator.validate(request, ledgerEnd.map(_.lastOffset))
 
         validation.fold(
           t => Source.failed(ValidationLogger.logFailureWithTrace(logger, request, t)),
@@ -185,7 +185,7 @@ final class ApiUpdateService(
     logger.debug(s"Received new update request $request.")(loggingContextWithTrace.traceContext)
     val ledgerEnd = updateService.currentLedgerEnd()
     val validation = UpdateServiceRequestValidator.validateUpdatesPageRequest(
-      req = request.request,
+      req = request,
       ledgerEnd = ledgerEnd.map(_.lastOffset),
       participantId = participantId,
       updateServiceConfig = updateServiceConfig,

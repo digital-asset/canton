@@ -54,18 +54,12 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   OrderingTopology,
   SequencingParameters,
 }
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.*
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.Consensus.ConsensusMessage.SegmentCompletedEpoch
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.Consensus.SegmentCancelledEpoch
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.ConsensusSegment.ConsensusMessage.*
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.ConsensusSegment.Start
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.ConsensusStatus.SegmentStatus
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.{
-  Availability,
-  Consensus,
-  ConsensusSegment,
-  ConsensusStatus,
-  P2PNetworkOut,
-}
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.Miscellaneous.TestBootstrapTopologyActivationTime
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.{
   BftSequencerBaseTest,
@@ -728,6 +722,11 @@ class IssSegmentModuleTest
           )
         )
         p2pBuffer.clear()
+
+        parentBuffer should contain only Consensus.ConsensusMessage.EarlyFetchPrePrepare(
+          remotePrePrepare.message
+        )
+        parentBuffer.clear()
 
         // Upon receiving enough other Prepares, module should multicast a Commit
         consensus.receive(
@@ -1488,6 +1487,10 @@ class IssSegmentModuleTest
           Seq.empty,
           Seq.empty,
         )
+        parentBuffer should contain only Consensus.ConsensusMessage.EarlyFetchPrePrepare(
+          remotePrePrepare.message
+        )
+        parentBuffer.clear()
 
         // Run the pipeToSelf, should then store the PrePrepare and send the Prepare
         val prePrepareStored =
@@ -2731,6 +2734,71 @@ class IssSegmentModuleTest
             from,
           ),
         )
+      }
+    }
+
+    "not early fetch if preprepare is not valid (but signatures were valid)" in {
+      implicit val context: ProgrammableUnitTestContext[ConsensusSegment.Message] =
+        new ProgrammableUnitTestContext
+      val p2pBuffer = new ArrayBuffer[P2PNetworkOut.Message](defaultBufferSize)
+      val parentBuffer =
+        new ArrayBuffer[Consensus.Message[ProgrammableUnitTestEnv]](defaultBufferSize)
+      val leader = otherIds(0)
+      val consensus = createIssSegmentModule[ProgrammableUnitTestEnv](
+        p2pNetworkOutModuleRef = fakeRecordingModule(p2pBuffer),
+        parentModuleRef = fakeRecordingModule(parentBuffer),
+        otherNodes = otherIds.toSet,
+        leader = leader,
+        cryptoProvider = ProgrammableUnitTestEnv.noSignatureCryptoProvider,
+      )(
+        epochInfo = SecondEpochInfo
+      )
+
+      consensus.receive(ConsensusSegment.Start)
+      context.runPipedMessagesAndReceiveOnModule(consensus)
+
+      val blockMetadata = secondEpochBlockMetadata4Nodes.head
+
+      Table(
+        ("How many acks", "produces warning"),
+        (1, true),
+        (2, false),
+      ).forEvery { (numAcks, producesWarning) =>
+        val remotePrePrepare =
+          PrePrepare.create(
+            blockMetadata,
+            ViewNumber.First,
+            OrderingBlock(
+              Seq(
+                ProofOfAvailability(
+                  aBatchId,
+                  otherIds
+                    .map(AvailabilityAck(_, Signature.noSignature))
+                    .take(numAcks),
+                  EpochNumber.First,
+                )
+              )
+            ),
+            CanonicalCommitSet(Set.empty),
+            otherIds(0),
+          )
+
+        loggerFactory.assertLoggedWarningsAndErrorsSeq(
+          consensus.receive(PbftSignedNetworkMessage(remotePrePrepare.fakeSign)),
+          xs =>
+            if (producesWarning) {
+              xs.loneElement.warningMessage should include("PrePrepare validation failed")
+            } else { xs shouldBe empty },
+        )
+
+        p2pBuffer shouldBe empty
+        val expectedParentBuffer =
+          if (producesWarning) Seq.empty
+          else
+            Seq(
+              Consensus.ConsensusMessage.EarlyFetchPrePrepare(remotePrePrepare)
+            )
+        parentBuffer should contain theSameElementsAs expectedParentBuffer
       }
     }
   }

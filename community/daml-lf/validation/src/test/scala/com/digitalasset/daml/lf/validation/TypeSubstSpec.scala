@@ -3,6 +3,7 @@
 
 package com.digitalasset.daml.lf.validation
 
+import com.digitalasset.daml.lf.data.Ref
 import com.digitalasset.daml.lf.language.Ast.*
 import com.digitalasset.daml.lf.testing.parser.Implicits.*
 import com.digitalasset.daml.lf.testing.parser.ParserParameters
@@ -88,6 +89,15 @@ class TypeSubstSpec extends AnyWordSpec with TableDrivenPropertyChecks with Matc
       val input = t"forall beta1. forall beta2. alpha (beta1 beta2)"
       TypeSubst.substitute(subst1, TypeSubst.substitute(subst0, input)) shouldEqual input
 
+    }
+
+    "should not capture a free variable when renaming a binder" in {
+      // `$` is allowed in names, so the input may use the names given to fresh variables
+      val fresh = Ref.Name.assertFromString("$freshVar0")
+      val subst = Map(n"alpha" -> t"beta")
+
+      TypeSubst.substitute(subst, t"forall beta. alpha -> beta -> $fresh") shouldEqual
+        t"forall gamma. beta -> gamma -> $fresh"
     }
   }
 }

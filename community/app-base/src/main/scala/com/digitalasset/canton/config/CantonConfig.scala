@@ -91,7 +91,11 @@ import com.digitalasset.canton.sequencing.authentication.{
   AuthenticationTokenManagerExponentialBackoffJitterConfig,
 }
 import com.digitalasset.canton.sequencing.client.SequencerClientConfig
-import com.digitalasset.canton.synchronizer.config.{DeclarativeSequencerConfig, PublicServerConfig}
+import com.digitalasset.canton.synchronizer.config.{
+  DeclarativeSequencerConfig,
+  PublicServerConfig,
+  SequencerPublicApiAuthConfig,
+}
 import com.digitalasset.canton.synchronizer.mediator.{
   DeduplicationStoreConfig,
   DelayedVerdictSenderConfig,
@@ -134,6 +138,7 @@ import com.digitalasset.canton.synchronizer.sequencer.config.{
 }
 import com.digitalasset.canton.synchronizer.sequencer.time.DisasterRecoverySequencingTimeUpperBound
 import com.digitalasset.canton.synchronizer.sequencer.traffic.SequencerTrafficConfig
+import com.digitalasset.canton.topology.UniqueIdentifier
 import com.digitalasset.canton.tracing.{TraceContext, TracingConfig}
 import com.digitalasset.canton.util.BytesUnit
 import com.digitalasset.daml.lf.engine.EngineLoggingConfig
@@ -540,6 +545,7 @@ trait SharedCantonConfig[Self] extends ConfigDefaults[Option[DefaultPorts], Self
         alphaAcsReplicationSupport = participantParameters.alphaAcsReplicationSupport,
         batchingConfig = participantParameters.batching,
         cachingConfigs = participantParameters.caching,
+        enableCantonAcsConsistencyChecks = participantParameters.enableCantonAcsConsistencyChecks,
       )
     }
 
@@ -620,7 +626,38 @@ trait SharedCantonConfig[Self] extends ConfigDefaults[Option[DefaultPorts], Self
       ),
     )
 
-  def dumpString: String
+  /** The config rendered with confidential values masked */
+  protected def maskedDump: ConfigValue
+
+  /** renders the config as a string (used for dumping config for diagnostic purposes) */
+  def dumpString: String =
+    "canton " + maskedDump.render(CantonConfig.defaultConfigRenderer)
+
+  /** Renders a configuration file such that we can write it to the log-file on startup.
+    *
+    * Unlike [[dumpString]], to make logs more concise and readable, this only renders the values
+    * that were set by the user. `config` is the raw merged config without defaults.
+    *
+    * Since `config` may contain confidential data, we must merge the masked values from the fully
+    * loaded config. We do so by rendering it and then merging the two trees, using `config` as a
+    * structural skeleton, that we fill in with the masked leaf values from the loaded config.
+    */
+  def dumpStringWithoutDefaults(explicitConfig: Config): String = {
+    import scala.jdk.CollectionConverters.*
+    def go(skeleton: ConfigValue, masked: ConfigValue): ConfigValue = (skeleton, masked) match {
+      case (obj: ConfigObject, maskedObj: ConfigObject) =>
+        obj.asScala.foldLeft(obj) { case (acc, (key, value)) =>
+          Option(maskedObj.get(key))
+            .fold(acc.withoutKey(key))(maskedValue => acc.withValue(key, go(value, maskedValue)))
+        }
+      case (lst: ConfigList, maskedLst: ConfigList) =>
+        ConfigValueFactory.fromIterable(lst.asScala.lazyZip(maskedLst.asScala).map(go).asJava)
+      case _ => masked
+    }
+    // Resolve config _before_ redacting confidential fields
+    go(explicitConfig.resolve().root().get("canton"), maskedDump)
+      .render(CantonConfig.defaultConfigRenderer)
+  }
 
   def mergeDynamicChanges(newConfig: Self): Self
 
@@ -679,9 +716,8 @@ final case class CantonConfig(
     features: CantonFeatures = CantonFeatures(),
 ) extends SharedCantonConfig[CantonConfig] {
 
-  /** dump config to string (without sensitive data) */
-  /** renders the config as a string (used for dumping config for diagnostic purposes) */
-  def dumpString: String = CantonConfig.makeConfidentialString(this)
+  override protected def maskedDump: ConfigValue =
+    CantonConfig.confidentialConfigWriter.to(this)
 
   /** run a validation on the current config and return possible warning messages */
   private def validate(
@@ -1147,12 +1183,30 @@ object CantonConfig {
 
     lazy implicit final val throughputCapConfigReader
         : ConfigReader[BlockSequencerConfig.ThroughputCapConfig] = {
-      implicit val throughputCapByMessageTypeConfigReader
-          : ConfigReader[BlockSequencerConfig.ThroughputCapByMessageTypeConfig] = {
-        import com.digitalasset.canton.synchronizer.sequencer.BlockSequencerConfig.IndividualThroughputCapConfig.ConfigImplicits.individualCapConfigReader
-        deriveReader[BlockSequencerConfig.ThroughputCapByMessageTypeConfig]
+      import BlockSequencerConfig.ThroughputCapByMessageTypeConfig.ConfigImplicits.throughputCapByMessageTypeConfigReader
+      implicit val legacyObservationPeriodReader: ConfigReader[PositiveInt] =
+        ConfigReader[Int].emap(value =>
+          PositiveInt
+            .create(value)
+            .leftMap(reason => CannotConvert(value.toString, "PositiveInt", reason.toString))
+        )
+      implicit val legacyIndividualReader
+          : ConfigReader[BlockSequencerConfig.LegacyIndividualThroughputCapConfig] =
+        deriveReader[BlockSequencerConfig.LegacyIndividualThroughputCapConfig]
+      implicit val legacyMessagesReader
+          : ConfigReader[BlockSequencerConfig.LegacyThroughputCapByMessageTypeConfig] =
+        deriveReader[BlockSequencerConfig.LegacyThroughputCapByMessageTypeConfig]
+      val legacyReader = deriveReader[BlockSequencerConfig.LegacyThroughputCapConfig].map {
+        legacy =>
+          elc.warn(
+            "The fixed message-type sequencer throughput-cap configuration is deprecated. " +
+              "Use named messages entries with explicit request-type and observation-period-seconds instead. " +
+              "The parent observation-period-seconds is inherited by legacy caps; delayed-activation is ignored."
+          )
+          legacy.toThroughputCapConfig
       }
       deriveReader[BlockSequencerConfig.ThroughputCapConfig]
+        .orElse(legacyReader)
     }
 
     lazy implicit final val individualCircuitBreakerConfigReader
@@ -1689,6 +1743,15 @@ object CantonConfig {
     implicit val mediatorNodeConfigReader: ConfigReader[MediatorNodeConfig] =
       deriveReader[MediatorNodeConfig]
 
+    implicit val sequencerPublicApiAuthConfigReader: ConfigReader[SequencerPublicApiAuthConfig] = {
+      implicit val uidReader: ConfigReader[UniqueIdentifier] = ConfigReader.fromString(str =>
+        UniqueIdentifier
+          .fromProtoPrimitive_(str)
+          .leftMap(err => CannotConvert(str, "UniqueIdentifier", err.message))
+      )
+      deriveReader[SequencerPublicApiAuthConfig]
+    }
+
     implicit val publicServerConfigReader: ConfigReader[PublicServerConfig] =
       deriveReader[PublicServerConfig]
 
@@ -1732,6 +1795,9 @@ object CantonConfig {
   class ConfigWriters(confidential: Boolean) {
     import BaseCantonConfig.Writers.*
     val confidentialWriter = new ConfidentialConfigWriter(confidential)
+
+    implicit def confidentialValueWriter[A: ConfigWriter]: ConfigWriter[Confidential[A]] =
+      confidentialWriter.confidentialValueWriter[A]
 
     implicit val nonNegativeDurationWriter: ConfigWriter[config.NonNegativeDuration] =
       ConfigWriter.toString { x =>
@@ -1960,9 +2026,7 @@ object CantonConfig {
 
     lazy implicit final val authServiceConfigWriter: ConfigWriter[AuthServiceConfig] = {
       implicit val authorizedUserWriter: ConfigWriter[AuthorizedUser] =
-        confidentialWriter[AuthorizedUser](
-          _.copy(userId = "****")
-        )
+        deriveWriter[AuthorizedUser]
       implicit val authServiceAccessLevelWriter: ConfigWriter[AccessLevel] =
         deriveEnumerationWriter[AccessLevel]
       implicit val authServiceConfigJwtEs256CrtWriter: ConfigWriter[AuthServiceConfig.JwtEs256Crt] =
@@ -1975,9 +2039,7 @@ object CantonConfig {
         deriveWriter[AuthServiceConfig.JwtJwks]
       implicit val authServiceConfigUnsafeJwtHmac256Writer
           : ConfigWriter[AuthServiceConfig.UnsafeJwtHmac256] =
-        confidentialWriter[AuthServiceConfig.UnsafeJwtHmac256](
-          _.copy(secret = NonEmptyString.tryCreate("****"))
-        )
+        deriveWriter[AuthServiceConfig.UnsafeJwtHmac256]
       implicit val authServiceConfigWildcardWriter: ConfigWriter[AuthServiceConfig.Wildcard.type] =
         deriveWriter[AuthServiceConfig.Wildcard.type]
       implicit val authServiceConfigPartyJwtWriter: ConfigWriter[AuthServiceConfig.PartyJwt] =
@@ -2030,10 +2092,7 @@ object CantonConfig {
 
     lazy implicit final val throughputCapConfigWriter
         : ConfigWriter[BlockSequencerConfig.ThroughputCapConfig] = {
-      import BlockSequencerConfig.IndividualThroughputCapConfig.ConfigImplicits.individualCapConfigWriter
-      implicit val throughputCapByMessageTypeConfigWriter
-          : ConfigWriter[BlockSequencerConfig.ThroughputCapByMessageTypeConfig] =
-        deriveWriter[BlockSequencerConfig.ThroughputCapByMessageTypeConfig]
+      import BlockSequencerConfig.ThroughputCapByMessageTypeConfig.ConfigImplicits.throughputCapByMessageTypeConfigWriter
       deriveWriter[BlockSequencerConfig.ThroughputCapConfig]
     }
     lazy implicit final val individualCircuitBreakerConfigWriter
@@ -2067,19 +2126,27 @@ object CantonConfig {
         : ConfigWriter[SequencerWriterConfig.LowLatency] =
       deriveWriter[SequencerWriterConfig.LowLatency]
 
+    lazy implicit val sequencerPublicApiAuthConfigWriter
+        : ConfigWriter[SequencerPublicApiAuthConfig] = {
+      implicit val uidWriter: ConfigWriter[UniqueIdentifier] =
+        ConfigWriter[String].contramap(_.toProtoPrimitive)
+      deriveWriter[SequencerPublicApiAuthConfig]
+    }
+
     lazy implicit val publicServerConfigWriter: ConfigWriter[PublicServerConfig] =
       deriveWriter[PublicServerConfig]
 
-    lazy implicit val memoryWriter: ConfigWriter[StorageConfig.Memory] =
-      deriveWriter[StorageConfig.Memory]
-    lazy implicit val h2Writer: ConfigWriter[DbConfig.H2] =
-      confidentialWriter[DbConfig.H2](x => x.copy(config = DbConfig.hideConfidential(x.config)))
-    lazy implicit val postgresWriter: ConfigWriter[DbConfig.Postgres] =
-      confidentialWriter[DbConfig.Postgres](x =>
-        x.copy(config = DbConfig.hideConfidential(x.config))
-      )
-    lazy implicit val storageConfigWriter: ConfigWriter[StorageConfig] =
+    lazy implicit val storageConfigWriter: ConfigWriter[StorageConfig] = {
+      // the raw database config can contain confidential values (passwords, urls)
+      implicit val dbConfigWriter: ConfigWriter[Config] =
+        confidentialWriter.rawConfigWriter(DbConfig.hideConfidential)
+      implicit val memoryWriter: ConfigWriter[StorageConfig.Memory] =
+        deriveWriter[StorageConfig.Memory]
+      implicit val h2Writer: ConfigWriter[DbConfig.H2] = deriveWriter[DbConfig.H2]
+      implicit val postgresWriter: ConfigWriter[DbConfig.Postgres] =
+        deriveWriter[DbConfig.Postgres]
       deriveWriter[StorageConfig]
+    }
     lazy implicit val dbLockConfigWriter: ConfigWriter[DbLockConfig] = deriveWriter[DbLockConfig]
     lazy implicit val lockedConnectionConfigWriter: ConfigWriter[DbLockedConnectionConfig] =
       deriveWriter[DbLockedConnectionConfig]
@@ -2240,8 +2307,11 @@ object CantonConfig {
     implicit val tracingConfigDisabledSpanExporterWriter
         : ConfigWriter[TracingConfig.Exporter.Disabled.type] =
       deriveWriter[TracingConfig.Exporter.Disabled.type]
-    implicit val tracingConfigOtlpSpanExporterWriter: ConfigWriter[TracingConfig.Exporter.Otlp] =
+    implicit val tracingConfigOtlpSpanExporterWriter: ConfigWriter[TracingConfig.Exporter.Otlp] = {
+      implicit val httpRequestHeadersWriter: ConfigWriter[Confidential.HttpRequestHeaders] =
+        confidentialWriter.httpRequestHeadersWriter
       deriveWriter[TracingConfig.Exporter.Otlp]
+    }
     implicit val tracingConfigSpanExporterWriter: ConfigWriter[TracingConfig.Exporter] =
       deriveWriter[TracingConfig.Exporter]
     implicit val tracingConfigAlwaysOnSamplerWriter: ConfigWriter[TracingConfig.Sampler.AlwaysOn] =
@@ -2543,11 +2613,6 @@ object CantonConfig {
   private lazy val confidentialConfigWriter: ConfigWriter[CantonConfig] =
     makeWriter(confidential = true)
 
-  def makeConfidentialString(config: CantonConfig): String =
-    "canton " + confidentialConfigWriter
-      .to(config)
-      .render(CantonConfig.defaultConfigRenderer)
-
   /** Parses and merges the provided configuration files into a single
     * [[com.typesafe.config.Config]]. Also loads and merges the default config (as defined by the
     * Lightbend config library) with the provided configuration files. Unless you know that you
@@ -2588,52 +2653,6 @@ object CantonConfig {
       parsedFiles <- parseConfigs(verifiedFiles)
       combinedConfig = mergeConfigs(parsedFiles)
     } yield combinedConfig
-
-  /** Renders a configuration file such that we can write it to the log-file on startup */
-  def renderForLoggingOnStartup(config: Config): String = {
-    import scala.jdk.CollectionConverters.*
-    val replace =
-      Set("secret", "pw", "password", "ledger-api-jdbc-url", "jdbc", "token", "admin-token")
-    val blinded = ConfigValueFactory.fromAnyRef("****")
-    def goVal(key: String, c: ConfigValue): ConfigValue =
-      c match {
-        case lst: ConfigList => goLst(lst)
-        case obj: ConfigObject =>
-          goObj(obj)
-        case other =>
-          if (replace.contains(key))
-            blinded
-          else other
-      }
-    def goObj(c: ConfigObject): ConfigObject = {
-      val resolved = Try(c.isEmpty).isSuccess
-      if (resolved) {
-        c.entrySet().asScala.map(x => (x.getKey, x.getValue)).foldLeft(c) {
-          case (acc, (key, value)) =>
-            acc.withValue(key, goVal(key, value))
-        }
-      } else c
-    }
-    def goLst(c: ConfigList): ConfigList = {
-      val mapped = (0 until c.size()) map { idx =>
-        goVal("idx", c.get(idx))
-      }
-      ConfigValueFactory.fromIterable(mapped.asJava)
-    }
-    def go(c: Config): Config =
-      c
-        .root()
-        .entrySet()
-        .asScala
-        .map(x => (x.getKey, x.getValue))
-        .foldLeft(c) { case (subConfig, (key, obj)) =>
-          subConfig.withValue(key, goVal(key, obj))
-        }
-    go(config.resolve()) // Resolve config _before_ redacting confidential fields
-      .root()
-      .get("canton")
-      .render(CantonConfig.defaultConfigRenderer)
-  }
 
   private def verifyThatFilesCanBeRead(
       files: NonEmpty[Seq[File]]

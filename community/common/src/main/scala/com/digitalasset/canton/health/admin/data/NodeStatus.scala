@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.health.admin.data
 
+import cats.syntax.eq.*
 import cats.syntax.functor.*
 import cats.syntax.option.*
 import com.digitalasset.canton.ProtoDeserializationError.UnrecognizedEnum
@@ -177,7 +178,7 @@ final case class TopologyQueueStatus(manager: Int, dispatcher: Int, clients: Int
   def toProtoV30: v30.TopologyQueueStatus =
     v30.TopologyQueueStatus(manager = manager, dispatcher = dispatcher, clients = clients)
 
-  def isIdle: Boolean = Seq(manager, dispatcher, clients).forall(_ == 0)
+  def isIdle: Boolean = Seq(manager, dispatcher, clients).forall(_ === 0)
 
   override def prettyCompanion: PrettyPrintingCompanion[TopologyQueueStatus] =
     TopologyQueueStatus

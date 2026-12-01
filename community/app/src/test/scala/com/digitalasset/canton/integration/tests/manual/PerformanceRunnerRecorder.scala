@@ -599,7 +599,7 @@ object PerformanceRunnerRecorder {
                 filtersByParty = allParties.map(_.toLf -> Filters(Nil)).toMap,
                 filtersForAnyParty = None,
                 verbose = false,
-                filtersByContractId = Seq.empty,
+                filtersByContractId = None,
               )
             ),
             transactionShape = TRANSACTION_SHAPE_ACS_DELTA,

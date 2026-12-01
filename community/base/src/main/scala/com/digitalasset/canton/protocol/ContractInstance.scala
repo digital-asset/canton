@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.protocol
 
+import cats.Eq
 import cats.syntax.either.*
 import com.digitalasset.canton.LfPartyId
 import com.digitalasset.canton.data.CantonTimestamp
@@ -58,6 +59,8 @@ sealed trait GenContractInstance extends PrettyPrintingFromCompanion {
 }
 
 object GenContractInstance extends PrettyPrintingCompanion[GenContractInstance] {
+  implicit val eqContractInstance: Eq[ContractInstance] = Eq.fromUniversalEquals
+
   override protected val pretty: Pretty[GenContractInstance] =
     ContractInstance.prettyGenContractInstance
 }

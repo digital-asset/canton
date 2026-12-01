@@ -11,17 +11,16 @@ import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.lifecycle.{CloseContext, FutureUnlessShutdown}
 import com.digitalasset.canton.logging.pretty.Pretty
 import com.digitalasset.canton.logging.{ErrorLoggingContext, NamedLoggerFactory, TracedLogger}
-import com.digitalasset.canton.protocol.BftOrdererLimits
+import com.digitalasset.canton.protocol.BftOrdererLimitsView
 import com.digitalasset.canton.resource.DbStorage.Profile.{H2, Postgres}
 import com.digitalasset.canton.resource.{DbStorage, DbStore}
-import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.store.db.DbDeserializationException
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.bindings.pekko.PekkoModuleSystem.{
   PekkoEnv,
   PekkoFutureUnlessShutdown,
 }
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.integration.canton.SupportedVersions
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.integration.canton.topology.TopologyActivationTime
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.EpochState
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.data.EpochStore.{
   Block,
   Epoch,
@@ -31,10 +30,6 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.mod
   EpochStore,
   EpochStoreReader,
 }
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.{
-  EpochState,
-  IssConsensusModule,
-}
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.BftOrderingIdentifiers.{
   BftNodeId,
   BlockNumber,
@@ -42,13 +37,16 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   EpochNumber,
   ViewNumber,
 }
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.SignedMessage
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.ordering.iss.EpochInfo
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.ordering.{
   CommitCertificate,
   OrderedBlock,
   OrderedBlockForOutput,
   OrderingMode,
+}
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.{
+  SignedMessage,
+  SignedMessageContentParser,
 }
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.ConsensusSegment.ConsensusMessage
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.ConsensusSegment.ConsensusMessage.{
@@ -61,10 +59,9 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
 }
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.Miscellaneous.updateBulk
 import com.digitalasset.canton.synchronizer.sequencing.sequencer.bftordering.v30
-import com.digitalasset.canton.synchronizer.sequencing.sequencer.bftordering.v30.ConsensusMessage as ProtoConsensusMessage
 import com.digitalasset.canton.tracing.{TraceContext, Traced}
 import com.digitalasset.canton.util.BatchAggregator
-import com.digitalasset.canton.version.ProtocolVersionValidation
+import com.digitalasset.canton.version.{ProtocolVersion, ProtocolVersionValidation}
 import com.digitalasset.canton.{ProtoDeserializationError, RichGeneratedMessage}
 import com.digitalasset.nonempty.NonEmpty
 import com.google.protobuf.ByteString
@@ -73,6 +70,7 @@ import slick.jdbc.{GetResult, PositionedResult, SetParameter}
 
 import scala.collection.immutable
 import scala.concurrent.ExecutionContext
+import scala.reflect.ClassTag
 import scala.util.Try
 
 import DbEpochStore.*
@@ -80,6 +78,7 @@ import DbEpochStore.*
 class DbEpochStore(
     batchAggregatorConfig: BatchAggregatorConfig,
     override protected val storage: DbStorage,
+    protocolVersion: ProtocolVersion,
     override protected val timeouts: ProcessingTimeout,
     override protected val loggerFactory: NamedLoggerFactory,
 )(implicit ec: ExecutionContext)
@@ -92,6 +91,11 @@ class DbEpochStore(
 
   private val profile = storage.profile
 
+  // Stored signed messages use the framework's versioned format only for protocol versions above
+  //  v38. For lower protocol versions, the raw `v30.SignedMessage` format is kept,
+  //  otherwise the stored data compatibility would be broken
+  private val useVersionedSignedMessageFormat: Boolean = protocolVersion > ProtocolVersion.v38
+
   private implicit val readEpoch: GetResult[EpochInfo] = GetResult { r =>
     EpochInfo(
       EpochNumber(r.nextLong()),
@@ -101,46 +105,32 @@ class DbEpochStore(
     )
   }
 
-  @SuppressWarnings(Array("com.digitalasset.canton.NoProtocolVersionValidation"))
+  // Trusted path from DB: data was already validated when it was written.
+  //  Without validation, the limits are not read and the actual sender is not needed.
   private implicit val readPbftMessage: GetResult[SignedMessage[PbftNetworkMessage]] =
     GetResult(
-      parseSignedMessage(from =>
-        // actual sender is not needed when reading from the store
-        // Trusted path from DB: data was already validated when it was written.
-        // Without validation, the limits are not read.
-        IssConsensusModule.parseConsensusNetworkMessage(
-          ProtocolVersionValidation.NoValidation,
-          BftOrdererLimits.default,
-          from,
-          actualSender = None,
-          _,
+      parseTrustedSignedMessage(
+        SignedMessageContentParser.fromCompanion(PbftNetworkMessage)(originator =>
+          ConsensusSegmentDeserializationContext(originator, None, BftOrdererLimitsView.default)
         )
       )
     )
 
-  @SuppressWarnings(Array("com.digitalasset.canton.NoProtocolVersionValidation"))
-  private implicit val tryReadPrePrepareMessageAndEpochInfo: GetResult[(PrePrepare, EpochInfo)] =
+  private implicit val tryReadPrePrepareMessageAndEpochInfo: GetResult[(PrePrepare, EpochInfo)] = {
+    val trustedPrePrepareParser: SignedMessageContentParser[PrePrepare] =
+      SignedMessageContentParser.fromCompanion(PrePrepare)(originator =>
+        ConsensusSegmentDeserializationContext(originator, None, BftOrdererLimitsView.default)
+      )
+
     GetResult { r =>
-      // Trusted path from DB: data was already validated when it was written.
-      // Without validation, the limits are not read.
-      val prePrepare =
-        parseSignedMessage(originator =>
-          PrePrepare.fromProtoConsensusMessage(
-            ProtocolVersionValidation.NoValidation,
-            // actual sender is not needed when reading from the store
-            ConsensusSegmentDeserializationContext(originator, None, BftOrdererLimits.default),
-            _,
-          )
-        )(r)
+      val prePrepare = parseTrustedSignedMessage(trustedPrePrepareParser)(r)
       prePrepare.message -> readEpoch(r)
     }
-
-  private implicit val readCommitMessage: GetResult[SignedMessage[Commit]] = GetResult {
-    // actual sender is not needed when reading from the store
-    parseSignedMessage(originator =>
-      Commit.fromProtoConsensusMessage(claimedOriginatorAndActualSender = (originator, None), _)
-    )
   }
+
+  private implicit val readCommitMessage: GetResult[SignedMessage[Commit]] = GetResult(
+    parseTrustedSignedMessage(Commit.innerSignedMessageParser)
+  )
 
   private val insertInProgressPbftMessagesBatchAggregator =
     BatchAggregator(
@@ -182,33 +172,37 @@ class DbEpochStore(
 
   // Trusted path from DB: data was already validated when it was written.
   @SuppressWarnings(Array("com.digitalasset.canton.NoProtocolVersionValidation"))
-  private def parseSignedMessage[A <: PbftNetworkMessage](
-      parse: BftNodeId => ProtoConsensusMessage => ByteString => ParsingResult[A]
+  private def parseTrustedSignedMessage[A <: PbftNetworkMessage: ClassTag](
+      parser: SignedMessageContentParser[A]
   )(
       r: PositionedResult
   ): SignedMessage[A] = {
     val messageBytes = r.nextBytes()
-
-    val messageOrError = for {
-      signedMessageProto <- Try(v30.SignedMessage.parseFrom(messageBytes)).toEither
-        .leftMap(x => ProtoDeserializationError.OtherError(x.toString))
-      message <- SignedMessage.fromProtoWithNodeId(
-        ProtocolVersionValidation.NoValidation,
-        v30.ConsensusMessage,
-        SupportedVersions.ProtoData30,
-      )(parse)(
-        signedMessageProto
-      )
-    } yield message
-
-    messageOrError.fold(
-      error => throw new DbDeserializationException(s"Could not deserialize pbft message: $error"),
-      identity,
+    val messageOrError =
+      if (useVersionedSignedMessageFormat)
+        SignedMessage.fromTrustedByteStringTyped(parser)(
+          ByteString.copyFrom(messageBytes)
+        )
+      else
+        for {
+          signedMessageProto <- Try(v30.SignedMessage.parseFrom(messageBytes)).toEither
+            .leftMap(x => ProtoDeserializationError.OtherError(x.toString))
+          message <- SignedMessage.fromProtoV30(
+            ProtocolVersionValidation.NoValidation,
+            parser,
+          )(signedMessageProto)
+        } yield message
+    messageOrError.valueOr(error =>
+      throw new DbDeserializationException(s"Could not deserialize pbft message: $error")
     )
   }
 
   private implicit val setPbftMessagesParameter: SetParameter[SignedMessage[PbftNetworkMessage]] =
-    (msg, pp) => pp >> msg.toProtoV1.checkedToByteString
+    (msg, pp) =>
+      pp >> (
+        if (useVersionedSignedMessageFormat) msg.toByteString
+        else msg.toProtoV30.checkedToByteString
+      )
 
   override def startEpoch(
       epoch: EpochInfo

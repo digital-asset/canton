@@ -4,6 +4,7 @@
 package com.digitalasset.canton.performance.console
 
 import com.daml.ledger.javaapi.data.Party
+import com.digitalasset.canton.lifecycle.UnlessShutdown
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.metrics.MetricsFactoryProvider
 import com.digitalasset.canton.performance.PartyRole.*
@@ -16,14 +17,14 @@ import com.digitalasset.canton.performance.{
   PerformanceRunnerConfig,
   RateSettings,
 }
-import com.digitalasset.canton.time.Clock
+import com.digitalasset.canton.time.Clock.ClockHandle
+import com.digitalasset.canton.time.{Clock, PositiveFiniteDuration}
 import com.digitalasset.canton.topology.SynchronizerId
 import com.digitalasset.canton.tracing.NoTracing
 import com.digitalasset.canton.util.HasFlushFuture
 
 import java.time.{Instant, Duration as JDuration}
-import java.util.concurrent.atomic.AtomicBoolean
-import scala.concurrent.duration.*
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
 import scala.concurrent.{ExecutionContextExecutor, Future}
 import scala.util.control.NonFatal
 
@@ -37,7 +38,7 @@ trait RunEvent {
   def run(): Unit
 
   /** how long to wait before we invoked this event */
-  def interval: FiniteDuration = 180.seconds
+  def interval: PositiveFiniteDuration = PositiveFiniteDuration.tryOfSeconds(180)
 
   /** whether to skip the event in particular situations (avoids turning off load unnecessarily) */
   def skip(): Boolean = false
@@ -96,6 +97,7 @@ class MissionControl(
 
   private val user = System.getProperty("user.name").replace(" ", "_")
   private val runEvents = new AtomicBoolean(false)
+  private val scheduledRunHandle = new AtomicReference[ClockHandle[Unit]](ClockHandle.Dummy)
 
   private def genRole[T](num: Int, nodeIdx: Int, prefix: String)(gen: String => T): Seq[T] =
     (0 until num).map { jj =>
@@ -157,6 +159,7 @@ class MissionControl(
   }
 
   override def close(): Unit = {
+    stopSchedulingEvents()
     disable()
     runners.foreach(_.close())
   }
@@ -203,7 +206,7 @@ class MissionControl(
         logger.info(
           s"""Finished event "${event.name}" after ${after.toEpochMilli - before.toEpochMilli} ms"""
         )
-        if (event.turnOffLoad) {
+        if (runEvents.get()) {
           runners.foreach(_.setActive(true))
         }
       }
@@ -212,12 +215,22 @@ class MissionControl(
 
   private def scheduleEvent(index: Int): Unit = {
     val event = events(index)
-    logger.info(s"""Scheduling event "${event.name}" in ${event.interval}""")
-    val _ = clock.scheduleAfter(
-      action = _ => runEvent(index),
-      taskName = s"${getClass.getName}: scheduled event",
-      delta = JDuration.ofMillis(event.interval.toMillis),
-    )
+    val (_, newClockHandle) = clock
+      .scheduleAfterCancellable(
+        action = _ => runEvent(index),
+        taskName = s"${getClass.getName}: scheduled event",
+        delta = JDuration.ofMillis(event.interval.duration.toMillis),
+      )
+    scheduledRunHandle.set(newClockHandle)
+    // Event execution may take a while, and the instance could be closed in the meantime.
+    if (runEvents.get()) {
+      logger.info(s"""Scheduled event "${event.name}" in ${event.interval}""")
+    } else {
+      logger.debug(
+        s"""Cancelled scheduling of event "${event.name}", MissionControl is closing"""
+      )
+      newClockHandle.cancel(UnlessShutdown.unit)
+    }
   }
 
   private def startSchedulingEvents(): Unit =
@@ -235,6 +248,7 @@ class MissionControl(
 
   def stopSchedulingEvents(): Unit = {
     val _ = runEvents.getAndSet(false)
+    scheduledRunHandle.get().cancel(UnlessShutdown.unit)
   }
 
   startSchedulingEvents()

@@ -50,4 +50,40 @@ class DynamicSynchronizerParametersWithValidityTest extends AnyWordSpec with Bas
         .value should include("overflows")
     }
   }
+
+  private val defaultParameters: DynamicSynchronizerParametersWithValidity =
+    DynamicSynchronizerParametersWithValidity(
+      DynamicSynchronizerParameters.defaultValues(testedProtocolVersion),
+      CantonTimestamp.MinValue,
+      None,
+    )
+
+  "decisionTimeFor" should {
+    "add the confirmation response and mediator reaction timeouts" in {
+      val parameters = defaultParameters.parameters
+      defaultParameters.decisionTimeFor(CantonTimestamp.Epoch).value shouldBe
+        CantonTimestamp.Epoch
+          .safeAdd(parameters.confirmationResponseTimeout)
+          .flatMap(_.safeAdd(parameters.mediatorReactionTimeout))
+          .value
+    }
+
+    "fail instead of throwing when the decision time exceeds the maximal timestamp" in {
+      defaultParameters.decisionTimeFor(CantonTimestamp.MaxValue).left.value should
+        include("out of bound Timestamp")
+    }
+  }
+
+  "participantResponseDeadlineFor" should {
+    "add the confirmation response timeout" in {
+      val timeout = defaultParameters.parameters.confirmationResponseTimeout
+      defaultParameters.participantResponseDeadlineFor(CantonTimestamp.Epoch).value shouldBe
+        CantonTimestamp.Epoch.safeAdd(timeout).value
+    }
+
+    "fail instead of throwing when the deadline exceeds the maximal timestamp" in {
+      defaultParameters.participantResponseDeadlineFor(CantonTimestamp.MaxValue).left.value should
+        include("out of bound Timestamp")
+    }
+  }
 }

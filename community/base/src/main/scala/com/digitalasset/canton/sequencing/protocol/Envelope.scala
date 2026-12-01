@@ -4,7 +4,7 @@
 package com.digitalasset.canton.sequencing.protocol
 
 import cats.syntax.either.*
-import com.digitalasset.canton.logging.pretty.PrettyPrinting
+import com.digitalasset.canton.logging.pretty.PrettyPrintingFromCompanion
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.topology.Member
 
@@ -14,7 +14,7 @@ import com.digitalasset.canton.topology.Member
   * @tparam M
   *   The type of the envelope content
   */
-trait Envelope[+M] extends PrettyPrinting {
+trait Envelope[+M] extends PrettyPrintingFromCompanion {
 
   def recipients: Recipients
 

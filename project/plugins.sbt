@@ -5,19 +5,13 @@ addSbtPlugin("org.wartremover" % "sbt-wartremover" % "3.6.3")
 addSbtPlugin("org.wartremover" % "sbt-wartremover-contrib" % "2.4.5")
 addSbtPlugin("com.lightbend.sbt" % "sbt-java-formatter" % "0.7.0")
 
-// Code coverage
-addSbtPlugin("org.scoverage" % "sbt-scoverage" % "2.2.2")
-
 // documentation site creation
-addSbtPlugin("com.github.sbt" % "sbt-site-sphinx" % "1.7.0")
+addSbtPlugin("com.github.sbt" % "sbt-site-sphinx" % "1.8.0")
 
 // Ensure we have license headers in all relevant source files
 addSbtPlugin("de.heikoseeberger" % "sbt-header" % "5.10.0")
 
-// Required to "reStart" command which improves working with server applications in sbt. Not spray specific.
-addSbtPlugin("io.spray" % "sbt-revolver" % "0.10.0")
-
-addSbtPlugin("com.thesamet" % "sbt-protoc" % "1.0.6")
+addSbtPlugin("com.thesamet" % "sbt-protoc" % "1.0.8")
 libraryDependencies += "com.thesamet.scalapb" %% "compilerplugin" % "0.11.14"
 
 // helps scaladoc resolve links for common scala libraries
@@ -29,7 +23,7 @@ addSbtPlugin("com.eed3si9n" %% "sbt-buildinfo" % "0.13.1")
 
 // Our DamlPlugin needs to read and write values from daml.yaml files
 // This is a _very_ simple yaml library as we only need to look at two simple keys
-libraryDependencies += "com.esotericsoftware.yamlbeans" % "yamlbeans" % "1.13"
+libraryDependencies += "com.esotericsoftware.yamlbeans" % "yamlbeans" % "1.17"
 
 // Assembly plugin to build fat-jars
 addSbtPlugin("com.eed3si9n" % "sbt-assembly" % "2.5.0")
@@ -39,8 +33,6 @@ libraryDependencies += "com.github.pathikrit" %% "better-files" % "3.9.2"
 
 // enable dependency tree plugin (now native as of sbt 1.4.x)
 addDependencyTreePlugin
-
-addSbtPlugin("com.github.cb372" % "sbt-explicit-dependencies" % "0.3.1")
 
 // Allows using some convenient Cats syntax in build files
 libraryDependencies += "org.typelevel" %% "cats-core" % "2.13.0"
@@ -63,7 +55,7 @@ libraryDependencies += "org.apache.commons" % "commons-compress" % "1.27.1"
 addSbtPlugin("org.openapitools" % "sbt-openapi-generator" % "7.25.0")
 
 // To publish JARs to Google Artifact Registry
-addSbtPlugin("org.latestbit" % "sbt-gcs-plugin" % "1.16.1")
+addSbtPlugin("org.latestbit" % "sbt-gcs-plugin" % "2.2.0")
 
 // To sign artifacts
 addSbtPlugin("com.github.sbt" % "sbt-pgp" % "2.3.1")

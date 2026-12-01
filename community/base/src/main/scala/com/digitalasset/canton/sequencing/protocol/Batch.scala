@@ -7,7 +7,11 @@ import cats.Applicative
 import cats.implicits.*
 import com.digitalasset.canton.ProtoDeserializationError.InvariantViolation
 import com.digitalasset.canton.crypto.HashOps
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.protocol.messages.ProtocolMessage
 import com.digitalasset.canton.protocol.{SynchronizerLimits, v32}
 import com.digitalasset.canton.serialization.ProtoConverter
@@ -37,7 +41,10 @@ final case class BatchDeserializationContext(
 )
 
 /** Common interface for a decompressed [[Batch]] and a still-compressed [[CompressedBatch]]. */
-sealed trait GenBatch[+Env <: Envelope[?]] extends Product with Serializable with PrettyPrinting {
+sealed trait GenBatch[+Env <: Envelope[?]]
+    extends Product
+    with Serializable
+    with PrettyPrintingFromCompanion {
   private[protocol] def toProtoV32: v32.CompressedBatch
 }
 
@@ -47,8 +54,7 @@ sealed trait GenBatch[+Env <: Envelope[?]] extends Product with Serializable wit
 final case class Batch[+Env <: Envelope[?]] private (envelopes: List[Env])(
     override val representativeProtocolVersion: RepresentativeProtocolVersion[Batch.type]
 ) extends HasProtocolVersionedWrapper[Batch[Envelope[?]]]
-    with GenBatch[Env]
-    with PrettyPrinting {
+    with GenBatch[Env] {
 
   @transient override protected lazy val companionObj: Batch.type = Batch
 
@@ -96,9 +102,7 @@ final case class Batch[+Env <: Envelope[?]] private (envelopes: List[Env])(
   ): F[Batch[Env2]] =
     F.map(envelopes.traverse(f))(Batch(_)(representativeProtocolVersion))
 
-  override protected def pretty: Pretty[Batch[Envelope[?]]] = prettyOfClass(
-    unnamedParam(_.envelopes)
-  )
+  override def prettyCompanion: PrettyPrintingCompanion[Batch[Envelope[?]]] = Batch
 
   def toClosedUncompressedBatchResult: ParsingResult[Batch[ClosedUncompressedEnvelope]] = for {
     uncompressedEnvelopes <- envelopes.traverse(_.toClosedUncompressedEnvelopeResult)
@@ -123,13 +127,22 @@ final case class CompressedBatch(proto: ProtoBatch) extends GenBatch[Nothing] {
     case ProtoBatchV32(wrapped) => Batch.fromProtoV32(pvv, context, wrapped)
   }
 
-  override protected def pretty: Pretty[CompressedBatch.this.type] = prettyOfClass()
+  override def prettyCompanion: PrettyPrintingCompanion[CompressedBatch] = CompressedBatch
+}
+
+object CompressedBatch extends PrettyPrintingCompanion[CompressedBatch] {
+  override protected val pretty: Pretty[CompressedBatch] = prettyOfClass()
 }
 
 object Batch
     extends VersioningCompanionContext2[Batch[Envelope[?]], Batch[
       ClosedEnvelope
-    ], BatchDeserializationContext] {
+    ], BatchDeserializationContext]
+    with PrettyPrintingCompanion[Batch[Envelope[?]]] {
+
+  override protected val pretty: Pretty[Batch[Envelope[?]]] = prettyOfClass(
+    unnamedParam(_.envelopes)
+  )
 
   override def name: String = "Batch"
 

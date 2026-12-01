@@ -133,8 +133,10 @@ class SequencerAggregatorPekko(
     // By the definition of `Bucket`, the contents
     // and the representative protocol version are the same
     // The SequencedEventValidator ensures that the timestamp of signing key is always None.
-    val mergedSignedEvent =
-      SequencerAggregator.mergeSignatures(elems.toSeq.map { case (_, event) => event.signedEvent })
+    val mergedSignedEvent = SequencerAggregator.mergeSignatures(
+      elems.toSeq.map { case (_, event) => event.signedEvent },
+      synchronizerId.protocolVersion,
+    )
     SequencedEventWithTraceContext(mergedSignedEvent)(mergedTraceContext)
   }
 

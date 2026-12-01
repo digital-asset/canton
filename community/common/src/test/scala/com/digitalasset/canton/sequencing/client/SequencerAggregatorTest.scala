@@ -1115,7 +1115,8 @@ class SequencerAggregatorTest
       // The aggregator combines the signatures in reverse order of appearance
       SequencedEventWithTraceContext(
         SequencerAggregator.mergeSignatures(
-          NonEmptyUtil.fromUnsafe(events.reverse.map(_.signedEvent))
+          NonEmptyUtil.fromUnsafe(events.reverse.map(_.signedEvent)),
+          testedProtocolVersion,
         )
       )(traceContext)
     } else

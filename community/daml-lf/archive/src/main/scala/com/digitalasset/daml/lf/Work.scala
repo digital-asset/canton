@@ -7,8 +7,10 @@ package lf
 import scala.collection.SeqView
 
 // stack-safety achieved via a Work trampoline.
+@deprecated("Use cats.Eval instead, see #37876", since = "3.8")
 private sealed abstract class Work[A]
 
+@deprecated("Use cats.Eval instead, see #37876", since = "3.8")
 private object Work {
   final case class Ret[A](v: A) extends Work[A]
 

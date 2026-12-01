@@ -191,7 +191,7 @@ object EncryptedMultipleViews {
 
   /** Parses the uncompressed view trees. The number of view trees is bounded by
     * [[com.digitalasset.canton.protocol.TransactionProtocolLimits.maxViewsPerMessage]] from
-    * [[com.digitalasset.canton.version.ProtocolVersion.nextValidationBoundPV]].
+    * [[com.digitalasset.canton.version.ProtocolVersion.v38]].
     */
   private[messages] def deserializeViewTrees[View <: ViewTree with HasToByteString](
       protocolVersion: ProtocolVersion,
@@ -212,7 +212,7 @@ object EncryptedMultipleViews {
             protoTrees.viewTrees,
             "view_trees",
             ProtocolVersionValidation.PV(protocolVersion),
-            ValidationParam(ProtocolVersion.nextValidationBoundPV -> limits.maxViewsPerMessage),
+            ValidationParam(ProtocolVersion.v38 -> limits.maxViewsPerMessage),
           )
           .leftMap(err => DefaultDeserializationError(err.message))
           .flatMap(_.traverse(deserialize))
@@ -419,12 +419,12 @@ object EncryptedViewMessage
       // and the same length on honest senders (EncryptedViewMessageFactory.encryptGroupedViews
       // builds viewHashes as viewTrees.map(_.viewHash)). The lengths can only be compared once the
       // view trees are decrypted (ViewMessageDecrypterImplV2.decryptMessageWithRandomness does so
-      // from nextValidationBoundPV), so each list also gets the limit on its own here.
+      // from v38), so each list also gets the limit on its own here.
       viewHashesSeqP <- ProtoValidation.validateLength(
         viewHashesP,
         "view_hashes",
         pvv,
-        ValidationParam(ProtocolVersion.nextValidationBoundPV -> limits.maxViewsPerMessage),
+        ValidationParam(ProtocolVersion.v38 -> limits.maxViewsPerMessage),
       )
       viewHashes <- parseRequiredNonEmpty(
         ViewHash.fromProtoPrimitive,
@@ -443,7 +443,7 @@ object EncryptedViewMessage
         sessionKeyLookupP,
         "session_key_lookup",
         pvv,
-        ValidationParam(ProtocolVersion.nextValidationBoundPV -> limits.maxRecipientsPerEnvelope),
+        ValidationParam(ProtocolVersion.v38 -> limits.maxRecipientsPerEnvelope),
       )
       viewEncryptionKeyRandomness <- parseRequiredNonEmpty(
         EncryptedViewMessage.deserializeEncryptedRandomness,

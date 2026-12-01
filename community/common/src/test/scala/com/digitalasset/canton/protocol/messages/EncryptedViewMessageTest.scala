@@ -27,7 +27,7 @@ class EncryptedViewMessageTest extends AnyWordSpec with BaseTest {
 
   // The newest supported version on which the bounds of the next protocol version do not apply yet
   private lazy val pvBeforeNextValidationBound: ProtocolVersion =
-    ProtocolVersion.supported.forgetNE.filter(_ < ProtocolVersion.nextValidationBoundPV).max
+    ProtocolVersion.supported.forgetNE.filter(_ < ProtocolVersion.v38).max
 
   "session key lookup bounded by the synchronizer's transaction protocol limits" should {
 
@@ -90,7 +90,7 @@ class EncryptedViewMessageTest extends AnyWordSpec with BaseTest {
 
     "apply the limit from ProtocolVersion.nextValidationBoundPV" in {
       parse(
-        ProtocolVersionValidation(ProtocolVersion.nextValidationBoundPV),
+        ProtocolVersionValidation(ProtocolVersion.v38),
         max + 1,
       ).left.value shouldBe a[ProtoDeserializationError.InvariantViolation]
     }
@@ -156,7 +156,7 @@ class EncryptedViewMessageTest extends AnyWordSpec with BaseTest {
 
     "apply the limit from ProtocolVersion.nextValidationBoundPV" in {
       parse(
-        ProtocolVersionValidation(ProtocolVersion.nextValidationBoundPV),
+        ProtocolVersionValidation(ProtocolVersion.v38),
         max + 1,
       ).left.value shouldBe a[ProtoDeserializationError.InvariantViolation]
     }
@@ -192,11 +192,11 @@ class EncryptedViewMessageTest extends AnyWordSpec with BaseTest {
     }
 
     "accept the entries at the limit" in {
-      parse(ProtocolVersion.nextValidationBoundPV, max).left.value.message shouldBe acceptedMarker
+      parse(ProtocolVersion.v38, max).left.value.message shouldBe acceptedMarker
     }
 
     "reject the entries above it, naming the field" in {
-      parse(ProtocolVersion.nextValidationBoundPV, max + 1).left.value.message should (
+      parse(ProtocolVersion.v38, max + 1).left.value.message should (
         include("view_trees") and include(
           s"repeated or map field has ${max + 1} elements, exceeding the maximum of $max"
         )

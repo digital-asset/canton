@@ -9,6 +9,7 @@ import com.digitalasset.canton.config
 import com.digitalasset.canton.config.*
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, Port, PositiveInt}
 import com.digitalasset.canton.networking.grpc.CantonServerBuilder
+import com.digitalasset.canton.topology.UniqueIdentifier
 import io.grpc.netty.shaded.io.netty.handler.ssl.SslContext
 
 import scala.concurrent.duration.Duration
@@ -65,6 +66,7 @@ final case class PublicServerConfig(
     override val maxTokenLifetime: NonNegativeDuration = config.NonNegativeDuration(Duration.Inf),
     override val jwksCacheConfig: JwksCacheConfig = JwksCacheConfig(),
     limits: Option[ActiveRequestLimitsConfig] = None,
+    auth: SequencerPublicApiAuthConfig = SequencerPublicApiAuthConfig(),
 ) extends ServerConfig {
 
   override val name: String = "sequencer-api"
@@ -93,6 +95,21 @@ final case class PublicServerConfig(
     s"$scheme://$address:$port"
   }
 }
+
+/** Local login policy for the sequencer public API.
+  *
+  * @param allowLogin
+  *   UIDs whose loginAfter restriction is ignored for authentication and subscriptions. All other
+  *   topology membership and key checks still apply. Submission admission always respects
+  *   loginAfter.
+  * @param denyLogin
+  *   UIDs denied authentication and subscriptions regardless of loginAfter. Takes precedence over
+  *   allowLogin.
+  */
+final case class SequencerPublicApiAuthConfig(
+    allowLogin: Set[UniqueIdentifier] = Set.empty,
+    denyLogin: Set[UniqueIdentifier] = Set.empty,
+)
 
 object PublicServerConfig {
   private val defaultMaxAuthTokensPerMember: PositiveInt = PositiveInt.tryCreate(25)

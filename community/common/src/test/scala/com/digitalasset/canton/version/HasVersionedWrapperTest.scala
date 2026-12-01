@@ -96,7 +96,9 @@ object HasVersionedWrapperTest {
     def toProtoV2 = VersionedMessageV2(msg, iValue, dValue)
   }
 
-  object Message extends HasVersionedMessageCompanion[Message] {
+  object Message
+      extends HasVersionedMessageCompanion[Message]
+      with IgnoreInSerializationTestExhaustivenessCheck {
     def name: String = "Message"
 
     override def supportedProtoVersions: SupportedProtoVersions =
@@ -141,7 +143,9 @@ object HasVersionedWrapperTest {
     def toProtoV2: Either[String, scalapb.GeneratedMessage] = "Nope".asLeft
   }
 
-  object MessageE extends HasVersionedMessageCompanionE[MessageE] {
+  object MessageE
+      extends HasVersionedMessageCompanionE[MessageE]
+      with IgnoreInSerializationTestExhaustivenessCheck {
     def name: String = "Message"
 
     override def supportedProtoVersions: SupportedProtoVersions =

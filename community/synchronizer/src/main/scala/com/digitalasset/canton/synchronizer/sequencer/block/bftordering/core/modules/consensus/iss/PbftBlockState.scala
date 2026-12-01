@@ -8,6 +8,8 @@ import com.digitalasset.canton.crypto.Hash
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.synchronizer.metrics.BftOrderingMetrics
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.IssConsensusModuleMetrics.emitNonCompliance
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.PbftBlockState.*
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.validation.PbftMessageValidator
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.BftOrderingIdentifiers.{
   BftNodeId,
@@ -29,17 +31,6 @@ import com.digitalasset.canton.version.ProtocolVersion
 import com.digitalasset.nonempty.NonEmpty
 
 import scala.collection.mutable
-
-import IssConsensusModuleMetrics.emitNonCompliance
-import PbftBlockState.{
-  PbftBlockStateAction,
-  ProcessResult,
-  RequestMissingPrePrepare,
-  SendPbftMessage,
-  SignPbftMessage,
-  StorePrePrepare,
-  StorePrepares,
-}
 
 @SuppressWarnings(Array("org.wartremover.warts.Var"))
 final class PbftBlockState(
@@ -78,6 +69,22 @@ final class PbftBlockState(
       },
     )
 
+  private def pbftActionWhenNotLeader(condition: TraceContext => Boolean)(
+      action: (Hash, SignedMessage[PrePrepare]) => TraceContext => Seq[ProcessResult]
+  ): PbftBlockStateAction[Unit] =
+    new PbftBlockStateAction(
+      // if we are the leader of this view, the action will fire (once) but not do anything.
+      traceContext => Option.when(condition(traceContext) || isLeaderOfThisView)(()),
+      { case (_, ppHash, pp) =>
+        traceContext =>
+          if (isLeaderOfThisView) {
+            Seq.empty[ProcessResult]
+          } else {
+            action(ppHash, pp)(traceContext)
+          }
+      },
+    )
+
   private def pbftActionOpt[ConditionResult](condition: TraceContext => Option[ConditionResult])(
       action: (
           ConditionResult,
@@ -86,6 +93,18 @@ final class PbftBlockState(
       ) => TraceContext => Seq[ProcessResult]
   ): PbftBlockStateAction[ConditionResult] =
     new PbftBlockStateAction(condition, action)
+
+  private val earlyFetchPrePrepareFromOtherLeaderAction =
+    pbftActionWhenNotLeader(_ => prePrepare.isDefined) { case (_, pp) =>
+      _ =>
+        if (isBlockComplete || pp.message.block.proofs.isEmpty) {
+          Seq.empty
+        } else {
+          Seq(
+            EarlyFetchPrePrepare(pp)
+          )
+        }
+    }
 
   private val prePrepareAction =
     pbftAction(_ => isInitialView && isLeaderOfThisView && prePrepare.isDefined) { case (_, pp) =>
@@ -257,6 +276,7 @@ final class PbftBlockState(
           createCommitAction,
           sendCommitAction,
           completeAction,
+          earlyFetchPrePrepareFromOtherLeaderAction,
         ).flatMap { action =>
           action.run(hash, pp)
         }
@@ -488,6 +508,7 @@ object PbftBlockState {
       prePrepares: Seq[Either[PrePrepare, SignedMessage[PrePrepare]]],
   ) extends ProcessResult
 
+  final case class EarlyFetchPrePrepare(prePrepare: SignedMessage[PrePrepare]) extends ProcessResult
   final case class SendPbftMessage[MessageT <: PbftNetworkMessage](
       pbftMessage: SignedMessage[MessageT],
       store: Option[StoreResult],

@@ -519,7 +519,7 @@ final class ContractKeysIT(testDars: TestDars) extends LedgerTestSuite {
                 ),
                 filtersForAnyParty = None,
                 verbose = false,
-                filtersByContractId = Seq.empty,
+                filtersByContractId = None,
               )
             ),
             transactionShape = TRANSACTION_SHAPE_ACS_DELTA,

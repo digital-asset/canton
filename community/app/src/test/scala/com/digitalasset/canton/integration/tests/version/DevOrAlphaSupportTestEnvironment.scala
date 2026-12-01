@@ -15,7 +15,7 @@ import monocle.macros.syntax.lens.*
 import java.time.Duration
 
 /** A set of vals and methods related to environment to avoid code duplication in:
-  *   - [[AlphaVersionSupportIntegrationTest]]
+  *   - [[AlphaVersionSupportIntegrationTestH2]]
   *   - [[DevVersionSupportIntegrationTest]]
   */
 object DevOrAlphaSupportTestEnvironment {

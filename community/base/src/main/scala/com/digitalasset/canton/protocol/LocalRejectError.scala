@@ -251,13 +251,17 @@ object LocalRejectError extends LocalRejectionGroup {
     @Explanation(
       """This rejection is made by a participant if a transaction fails a model conformance check."""
     )
-    @Resolution("This indicates either malicious or faulty behaviour.")
+    @Resolution(
+      "This indicates a race condition due to an in-flight topology change, or malicious or faulty behaviour."
+    )
     object ModelConformance
         extends MalformedErrorCode(
           id = "LOCAL_VERDICT_FAILED_MODEL_CONFORMANCE_CHECK"
         ) {
-      final case class Reject(override val _details: String)
-          extends Malformed(
+      final case class Reject(
+          override val _details: String,
+          override val overrideLogLevel: Option[Level] = None,
+      ) extends Malformed(
             _causePrefix = "Rejected transaction due to a failed model conformance check: "
           )
     }

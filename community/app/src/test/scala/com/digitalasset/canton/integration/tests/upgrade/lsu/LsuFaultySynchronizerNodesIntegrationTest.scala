@@ -273,6 +273,7 @@ final class LsuFaultySynchronizerNodesIntegrationTest extends LsuBase {
         successorPsid = fixture.newPsid,
         upgradeTime = Some(fixture.upgradeTime),
         config = synchronizerConnectionConfig(sequencer5),
+        forceFlags = Set.empty,
       )
       participant4.synchronizers.reconnect_all()
     }
@@ -289,6 +290,7 @@ final class LsuFaultySynchronizerNodesIntegrationTest extends LsuBase {
           upgradeTime = Some(fixture.upgradeTime),
           // wrong synchronizer
           config = synchronizerConnectionConfig(sequencer1),
+          forceFlags = Set.empty,
         ),
         _.warningMessage should include(expectedError), // connection pool
         // failure of the command

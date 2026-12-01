@@ -38,7 +38,7 @@ import com.digitalasset.canton.topology.{Party, PartyId, SynchronizerId}
 
 import scala.jdk.CollectionConverters.*
 
-abstract class UpdateServiceIntegrationTest
+final class UpdateServiceIntegrationTest
     extends CommunityIntegrationTest
     with SharedEnvironment
     with HasReassignmentCommandsHelpers
@@ -428,5 +428,3 @@ abstract class UpdateServiceIntegrationTest
       )
       .discard
 }
-
-class ReferenceUpdateServiceIntegrationTest extends UpdateServiceIntegrationTest

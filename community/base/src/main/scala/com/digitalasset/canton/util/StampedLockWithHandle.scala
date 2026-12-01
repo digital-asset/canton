@@ -114,9 +114,13 @@ class StampedLockWithHandle {
     }
   }
 
-  /** Run a block of code within a write lock, providing the acquired write lock handle.
+  /** Run a block of code within a write lock.
     */
   def withWriteLock[A, F[_]: Thereafter](fn: => F[A]): F[A] =
     withWriteLockHandle(_ => fn)
 
+  /** Run a block of code within a write lock.
+    */
+  def withWriteLock[A](fn: => A): A =
+    withWriteLockHandle(_ => Id(fn))
 }

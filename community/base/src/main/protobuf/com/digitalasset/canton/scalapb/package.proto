@@ -36,6 +36,25 @@ option (scalapb.options) = {
           }
         }
       }
+    },
+    // Every `google.protobuf.Timestamp` becomes a ProtoUnvalidatedTimestamp and every
+    // `google.protobuf.Duration` a ProtoUnvalidatedDuration, so the raw seconds and nanos cannot be
+    // read without going through ProtoValidation.validateTimestamp and validateDuration: converting
+    // them by hand throws when they are out of range. The leading dot of `type_name` is required.
+    // The wire format is unchanged.
+    {
+      when: {
+        type: TYPE_MESSAGE
+        type_name: ".google.protobuf.Timestamp"
+      }
+      set: { [scalapb.field] { type: "com.digitalasset.canton.validation.ProtoUnvalidatedTimestamp" } }
+    },
+    {
+      when: {
+        type: TYPE_MESSAGE
+        type_name: ".google.protobuf.Duration"
+      }
+      set: { [scalapb.field] { type: "com.digitalasset.canton.validation.ProtoUnvalidatedDuration" } }
     }
   ]
 };

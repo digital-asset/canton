@@ -10,13 +10,11 @@ import com.digitalasset.canton.protocol.StaticSynchronizerParameters
 import com.digitalasset.canton.sequencer.admin.{v30, v31}
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.topology.SynchronizerId
-import com.digitalasset.canton.topology.store.StoredTopologyTransaction
-import com.digitalasset.canton.topology.store.StoredTopologyTransaction.GenericStoredTopologyTransaction
 import com.digitalasset.canton.version.*
 import com.google.protobuf.ByteString
 
 final case class OnboardingStateForSequencerV2(
-    topologySnapshot: Option[GenericStoredTopologyTransaction],
+    topologySnapshot: Option[ByteString],
     staticSynchronizerParameters: Option[StaticSynchronizerParameters],
     sequencerSnapshot: Option[SequencerSnapshot],
     synchronizerId: Option[SynchronizerId],
@@ -32,7 +30,7 @@ final case class OnboardingStateForSequencerV2(
   private def toProtoV30: Either[String, v30.OnboardingStateForSequencerV2] =
     sequencerSnapshot.traverse(_.toProtoV30).map { snapshot =>
       v30.OnboardingStateForSequencerV2(
-        topologySnapshot.map(_.toByteString(representativeProtocolVersion.representative)),
+        topologySnapshot,
         staticSynchronizerParameters.map(_.toByteString),
         snapshot,
       )
@@ -40,7 +38,7 @@ final case class OnboardingStateForSequencerV2(
 
   private def toProtoV31: v31.OnboardingStateForSequencerV2 =
     v31.OnboardingStateForSequencerV2(
-      topologySnapshot.map(_.toByteString(representativeProtocolVersion.representative)),
+      topologySnapshot,
       staticSynchronizerParameters.map(_.toByteString),
       sequencerSnapshot.map(_.toProtoV31),
       synchronizerId.map(_.toProtoPrimitive),
@@ -55,7 +53,7 @@ object OnboardingStateForSequencerV2
   override def name: String = "onboarding state for sequencer"
 
   def apply(
-      topologySnapshot: Option[GenericStoredTopologyTransaction],
+      topologySnapshot: Option[ByteString],
       staticSynchronizerParameters: Option[StaticSynchronizerParameters],
       sequencerSnapshot: Option[SequencerSnapshot],
       synchronizerId: Option[SynchronizerId],
@@ -101,8 +99,6 @@ object OnboardingStateForSequencerV2
         )
     }
     for {
-      topologySnapshot <-
-        topologyTransaction.traverse(StoredTopologyTransaction.fromTrustedByteString)
       paramsAndSnapshotP <- paramsAndSnapshotEO
       staticSynchronizerParams = paramsAndSnapshotP.map(_._1)
       sequencerSnapshot = paramsAndSnapshotP.map(_._2)
@@ -111,7 +107,7 @@ object OnboardingStateForSequencerV2
       )
       rpv <- protocolVersionRepresentativeFor(protoVersion)
     } yield OnboardingStateForSequencerV2(
-      topologySnapshot,
+      topologyTransaction,
       staticSynchronizerParams,
       sequencerSnapshot,
       synchronizerId,

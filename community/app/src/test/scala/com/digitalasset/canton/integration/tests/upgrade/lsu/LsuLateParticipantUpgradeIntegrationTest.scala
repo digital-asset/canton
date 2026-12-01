@@ -6,8 +6,8 @@ package com.digitalasset.canton.integration.tests.upgrade.lsu
 import better.files.File
 import com.daml.ledger.api.v2.topology_transaction.TopologyEvent.Event
 import com.digitalasset.canton.admin.api.client.data.TemplateId
-import com.digitalasset.canton.config.RequireTypes.PositiveInt
-import com.digitalasset.canton.console.ParticipantReference
+import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, PositiveInt}
+import com.digitalasset.canton.console.{CommandFailure, ParticipantReference}
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.examples.java.iou.Iou
 import com.digitalasset.canton.integration.*
@@ -17,6 +17,7 @@ import com.digitalasset.canton.integration.plugins.UseBftSequencer.MultiSynchron
 import com.digitalasset.canton.integration.plugins.{UseBftSequencer, UsePostgres}
 import com.digitalasset.canton.integration.tests.examples.IouSyntax
 import com.digitalasset.canton.integration.util.TestUtils.waitForTargetTimeOnSequencer
+import com.digitalasset.canton.participant.admin.data.LsuForceFlag
 import com.digitalasset.canton.protocol.LfContractId
 import com.digitalasset.canton.topology.PartyId
 import com.digitalasset.canton.topology.processing.SequencedTime
@@ -99,7 +100,10 @@ final class LsuLateParticipantUpgradeIntegrationTest extends LsuBase {
     "creating scenario" in { implicit env =>
       import env.*
 
-      fixture = fixtureWithDefaults()
+      // not consecutive: allows to check that force flag is required
+      fixture = fixtureWithDefaults(
+        newSerialOverride = Some(NonNegativeInt.tryCreate(daId.serial.unwrap + 2))
+      )
 
       participant1.health.ping(participant2)
 
@@ -219,6 +223,18 @@ final class LsuLateParticipantUpgradeIntegrationTest extends LsuBase {
         successorPhysicalSynchronizerId = fixture.newPsid,
         announcedUpgradeTime = fixture.upgradeTime,
         successorConfig = newSynchronizerConnectionConfig,
+        forceFlags = Set(LsuForceFlag.AllowNonConsecutiveSerial),
+      )
+
+      // the serial of the successor is not the one of the current synchronizer plus one
+      loggerFactory.assertThrowsAndLogs[CommandFailure](
+        participant2.repair.perform_late_lsu(
+          currentPhysicalSynchronizerId = daId,
+          successorPhysicalSynchronizerId = fixture.newPsid,
+          announcedUpgradeTime = fixture.upgradeTime,
+          successorConfig = newSynchronizerConnectionConfig,
+        ),
+        _.errorMessage should (include("plus one") and include("AllowNonConsecutiveSerial")),
       )
 
       /** Late upgrade of participant p

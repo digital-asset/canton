@@ -78,7 +78,7 @@ object Quorum extends PrettyPrintingCompanion[Quorum] {
           "party_index_and_weights",
           pvv,
           ValidationParam(
-            ProtocolVersion.newBoundsOnPV37 -> limits.maxQuorumSize
+            ProtocolVersion.v37 -> limits.maxQuorumSize
           ),
         ) { case (v30.PartyIndexAndWeight(indexP, weightP), _) =>
           for {

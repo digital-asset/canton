@@ -135,7 +135,6 @@ class TransactionRoutingProcessor(
                 wfTransaction.validatedContractPackageIds,
               ),
           )(traceContext)
-          .mapK(FutureUnlessShutdown.outcomeK)
       )
     } yield transactionSubmittedF
   }

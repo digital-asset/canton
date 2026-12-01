@@ -98,7 +98,7 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
-        with: {fetch-depth: 0}
+        with: {fetch-depth: 1}
 
       - name: Start Postgres container
         id: start_postgres
@@ -119,21 +119,22 @@ jobs:
           previous-timings-run-id: ${{ needs.resolve_timings.outputs.run-id }}
           previous-timings-resolved: "true"
 
-      # Mirrors run_db_tests(db_name: Postgres) on CircleCI: every *Postgres suite except the
-      # packages that have dedicated jobs. split_tests takes either include or exclude patterns,
-      # so the exclusions are folded into a negative lookahead.
+      # Mirrors run_db_tests on CircleCI: every test case tagged RequiresPostgres, except in the
+      # packages that have dedicated jobs.
       # execution_context_size and num_parallel_tasks match _test.yml on the same runner.
       - name: Run Postgres Conformance Tests
         uses: ./.github/actions/test/run_tests
         with:
           command: >-
-            dumpClassPath "$RUN_SPLITTED_TESTS_CMD -- -l UnstableTest -l com.digitalasset.canton.annotations.UnstableTest" checkErrors
+            dumpClassPath "$RUN_SPLITTED_TESTS_CMD -- -n RequiresPostgres -l UnstableTest -l com.digitalasset.canton.annotations.UnstableTest" checkErrors
           execution_context_size: '8'
           num_test_buckets: '12'
           shard_index: ${{ matrix.shard }}
           num_parallel_tasks: '4'
-          include_patterns: |
-            ^(?!.*com\.digitalasset\.canton\.(?:nightly|integration\.tests\.(?:manual|crashrecovery|nightly|toxiproxy|release|benchmarks|continuity|docs\.snippet))).*Postgres$
+          exclude_patterns: |
+            com\.digitalasset\.canton\.nightly
+            com\.digitalasset\.canton\.integration\.tests\.(manual|crashrecovery|nightly|toxiproxy|release|benchmarks|continuity|docs\.snippet)
+            com\.digitalasset\.canton\.integration\.tests\.(variations\.)?DamlScript
           timings_file: ${{ github.job }}/.timings/timings.json
           job_name: ${{ inputs.job_name }}
           # Must stay below the job's timeout-minutes so the sbt wrapper reports the timeout
@@ -155,5 +156,4 @@ jobs:
       caller_job: postgres_conformance_test
       job_name: ${{ inputs.job_name }}
       shard_job_result: ${{ needs.postgres_conformance_test.result }}
-      runner: ${{ inputs.runner }}
       protocol_version: ""

@@ -6,7 +6,7 @@ package com.digitalasset.canton.integration.tests.topology
 import com.digitalasset.canton.admin.api.client.data.StaticSynchronizerParameters
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.console.InstanceReference
-import com.digitalasset.canton.integration.plugins.{UseBftSequencer, UseH2, UsePostgres}
+import com.digitalasset.canton.integration.plugins.{UseBftSequencer, UseH2}
 import com.digitalasset.canton.integration.{
   CommunityIntegrationTest,
   ConfigTransforms,
@@ -16,9 +16,12 @@ import com.digitalasset.canton.integration.{
 import com.digitalasset.canton.topology.admin.grpc.TopologyStoreId
 import com.digitalasset.canton.topology.transaction.{NamespaceDelegation, OwnerToKeyMapping}
 
-trait ManualParticipantSetupIntegrationTest
+final class ManualParticipantSetupIntegrationTestH2
     extends CommunityIntegrationTest
     with SharedEnvironment {
+
+  registerPlugin(new UseH2(loggerFactory))
+  registerPlugin(new UseBftSequencer(loggerFactory))
 
   override lazy val environmentDefinition: EnvironmentDefinition =
     EnvironmentDefinition.P2S1M1_Manual
@@ -76,18 +79,4 @@ trait ManualParticipantSetupIntegrationTest
 
     participant2.synchronizers.connect_local(sequencer1, daName)
   }
-}
-
-class ManualParticipantSetupIntegrationTestInMemory extends ManualParticipantSetupIntegrationTest {
-  registerPlugin(new UseBftSequencer(loggerFactory))
-}
-
-class ManualParticipantSetupIntegrationTestPostgres extends ManualParticipantSetupIntegrationTest {
-  registerPlugin(new UsePostgres(loggerFactory))
-  registerPlugin(new UseBftSequencer(loggerFactory))
-}
-
-class ManualParticipantSetupIntegrationTestH2 extends ManualParticipantSetupIntegrationTest {
-  registerPlugin(new UseH2(loggerFactory))
-  registerPlugin(new UseBftSequencer(loggerFactory))
 }

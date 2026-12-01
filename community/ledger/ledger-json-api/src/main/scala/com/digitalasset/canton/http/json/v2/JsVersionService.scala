@@ -31,10 +31,7 @@ class JsVersionService(
 ) extends Endpoints {
 
   def endpoints() = List(
-    withServerLogic(
-      JsVersionService.versionEndpoint,
-      getVersion,
-    )
+    withPublicServerLogic(JsVersionService.versionEndpoint, getVersion)
   )
 
   private def getVersion(

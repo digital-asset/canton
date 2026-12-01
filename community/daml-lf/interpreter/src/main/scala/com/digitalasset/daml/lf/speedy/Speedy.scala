@@ -17,6 +17,7 @@ import com.digitalasset.daml.lf.speedy.Compiler.{CompilationError, PackageNotFou
 import com.digitalasset.daml.lf.speedy.PartialTransaction.NodeSeeds
 import com.digitalasset.daml.lf.speedy.SExpr.*
 import com.digitalasset.daml.lf.speedy.SResult.*
+import com.digitalasset.daml.lf.speedy.gas.GasMeter
 import com.digitalasset.daml.lf.speedy.metrics.{MetricPlugin, MetricPlugins, StepCount}
 import com.digitalasset.daml.lf.stablepackages.StablePackages
 import com.digitalasset.daml.lf.transaction.*
@@ -630,8 +631,9 @@ private[lf] object Speedy {
       override val iterationsBetweenInterruptions: Long,
       metricPlugins: Option[MetricPlugins],
       logger: MachineLogger,
+      costModel: CostModel,
   ) extends Machine[Nothing](
-        costModel = CostModel.Empty,
+        costModel = costModel,
         initialGasBudget = None,
         initialEnvSize = 512,
         initialKontStackSize = 128,
@@ -672,7 +674,7 @@ private[lf] object Speedy {
 
   /** The speedy CEK machine. */
   private[lf] sealed abstract class Machine[Q](
-      costModel: CostModel,
+      private[speedy] val costModel: CostModel,
       initialGasBudget: Option[CostModel.Cost],
       initialEnvSize: Int,
       initialKontStackSize: Int,
@@ -700,6 +702,8 @@ private[lf] object Speedy {
     var gasBudget = initialGasBudget.getOrElse(0L)
 
     private[this] val hasGasBudget = initialGasBudget.isDefined
+
+    private[speedy] var gasMeter: GasMeter = GasMeter.Empty
 
     // Fresh-throw entry: subclasses may record the throw site before handling.
     private[speedy] def throwException(excep: SValue.SAny): Control[Q]
@@ -1103,6 +1107,7 @@ private[lf] object Speedy {
         profile: Profile = newProfile,
         onThrow: () => Unit = () => (),
         onCatch: () => Unit = () => (),
+        costModel: CostModel = CostModel.Empty,
     ): CmdMachine =
       new CmdMachine(
         sexpr = expr,
@@ -1112,6 +1117,7 @@ private[lf] object Speedy {
         logger = logger,
         onThrow = onThrow,
         onCatch = onCatch,
+        costModel = costModel,
       )
 
     @throws[PackageNotFound]
@@ -1181,6 +1187,7 @@ private[lf] object Speedy {
         iterationsBetweenInterruptions: Long = Long.MaxValue,
         profile: Profile = newProfile,
         metricPlugins: Option[MetricPlugins] = None,
+        costModel: CostModel = CostModel.Empty,
     ): PureMachine =
       new PureMachine(
         sexpr = expr,
@@ -1189,6 +1196,7 @@ private[lf] object Speedy {
         iterationsBetweenInterruptions = iterationsBetweenInterruptions,
         metricPlugins = metricPlugins,
         logger = logger,
+        costModel = costModel,
       )
 
     @throws[PackageNotFound]
@@ -1268,8 +1276,9 @@ private[lf] object Speedy {
       // TransactionConductor) can snapshot its own ptx at the throw site.
       onThrow: () => Unit = () => (),
       onCatch: () => Unit = () => (),
+      costModel: CostModel,
   ) extends Machine[Question.Cmd](
-        costModel = CostModel.Empty,
+        costModel = costModel,
         initialGasBudget = None,
         initialEnvSize = 512,
         initialKontStackSize = 128,
@@ -1451,7 +1460,7 @@ private[lf] object Speedy {
       case SValue.SContractId(_) | SValue.SDate(_) | SValue.SNumeric(_) | SValue.SInt64(_) |
           SValue.SParty(_) | SValue.SText(_) | SValue.STimestamp(_) | SValue.SStruct(_, _) |
           SValue.SMap(_, _) | SValue.SRecord(_, _, _) | SValue.SAny(_, _) | SValue.STypeRep(_) |
-          SValue.SBigNumeric(_) | _: SValue.SPAP | SValue.SToken => {
+          SValue.SBigNumeric(_) | _: SValue.SPAP | SValue.SToken | SValue.SUint256(_) => {
         throw SError.Crash(NameOf.qualifiedNameOfCurrentFunc, "Match on non-matchable value")
       }
     }

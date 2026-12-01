@@ -15,6 +15,7 @@ import com.digitalasset.daml.lf.language.LanguageVersion as LV
 import com.digitalasset.daml.lf.language.Util.*
 
 import java.util
+import scala.annotation.nowarn
 import scala.collection.mutable
 import scala.jdk.CollectionConverters.*
 
@@ -22,6 +23,8 @@ import scala.jdk.CollectionConverters.*
 // https://github.com/digital-asset/daml/commit/5f6bd1d0fe2696453c537a0a6db7054b5d274f23
 // remove part decoding expression.
 
+// TODO(#37876): move off the deprecated Work to cats.Eval
+@nowarn("cat=deprecation")
 private[archive] class DecodeV1(minor: LV.Minor) {
 
   import DecodeV1.*

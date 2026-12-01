@@ -81,7 +81,7 @@ object LedgerConnection {
       },
       filtersForAnyParty = None,
       verbose = false,
-      filtersByContractId = Seq.empty,
+      filtersByContractId = None,
     )
 
   def mapTemplateIds(id: javaapi.data.Identifier): Identifier =

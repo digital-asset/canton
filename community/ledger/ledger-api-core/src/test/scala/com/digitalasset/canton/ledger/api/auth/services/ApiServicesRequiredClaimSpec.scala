@@ -179,7 +179,7 @@ class ApiServicesRequiredClaimSpec extends AsyncFlatSpec with BaseTest with Matc
             ),
             filtersForAnyParty = Some(Filters(Nil)),
             verbose = true,
-            filtersByContractId = Seq.empty,
+            filtersByContractId = None,
           )
         ),
         streamContinuationToken = None,
@@ -207,7 +207,7 @@ class ApiServicesRequiredClaimSpec extends AsyncFlatSpec with BaseTest with Matc
             ),
             filtersForAnyParty = None,
             verbose = true,
-            filtersByContractId = Seq.empty,
+            filtersByContractId = None,
           )
         ),
         streamContinuationToken = None,
@@ -230,7 +230,7 @@ class ApiServicesRequiredClaimSpec extends AsyncFlatSpec with BaseTest with Matc
             filtersByParty = Map.empty,
             filtersForAnyParty = None,
             verbose = true,
-            filtersByContractId = Seq.empty,
+            filtersByContractId = None,
           )
         ),
         streamContinuationToken = None,
@@ -628,7 +628,7 @@ class ApiServicesRequiredClaimSpec extends AsyncFlatSpec with BaseTest with Matc
                     ),
                     filtersForAnyParty = Some(Filters(Nil)),
                     verbose = true,
-                    filtersByContractId = Seq.empty,
+                    filtersByContractId = None,
                   )
                 ),
                 transactionShape = TRANSACTION_SHAPE_ACS_DELTA,
@@ -642,7 +642,7 @@ class ApiServicesRequiredClaimSpec extends AsyncFlatSpec with BaseTest with Matc
                 ),
                 filtersForAnyParty = Some(Filters(Nil)),
                 verbose = true,
-                filtersByContractId = Seq.empty,
+                filtersByContractId = None,
               )
             ),
             includeTopologyEvents = Some(
@@ -679,7 +679,7 @@ class ApiServicesRequiredClaimSpec extends AsyncFlatSpec with BaseTest with Matc
                     ),
                     filtersForAnyParty = None,
                     verbose = true,
-                    filtersByContractId = Seq.empty,
+                    filtersByContractId = None,
                   )
                 ),
                 transactionShape = TRANSACTION_SHAPE_ACS_DELTA,
@@ -693,7 +693,7 @@ class ApiServicesRequiredClaimSpec extends AsyncFlatSpec with BaseTest with Matc
                 ),
                 filtersForAnyParty = None,
                 verbose = true,
-                filtersByContractId = Seq.empty,
+                filtersByContractId = None,
               )
             ),
             includeTopologyEvents = Some(
@@ -718,7 +718,7 @@ class ApiServicesRequiredClaimSpec extends AsyncFlatSpec with BaseTest with Matc
         filtersByParty = Map.empty,
         filtersForAnyParty = None,
         verbose = true,
-        filtersByContractId = Seq.empty,
+        filtersByContractId = None,
       )
     )
     getUpdatesClaims(
@@ -751,7 +751,7 @@ class ApiServicesRequiredClaimSpec extends AsyncFlatSpec with BaseTest with Matc
         filtersByParty = Map.empty,
         filtersForAnyParty = None,
         verbose = true,
-        filtersByContractId = Seq.empty,
+        filtersByContractId = None,
       )
     )
     getUpdatesClaims(
@@ -823,7 +823,7 @@ class ApiServicesRequiredClaimSpec extends AsyncFlatSpec with BaseTest with Matc
                     filtersByParty = Map.empty,
                     filtersForAnyParty = Some(Filters(Nil)),
                     verbose = false,
-                    filtersByContractId = Seq.empty,
+                    filtersByContractId = None,
                   )
                 ),
                 transactionShape = TRANSACTION_SHAPE_ACS_DELTA,
@@ -853,7 +853,7 @@ class ApiServicesRequiredClaimSpec extends AsyncFlatSpec with BaseTest with Matc
                 filtersByParty = Map.empty,
                 filtersForAnyParty = Some(Filters(Nil)),
                 verbose = false,
-                filtersByContractId = Seq.empty,
+                filtersByContractId = None,
               )
             ),
             includeTransactions = None,
@@ -902,7 +902,7 @@ class ApiServicesRequiredClaimSpec extends AsyncFlatSpec with BaseTest with Matc
                     filtersByParty = Map("a" -> Filters(Nil)),
                     filtersForAnyParty = None,
                     verbose = false,
-                    filtersByContractId = Seq(contractIdFilter),
+                    filtersByContractId = Some(contractIdFilter),
                   )
                 ),
                 transactionShape = TRANSACTION_SHAPE_ACS_DELTA,
@@ -937,7 +937,7 @@ class ApiServicesRequiredClaimSpec extends AsyncFlatSpec with BaseTest with Matc
                 filtersByParty = Map.empty,
                 filtersForAnyParty = Some(Filters(Nil)),
                 verbose = false,
-                filtersByContractId = Seq(contractIdFilter),
+                filtersByContractId = Some(contractIdFilter),
               )
             ),
             includeTopologyEvents = None,
@@ -972,7 +972,7 @@ class ApiServicesRequiredClaimSpec extends AsyncFlatSpec with BaseTest with Matc
                     filtersByParty = Map("a" -> Filters(Nil)),
                     filtersForAnyParty = None,
                     verbose = false,
-                    filtersByContractId = Seq(contractIdFilter),
+                    filtersByContractId = Some(contractIdFilter),
                   )
                 ),
                 transactionShape = TRANSACTION_SHAPE_ACS_DELTA,
@@ -997,7 +997,7 @@ class ApiServicesRequiredClaimSpec extends AsyncFlatSpec with BaseTest with Matc
         filtersByParty = Map.empty,
         filtersForAnyParty = None,
         verbose = false,
-        filtersByContractId = Seq(contractIdFilter),
+        filtersByContractId = Some(contractIdFilter),
       )
     )
     val result = getUpdatesClaims(
@@ -1038,7 +1038,7 @@ class ApiServicesRequiredClaimSpec extends AsyncFlatSpec with BaseTest with Matc
                     filtersByParty = Map("a" -> Filters(Nil)),
                     filtersForAnyParty = None,
                     verbose = false,
-                    filtersByContractId = Seq.empty,
+                    filtersByContractId = None,
                   )
                 ),
                 transactionShape = TRANSACTION_SHAPE_ACS_DELTA,
@@ -1056,7 +1056,7 @@ class ApiServicesRequiredClaimSpec extends AsyncFlatSpec with BaseTest with Matc
 
   private val contractIdFilter: ContractIdFilter =
     ContractIdFilter(
-      contractId = "00abcd",
+      contractId = Seq("00abcd"),
       includeCreatedEventBlob = false,
       includeInterfaceViews = Seq.empty,
     )
@@ -1127,7 +1127,7 @@ object ApiServicesRequiredClaimSpec {
         ),
         filtersForAnyParty = Some(Filters(Nil)),
         verbose = true,
-        filtersByContractId = Seq.empty,
+        filtersByContractId = None,
       )
     ),
     transactionShape = TRANSACTION_SHAPE_ACS_DELTA,

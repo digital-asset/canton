@@ -9,6 +9,7 @@ import com.daml.ledger.api.v2.transaction_filter.CumulativeFilter.IdentifierFilt
 import com.daml.ledger.api.v2.transaction_filter.{
   Filters,
   WildcardFilter,
+  ContractIdFilter as ProtoContractIdFilter,
   CumulativeFilter as ProtoCumulativeFilter,
   EventFormat as ProtoEventFormat,
   InterfaceFilter as ProtoInterfaceFilter,
@@ -23,6 +24,7 @@ import com.daml.ledger.api.v2.value.Identifier
 import com.digitalasset.canton.ledger.api.validation.ValueValidator.*
 import com.digitalasset.canton.ledger.api.{
   ContractIdFilter,
+  ContractIdFilters,
   CumulativeFilter,
   EventFormat,
   InterfaceFilter,
@@ -68,11 +70,7 @@ object FormatValidator {
           fieldName = "filters_by_party",
           limit = sizeLimitsConfig.publicLapiSizeConfig.eventFormat.filtersByPartySizeLimit,
         )
-        _ <- validateCardinality(
-          values = eventFormat.filtersByContractId,
-          fieldName = "filters_by_contract_id",
-          limit = sizeLimitsConfig.publicLapiSizeConfig.eventFormat.filtersByContractIdSizeLimit,
-        )
+        _ <- eventFormat.filtersByContractId.traverse_(validateContractIdFilterSize)
         _ <- validateTotalFiltersSize(numberOfFilters(eventFormat))
         convertedFilters <- eventFormat.filtersByParty.toList.traverse { case (party, filters) =>
           for {
@@ -86,22 +84,39 @@ object FormatValidator {
           case RejectContractIdFilters =>
             Either.cond(
               eventFormat.filtersByContractId.isEmpty,
-              Seq.empty,
+              None,
               invalidArgument("filtersByContractId not allowed for this type of request"),
             )
           case AllowContractIdFilters(readAsParties) =>
-            eventFormat.filtersByContractId.traverse(contractIdFilter =>
-              for {
-                contractId <- requireContractId(contractIdFilter.contractId, "contract_id")
-                includeInterfaceViews <- contractIdFilter.includeInterfaceViews.traverse(
-                  validateNameTypeConRef
+            if (eventFormat.filtersByContractId.nonEmpty) {
+              eventFormat.filtersByContractId.toList
+                .traverse(contractIdFilter =>
+                  for {
+                    contractIds <- requireNonEmpty(contractIdFilter.contractId, "contract_id")
+                      .flatMap(_.traverse(requireContractId(_, "contract_id")))
+                    includeInterfaceViews <- contractIdFilter.includeInterfaceViews.traverse(
+                      validateNameTypeConRef
+                    )
+                  } yield contractIds.map(
+                    cid => // TODO (#38772) reflect proto change in internal type shape
+                      ContractIdFilter(
+                        contractId = cid,
+                        includeCreatedEventBlob = contractIdFilter.includeCreatedEventBlob,
+                        includeInterfaceViews = includeInterfaceViews,
+                      )
+                  )
                 )
-              } yield ContractIdFilter(
-                contractId = contractId,
-                includeCreatedEventBlob = contractIdFilter.includeCreatedEventBlob,
-                includeInterfaceViews = includeInterfaceViews,
-              )
-            )
+                .map(filters =>
+                  Some(
+                    ContractIdFilters(
+                      readAsParties,
+                      filters.flatten,
+                    )
+                  )
+                )
+            } else {
+              Right(None)
+            }
         }
         filtersForAnyParty <- eventFormat.filtersForAnyParty.toList
           .traverse(validateFilters)
@@ -421,7 +436,7 @@ object FormatValidator {
   private[validation] def numberOfFilters(eventFormat: ProtoEventFormat): Int = {
     val filtersByParty = eventFormat.filtersByParty.valuesIterator.map(filtersSize).sum
     val wildcardFilters = eventFormat.filtersForAnyParty.fold(0)(filtersSize)
-    val contractIdFilters = eventFormat.filtersByContractId.size
+    val contractIdFilters = eventFormat.filtersByContractId.fold(0)(_.contractId.size)
     filtersByParty + wildcardFilters + contractIdFilters
   }
 
@@ -451,6 +466,25 @@ object FormatValidator {
         )
         .asGrpcError,
     )
+
+  private def validateContractIdFilterSize(contractIdFilter: ProtoContractIdFilter)(implicit
+      errorLoggingContext: ErrorLoggingContext,
+      sizeLimitsConfig: LedgerApiSizeLimitsConfig,
+  ): Either[StatusRuntimeException, Unit] = {
+    val limits = sizeLimitsConfig.publicLapiSizeConfig.contractIdFilter
+    for {
+      _ <- validateCardinality(
+        values = contractIdFilter.contractId,
+        fieldName = "contract_id",
+        limit = limits.contractIdSizeLimit,
+      )
+      _ <- validateCardinality(
+        values = contractIdFilter.includeInterfaceViews,
+        fieldName = "include_interface_views",
+        limit = limits.includeInterfaceViewsSizeLimit,
+      )
+    } yield ()
+  }
 
   sealed trait UseContractIdFilters
   case object RejectContractIdFilters extends UseContractIdFilters

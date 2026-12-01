@@ -40,6 +40,7 @@ channels:
   /v2/state/active-contracts:
     description: |-
       Returns a stream of the snapshot of the active contracts and incomplete (un)assignments at a ledger offset.
+      This endpoint does not accept ``filters_by_contract_id`` in ``EventFormat``.
       Once the stream of GetActiveContractsResponses completes,
       the client SHOULD begin streaming updates from the update service,
       starting at the GetActiveContractsRequest.active_at_offset specified in this request.
@@ -85,6 +86,7 @@ channels:
   /v2/updates:
     description: |-
       Read the ledger's filtered update stream for the specified contents and filters.
+      This endpoint accepts ``filters_by_contract_id`` in ``EventFormat``.
       It returns the event types in accordance with the stream contents selected. Also the selection criteria
       for individual events depends on the transaction shape chosen.
 
@@ -686,16 +688,14 @@ components:
             Optional
           type: boolean
         filtersByContractId:
+          $ref: '#/components/schemas/ContractIdFilter'
           description: |-
             This filter matches events of specific contract IDs.
             This filter cannot be used in combination with other filters.
             This filter can be used only with some endpoints. If the endpoint
             documentation does not explicitly mention supporting it, it must not be set in such request.
 
-            Optional: can be empty
-          type: array
-          items:
-            $ref: '#/components/schemas/ContractIdFilter'
+            Optional
     Map_Filters:
       title: Map_Filters
       type: object
@@ -874,8 +874,10 @@ components:
             are created later won't be visible even with tailing streams.
             Must be a valid LedgerString (as described in ``value.proto``).
 
-            Required
-          type: string
+            Required: must be non-empty
+          type: array
+          items:
+            type: string
         includeCreatedEventBlob:
           description: |-
             Whether to include a ``created_event_blob`` in the returned ``CreatedEvent``.

@@ -13,7 +13,11 @@ import com.digitalasset.canton.config.TestSequencerClientFor
 import com.digitalasset.canton.error.{CantonBaseError, MediatorError}
 import com.digitalasset.canton.examples.java.cycle.Cycle
 import com.digitalasset.canton.integration.*
-import com.digitalasset.canton.integration.plugins.{UseBftSequencer, UseProgrammableSequencer}
+import com.digitalasset.canton.integration.plugins.{
+  UseBftSequencer,
+  UsePostgres,
+  UseProgrammableSequencer,
+}
 import com.digitalasset.canton.logging.SuppressingLogger.LogEntryOptionality
 import com.digitalasset.canton.logging.{LogEntry, SuppressionRule}
 import com.digitalasset.canton.sequencing.ConnectionSerializedEvent
@@ -309,6 +313,7 @@ abstract class TransactionTimeoutsIntegrationTest
 }
 
 final class TransactionTimeoutsIntegrationTestPostgres extends TransactionTimeoutsIntegrationTest {
+  registerPlugin(new UsePostgres(loggerFactory))
   registerPlugin(new UseBftSequencer(loggerFactory))
   registerPlugin(new UseProgrammableSequencer(this.getClass.toString, loggerFactory))
 }

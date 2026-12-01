@@ -23,6 +23,7 @@ import com.digitalasset.canton.console.{CommandFailure, FeatureFlag}
 import com.digitalasset.canton.crypto.TestSalt
 import com.digitalasset.canton.data.{CantonTimestamp, ViewPosition}
 import com.digitalasset.canton.discard.Implicits.DiscardOps
+import com.digitalasset.canton.http.json.tests.upgrades.v1.java.foo.Foo as FooV1
 import com.digitalasset.canton.integration.*
 import com.digitalasset.canton.integration.plugins.UseBftSequencer.MultiSynchronizer
 import com.digitalasset.canton.integration.plugins.{UseBftSequencer, UsePostgres}
@@ -110,8 +111,13 @@ trait RepairServiceIntegrationTest
 
       participant1.synchronizers.connect_local(sequencer1, alias = daName)
       participant1.synchronizers.connect_local(sequencer2, alias = acmeName)
-      participant1.dars.upload(cantonTestsPath, synchronizerId = daId)
-      participant1.dars.upload(cantonTestsPath, synchronizerId = acmeId)
+
+      Seq(daId, acmeId).foreach { synchronizerId =>
+        Seq(cantonTestsPath, FooV1Path, FooV2Path).foreach { packageId =>
+          participant1.dars.upload(packageId, synchronizerId = synchronizerId)
+        }
+      }
+
       eventually()(assert(participant1.synchronizers.is_connected(daId)))
 
       participant2.synchronizers.connect_local(sequencer2, alias = acmeName)
@@ -192,27 +198,77 @@ sealed trait RepairServiceIntegrationTestStableLf extends RepairServiceIntegrati
   override protected def cantonTestsPath: String = CantonTestsPath
 
   "RepairService" should {
-    "prevent concurrent synchronizer reconnect" when {
+
+    "prevent concurrent change_assignation" when {
       "a repair command is being processed" in { implicit env =>
         import env.*
-        var runningRepair = false
-        withParticipantsInitialized { (_, _) =>
+        withParticipantsInitialized { (alice, bob) =>
+          val cidActive = withSynchronizerConnected(daName) {
+            createContract(participant1, alice, bob).toLf
+          }
+          val repairStarted = Promise[Unit]()
+          val releaseRepair = Promise[Unit]()
           try {
-            val promise = Promise[Unit]()
             // Create a fake repair command that we push to the queue
-            val repairF = participant1.underlying.value.sync.repairService.executionQueue
+            val repairF = participant1.underlying.value.sync.repairService.testExecutionQueue
               .execute(
-                {
-                  runningRepair = true
-                  promise.future
+                _ => {
+                  repairStarted.success(())
+                  releaseRepair.future
                 },
                 "Test repair command",
               )
               .unwrap
 
-            eventually() {
-              runningRepair shouldBe true
+            // Wait for the fake repair to enter the queue via Promise for thread-safe signaling
+            timeouts.default.await_("repair command started")(repairStarted.future)
+
+            val changeAssignationF = Future(
+              participant1.repair.change_assignation(
+                Seq(cidActive),
+                daName,
+                acmeName,
+                skipInactive = false,
+              )
+            )
+
+            always() {
+              repairF.isCompleted shouldBe false
+              // change_assignation should not run until the repair command is completed
+              changeAssignationF.isCompleted shouldBe false
             }
+
+            releaseRepair.success(())
+
+            timeouts.default.await_("repair command")(repairF)
+            timeouts.default.await_("change_assignation command")(changeAssignationF)
+          } finally {
+            releaseRepair.trySuccess(()).discard
+          }
+        }
+      }
+    }
+
+    "prevent concurrent synchronizer reconnect" when {
+      "a repair command is being processed" in { implicit env =>
+        import env.*
+        withParticipantsInitialized { (_, _) =>
+          val repairStarted = Promise[Unit]()
+          val releaseRepair = Promise[Unit]()
+          try {
+            // Create a fake repair command that we push to the queue
+            val repairF = participant1.underlying.value.sync.repairService.testExecutionQueue
+              .execute(
+                _ => {
+                  repairStarted.success(())
+                  releaseRepair.future
+                },
+                "Test repair command",
+              )
+              .unwrap
+
+            // Wait for the fake repair to enter the queue via Promise for thread-safe signaling
+            timeouts.default.await_("repair command started")(repairStarted.future)
 
             val synchronizerReconnectF = Future(participant1.synchronizers.reconnect(daName))
 
@@ -222,11 +278,12 @@ sealed trait RepairServiceIntegrationTestStableLf extends RepairServiceIntegrati
               synchronizerReconnectF.isCompleted shouldBe false
             }
 
-            promise.success(())
+            releaseRepair.success(())
 
             timeouts.default.await_("repair command")(repairF)
             timeouts.default.await_("reconnect command")(synchronizerReconnectF)
           } finally {
+            releaseRepair.trySuccess(()).discard
             participant1.synchronizers.disconnect(daName)
           }
         }
@@ -620,6 +677,34 @@ sealed trait RepairServiceIntegrationTestStableLf extends RepairServiceIntegrati
         }
       }
 
+      "use the creating package as the representative package if available" in { implicit env =>
+        withParticipantsInitialized { (alice, bob) =>
+          import env.*
+
+          val cidActive = withSynchronizerConnected(daName) {
+            createFooV1Contract(participant1, alice, bob).toLf
+          }
+
+          participant1.ledger_api.state.acs
+            .find_generic(alice, _.contractId == cidActive.coid)
+            .event
+            .representativePackageId shouldBe FooV1.PACKAGE_ID
+
+          participant1.repair.change_assignation(
+            Seq(cidActive),
+            daName,
+            acmeName,
+            skipInactive = false,
+          )
+
+          participant1.ledger_api.state.acs
+            .find_generic(alice, _.contractId == cidActive.coid)
+            .event
+            .representativePackageId shouldBe FooV1.PACKAGE_ID
+
+        }
+      }
+
       "move back and forth a contract" in { implicit env =>
         withParticipantsInitialized { (alice, bob) =>
           import env.*
@@ -894,7 +979,7 @@ sealed trait RepairServiceIntegrationTestStableLf extends RepairServiceIntegrati
         Map(alice.toProtoPrimitive -> Filters(Nil), bob.toProtoPrimitive -> Filters(Nil)),
       filtersForAnyParty = None,
       verbose = true,
-      filtersByContractId = Seq.empty,
+      filtersByContractId = None,
     )
     val updateWithPurge = participant1.ledger_api.updates
       .updates(
@@ -1228,7 +1313,7 @@ sealed trait RepairServiceMixedRepresentationTests extends RepairServiceIntegrat
         Map(alice.toProtoPrimitive -> Filters(Nil), bob.toProtoPrimitive -> Filters(Nil)),
       filtersForAnyParty = None,
       verbose = true,
-      filtersByContractId = Seq.empty,
+      filtersByContractId = None,
     )
 
     participant1.ledger_api.updates.updates(
@@ -1434,38 +1519,38 @@ trait ImfoBufferEnabled extends RepairServiceIntegrationTest {
       })
 }
 
-class RepairServiceIntegrationTestPostgresStableLf
+final class RepairServiceIntegrationTestPostgresStableLf
     extends RepairServiceIntegrationTestStableLf
     with CacheDisabled
     with RepairServiceBftSequencerPostgresTest
     with RepairServiceMixedRepresentationTests
 
-class RepairServiceIntegrationTestPostgresStableLf_MultiSync
+final class RepairServiceIntegrationTestPostgresStableLf_MultiSync
     extends RepairServiceIntegrationTestStableLf
     with CacheDisabled
     with RepairServiceBftSequencerPostgresTest
     with WithMultiSynchronizerSupport
     with RepairServiceMultiSynchronizerTests
 
-class RepairServiceIntegrationTestPostgresLF23
+final class RepairServiceIntegrationTestPostgresLF23
     extends RepairServiceIntegrationTestLF23
     with CacheDisabled
     with RepairServiceBftSequencerPostgresTest
 
-class RepairServiceIntegrationTestImfoEnabledStableLf
+final class RepairServiceIntegrationTestImfoEnabledStableLf
     extends RepairServiceIntegrationTestStableLf
     with ImfoBufferEnabled
     with RepairServiceBftSequencerPostgresTest
     with RepairServiceMixedRepresentationTests
 
-class RepairServiceIntegrationTestImfoEnabledStableLf_MultiSync
+final class RepairServiceIntegrationTestImfoEnabledStableLf_MultiSync
     extends RepairServiceIntegrationTestStableLf
     with ImfoBufferEnabled
     with RepairServiceBftSequencerPostgresTest
     with WithMultiSynchronizerSupport
     with RepairServiceMultiSynchronizerTests
 
-class RepairServiceIntegrationTestImfoEnabledLF23
+final class RepairServiceIntegrationTestImfoEnabledLF23
     extends RepairServiceIntegrationTestLF23
     with ImfoBufferEnabled
     with RepairServiceBftSequencerPostgresTest

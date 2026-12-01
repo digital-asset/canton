@@ -241,7 +241,7 @@ trait BaseInteractiveSubmissionTest extends BaseTest {
                     ),
                     filtersForAnyParty = None,
                     verbose = verbose,
-                    filtersByContractId = Seq.empty,
+                    filtersByContractId = None,
                   )
                 ),
                 transactionShape = TransactionShape.TRANSACTION_SHAPE_ACS_DELTA,

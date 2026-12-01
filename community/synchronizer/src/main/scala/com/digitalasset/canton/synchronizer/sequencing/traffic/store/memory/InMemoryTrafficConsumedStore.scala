@@ -61,7 +61,7 @@ class InMemoryTrafficConsumedStore(override protected val loggerFactory: NamedLo
     val latestBalances = trafficConsumedMap.toSeq.mapFilter { case (member, balances) =>
       val balancesByTs = balances.map(balance => balance.sequencingTimestamp -> balance).toMap
       val tsBeforeO =
-        balances.forgetNE.map(_.sequencingTimestamp).maxBefore(timestamp.immediateSuccessor)
+        balances.forgetNE.map(_.sequencingTimestamp).rangeTo(timestamp).lastOption
       tsBeforeO.map(ts => balancesByTs(ts))
     }
 
@@ -77,7 +77,7 @@ class InMemoryTrafficConsumedStore(override protected val loggerFactory: NamedLo
       case (member, balances) if member == member =>
         val balanceByTs = balances.map(balance => balance.sequencingTimestamp -> balance).toMap
         val tsBeforeO =
-          balances.forgetNE.map(_.sequencingTimestamp).maxBefore(timestamp.immediateSuccessor)
+          balances.forgetNE.map(_.sequencingTimestamp).rangeTo(timestamp).lastOption
         tsBeforeO.map(ts => balanceByTs(ts))
       case _ => None
     }
@@ -105,7 +105,8 @@ class InMemoryTrafficConsumedStore(override protected val loggerFactory: NamedLo
               val maxBelowTimestamp =
                 balances.forgetNE
                   .map(_.sequencingTimestamp)
-                  .maxBefore(upToExclusive.immediateSuccessor)
+                  .rangeTo(upToExclusive)
+                  .lastOption
               val (belowTimestamp, aboveTimestamp) =
                 balances.partition(b => maxBelowTimestamp.forall(b.sequencingTimestamp < _))
               val keptConsumptions =

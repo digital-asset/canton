@@ -4,6 +4,7 @@
 package com.digitalasset.canton.data
 
 import cats.data.{Chain, EitherT}
+import cats.syntax.eq.*
 import cats.syntax.functor.*
 import cats.syntax.functorFilter.*
 import cats.syntax.traverse.*
@@ -18,6 +19,7 @@ import com.digitalasset.canton.protocol.WellFormedTransaction.WithoutSuffixes
 import com.digitalasset.canton.topology.ParticipantId
 import com.digitalasset.canton.topology.client.TopologySnapshot
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.EqInstances.eqLfNodeId
 import com.digitalasset.canton.util.LfTransactionUtil
 import com.digitalasset.canton.{LfPartyId, checked}
 import com.digitalasset.daml.lf.transaction.NodeId
@@ -292,7 +294,7 @@ case object TransactionViewDecompositionFactory {
          */
         createActionNodeInfo(
           topologySnapshot,
-          if (rootNodes.contains(nodeId)) submittingAdminPartyO else None,
+          if (rootNodes.exists(_ === nodeId)) submittingAdminPartyO else None,
           node,
           nodeId,
           childNodeIds,

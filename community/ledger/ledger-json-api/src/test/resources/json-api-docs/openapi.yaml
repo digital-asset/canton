@@ -43,6 +43,7 @@ paths:
     post:
       description: |-
         Submits a single composite command, waits for its result, and returns the transaction.
+        This endpoint does not accept ``filters_by_contract_id`` in ``EventFormat``.
         Propagates the gRPC error of failed submissions including Daml interpretation errors.
 
         Required permissions: ``ledger:act`` and ``CanActAs`` for the relevant parties.
@@ -79,6 +80,7 @@ paths:
     post:
       description: |-
         Submits a single composite reassignment command, waits for its result, and returns the reassignment.
+        This endpoint does not accept ``filters_by_contract_id`` in ``EventFormat``.
         Propagates the gRPC error of failed submission.
 
         Required permissions: ``ledger:act`` and ``CanActAs`` for the relevant parties.
@@ -353,6 +355,7 @@ paths:
     post:
       description: |-
         Get the create and the consuming exercise event for the contract with the provided ID.
+        This endpoint does not accept ``filters_by_contract_id`` in ``EventFormat``.
         No events will be returned for contracts that have been pruned because they
         have already been archived before the latest pruning offset.
         If the contract cannot be found for the request, or all the contract-events are filtered, a CONTRACT_EVENTS_NOT_FOUND error will be raised.
@@ -426,7 +429,7 @@ paths:
         The operation has no effect on the state of the participant or the Canton ledger:
         the DAR payload and its packages are not persisted neither are the packages vetted.
 
-        Required permissions: ``ledger:read``
+        Required permissions: ``packages:write``
       operationId: postV2DarsValidate
       parameters:
       - name: synchronizerId
@@ -1068,6 +1071,7 @@ paths:
         You can also use websockets to get updates with better performance.
 
         Returns a stream of the snapshot of the active contracts and incomplete (un)assignments at a ledger offset.
+        This endpoint does not accept ``filters_by_contract_id`` in ``EventFormat``.
         Once the stream of GetActiveContractsResponses completes,
         the client SHOULD begin streaming updates from the update service,
         starting at the GetActiveContractsRequest.active_at_offset specified in this request.
@@ -1172,6 +1176,7 @@ paths:
     post:
       description: |-
         Returns a page of the snapshot of the active contracts and incomplete (un)assignments at a ledger offset.
+        This endpoint does not accept ``filters_by_contract_id`` in ``EventFormat``.
         Once all pages are fetched by repeated calls to ``GetActiveContractsPage``,
         the client SHOULD begin retrieving updates from the update service,
         starting at the ``GetActiveContractsPageResponse``.``active_at_offset`` specified in this request.
@@ -1485,6 +1490,7 @@ paths:
     post:
       description: |-
         Read the ledger's filtered update stream for the specified contents and filters.
+        This endpoint accepts ``filters_by_contract_id`` in ``EventFormat``.
         It returns the event types in accordance with the stream contents selected. Also the selection criteria
         for individual events depends on the transaction shape chosen.
 
@@ -1550,6 +1556,7 @@ paths:
     post:
       description: |-
         Lookup an update by its offset.
+        This endpoint does not accept ``filters_by_contract_id`` in ``EventFormat``.
         If there is no update with this offset, or all the events are filtered, an UPDATE_NOT_FOUND error will be raised.
 
         Required permissions: ledger:read
@@ -1586,6 +1593,7 @@ paths:
     post:
       description: |-
         Lookup an update by its ID.
+        This endpoint does not accept ``filters_by_contract_id`` in ``EventFormat``.
         If there is no update with this ID, or all the events are filtered, an UPDATE_NOT_FOUND error will be raised.
 
         Required permissions: ledger:read
@@ -1622,6 +1630,7 @@ paths:
     post:
       description: |-
         Look up an update by its transaction hash.
+        This endpoint does not accept ``filters_by_contract_id`` in ``EventFormat``.
         This is only available for updates received after upgrading to Canton version 3.6.
         If there is no update with this transaction hash, or all the events are filtered,
         or the update was populated before upgrading to Canton version 3.6, an UPDATE_NOT_FOUND error will be raised.
@@ -1661,6 +1670,7 @@ paths:
       description: |-
         Read a page of ledger's filtered updates. It returns the event types in accordance with
         the specified contents and filters.
+        This endpoint accepts ``filters_by_contract_id`` in ``EventFormat``.
         Additionally, the selection criteria for individual events depends on the transaction shape chosen.
 
         - ACS delta: an event is included only if the requesting party is a stakeholder.
@@ -2364,6 +2374,7 @@ paths:
     post:
       description: |-
         Similar to ExecuteSubmissionAndWait but additionally returns the transaction
+        This endpoint does not accept ``filters_by_contract_id`` in ``EventFormat``.
 
         Required permissions: ``ledger:execute`` and (``excecuteAs`` or ``actAs`` for the submitting party)
       operationId: postV2Interactive-submissionExecuteandwaitfortransaction
@@ -3519,8 +3530,10 @@ components:
             are created later won't be visible even with tailing streams.
             Must be a valid LedgerString (as described in ``value.proto``).
 
-            Required
-          type: string
+            Required: must be non-empty
+          type: array
+          items:
+            type: string
         includeCreatedEventBlob:
           description: |-
             Whether to include a ``created_event_blob`` in the returned ``CreatedEvent``.
@@ -4218,16 +4231,14 @@ components:
             Optional
           type: boolean
         filtersByContractId:
+          $ref: '#/components/schemas/ContractIdFilter'
           description: |-
             This filter matches events of specific contract IDs.
             This filter cannot be used in combination with other filters.
             This filter can be used only with some endpoints. If the endpoint
             documentation does not explicitly mention supporting it, it must not be set in such request.
 
-            Optional: can be empty
-          type: array
-          items:
-            $ref: '#/components/schemas/ContractIdFilter'
+            Optional
     ExecuteSubmissionAndWaitResponse:
       title: ExecuteSubmissionAndWaitResponse
       type: object

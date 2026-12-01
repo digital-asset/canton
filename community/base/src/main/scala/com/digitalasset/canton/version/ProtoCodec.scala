@@ -3,9 +3,13 @@
 
 package com.digitalasset.canton.version
 
-import cats.{Id, Monad}
+import cats.{Eq, Id, Monad}
 import com.digitalasset.canton.ProtoDeserializationError
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.google.common.annotations.VisibleForTesting
 import com.google.protobuf.ByteString
@@ -19,7 +23,7 @@ import scala.reflect.ClassTag
   */
 sealed abstract case class RepresentativeProtocolVersion[ValueCompanion](
     private val v: ProtocolVersion
-) extends PrettyPrinting {
+) extends PrettyPrintingFromCompanion {
 
   /** When using this method, keep in mind that for a given companion object `C` that implements
     * `HasProtocolVersionedWrapperCompanion` and for a protocol version `pv`, then
@@ -28,10 +32,19 @@ sealed abstract case class RepresentativeProtocolVersion[ValueCompanion](
     */
   def representative: ProtocolVersion = v
 
-  override protected def pretty: Pretty[this.type] = prettyOfParam(_.v)
+  override def prettyCompanion: PrettyPrintingCompanion[RepresentativeProtocolVersion[?]] =
+    RepresentativeProtocolVersion
 }
 
-object RepresentativeProtocolVersion {
+// In the versioning framework, such calls are legitimate
+@SuppressWarnings(Array("com.digitalasset.canton.NoLiftedRepresentativeProtocolVersion"))
+object RepresentativeProtocolVersion
+    extends PrettyPrintingCompanion[RepresentativeProtocolVersion[?]] {
+
+  override protected val pretty: Pretty[RepresentativeProtocolVersion[?]] = prettyOfParam(_.v)
+
+  implicit def eqRepresentativeProtocolVersion[ValueCompanion]
+      : Eq[RepresentativeProtocolVersion[ValueCompanion]] = Eq.fromUniversalEquals
 
   implicit val setParameterRepresentativeProtocolVersion
       : SetParameter[RepresentativeProtocolVersion[?]] =
@@ -54,7 +67,7 @@ object RepresentativeProtocolVersion {
 /** Base class for (de)serializing from/to protobuf of ValueClass from a specific PV
   */
 sealed trait ProtoCodec[F[_], ValueClass, Context, DeserializedValueClass, Comp, Dependency]
-    extends PrettyPrinting {
+    extends PrettyPrintingFromCompanion {
 
   type Deserializer =
     (
@@ -106,23 +119,38 @@ class VersionedProtoCodec[
   override val isVersioned: Boolean = true
   override val isSupported: Boolean = true
 
-  override protected def pretty: Pretty[this.type] =
+  override def prettyCompanion: PrettyPrintingCompanion[this.type] =
+    VersionedProtoCodecPrettyPrinting
+
+  // The `ClassTag` evidence is only available here, so the shared companion prints through this
+  private[version] def instancePrintName: String =
+    implicitly[ClassTag[Comp]].getClass.getSimpleName
+}
+
+// Wildcards cannot stand for the higher-kinded `F`
+private object VersionedProtoCodecPrettyPrinting
+    extends PrettyPrintingCompanion[VersionedProtoCodec[F, ?, ?, ?, ?, ?] forSome { type F[_] }] {
+  override protected val pretty
+      : Pretty[VersionedProtoCodec[F, ?, ?, ?, ?, ?] forSome { type F[_] }] =
     prettyOfClass(
-      param("instance", _ => implicitly[ClassTag[Comp]].getClass.getSimpleName.singleQuoted),
+      param("instance", _.instancePrintName.singleQuoted),
       param("fromInclusive", _.fromInclusive),
     )
 }
 
+// In the versioning framework, such calls are legitimate
+@SuppressWarnings(Array("com.digitalasset.canton.NoLiftedRepresentativeProtocolVersion"))
 final case class UnsupportedProtoCodec[F[
     _
 ], ValueClass: ClassTag, Context, DeserializedValueClass, Comp] private (
     fromInclusive: RepresentativeProtocolVersion[Comp]
 ) extends ProtoCodec[F, ValueClass, Context, DeserializedValueClass, Comp, Unit]
-    with PrettyPrinting {
+    with PrettyPrintingFromCompanion {
   override val isVersioned: Boolean = false
   override val isSupported: Boolean = false
 
-  private def valueClassName: String = implicitly[ClassTag[ValueClass]].runtimeClass.getSimpleName
+  private[version] def valueClassName: String =
+    implicitly[ClassTag[ValueClass]].runtimeClass.getSimpleName
 
   def deserializationError: ProtoDeserializationError = ProtoDeserializationError.OtherError(
     s"Cannot deserialize $valueClassName in protocol version equivalent to ${fromInclusive.representative}"
@@ -137,7 +165,15 @@ final case class UnsupportedProtoCodec[F[
     s"Cannot serialize dependency of $valueClassName in protocol version equivalent to ${fromInclusive.representative}"
   )
 
-  override protected def pretty: Pretty[this.type] = prettyOfClass(
+  override def prettyCompanion: PrettyPrintingCompanion[this.type] =
+    UnsupportedProtoCodecPrettyPrinting
+}
+
+// Wildcards cannot stand for the higher-kinded `F`
+private object UnsupportedProtoCodecPrettyPrinting
+    extends PrettyPrintingCompanion[UnsupportedProtoCodec[F, ?, ?, ?, ?] forSome { type F[_] }] {
+  override protected val pretty
+      : Pretty[UnsupportedProtoCodec[F, ?, ?, ?, ?] forSome { type F[_] }] = prettyOfClass(
     unnamedParam(_.valueClassName.unquoted),
     param("fromInclusive", _.fromInclusive),
   )

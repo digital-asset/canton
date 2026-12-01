@@ -5,6 +5,7 @@ package com.digitalasset.canton.crypto.admin.grpc
 
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.parallel.*
 import cats.syntax.traverse.*
 import com.digitalasset.base.error.{ErrorCategory, ErrorCode, Explanation, Resolution, RpcError}
@@ -83,13 +84,13 @@ class GrpcVaultService(
   ): Seq[PublicKeyWithName] = {
 
     def filterFingerprint(key: PublicKeyWithName): Boolean =
-      filter.fingerprint.fold(true)(f => key.publicKey.fingerprint == f)
+      filter.fingerprint.fold(true)(f => key.publicKey.fingerprint === f)
 
     def filterName(key: PublicKeyWithName): Boolean =
       key.name.map(_.unwrap).getOrElse("").contains(filter.name)
 
     def filterPurpose(key: PublicKeyWithName): Boolean =
-      filter.purpose.fold(true)(purposes => purposes.contains(key.publicKey.purpose))
+      filter.purpose.fold(true)(purposes => purposes.exists(_ === key.publicKey.purpose))
 
     def filterUsage(key: PublicKeyWithName): Boolean =
       filter.usage.fold(true)(filterUsage =>
@@ -146,7 +147,9 @@ class GrpcVaultService(
               ProtoValidation.MaxCollectionSize,
             )(SigningKeyUsage.fromProtoEnumV30)
             .map(keyUsageList => NonEmpty.from(keyUsageList.flatten.toSet))
-          _ = if (purposeO.exists(_.contains(KeyPurpose.Encryption)) && usageO.exists(_.nonEmpty))
+          _ = if (
+            purposeO.exists(_.exists(_ === KeyPurpose.Encryption)) && usageO.exists(_.nonEmpty)
+          )
             throw ProtoDeserializationFailure
               .WrapNoLoggingStr("Cannot specify a usage when listing encryption keys")
               .toGrpcError
@@ -678,11 +681,11 @@ class GrpcVaultService(
           Right(v30.ExportKeyPairResponse(keyPair = serializedKeyPair))
       }
 
-      result <- FutureUnlessShutdown.outcomeF(resultE.toFuture { err =>
+      result <- resultE.toFutureUS { err =>
         Status.FAILED_PRECONDITION
           .withDescription(s"Failed to encrypt exported keypair with password: $err")
           .asRuntimeException()
-      })
+      }
     } yield result
   }.failOnShutdownTo(AbortedDueToShutdown.Error().asGrpcError)
 

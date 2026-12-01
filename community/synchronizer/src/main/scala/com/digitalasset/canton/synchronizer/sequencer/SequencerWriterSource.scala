@@ -608,10 +608,10 @@ object SequenceWritesFlow {
           case Presequenced(deliver: DeliverStoreEvent[BytesPayload], _, _) =>
             val payloadTs = deliver.payload.id.unwrap
             val bound = writerConfig.payloadToEventMargin
-            val maxAllowableEventTime = payloadTs.add(bound.asJava)
             Either
               .cond(
-                timestamp <= maxAllowableEventTime,
+                // a bound beyond the timestamp range allows every event time
+                payloadTs.safeAdd(bound.asJava).forall(timestamp <= _),
                 (),
                 PayloadToEventTimeBoundExceeded.Error(
                   bound.duration,

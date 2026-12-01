@@ -321,7 +321,7 @@ final class GeneratorsBftOrdering(
     for {
       message <- arb.arbitrary
       signature <- Arbitrary.arbitrary[Signature]
-    } yield SignedMessage(message, signature)
+    } yield SignedMessage.create(message, signature)(protocolVersion)
   )
 
   implicit val blockMetadataArb: Arbitrary[BlockMetadata] = Arbitrary(

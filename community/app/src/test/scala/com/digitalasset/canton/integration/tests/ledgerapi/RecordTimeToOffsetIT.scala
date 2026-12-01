@@ -23,7 +23,7 @@ import com.digitalasset.canton.integration.plugins.{
 }
 import com.digitalasset.canton.integration.tests.examples.IouSyntax
 import com.digitalasset.canton.integration.tests.manual.topology.TopologyOperations.RichIterable
-import com.digitalasset.canton.integration.util.{EntitySyntax, PartiesAllocator}
+import com.digitalasset.canton.integration.util.{EntitySyntax, PartiesAllocator, TestUtils}
 import com.digitalasset.canton.integration.{
   CommunityIntegrationTest,
   ConfigTransforms,
@@ -118,6 +118,7 @@ class RecordTimeToOffsetIT
         participant2.ledger_api.updates.updates(
           transactionAndReassignmentsFormat,
           completeAfter = PositiveInt.tryCreate(20),
+          timeout = 200.milliseconds,
         ) should be(empty)
       }
 
@@ -131,6 +132,7 @@ class RecordTimeToOffsetIT
         .updates(
           transactionAndReassignmentsFormat,
           completeAfter = PositiveInt.tryCreate(20),
+          timeout = 200.milliseconds,
         )
         .loneElement("should contain only one transaction")
         .asInstanceOf[TransactionWrapper]
@@ -176,6 +178,7 @@ class RecordTimeToOffsetIT
         participant2.ledger_api.updates.updates(
           transactionAndReassignmentsFormat,
           completeAfter = PositiveInt.tryCreate(20),
+          timeout = 200.milliseconds,
         ) match {
           case Seq(
                 before: TransactionWrapper,
@@ -254,7 +257,7 @@ class RecordTimeToOffsetIT
 
       // Convert the first imported contract's record time to offset.
       // Should yield offset of the contract sequenced directly before the import. (First at given rt)
-      val rto1 = participant2.ledger_api.state.offsetForRecordTime(
+      val rto1 = participant2.ledger_api.state.offset_for_record_time(
         daId,
         repairTransaction1.transaction.recordTime.value,
       )
@@ -263,7 +266,7 @@ class RecordTimeToOffsetIT
       // Test "last before rt". Get record time of the contract after the import reduced by a ms.
       val rt6 = transactionAfterRepair.transaction.recordTime.value
       val offsetBeforeRt5 =
-        participant2.ledger_api.state.offsetForRecordTime(daId, rt6.immediatePredecessor)
+        participant2.ledger_api.state.offset_for_record_time(daId, rt6.immediatePredecessor)
 
       val lastOfImportBatchOffset =
         repairTransaction5.asInstanceOf[TransactionWrapper].transaction.offset
@@ -274,7 +277,6 @@ class RecordTimeToOffsetIT
 
     "return an offset for a topology transaction record time" in { implicit env =>
       import env.*
-      @unused
       val clock = environment.simClock.value
       // Sequence a create before topology changes
       val iou1 =
@@ -284,33 +286,39 @@ class RecordTimeToOffsetIT
       val updates = participant1.ledger_api.updates.topology_transactions(
         completeAfter = PositiveInt.one,
         beginOffsetExclusive = iou1._2.offset,
+        timeout = 200.milliseconds,
       )
       val topologyTransaction = updates.loneElement("Should fetch a single topology transaction")
 
       clock.advance(java.time.Duration.ofHours(1))
+      // With the BFT sequencer, a block's time comes from the commits of the previous block, so the
+      // first block after a clock jump can still get the old time. Wait until the sequencer has
+      // observed the new time; otherwise the next command can be sequenced at the old time and
+      // rejected because its ledger time is an hour ahead.
+      TestUtils.waitForTargetTimeOnSequencer(sequencer1, clock.now, logger)
 
       val iou2 =
         IouSyntax.createIouComplete(participant1, synchronizerId = Some(daId))(alice, alice)
 
       // Check exact query
       participant1.ledger_api.state
-        .offsetForRecordTime(daId, topologyTransaction.topologyTransaction.recordTime.value)
+        .offset_for_record_time(daId, topologyTransaction.topologyTransaction.recordTime.value)
         .unwrap shouldBe topologyTransaction.topologyTransaction.offset
 
       // Check timestamp after
       participant1.ledger_api.state
-        .offsetForRecordTime(daId, iou2._2.recordTime.value.addMicros(-100))
+        .offset_for_record_time(daId, iou2._2.recordTime.value.addMicros(-100))
         .unwrap shouldBe topologyTransaction.topologyTransaction.offset
 
       // Make sure that for regular transactions record times we return proper offsets
       participant1.ledger_api.state
-        .offsetForRecordTime(
+        .offset_for_record_time(
           daId,
           topologyTransaction.topologyTransaction.recordTime.value.addMicros(-1),
         )
         .unwrap shouldBe iou1._2.offset
       participant1.ledger_api.state
-        .offsetForRecordTime(daId, iou2._2.recordTime.value)
+        .offset_for_record_time(daId, iou2._2.recordTime.value)
         .unwrap shouldBe iou2._2.offset
 
     }
@@ -334,7 +342,7 @@ class RecordTimeToOffsetIT
               )
             ),
             verbose = false,
-            filtersByContractId = Seq.empty,
+            filtersByContractId = None,
           )
         ),
         transactionShape = TRANSACTION_SHAPE_ACS_DELTA,
@@ -355,7 +363,7 @@ class RecordTimeToOffsetIT
           )
         ),
         verbose = false,
-        filtersByContractId = Seq.empty,
+        filtersByContractId = None,
       )
     ),
     includeTopologyEvents = None,

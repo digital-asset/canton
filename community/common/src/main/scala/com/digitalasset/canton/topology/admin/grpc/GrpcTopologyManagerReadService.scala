@@ -5,6 +5,7 @@ package com.digitalasset.canton.topology.admin.grpc
 
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.foldable.*
 import cats.syntax.functorFilter.*
 import cats.syntax.parallel.*
@@ -42,7 +43,11 @@ import com.digitalasset.canton.topology.transaction.*
 import com.digitalasset.canton.tracing.{TraceContext, TraceContextGrpc}
 import com.digitalasset.canton.util.{EitherTUtil, GrpcStreamingUtils, MonadUtil, OptionUtil}
 import com.digitalasset.canton.validation.ProtoUnvalidated.syntax.*
-import com.digitalasset.canton.validation.{ProtoUnvalidatedString, ProtoValidation}
+import com.digitalasset.canton.validation.{
+  ProtoUnvalidatedString,
+  ProtoUnvalidatedTimestamp,
+  ProtoValidation,
+}
 import com.digitalasset.canton.version.{
   ProtoVersion,
   ProtocolVersion,
@@ -53,7 +58,6 @@ import com.digitalasset.canton.version.{
 import com.digitalasset.canton.{ProtoDeserializationError, topology}
 import com.digitalasset.nonempty.NonEmpty
 import com.google.protobuf.ByteString
-import com.google.protobuf.timestamp.Timestamp
 import io.grpc.stub.StreamObserver
 import org.apache.pekko.NotUsed
 import org.apache.pekko.stream.Materializer
@@ -359,7 +363,7 @@ class GrpcTopologyManagerReadService(
       resultsE = transactions
         .collect {
           case (result, x: NamespaceDelegation)
-              if filterTargetKeyFingerprint.isEmpty || x.target.fingerprint.unwrap == filterTargetKeyFingerprint =>
+              if filterTargetKeyFingerprint.isEmpty || x.target.fingerprint.unwrap === filterTargetKeyFingerprint =>
             (result, x)
         }
         .traverse { case (context, elem) =>
@@ -428,7 +432,7 @@ class GrpcTopologyManagerReadService(
           // topology store indexes by uid, so need to filter out the members of the wrong type
           case (result, x: OwnerToKeyMapping)
               if x.member.filterString.startsWith(filterKeyOwnerUid) &&
-                (filterKeyOwnerType.isEmpty || filterKeyOwnerType == x.member.code.threeLetterId.unwrap) =>
+                (filterKeyOwnerType.isEmpty || filterKeyOwnerType === x.member.code.threeLetterId.unwrap) =>
             (result, x)
         }
         .traverse { case (context, elem) =>
@@ -957,7 +961,7 @@ class GrpcTopologyManagerReadService(
 
   private def getGenesisState(
       filterSynchronizerStore: Option[StoreId],
-      timestamp: Option[Timestamp],
+      timestamp: Option[ProtoUnvalidatedTimestamp],
       out: OutputStream,
   ): Future[Unit] =
     for {
@@ -982,7 +986,7 @@ class GrpcTopologyManagerReadService(
 
   private def getGenesisStateV2(
       filterSynchronizerStore: Option[StoreId],
-      timestamp: Option[Timestamp],
+      timestamp: Option[ProtoUnvalidatedTimestamp],
       out: OutputStream,
   ): Future[Unit] =
     for {
@@ -997,7 +1001,7 @@ class GrpcTopologyManagerReadService(
 
   private def getGenesisStateSource(
       synchronizerStore: Option[StoreId],
-      timestamp: Option[Timestamp],
+      timestamp: Option[ProtoUnvalidatedTimestamp],
   ): Future[(ProtocolVersion, Source[GenericStoredTopologyTransaction, NotUsed])] = {
     implicit val traceContext: TraceContext = TraceContextGrpc.fromGrpcContext
 
@@ -1015,7 +1019,10 @@ class GrpcTopologyManagerReadService(
       )
       synchronizerTopologyStore <- collectSynchronizerStore(topologyStoreO)
       timestampO <- wrapErrUS(
-        timestamp.traverse(CantonTimestamp.fromProtoTimestamp)
+        timestamp.traverse(
+          CantonTimestamp
+            .fromProtoTimestamp(ProtocolVersionValidation.AlwaysValidation, "timestamp", _)
+        )
       )
 
       sequencedTimestamp <- timestampO match {
@@ -1068,7 +1075,7 @@ class GrpcTopologyManagerReadService(
 
   private def getLogicalUpgradeState(
       synchronizerStore: Option[StoreId],
-      tsOverride: Option[Timestamp],
+      tsOverride: Option[ProtoUnvalidatedTimestamp],
       out: OutputStream,
   ): Future[Unit] =
     for {
@@ -1141,7 +1148,7 @@ class GrpcTopologyManagerReadService(
 
   private def getLogicalUpgradeStateSource(
       synchronizerStore: Option[StoreId],
-      tsOverrideP: Option[Timestamp],
+      tsOverrideP: Option[ProtoUnvalidatedTimestamp],
   ): Future[(ProtocolVersion, Source[GenericStoredTopologyTransaction, NotUsed])] = {
     implicit val traceContext: TraceContext = TraceContextGrpc.fromGrpcContext
 
@@ -1175,7 +1182,12 @@ class GrpcTopologyManagerReadService(
       )
 
       // Extract the effective time of the single effective announcement or raise an error accordingly.
-      tsOverrideO <- wrapErrUS(tsOverrideP.traverse(CantonTimestamp.fromProtoTimestamp))
+      tsOverrideO <- wrapErrUS(
+        tsOverrideP.traverse(
+          CantonTimestamp
+            .fromProtoTimestamp(ProtocolVersionValidation.AlwaysValidation, "timestamp", _)
+        )
+      )
       referenceEffectiveTime <- tsOverrideO match {
         case Some(tsOverride) =>
           EitherT.pure[FutureUnlessShutdown, RpcError](EffectiveTime(tsOverride))
@@ -1314,7 +1326,7 @@ class GrpcTopologyManagerReadService(
         desiredRepresentativeProtocolVersion =
           TopologyTransaction.protocolVersionRepresentativeFor(protocolVersion)
         correctProtocolVersion = transactions.signedTransactions.forall(
-          _.transaction.representativeProtocolVersion == desiredRepresentativeProtocolVersion
+          _.transaction.representativeProtocolVersion === desiredRepresentativeProtocolVersion
         )
       } yield {
         if (correctProtocolVersion) transactions.signedTransactions

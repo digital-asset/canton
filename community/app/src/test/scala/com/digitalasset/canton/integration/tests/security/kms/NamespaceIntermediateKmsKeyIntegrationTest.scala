@@ -85,7 +85,7 @@ trait NamespaceIntermediateKmsKeyIntegrationTest
 }
 
 @RequiresExternalKms
-class NamespaceIntermediateAwsKmsKeyReferenceIntegrationTest
+class NamespaceIntermediateAwsKmsKeyIntegrationTest
     extends NamespaceIntermediateKmsKeyIntegrationTest
     with AwsKmsCryptoIntegrationTestBase {
   override protected val namespaceKeys: Array[String] = Array(

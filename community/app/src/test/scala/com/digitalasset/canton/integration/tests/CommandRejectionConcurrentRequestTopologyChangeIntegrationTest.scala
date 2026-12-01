@@ -32,13 +32,17 @@ import com.digitalasset.canton.integration.{
 }
 import com.digitalasset.canton.logging.{LogEntry, SuppressionRule}
 import com.digitalasset.canton.participant.protocol.TransactionProcessor.SubmissionErrors.NoViewWithValidRecipients
+import com.digitalasset.canton.participant.protocol.validation.TransactionConfirmationResponsesFactory
+import com.digitalasset.canton.participant.store.DamlPackageStore
 import com.digitalasset.canton.participant.sync.SyncServiceError.SyncServiceAlarm
+import com.digitalasset.canton.protocol.LocalRejectError.MalformedRejects.ModelConformance
 import com.digitalasset.canton.sequencing.protocol.MemberRecipient
 import com.digitalasset.canton.synchronizer.sequencer.*
-import com.digitalasset.canton.topology.transaction.ParticipantPermission
 import com.digitalasset.canton.topology.transaction.ParticipantPermission.Submission
+import com.digitalasset.canton.topology.transaction.{ParticipantPermission, VettedPackage}
 import com.digitalasset.canton.topology.{ParticipantId, PartyId}
 import com.digitalasset.canton.{BaseTest, config}
+import com.digitalasset.daml.lf.archive.DarParser
 import io.grpc.Status.Code
 import monocle.macros.syntax.lens.*
 import org.scalatest.Assertion
@@ -57,6 +61,9 @@ More precisely, if we denote by
 - s_submission the topology snapshot used when creating a confirmation request
 - s_request the topology snapshot used to validate the request (i.e., the topology at the sequencing time of the request),
 then we want to assert that a command rejection is emitted in the following cases:
+- a required package is unvetted
+  s_submission has package P vetted on P1
+  s_request has package P unvetted on P1
 - set of hosting participants is extended
   s_submission contains party to participant mapping (party -> [P1, P2])
   s_request contains party to participant mapping (party -> [P1, P2, P3])
@@ -168,6 +175,145 @@ sealed trait CommandRejectionConcurrentRequestTopologyChangeIntegrationTest
       .map(_.participantId)
 
   "Concurrent request and topology change" should {
+
+    // Submits an IOU creation, holds its confirmation request at the sequencer while unvetting the
+    // IOU package, advances the clock by `submissionToSequencingDelay`, and checks the rejection logs.
+    def unvetPackageConcurrentWithRequestTest(
+        submissionToSequencingDelay: FiniteDuration = 0.seconds,
+        mustContainWithClue: Seq[(LogEntry => Assertion, String)],
+    )(implicit env: TestConsoleEnvironment): Assertion = {
+      import env.*
+
+      val iouPackageId = DamlPackageStore.readPackageId(
+        DarParser
+          .readArchiveFromFile(new java.io.File(BaseTest.CantonExamplesPath))
+          .getOrElse(fail(s"cannot read DAR: ${BaseTest.CantonExamplesPath}"))
+          .main
+      )
+
+      val topologyChangeP: Promise[Unit] = Promise[Unit]()
+
+      // We don't want the package to be unvetted before the confirmation request reaches the sequencer
+      val confirmationRequestQueued: Promise[Unit] = Promise[Unit]()
+
+      val ledgerEnd = participant1.ledger_api.state.end()
+
+      // Hold the confirmation request at the sequencer while letting topology transactions through
+      programmableSequencer.setPolicy_("delayConfirmationResponse")(
+        delayConfirmationRequestPolicy(topologyChangeP.future, confirmationRequestQueued)
+      )
+
+      try {
+        // Allow background INFO logs, but fail on any WARN/ERROR not listed in mustContainWithClue
+        val expectedLogs = LogEntry.assertLogSeq(
+          mustContainWithClue,
+          mayContain = Seq(_.level shouldBe Level.INFO),
+        ) _
+        val commandCompletion = loggerFactory.assertLogsSeq(
+          SuppressionRule.LevelAndAbove(Level.INFO)
+        )(
+          {
+            createIOU(aliceId)
+
+            // Once the request is held at the sequencer, unvet the package and wait until effective
+            confirmationRequestQueued.future.map { _ =>
+              participant1.topology.vetted_packages.propose_delta(
+                participant1.id,
+                store = daId,
+                removes = Seq(iouPackageId),
+              )
+              eventually() {
+                participant1.topology.vetted_packages
+                  .list(store = daId, filterParticipant = participant1.filterString)
+                  .loneElement
+                  .item
+                  .packages
+                  .map(_.packageId) should not contain iouPackageId
+              }
+            }.futureValue
+
+            // Increase the time between submission and sequencing
+            environment.simClock.value.advance(submissionToSequencingDelay.toJava)
+
+            // Time moves lazily on BFT sequencers, so wait for the sequencer to observe the new clock time
+            TestUtils.waitForTargetTimeOnSynchronizerNode(
+              targetTime = environment.simClock.value.now,
+              logger = logger,
+            )(sequencer1)
+
+            // Release the held confirmation request so it is sequenced after the unvetting
+            topologyChangeP.trySuccess(())
+
+            participant1.ledger_api.completions
+              .list(aliceId, atLeastNumCompletions = 1, beginOffsetExclusive = ledgerEnd)
+              .loneElement
+          },
+          expectedLogs,
+        )
+
+        // Malformed rejections redact status messages on the Ledger API, so check the status code
+        commandCompletion.synchronizerTime.value.synchronizerId shouldBe daId.logical.toProtoPrimitive
+        commandCompletion.status.value.code shouldBe Code.INVALID_ARGUMENT.value()
+      } finally {
+        // Restore sequencer policy and package vetting for subsequent tests in SharedEnvironment
+        programmableSequencer.resetPolicy()
+        participant1.topology.vetted_packages.propose_delta(
+          participant1.id,
+          store = daId,
+          adds = Seq(VettedPackage(iouPackageId, None, None)),
+        )
+        eventually() {
+          participant1.topology.vetted_packages
+            .list(store = daId, filterParticipant = participant1.filterString)
+            .loneElement
+            .item
+            .packages
+            .map(_.packageId) should contain(iouPackageId)
+        }
+      }
+    }
+
+    "log model conformance rejection at INFO when package is unvetted between submission and sequencing within topologyChangeWarnDelay" in {
+      implicit env =>
+        val expectedInfoLog: Seq[(LogEntry => Assertion, String)] = Seq(
+          (
+            entry => {
+              entry.level shouldBe Level.INFO
+              entry.loggerName should include(
+                classOf[TransactionConfirmationResponsesFactory].getSimpleName
+              )
+              entry.message should (include(ModelConformance.id) and include("UnvettedPackages"))
+            },
+            "model conformance info log for unvetted package",
+          )
+        )
+
+        unvetPackageConcurrentWithRequestTest(mustContainWithClue = expectedInfoLog)
+    }
+
+    "log model conformance rejection at WARN when package is unvetted between submission and sequencing past topologyChangeWarnDelay" in {
+      implicit env =>
+        import env.*
+
+        val expectedWarnings: Seq[(LogEntry => Assertion, String)] = Seq(
+          (
+            _.shouldBeCantonError(
+              ModelConformance,
+              _ should include("UnvettedPackages"),
+            ),
+            "model conformance warning for unvetted package",
+          )
+        )
+
+        val maxDelay = environment.config.parameters.timeouts.processing.topologyChangeWarnDelay
+        val submissionToSequencingDelay = maxDelay + 1.seconds
+
+        unvetPackageConcurrentWithRequestTest(
+          submissionToSequencingDelay.asFiniteApproximation,
+          mustContainWithClue = expectedWarnings,
+        )
+    }
+
     // In this case we consider the scenario where there are not any good views left.
     def extendSetOfHostingParticipantsTest(
         submissionToSequencingDelay: FiniteDuration = 0.seconds,

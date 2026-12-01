@@ -16,7 +16,7 @@ import com.digitalasset.canton.integration.{
   SharedEnvironment,
   TestConsoleEnvironment,
 }
-import com.digitalasset.canton.protocol.TopologyLimits
+import com.digitalasset.canton.protocol.TopologyLimitsView
 import com.digitalasset.canton.serialization.ProtoConverter
 import com.digitalasset.canton.topology.admin.grpc.{BaseQuery, BaseWriteRequest}
 import com.digitalasset.canton.topology.admin.v30.TopologyManagerReadServiceGrpc.TopologyManagerReadServiceStub
@@ -192,9 +192,8 @@ final class PreviousProtocolVersionPartyAllocationIntegrationTest
       logger.info(
         s"For partyId = ${foundTx2.transaction.mapping.partyId} serial 2, found PV ${foundTx2.transaction.transaction.representativeProtocolVersion}"
       )
-      foundTx2.transaction.transaction.representativeProtocolVersion.representative shouldBe TopologyTransaction
+      foundTx2.transaction.transaction.representativeProtocolVersion shouldBe TopologyTransaction
         .protocolVersionRepresentativeFor(testedProtocolVersion)
-        .representative
 
       // Then apply a pv36/v30 PTP, which cannot express the Nominated state of participant2.
       // participant1 rejects it unless forced; the synchronizer accepts it, as the party key shares
@@ -232,7 +231,8 @@ final class PreviousProtocolVersionPartyAllocationIntegrationTest
       logger.info(
         s"For partyId = ${foundTx3.transaction.mapping.partyId} serial 3, found PV ${foundTx3.transaction.transaction.representativeProtocolVersion}"
       )
-      foundTx3.transaction.transaction.representativeProtocolVersion.representative shouldBe ProtocolVersion.v36
+      foundTx3.transaction.transaction.representativeProtocolVersion shouldBe TopologyTransaction
+        .protocolVersionRepresentativeFor(ProtocolVersion.v36)
   }
 
   s"allocate a n-1 (pv36) party on $testedProtocolVersion upgrade to pv37+ then downgrade to pv36 on P2" onlyRunWithOrGreaterThan ProtocolVersion.v37 in {
@@ -273,9 +273,8 @@ final class PreviousProtocolVersionPartyAllocationIntegrationTest
       logger.info(
         s"For partyId = ${foundTx2.transaction.mapping.partyId} serial 2, found PV ${foundTx2.transaction.transaction.representativeProtocolVersion}"
       )
-      foundTx2.transaction.transaction.representativeProtocolVersion.representative shouldBe TopologyTransaction
+      foundTx2.transaction.transaction.representativeProtocolVersion shouldBe TopologyTransaction
         .protocolVersionRepresentativeFor(testedProtocolVersion)
-        .representative
 
       // Then apply a pv36/v30 PTP not using HostingState anymore
       // and missing P2's signature. The submitting node rejects a v30 PTP while participant2 is
@@ -313,9 +312,8 @@ final class PreviousProtocolVersionPartyAllocationIntegrationTest
         s"For partyId = ${foundTx2Again.transaction.mapping.partyId}, found PV $foundTx2Again}"
       )
       foundTx2Again.transaction.serial shouldBe PositiveInt.two
-      foundTx2Again.transaction.transaction.representativeProtocolVersion.representative shouldBe TopologyTransaction
+      foundTx2Again.transaction.transaction.representativeProtocolVersion shouldBe TopologyTransaction
         .protocolVersionRepresentativeFor(testedProtocolVersion)
-        .representative
   }
 
   s"reject a v30 mapping while the party has hosting states that v30 cannot express on $testedProtocolVersion" onlyRunWithOrGreaterThan ProtocolVersion.v37 in {
@@ -466,7 +464,7 @@ final class PreviousProtocolVersionPartyAllocationIntegrationTest
     val deserializedTx = TopologyTransaction
       .fromProtoV30(
         ProtocolVersionValidation.PV(ProtocolVersion.v36),
-        TopologyTransactionDeserializationContext(TopologyLimits.default),
+        TopologyTransactionDeserializationContext(TopologyLimitsView.default),
         v30Mapping,
       )(bs)
       .value
@@ -561,9 +559,8 @@ final class PreviousProtocolVersionPartyAllocationIntegrationTest
           s"For partyId = ${foundTx3.transaction.mapping.partyId} serial ${foundTx3.serial} and participant ${p.name}, found PV ${foundTx3.transaction.transaction.representativeProtocolVersion}"
         )
         foundTx3.serial shouldBe PositiveInt.three
-        foundTx3.transaction.transaction.representativeProtocolVersion.representative shouldBe TopologyTransaction
+        foundTx3.transaction.transaction.representativeProtocolVersion shouldBe TopologyTransaction
           .protocolVersionRepresentativeFor(ProtocolVersion.v36)
-          .representative
       }
   }
 
@@ -576,7 +573,7 @@ final class PreviousProtocolVersionPartyAllocationIntegrationTest
         participant1.name,
         command,
         participant1.config.clientAdminApi,
-        participant1.config.adminApi.adminTokenConfig.fixedAdminToken,
+        participant1.config.adminApi.adminTokenConfig.fixedAdminToken.map(_.unwrap),
       )
       ._2
       .value
@@ -640,9 +637,8 @@ final class PreviousProtocolVersionPartyAllocationIntegrationTest
 
     val foundTx = findTx(partyName)
 
-    foundTx.transaction.transaction.representativeProtocolVersion.representative shouldBe TopologyTransaction
+    foundTx.transaction.transaction.representativeProtocolVersion shouldBe TopologyTransaction
       .protocolVersionRepresentativeFor(protocolVersion)
-      .representative
 
     logger.info(
       s"For partyId = $partyId, found PV ${foundTx.transaction.transaction.representativeProtocolVersion}"

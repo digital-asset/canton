@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data
 
+import cats.syntax.traverse.*
 import com.digitalasset.canton.crypto.HashBuilder
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.logging.TracedLogger
@@ -11,7 +12,7 @@ import com.digitalasset.canton.logging.pretty.{
   PrettyPrintingCompanion,
   PrettyPrintingFromCompanion,
 }
-import com.digitalasset.canton.protocol.BftOrdererLimits
+import com.digitalasset.canton.protocol.BftOrdererLimitsView
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.synchronizer.block.BlockFormat
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.integration.canton.SupportedVersions
@@ -175,7 +176,7 @@ final case class OrderingRequestBatch private (
 }
 
 object OrderingRequestBatch
-    extends VersioningCompanionContext[OrderingRequestBatch, BftOrdererLimits] {
+    extends VersioningCompanionContext[OrderingRequestBatch, BftOrdererLimitsView] {
 
   // TODO(#24736): make this possible to change
   val BatchValidityDurationEpochs = 500
@@ -194,7 +195,7 @@ object OrderingRequestBatch
 
   def fromProtoV30(
       pvv: ProtocolVersionValidation,
-      limits: BftOrdererLimits,
+      limits: BftOrdererLimitsView,
       batch: v30.Batch,
   ): ParsingResult[OrderingRequestBatch] =
     for {
@@ -203,21 +204,23 @@ object OrderingRequestBatch
         batch.orderingRequests,
         "ordering_requests",
         pvv,
-        ValidationParam(ProtocolVersion.nextValidationBoundPV -> limits.maxOrderingRequests),
+        ValidationParam(ProtocolVersion.v38 -> limits.maxOrderingRequests),
       ) { (protoOrderingRequest, _) =>
-        Right(
-          Traced.fromPair[OrderingRequest](
-            (
-              OrderingRequest(
-                protoOrderingRequest.tag,
-                protoOrderingRequest.messageId,
-                protoOrderingRequest.payload,
-                protoOrderingRequest.orderingStartInstant.map(_.asJavaInstant),
-              ),
-              OrderingRequest.traceContextFromProtoString(protoOrderingRequest.traceContext),
+        protoOrderingRequest.orderingStartInstant
+          .traverse(ProtoValidation.validateTimestamp(_, "ordering_start_instant", pvv))
+          .map(orderingStartInstant =>
+            Traced.fromPair[OrderingRequest](
+              (
+                OrderingRequest(
+                  protoOrderingRequest.tag,
+                  protoOrderingRequest.messageId,
+                  protoOrderingRequest.payload,
+                  orderingStartInstant,
+                ),
+                OrderingRequest.traceContextFromProtoString(protoOrderingRequest.traceContext),
+              )
             )
           )
-        )
       }
     } yield OrderingRequestBatch(
       requests,
@@ -227,7 +230,7 @@ object OrderingRequestBatch
   override val versioningTable: framework.data.OrderingRequestBatch.VersioningTable =
     VersioningTable(
       SupportedVersions.ProtoData30 ->
-        VersionedProtoCodec(SupportedVersions.CantonProtocol36)(v30.Batch)(
+        VersionedProtoCodec(ProtocolVersion.v36)(v30.Batch)(
           supportedProtoVersionPVV(_)(fromProtoV30),
           _.toProtoV30,
         )

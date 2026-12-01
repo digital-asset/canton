@@ -35,7 +35,7 @@ final class PackageManagementServiceAuthorization(
 
   override def validateDarFile(request: ValidateDarFileRequest): Future[ValidateDarFileResponse] =
     authorizer.rpc(service.validateDarFile)(
-      ApiArea(ClaimApiArea.ledgerRead.area)
+      ApiArea(ClaimApiArea.packagesWrite.area)
     )(request)
 
   override def bindService(): ServerServiceDefinition =

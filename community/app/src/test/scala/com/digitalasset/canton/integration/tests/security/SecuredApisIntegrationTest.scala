@@ -18,6 +18,7 @@ import com.daml.tls.{
 import com.digitalasset.canton.BigDecimalImplicits.*
 import com.digitalasset.canton.config.*
 import com.digitalasset.canton.config.CantonRequireTypes.{InstanceName, NonEmptyString}
+import com.digitalasset.canton.config.Confidential.Implicits.*
 import com.digitalasset.canton.config.RequireTypes.ExistingFile
 import com.digitalasset.canton.console.{
   CommandFailure,
@@ -52,11 +53,14 @@ import scala.jdk.CollectionConverters.*
   *   - participant3 uses TLS server side authentication
   *     - but remote fail3 client has invalid certificate
   */
-trait SecuredApisIntegrationTest
+final class SecuredApisIntegrationTestPostgres
     extends CommunityIntegrationTest
     with SharedEnvironment
     with SecurityTestSuite
     with AccessTestScenario {
+
+  registerPlugin(new UsePostgres(loggerFactory))
+  registerPlugin(new UseBftSequencer(loggerFactory))
 
   private val mySecret = NonEmptyString.tryCreate("pyjama")
   private val audience = "ledger-api-audience"
@@ -643,13 +647,4 @@ trait SecuredApisIntegrationTest
     }
 
   }
-}
-
-class SecuredApisIntegrationTestInMemory extends SecuredApisIntegrationTest {
-  registerPlugin(new UseBftSequencer(loggerFactory))
-}
-
-class SecuredApisIntegrationTestPostgres extends SecuredApisIntegrationTest {
-  registerPlugin(new UsePostgres(loggerFactory))
-  registerPlugin(new UseBftSequencer(loggerFactory))
 }

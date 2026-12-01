@@ -296,7 +296,7 @@ class SubmitRequestValidatorTest
             transactionFormat = Some(
               TransactionFormat(
                 eventFormat =
-                  Some(EventFormat(Map.empty, Some(Filters(Nil)), verbose = false, Seq.empty)),
+                  Some(EventFormat(Map.empty, Some(Filters(Nil)), verbose = false, None)),
                 transactionShape = TRANSACTION_SHAPE_ACS_DELTA,
               )
             ),
@@ -314,7 +314,7 @@ class SubmitRequestValidatorTest
               commands = Some(api.commands),
               transactionFormat = Some(
                 TransactionFormat(
-                  eventFormat = Some(EventFormat(Map.empty, None, verbose = false, Seq.empty)),
+                  eventFormat = Some(EventFormat(Map.empty, None, verbose = false, None)),
                   transactionShape = TRANSACTION_SHAPE_ACS_DELTA,
                 )
               ),
@@ -349,7 +349,7 @@ class SubmitRequestValidatorTest
                       Map(party -> Filters(Nil)),
                       Some(Filters(Nil)),
                       verbose = false,
-                      Seq.empty,
+                      None,
                     )
                   ),
                   transactionShape = TRANSACTION_SHAPE_ACS_DELTA,
@@ -393,7 +393,7 @@ class SubmitRequestValidatorTest
               transactionFormat = Some(
                 TransactionFormat(
                   eventFormat = Some(
-                    EventFormat(Map.empty, None, verbose = false, protoContractIdFilters)
+                    EventFormat(Map.empty, None, verbose = false, protoContractIdFilter)
                   ),
                   transactionShape = TRANSACTION_SHAPE_ACS_DELTA,
                 )
@@ -413,7 +413,7 @@ class SubmitRequestValidatorTest
               // not validated: the event format is rejected first
               reassignmentCommands = Some(ReassignmentCommands.defaultInstance),
               eventFormat =
-                Some(EventFormat(Map.empty, None, verbose = false, protoContractIdFilters)),
+                Some(EventFormat(Map.empty, None, verbose = false, protoContractIdFilter)),
             )
           )
         )
@@ -425,7 +425,7 @@ class SubmitRequestValidatorTest
             SubmitAndWaitForReassignmentRequest(
               // not validated: the event format is rejected first
               reassignmentCommands = Some(ReassignmentCommands.defaultInstance),
-              eventFormat = Some(EventFormat(Map.empty, None, verbose = false, Seq.empty)),
+              eventFormat = Some(EventFormat(Map.empty, None, verbose = false, None)),
             )
           )
         )
@@ -693,6 +693,25 @@ class SubmitRequestValidatorTest
             metadata = Map.empty,
           )
         }
+      }
+
+      "reject a minLedgerTimeRel beyond the timestamp range instead of throwing" in {
+        // Too large even for `java.time.Instant.plus`
+        val hugeDelay = java.time.Duration.ofSeconds(Long.MaxValue)
+        requestMustFailWith(
+          testedCommandValidator.validateCommands(
+            commands =
+              api.commands.copy(minLedgerTimeRel = Some(DurationConversion.toProto(hugeDelay))),
+            currentLedgerTime = internal.ledgerTime,
+            currentUtcTime = internal.submittedAt,
+            maxDeduplicationDuration = internal.maxDeduplicationDuration,
+          ),
+          code = INVALID_ARGUMENT,
+          description =
+            "INVALID_FIELD(8,0): The submitted command has a field with invalid value: Invalid field min_ledger_time_rel: " +
+              s"Duration $hugeDelay cannot be expressed in microseconds",
+          metadata = Map.empty,
+        )
       }
 
       "transform valid deduplication into correct internal structure" in {
@@ -1374,8 +1393,7 @@ class SubmitRequestValidatorTest
           signature =
             SignatureSizeConfig(signatureSizeLimit = PositiveInt.tryCreate(maxSignatureBytes)),
           eventFormat = EventFormatSizeConfig(
-            filtersByPartySizeLimit = PositiveInt.tryCreate(maxFiltersByParty),
-            filtersByContractIdSizeLimit = PositiveInt.MaxValue,
+            filtersByPartySizeLimit = PositiveInt.tryCreate(maxFiltersByParty)
           ),
         ),
         interactiveLapiSizeConfig = sizeLimitsConfig.interactiveLapiSizeConfig.copy(
@@ -1493,7 +1511,7 @@ class SubmitRequestValidatorTest
                     filtersByParty = parties(maxFiltersByParty + 1).map(_ -> Filters(Nil)).toMap,
                     filtersForAnyParty = None,
                     verbose = false,
-                    filtersByContractId = Seq.empty,
+                    filtersByContractId = None,
                   )
                 ),
                 transactionShape = TRANSACTION_SHAPE_ACS_DELTA,
@@ -1523,7 +1541,7 @@ class SubmitRequestValidatorTest
                     filtersByParty = Map.empty,
                     filtersForAnyParty = None,
                     verbose = false,
-                    filtersByContractId = protoContractIdFilters,
+                    filtersByContractId = protoContractIdFilter,
                   )
                 ),
                 transactionShape = TRANSACTION_SHAPE_ACS_DELTA,

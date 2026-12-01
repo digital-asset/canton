@@ -196,11 +196,20 @@ trait TeaProjectionTest extends BaseTest { this: AnyWordSpec =>
       s"projection-${UUID.randomUUID()}",
     )
 
+  /** Stops the projection and waits until it has stopped.
+    *
+    * `ProjectionBehavior.Stop` makes the actor wait for the projection to stop, and the database
+    * projection stops only once the handler has finished its current attempt, without retrying. If
+    * the actor were stopped directly, the handler could still write to the store after the store
+    * has been cleaned for the next test.
+    */
   private def stopProjection(
       testKit: ActorTestKit,
       ref: ActorRef[ProjectionBehavior.Command],
-  ): Unit =
-    testKit.stop(ref, 30.seconds)
+  ): Unit = {
+    ref ! ProjectionBehavior.Stop
+    testKit.createTestProbe[Nothing]().expectTerminated(ref, 30.seconds)
+  }
 
   private val alice = AccountId.tryCreate("alice")
   private val bob = AccountId.tryCreate("bob")

@@ -137,7 +137,11 @@ final case class SortedReconciliationIntervals private (
 
       validInterval match {
         case Some(interval) =>
-          commitmentPeriodPreceding(periodEnd, Some(periodEnd - interval.intervalLength))
+          // If the interval reaches below `MinValue`, start the period at `MinValue`
+          commitmentPeriodPreceding(
+            periodEnd,
+            periodEnd.safeSubtract(interval.intervalLength).toOption,
+          )
         case None => commitmentPeriodPreceding(periodEnd, endOfPreviousPeriod)
       }
     }

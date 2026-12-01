@@ -94,11 +94,9 @@ object SynchronizerPredecessor
         "predecessor_physical_id",
         pvv,
       )(PhysicalSynchronizerId.fromProtoPrimitive)
-      upgradeTime <- ProtoConverter.parseRequired(
-        CantonTimestamp.fromProtoTimestamp,
-        "upgrade_time",
-        upgradeTimePO,
-      )
+      upgradeTime <- ProtoConverter
+        .required("upgrade_time", upgradeTimePO)
+        .flatMap(CantonTimestamp.fromProtoTimestamp(pvv, "upgrade_time", _))
       rpv <- protocolVersionRepresentativeFor(ProtoVersion(30))
     } yield new SynchronizerPredecessor(psid, upgradeTime, isLateUpgrade)(rpv)
   }

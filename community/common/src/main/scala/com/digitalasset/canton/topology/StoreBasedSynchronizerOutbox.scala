@@ -4,6 +4,7 @@
 package com.digitalasset.canton.topology
 
 import cats.data.EitherT
+import cats.syntax.eq.*
 import cats.syntax.option.*
 import com.daml.nameof.NameOf.functionFullName
 import com.digitalasset.canton.SynchronizerAlias
@@ -117,7 +118,7 @@ class StoreBasedSynchronizerOutbox(
       ret
     }
 
-    def hasPending: Boolean = authorized != dispatched
+    def hasPending: Boolean = authorized =!= dispatched
 
     def done(): Watermarks = {
       if (!hasPending) {
@@ -187,7 +188,8 @@ class StoreBasedSynchronizerOutbox(
         val next = c.copy(
           // queuing statistics during startup will be a bit off, we just ensure that we signal that we have something in our queue
           // we might improve by querying the store, checking for the number of pending tx
-          queuedApprox = if (newAuthorized == newDispatched) c.queuedApprox else c.queuedApprox + 1,
+          queuedApprox =
+            if (newAuthorized === newDispatched) c.queuedApprox else c.queuedApprox + 1,
           authorized = newAuthorized,
           dispatched = newDispatched,
         )
@@ -328,7 +330,7 @@ class StoreBasedSynchronizerOutbox(
         c.copy(
           // this will ensure that we have a queue count of at least 1 during catchup
           queuedApprox =
-            if (c.authorized != newWatermark)
+            if (c.authorized =!= newWatermark)
               Math.max(c.queuedApprox - found.transactions.length, 1)
             else 0,
           dispatched = newWatermark,

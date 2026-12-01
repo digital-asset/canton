@@ -21,6 +21,7 @@ import com.digitalasset.canton.validation.ProtoUnvalidated.syntax.*
 import com.digitalasset.canton.validation.{
   ProtoUnvalidatedSeq,
   ProtoUnvalidatedString,
+  ProtoUnvalidatedTimestamp,
   ProtoValidation,
 }
 import com.digitalasset.canton.version.{
@@ -372,7 +373,7 @@ object AssignmentCommonData
       saltP: Option[com.digitalasset.canton.crypto.v30.Salt],
       sourceSynchronizerP: ProtoUnvalidatedString,
       targetSynchronizerP: ProtoUnvalidatedString,
-      unassignmentTsP: Option[com.google.protobuf.timestamp.Timestamp],
+      unassignmentTsP: Option[ProtoUnvalidatedTimestamp],
       stakeholdersP: Option[v30.Stakeholders],
       uuidP: ProtoUnvalidatedString,
       targetMediatorGroupP: Int,
@@ -419,11 +420,9 @@ object AssignmentCommonData
         )(
           ParticipantId.fromProtoPrimitiveUid
         )
-      unassignmentTs <- ProtoConverter.parseRequired(
-        CantonTimestamp.fromProtoTimestamp,
-        "unassignment_ts",
-        unassignmentTsP,
-      )
+      unassignmentTs <- ProtoConverter
+        .required("unassignment_ts", unassignmentTsP)
+        .flatMap(CantonTimestamp.fromProtoTimestamp(pvv, "unassignment_ts", _))
     } yield AssignmentCommonData(
       salt,
       sourceSynchronizerId,

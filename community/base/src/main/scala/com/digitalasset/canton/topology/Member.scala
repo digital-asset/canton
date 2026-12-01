@@ -3,7 +3,7 @@
 
 package com.digitalasset.canton.topology
 
-import cats.kernel.Order
+import cats.kernel.{Eq, Order}
 import cats.syntax.either.*
 import com.digitalasset.canton.ProtoDeserializationError.{FieldNotSet, ValueConversionError}
 import com.digitalasset.canton.config.CantonRequireTypes.{String255, String3, String300}
@@ -63,6 +63,8 @@ sealed trait MemberCode {
 }
 
 object MemberCode {
+
+  implicit val eqMemberCode: Eq[MemberCode] = Eq.fromUniversalEquals
 
   def fromProtoPrimitive_(code: String): Either[String, MemberCode] =
     String3.create(code).flatMap {
@@ -190,6 +192,8 @@ sealed trait Synchronizer
 }
 
 object Synchronizer {
+  implicit val eqSynchronizer: Eq[Synchronizer] = Eq.fromUniversalEquals
+
   def fromProtoV30(proto: adminProtoV30.Synchronizer): ParsingResult[Synchronizer] =
     proto.kind match {
       case Kind.Empty => FieldNotSet("kind").asLeft

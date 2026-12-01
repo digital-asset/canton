@@ -29,6 +29,7 @@ import com.digitalasset.canton.logging.NamedLoggerFactory
 import com.digitalasset.canton.participant.admin.data.{
   ActiveContract,
   ContractImportMode,
+  LsuForceFlag,
   RepairContract,
   RepresentativePackageIdOverride,
 }
@@ -638,6 +639,7 @@ class ParticipantRepairAdministration(
       announcedUpgradeTime: CantonTimestamp,
       successorConfig: SynchronizerConnectionConfig,
       validation: SequencerConnectionValidation = SequencerConnectionValidation.All,
+      forceFlags: Set[LsuForceFlag] = Set.empty,
   ): Unit =
     check(FeatureFlag.Repair) {
       consoleEnvironment.run {
@@ -649,6 +651,7 @@ class ParticipantRepairAdministration(
               upgradeTime = announcedUpgradeTime,
               successorConfig = successorConfig.toInternal,
               sequencerConnectionValidation = validation.toInternal,
+              forceFlags = forceFlags,
             )
         )
       }

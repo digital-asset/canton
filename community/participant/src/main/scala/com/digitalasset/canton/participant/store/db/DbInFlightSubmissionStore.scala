@@ -90,10 +90,27 @@ class DbInFlightSubmissionStore(
   ): FutureUnlessShutdown[Seq[InFlightSubmission[SequencedSubmission]]] = {
     val query =
       sql"""
-        select change_id_hash, submission_id, submission_synchronizer_id, message_id, root_hash_hex, sequencing_time, trace_context
+        select change_id_hash, submission_id, submission_synchronizer_id, message_id, root_hash_hex, sequencing_time, tracking_data, trace_context
         from par_in_flight_submission where submission_synchronizer_id = $synchronizerId and sequencing_time <= $sequencingTimeInclusive
         """.as[InFlightSubmission[SequencedSubmission]]
     storage.query(query, "lookup sequenced in-flight submission")
+  }
+
+  override def lookupSequencedTrackingData(
+      synchronizerId: SynchronizerId,
+      sequencingTime: CantonTimestamp,
+  )(implicit
+      traceContext: TraceContext
+  ): FutureUnlessShutdown[Option[SubmissionTrackingData]] = {
+    val query =
+      sql"""
+        select tracking_data
+        from par_in_flight_submission where submission_synchronizer_id = $synchronizerId and sequencing_time = $sequencingTime
+        #${storage.limit(1)}
+        """.as[Option[SubmissionTrackingData]].headOption
+    storage
+      .query(query, "lookup tracking data of sequenced in-flight submission")
+      .map(_.flatten)
   }
 
   override def lookupSomeMessageId(synchronizerId: SynchronizerId, messageId: MessageId)(implicit
@@ -166,16 +183,16 @@ class DbInFlightSubmissionStore(
 
   override def observeSequencing(
       synchronizerId: SynchronizerId,
-      submissions: Map[MessageId, SequencedSubmission],
+      submissions: Map[MessageId, CantonTimestamp],
   )(implicit traceContext: TraceContext): FutureUnlessShutdown[Unit] = {
     val updateQuery =
       """update par_in_flight_submission
-         set sequencing_timeout = null, tracking_data = null, sequencing_time = ?
+         set sequencing_timeout = null, sequencing_time = ?
          where submission_synchronizer_id = ? and message_id = ? and sequencing_timeout is not null
       """
     val batchUpdate = DbStorage.bulkOperation_(updateQuery, submissions.toSeq, storage.profile) {
       pp => submission =>
-        val (messageId, SequencedSubmission(sequencingTime)) = submission
+        val (messageId, sequencingTime) = submission
         pp >> sequencingTime
         pp >> synchronizerId
         pp >> messageId
@@ -187,11 +204,11 @@ class DbInFlightSubmissionStore(
 
   override def observeSequencedRootHash(
       rootHash: RootHash,
-      submission: SequencedSubmission,
+      sequencingTime: CantonTimestamp,
   )(implicit
       traceContext: TraceContext
   ): FutureUnlessShutdown[Unit] =
-    sequencedRootHashBatchAggregator.run(SequencedRootHash(rootHash, submission))
+    sequencedRootHashBatchAggregator.run(SequencedRootHash(rootHash, sequencingTime))
 
   private val sequencedRootHashBatchAggregator = {
     val processor: BatchAggregator.Processor[SequencedRootHash, Unit] =
@@ -205,8 +222,7 @@ class DbInFlightSubmissionStore(
             callerCloseContext: CloseContext,
         ): FutureUnlessShutdown[immutable.Iterable[Unit]] = {
           def setParams(pp: PositionedParameters)(data: Traced[SequencedRootHash]): Unit = {
-            val Traced(SequencedRootHash(rootHash, submission)) = data
-            val SequencedSubmission(ts) = submission
+            val Traced(SequencedRootHash(rootHash, ts)) = data
 
             pp >> ts
             pp >> rootHash
@@ -215,7 +231,7 @@ class DbInFlightSubmissionStore(
 
           val action = DbStorage.bulkOperation_(
             """update par_in_flight_submission
-               set sequencing_timeout = null, tracking_data = null, sequencing_time = ?
+               set sequencing_timeout = null, sequencing_time = ?
                where root_hash_hex = ? and (sequencing_timeout is not null or ? < sequencing_time)
             """,
             items,
@@ -236,7 +252,7 @@ class DbInFlightSubmissionStore(
     )
   }
 
-  case class SequencedRootHash(rootHash: RootHash, submission: SequencedSubmission)
+  case class SequencedRootHash(rootHash: RootHash, sequencingTime: CantonTimestamp)
       extends PrettyPrintingFromCompanion {
     override def prettyCompanion: PrettyPrintingCompanion[SequencedRootHash] = SequencedRootHash
   }
@@ -245,7 +261,7 @@ class DbInFlightSubmissionStore(
     override protected val pretty: Pretty[SequencedRootHash] =
       prettyOfClass(
         param("rootHash", _.rootHash),
-        param("submission", _.submission),
+        param("sequencing time", _.sequencingTime),
       )
   }
 

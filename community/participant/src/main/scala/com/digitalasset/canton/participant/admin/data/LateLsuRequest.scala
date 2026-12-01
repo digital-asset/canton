@@ -4,6 +4,7 @@
 package com.digitalasset.canton.participant.admin.data
 
 import cats.syntax.either.*
+import cats.syntax.traverse.*
 import com.digitalasset.canton.ProtoDeserializationError
 import com.digitalasset.canton.ProtoDeserializationError.InvariantViolation
 import com.digitalasset.canton.admin.participant.v30
@@ -43,6 +44,8 @@ object LateLsuRequest {
             "physical_synchronizer_id",
           )
 
+      forceFlags <- request.forceFlags.traverse(LsuForceFlag.fromProtoV30).map(_.toSet)
+
       successor <- request.successor
         .toRight(ProtoDeserializationError.FieldNotSet("successor"))
 
@@ -74,6 +77,7 @@ object LateLsuRequest {
         currentPsid = currentPsid,
         successorPsid = successorPsid,
         successorConfig = successorConfig,
+        forceFlags = forceFlags,
       ).leftMap(InvariantViolation(None, _))
 
     } yield LateLsuRequest(
@@ -88,6 +92,7 @@ object LateLsuRequest {
       currentPsid: PhysicalSynchronizerId,
       successorPsid: PhysicalSynchronizerId,
       successorConfig: SynchronizerConnectionConfig,
+      forceFlags: Set[LsuForceFlag],
   ): Either[String, Unit] = for {
     _ <- Either.cond(
       currentPsid.logical == successorPsid.logical,
@@ -99,6 +104,13 @@ object LateLsuRequest {
       currentPsid < successorPsid,
       (),
       s"Current physical synchronizer id must be smaller than the successor. Found: $currentPsid and $successorPsid",
+    )
+
+    _ <- LsuForceFlag.checkConsecutiveSerial(
+      currentPsid,
+      successorPsid,
+      forceFlags,
+      isClientCheck = false,
     )
 
     _ <- Either.cond(
