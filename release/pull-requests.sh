@@ -30,39 +30,84 @@ try_open_url() {
   fi
 }
 
+# 'gh' reads GH_TOKEN, so reuse GITHUB_TOKEN when only that one is set.
+if [[ -z "${GH_TOKEN:-}" && -n "${GITHUB_TOKEN:-}" ]]; then
+  export GH_TOKEN="$GITHUB_TOKEN"
+fi
+
+# 'gh' is only usable when it is installed and has credentials, otherwise we fall back on 'hub'.
+gh_usable() {
+  command -v gh >/dev/null 2>&1 || return 1
+  [[ -n "${GH_TOKEN:-}" ]] || run_non_interactive gh auth status >/dev/null 2>&1
+}
+
+# Run a command without stdin so it cannot wait on a prompt, and kill it after 60s when a timeout tool exists.
+run_non_interactive() {
+  local timeout_cmd
+  timeout_cmd=$(command -v timeout || command -v gtimeout || true)
+  if [[ -n "$timeout_cmd" ]]; then
+    "$timeout_cmd" 60 "$@" < /dev/null
+  else
+    "$@" < /dev/null
+  fi
+}
+
+# Prints the URL of an open PR for the branch, if any.
+existing_pull_request_url() {
+  local -r branch=$1
+  if gh_usable ; then
+    run_non_interactive gh pr list -R "${OWNER}/${REPO}" --head "$branch" --state open --json url --jq '.[0].url // empty' 2>/dev/null || true
+  elif hub_installed ; then
+    run_non_interactive "$_HUB" pr list --state open --head "$branch" --format '%U%n' 2>/dev/null | head -n 1 || true
+  fi
+}
+
 create_pull_request() {
   local -r branch="$1"
   local -r labels="$2"        # comma separated list of labels to apply to the PR
   local -r description="$3"   # description to use for the PR in Github. The first line will automatically become the title.
   local -r base=$4
   local -r review_team="${OWNER}/canton-release-owners"
-  local url
+  local url tool
 
-  echo "$1 / $2 / $3"
-  echo "$4"
+  if gh_usable ; then
+    tool="gh"
+    debug "Creating PR for [$branch] with labels [$labels] using 'gh'"
+    local -a label_args=()
+    [[ -n "$labels" ]] && label_args=(--label "$labels")
+    local title body
+    title=$(head -n 1 <<< "$description")
+    body=$(tail -n +2 <<< "$description" | sed '/./,$!d')
 
-  if hub_installed ; then
-    debug "Creating PR for [$branch] with labels [$labels]"
-
-    if ! url=$("$_HUB" pull-request -b "$base" -h "$branch" -r "$review_team" -l "$labels" --message="$description"); then
-      # if hub fails to create the pull request (typically due to being misconfigured) fall back on just suggesting the pull request
-      warn "Failed to create pull request with 'hub'. The PR may already exist, so please check for an open PR before rerunning."
-      suggest_pull_request "$branch" "$base"
-      if [[ -n "${CI:-}" ]]; then
-        err "Failed to create pull request with 'hub' in CI. Failing the job."
-        exit 1
-      fi
-    else
-      info "Created pull request [$url]"
-      try_open_url "$url"
-    fi
+    url=$(run_non_interactive gh pr create -R "${OWNER}/${REPO}" -B "$base" -H "$branch" -r "$review_team" \
+      ${label_args[@]+"${label_args[@]}"} --title "$title" --body "$body") || url=""
+  elif hub_installed ; then
+    tool="hub"
+    debug "Creating PR for [$branch] with labels [$labels] using 'hub'"
+    url=$(run_non_interactive "$_HUB" pull-request -b "$base" -h "$branch" -r "$review_team" -l "$labels" --message="$description") || url=""
   else
     suggest_pull_request "$branch" "$base"
-    if [[ -n "${CI:-}" ]]; then
-      err "'hub' is not installed in CI. Failing the job."
+    err "Neither a logged in 'gh' nor 'hub' is available. The branch [$branch] is already pushed. Create the pull request with the compare URL above and do not rerun the script."
+    exit 1
+  fi
+
+  if [[ -n "$url" ]]; then
+    info "Created pull request [$url]"
+  else
+    # The PR may exist even if the tool failed, e.g. on a timeout or a failed reviewer request.
+    url=$(existing_pull_request_url "$branch")
+    if [[ -n "$url" ]]; then
+      warn "'$tool' reported a failure but a pull request exists for [$branch]."
+      info "Using existing pull request [$url]"
+    else
+      err "Failed to create the pull request with '$tool' (it may have timed out or lacks GitHub credentials)."
+      err "The branch [$branch] is already pushed. Check for an existing PR before rerunning."
+      suggest_pull_request "$branch" "$base"
       exit 1
     fi
   fi
+
+  try_open_url "$url"
 }
 
 create_release_pull_request() {
@@ -133,10 +178,11 @@ suggest_pull_request() {
   local -r base=$2
   local -r review_team="${OWNER}/canton-release-owners"
 
-  warn "Install 'hub' to automatically create the pull request: https://hub.github.com/"
+  warn "Install and log in to 'gh' (https://cli.github.com/) to create the pull request automatically."
 
-  info "Please create the pull request yourself and include the release owner group as a reviewer (${review_team})"
-  try_open_url "https://github.com/${OWNER}/${REPO}/compare/$base...$branch?expand=1"
+  local -r compare_url="https://github.com/${OWNER}/${REPO}/compare/$base...$branch?expand=1"
+  info "Please create the pull request yourself and include the release owner group as a reviewer (${review_team}): ${compare_url}"
+  try_open_url "$compare_url"
 }
 
 create_update_pr_on_main() {

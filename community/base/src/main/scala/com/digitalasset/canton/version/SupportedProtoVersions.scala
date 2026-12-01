@@ -17,6 +17,8 @@ import scala.collection.immutable
 import scala.collection.immutable.SortedMap
 import scala.math.Ordered.orderingToOrdered
 
+// In the versioning framework, such calls are legitimate
+@SuppressWarnings(Array("com.digitalasset.canton.NoLiftedRepresentativeProtocolVersion"))
 final case class SupportedProtoVersions[F[
     _
 ], ValueClass, Context, DeserializedValueClass, Comp, Dependency] private (
@@ -110,6 +112,8 @@ final case class SupportedProtoVersions[F[
     converters.forgetNE.fmap(_.fromInclusive)
 }
 
+// In the versioning framework, such calls are legitimate
+@SuppressWarnings(Array("com.digitalasset.canton.NoLiftedRepresentativeProtocolVersion"))
 object SupportedProtoVersions {
 
   def apply[F[_], ValueClass, Context, DeserializedValueClass, Comp, Dependency](name: String)(

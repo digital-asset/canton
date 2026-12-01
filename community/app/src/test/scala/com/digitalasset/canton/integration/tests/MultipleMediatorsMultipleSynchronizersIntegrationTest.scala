@@ -24,10 +24,12 @@ import com.digitalasset.canton.integration.{
 }
 import com.digitalasset.canton.participant.ledger.api.client.JavaDecodeUtil
 import com.digitalasset.canton.participant.util.JavaCodegenUtil.*
+import com.digitalasset.canton.sequencing.protocol.SequencerErrors
 import com.digitalasset.canton.synchronizer.sequencer.{
   HasProgrammableSequencer,
   ProgrammableSequencer,
 }
+import com.google.rpc.Code
 import org.scalactic.source.Position
 
 final class MultipleMediatorsMultipleSynchronizersIntegrationTest
@@ -108,7 +110,6 @@ final class MultipleMediatorsMultipleSynchronizersIntegrationTest
   // we need to register the ProgrammableSequencer after the ReferenceBlockSequencer
   registerPlugin(new UseProgrammableSequencer(this.getClass.toString, loggerFactory))
 
-  // TODO(#15875): add checks that completions are emitted
   "Two synchronizers with two mediators each" when {
     "the mediator is switched out during reassignment submission" in { implicit env =>
       import env.*
@@ -124,6 +125,12 @@ final class MultipleMediatorsMultipleSynchronizersIntegrationTest
         synchronizerId = Some(synchronizer1Id),
       )
       val Seq(contract) = (JavaDecodeUtil.decodeAllCreated(Cycle.COMPANION)(tx): @unchecked)
+
+      val ledgerEnd = participant1.ledger_api.state.end()
+      val refusedUnassignmentId = "refused-unassignment"
+      val unassignmentId = "unassignment"
+      val refusedAssignmentId = "refused-assignment"
+      val assignmentId = "assignment"
 
       logger.info("Switch out the mediator during unassignment")
 
@@ -143,6 +150,7 @@ final class MultipleMediatorsMultipleSynchronizersIntegrationTest
             Seq(contract.id.toLf),
             synchronizer1Id,
             synchronizer2Id,
+            submissionId = refusedUnassignmentId,
           )
         }
       }
@@ -165,6 +173,7 @@ final class MultipleMediatorsMultipleSynchronizersIntegrationTest
           Seq(contract.id.toLf),
           synchronizer1Id,
           synchronizer2Id,
+          submissionId = unassignmentId,
         )
 
         a[CommandFailure] shouldBe thrownBy {
@@ -173,6 +182,7 @@ final class MultipleMediatorsMultipleSynchronizersIntegrationTest
             unassigned.reassignmentId,
             synchronizer1Id,
             synchronizer2Id,
+            submissionId = refusedAssignmentId,
           )
         }
       }
@@ -190,7 +200,27 @@ final class MultipleMediatorsMultipleSynchronizersIntegrationTest
         unassignedEvent.reassignmentId,
         synchronizer1Id,
         synchronizer2Id,
+        submissionId = assignmentId,
       )
+
+      logger.info("Check the completions of the four submissions")
+      val completions = participant1.ledger_api.completions.list(
+        participant1.adminParty,
+        atLeastNumCompletions = 4,
+        beginOffsetExclusive = ledgerEnd,
+      )
+      completions.map(_.submissionId) shouldBe Seq(
+        refusedUnassignmentId,
+        unassignmentId,
+        refusedAssignmentId,
+        assignmentId,
+      )
+      val Seq(refusedUnassignment, unassignment, refusedAssignment, assignment) =
+        (completions: @unchecked)
+      forEvery(Seq(refusedUnassignment, refusedAssignment))(
+        _.status.value.message should include(SequencerErrors.SubmissionRequestRefused.id)
+      )
+      forEvery(Seq(unassignment, assignment))(_.status.value.code shouldBe Code.OK_VALUE)
     }
   }
 }

@@ -5,11 +5,16 @@ package com.digitalasset.canton.participant.store
 
 import cats.instances.list.*
 import cats.syntax.foldable.*
+import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.config.{BatchAggregatorConfig, CacheConfig, ProcessingTimeout}
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.lifecycle.{FlagCloseable, FutureUnlessShutdown}
 import com.digitalasset.canton.logging.NamedLoggerFactory
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.participant.store.ContractStore.InternalContractId
 import com.digitalasset.canton.participant.store.db.DbContractStore
 import com.digitalasset.canton.participant.store.memory.InMemoryContractStore
@@ -141,8 +146,9 @@ object ContractStore {
       storage: Storage,
       processingTimeouts: ProcessingTimeout,
       cacheConfig: CacheConfig,
-      dbQueryBatcherConfig: BatchAggregatorConfig,
-      insertBatchAggregatorConfig: BatchAggregatorConfig,
+      readBatchAggregatorConfig: BatchAggregatorConfig,
+      writeBatchAggregatorConfig: BatchAggregatorConfig,
+      insertMaxBatchSizeBytes: PositiveInt,
       loggerFactory: NamedLoggerFactory,
   )(implicit executionContext: ExecutionContext): ContractStore =
     storage match {
@@ -153,8 +159,9 @@ object ContractStore {
         new DbContractStore(
           dbStorage,
           cacheConfig,
-          dbQueryBatcherConfig,
-          insertBatchAggregatorConfig,
+          readBatchAggregatorConfig,
+          writeBatchAggregatorConfig,
+          insertMaxBatchSizeBytes,
           processingTimeouts,
           loggerFactory,
         )
@@ -171,18 +178,27 @@ final case class PersistedContractInstance(
   }
 }
 
-sealed trait ContractStoreError extends Product with Serializable with PrettyPrinting
+sealed trait ContractStoreError extends Product with Serializable with PrettyPrintingFromCompanion
 
 sealed trait ContractLookupError extends ContractStoreError
 
 final case class UnknownContract(contractId: LfContractId) extends ContractLookupError {
-  override protected def pretty: Pretty[UnknownContract] = prettyOfClass(unnamedParam(_.contractId))
+  override def prettyCompanion: PrettyPrintingCompanion[UnknownContract] = UnknownContract
+}
+object UnknownContract extends PrettyPrintingCompanion[UnknownContract] {
+  override protected val pretty: Pretty[UnknownContract] = prettyOfClass(unnamedParam(_.contractId))
 }
 final case class UnknownContracts(contractIds: Set[LfContractId]) extends ContractLookupError {
-  override protected def pretty: Pretty[UnknownContracts] = prettyOfClass(
+  override def prettyCompanion: PrettyPrintingCompanion[UnknownContracts] = UnknownContracts
+}
+object UnknownContracts extends PrettyPrintingCompanion[UnknownContracts] {
+  override protected val pretty: Pretty[UnknownContracts] = prettyOfClass(
     unnamedParam(_.contractIds)
   )
 }
 final case class FailedConvert(contractId: LfContractId) extends ContractLookupError {
-  override protected def pretty: Pretty[FailedConvert] = prettyOfClass(unnamedParam(_.contractId))
+  override def prettyCompanion: PrettyPrintingCompanion[FailedConvert] = FailedConvert
+}
+object FailedConvert extends PrettyPrintingCompanion[FailedConvert] {
+  override protected val pretty: Pretty[FailedConvert] = prettyOfClass(unnamedParam(_.contractId))
 }

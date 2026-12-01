@@ -20,7 +20,11 @@ import com.digitalasset.canton.lifecycle.{
   PromiseUnlessShutdown,
   RunOnClosing,
 }
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.sequencing.SequencerAggregator.{
   MessageAggregationConfig,
@@ -41,6 +45,7 @@ import com.digitalasset.canton.topology.SequencerId
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.Mutex
 import com.digitalasset.canton.util.ShowUtil.*
+import com.digitalasset.canton.version.ProtocolVersion
 import com.digitalasset.nonempty.{NonEmpty, NonEmptyUtil}
 import com.google.common.annotations.VisibleForTesting
 import org.slf4j.event.Level
@@ -92,6 +97,7 @@ trait SequencerAggregator extends FlagCloseable with NamedLogging with Subscript
 class SequencerAggregatorImpl(
     postAggregationHandler: PostAggregationHandler,
     cryptoPureApi: CryptoPureApi,
+    protocolVersion: ProtocolVersion,
     eventInboxSize: PositiveInt,
     val loggerFactory: NamedLoggerFactory,
     initialConfig: MessageAggregationConfig,
@@ -167,7 +173,7 @@ class SequencerAggregatorImpl(
         .getOrElse(message.traceContext)
 
       SequencedEventWithTraceContext(
-        SequencerAggregator.mergeSignatures(messages.map(_.signedEvent))
+        SequencerAggregator.mergeSignatures(messages.map(_.signedEvent), protocolVersion)
       )(
         potentiallyNonEmptyTraceContext
       )
@@ -289,19 +295,14 @@ class SequencerAggregatorImpl(
 
 object SequencerAggregator {
 
-  /** Merges the signatures of the given signed contents. The content and the protocol version are
-    * taken from the first one, so the caller must ensure that all of them sign the same content.
+  /** Merges the signatures of the given signed contents. The content is taken from the first one,
+    * so the caller must ensure that all of them sign the same content.
     */
   private[sequencing] def mergeSignatures[A <: HasCryptographicEvidence](
-      signed: NonEmpty[Seq[SignedContent[A]]]
-  ): AggregatedSignedContent[A] = {
-    val first = signed.head1
-    AggregatedSignedContent(
-      first.content,
-      signed.map(_.signature),
-      first.representativeProtocolVersion.representative,
-    )
-  }
+      signed: NonEmpty[Seq[SignedContent[A]]],
+      protocolVersion: ProtocolVersion,
+  ): AggregatedSignedContent[A] =
+    AggregatedSignedContent(signed.head1.content, signed.map(_.signature), protocolVersion)
 
   /** @param maxNbOfContributions
     *   Maximum number of contributions that the aggregator can receive for a given event. Used to
@@ -325,13 +326,22 @@ object SequencerAggregator {
       )
   }
 
-  sealed trait SequencerAggregatorError extends Product with Serializable with PrettyPrinting
+  sealed trait SequencerAggregatorError
+      extends Product
+      with Serializable
+      with PrettyPrintingFromCompanion
 
   object SequencerAggregatorError {
     final case class NotTheSameContentHash(hashes: NonEmpty[Set[Hash]])
         extends SequencerAggregatorError {
-      override protected def pretty: Pretty[NotTheSameContentHash] =
-        prettyOfClass(param("hashes", _.hashes))
+      override def prettyCompanion: PrettyPrintingCompanion[NotTheSameContentHash] =
+        NotTheSameContentHash
+    }
+
+    object NotTheSameContentHash extends PrettyPrintingCompanion[NotTheSameContentHash] {
+      override protected val pretty: Pretty[NotTheSameContentHash] = prettyOfClass(
+        param("hashes", _.hashes)
+      )
     }
 
     /** Indicates an event rejected by the [[SequencerAggregator]], either because it was in the
@@ -346,7 +356,11 @@ object SequencerAggregator {
       */
     final case class BogusEvent(sequencerId: SequencerId, event: ConnectionSerializedEvent)
         extends SequencerAggregatorError {
-      override protected def pretty: Pretty[BogusEvent] =
+      override def prettyCompanion: PrettyPrintingCompanion[BogusEvent] = BogusEvent
+    }
+
+    object BogusEvent extends PrettyPrintingCompanion[BogusEvent] {
+      override protected val pretty: Pretty[BogusEvent] =
         prettyOfClass(param("sequencerId", _.sequencerId), param("event", _.event))
     }
 
@@ -369,13 +383,17 @@ object SequencerAggregator {
         largestGroup: Int,
         threshold: Int,
     ) extends SequencerAggregatorError {
-      override protected def pretty: Pretty[ThresholdUnreachable] =
-        prettyOfClass(
-          param("decided", _.decided),
-          param("undecided", _.undecided),
-          param("largestGroup", _.largestGroup),
-          param("threshold", _.threshold),
-        )
+      override def prettyCompanion: PrettyPrintingCompanion[ThresholdUnreachable] =
+        ThresholdUnreachable
+    }
+
+    object ThresholdUnreachable extends PrettyPrintingCompanion[ThresholdUnreachable] {
+      override protected val pretty: Pretty[ThresholdUnreachable] = prettyOfClass(
+        param("decided", _.decided),
+        param("undecided", _.undecided),
+        param("largestGroup", _.largestGroup),
+        param("threshold", _.threshold),
+      )
     }
   }
 
@@ -383,6 +401,7 @@ object SequencerAggregator {
       useNewAggregator: Boolean,
       postAggregationHandler: PostAggregationHandler,
       cryptoPureApi: CryptoPureApi,
+      protocolVersion: ProtocolVersion,
       eventInboxSize: PositiveInt,
       pastEventsCacheSize: PositiveInt,
       loggerFactory: NamedLoggerFactory,
@@ -397,6 +416,7 @@ object SequencerAggregator {
       new SequencerAggregatorXImpl(
         postAggregationHandler,
         cryptoPureApi,
+        protocolVersion,
         eventInboxSize,
         pastEventsCacheSize,
         loggerFactory,
@@ -411,6 +431,7 @@ object SequencerAggregator {
       new SequencerAggregatorImpl(
         postAggregationHandler,
         cryptoPureApi,
+        protocolVersion,
         eventInboxSize,
         loggerFactory,
         initialConfig,

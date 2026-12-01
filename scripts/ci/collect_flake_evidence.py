@@ -723,7 +723,9 @@ def render_evidence_comment(records: List[dict], ctx: dict) -> str:
     `ctx` holds the CI context: title, sha, commit_url, job, shard, job_url,
     log_url (the CI log of the failing step), run_url, run_id, repo, cause,
     date (UTC string), and `artifacts`: [{name, id and url (both optional),
-    description, retention_days}] for the logs uploaded for this failure.
+    description, retention_days, package_dirs (optional)}] for the logs uploaded
+    for this failure. `package_dirs` are the investigation packages of this issue
+    in the artifact: each gets a ready-made `/investigate-flaky-test` command.
     """
     tests = [t for r in records for t in r["tests"]]
     problems = [p for r in records for p in r["problems"]]
@@ -787,6 +789,17 @@ def render_evidence_comment(records: List[dict], ctx: dict) -> str:
         if ctx.get("run_url"):
             lines.append(f"- [All artifacts of the run]({ctx['run_url']}#artifacts)")
         lines.append("")
+    # The skill downloads the artifact itself (.claude/skills/investigate-flaky-test).
+    # One fenced block per package, so that GitHub's copy button yields one command.
+    commands = [
+        f"/investigate-flaky-test {a['url']} {package_dir}"
+        for a in artifacts
+        if a.get("url")
+        for package_dir in a.get("package_dirs") or []
+    ]
+    if commands:
+        lines += ["**Investigate with Claude Code:**", ""]
+        lines += [line for command in commands for line in ("```", command, "```", "")]
     head = "\n".join(lines)
 
     sections = []
@@ -1238,6 +1251,7 @@ def _artifacts() -> list:
             "url": "https://github.com/DACH-NY/canton/actions/runs/1/artifacts/9",
             "description": "the investigation package",
             "retention_days": FLAKE_PKG_RETENTION_DAYS,
+            "package_dirs": ["FooIntegrationTest", "FooIntegrationTest-1a2b"],
         },
         {
             "name": "test-bundle-run-1-pv-36-shard-3-attempt-1",
@@ -1318,6 +1332,17 @@ def test_comment_renders_links_and_marker_round_trips():
         "  `gh run download 1 -R DACH-NY/canton -n test-bundle-run-1-pv-36-shard-3-attempt-1`"
     ) in body, body
     assert "Download from a terminal" not in body
+    # One copyable skill command per package of the issue, none for the shard bundle.
+    package_url = "https://github.com/DACH-NY/canton/actions/runs/1/artifacts/9"
+    assert (
+        "#artifacts)\n\n**Investigate with Claude Code:**\n\n"
+        f"```\n/investigate-flaky-test {package_url} FooIntegrationTest\n```\n\n"
+        f"```\n/investigate-flaky-test {package_url} FooIntegrationTest-1a2b\n```\n"
+    ) in body, body
+    assert body.count("/investigate-flaky-test ") == 2, body
+    # Without a link to the artifact there is nothing to hand to the skill.
+    no_url = [{**a, "url": None} for a in _artifacts()]
+    assert "/investigate-flaky-test" not in render_evidence_comment([foo], _ctx(artifacts=no_url))
     assert "`eeee5555ffff6666`" in body
     assert "<summary>Stack traces</summary>" in body
     assert "<summary>Log problems (found_problems.txt)</summary>" in body

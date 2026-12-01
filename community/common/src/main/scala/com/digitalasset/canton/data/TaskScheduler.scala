@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.data
 
+import cats.syntax.eq.*
 import com.daml.metrics.api.MetricHandle.Counter
 import com.daml.metrics.api.MetricHandle.Gauge.CloseableGauge
 import com.daml.nameof.NameOf.functionFullName
@@ -19,7 +20,11 @@ import com.digitalasset.canton.lifecycle.{
   HasCloseContext,
   LifeCycle,
 }
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.time.Clock
 import com.digitalasset.canton.tracing.{HasTraceContext, TraceContext}
@@ -393,7 +398,7 @@ class TaskScheduler[Task <: TimedTask](
               )
             )
         case InsertedValue(oldTimestamp) =>
-          if (oldTimestamp != timestamp)
+          if (oldTimestamp =!= timestamp)
             ErrorUtil.internalError(
               new IllegalArgumentException(
                 s"Timestamp $timestamp for sequencer counter $sequencerCounter differs from timestamp $oldTimestamp that was signalled before."
@@ -535,7 +540,11 @@ object TaskScheduler {
     // no need to do anything as the PromisUS will complete automatically on shutdown
     override def close(): Unit = ()
 
-    override protected def pretty: Pretty[TimeBarrierTask.this.type] =
+    override def prettyCompanion: PrettyPrintingCompanion[TimeBarrierTask] = TimeBarrierTask
+  }
+
+  private object TimeBarrierTask extends PrettyPrintingCompanion[TimeBarrierTask] {
+    override protected val pretty: Pretty[TimeBarrierTask] =
       prettyOfClass(
         param("timestamp", _.timestamp)
       )
@@ -551,13 +560,17 @@ object TaskScheduler {
 
     override def close(): Unit = ()
 
-    override protected def pretty: Pretty[ImmediateTask.this.type] =
+    override def prettyCompanion: PrettyPrintingCompanion[ImmediateTask] = ImmediateTask
+  }
+
+  private object ImmediateTask extends PrettyPrintingCompanion[ImmediateTask] {
+    override protected val pretty: Pretty[ImmediateTask] =
       prettyOfClass(
         param("timestamp", _.timestamp)
       )
   }
 
-  trait TimedTask extends HasTraceContext with PrettyPrinting with AutoCloseable {
+  trait TimedTask extends HasTraceContext with PrettyPrintingFromCompanion with AutoCloseable {
 
     /** The timestamp when the instance should be executed/completed. */
     def timestamp: CantonTimestamp

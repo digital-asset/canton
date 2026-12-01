@@ -33,8 +33,10 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   MessageFrom,
   SignedMessage,
 }
+import com.digitalasset.canton.topology.PhysicalSynchronizerId
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.DelayUtil
+import com.digitalasset.canton.version.ProtocolVersion
 
 import scala.concurrent.duration.FiniteDuration
 import scala.concurrent.{ExecutionContext, Future}
@@ -45,7 +47,8 @@ class FixedKeysCryptoProvider(
     cryptoApi: CryptoPureApi,
     metrics: BftOrderingMetrics,
     delaySignMessageO: Any => Option[FiniteDuration],
-)(implicit executionContext: ExecutionContext)
+    override val psid: PhysicalSynchronizerId,
+)(implicit executionContext: ExecutionContext, synchronizerProtocolVersion: ProtocolVersion)
     extends CryptoProvider[PekkoEnv] {
 
   override def signHash(hash: Hash, operationId: String)(implicit
@@ -71,7 +74,7 @@ class FixedKeysCryptoProvider(
   ): PekkoModuleSystem.PekkoFutureUnlessShutdown[
     Either[SyncCryptoError, SignedMessage[MessageT]]
   ] = {
-    def hash() = hashForMessage(message, message.from, authenticatedMessageType)
+    def hash() = hashForMessage(message, message.from, authenticatedMessageType, psid)
 
     PekkoFutureUnlessShutdown(
       "signMessage",
@@ -93,7 +96,7 @@ class FixedKeysCryptoProvider(
               signHash(hash),
               operationId = s"sign-$authenticatedMessageType",
             )
-        } yield signature.map(SignedMessage(message, _)),
+        } yield signature.map(SignedMessage.create(message, _)(synchronizerProtocolVersion)),
     )
   }
 

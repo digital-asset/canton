@@ -10,7 +10,11 @@ import com.digitalasset.canton.ProtoDeserializationError.OtherError
 import com.digitalasset.canton.config.RequireTypes.NonNegativeLong
 import com.digitalasset.canton.crypto.HashOps
 import com.digitalasset.canton.data.CantonTimestamp
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.protocol.messages.{DefaultOpenEnvelope, ProtocolMessage}
 import com.digitalasset.canton.protocol.{SynchronizerLimits, v32}
 import com.digitalasset.canton.sequencing.traffic.TrafficReceipt
@@ -33,8 +37,6 @@ import com.digitalasset.canton.version.{
 import com.google.common.annotations.VisibleForTesting
 import com.google.protobuf.ByteString
 import com.google.rpc.status.Status
-import pprint.Tree
-import pprint.Tree.{Apply, KeyValue, Literal}
 
 /** Deserialization context for sequenced events, carrying the decompression policy and synchronizer
   * limits.
@@ -51,7 +53,7 @@ sealed trait SequencedEvent[+B <: GenBatch[?]]
     extends Product
     with Serializable
     with ProtocolVersionedMemoizedEvidence
-    with PrettyPrinting
+    with PrettyPrintingFromCompanion
     with HasProtocolVersionedWrapper[SequencedEvent[GenBatch[?]]] {
 
   @transient override protected lazy val companionObj: SequencedEvent.type = SequencedEvent
@@ -407,7 +409,13 @@ sealed abstract case class DeliverError private[sequencing] (
     trafficReceipt,
   )(deserializedFrom)(representativeProtocolVersion) {}
 
-  override protected def pretty: Pretty[DeliverError] = prettyOfClass(
+  override def prettyCompanion: PrettyPrintingCompanion[DeliverError] = DeliverError
+
+  override def timestampOfSigningKey: CantonTimestamp = timestamp
+}
+
+object DeliverError extends PrettyPrintingCompanion[DeliverError] {
+  override protected val pretty: Pretty[DeliverError] = prettyOfClass(
     param("previous timestamp", _.previousTimestamp),
     param("timestamp", _.timestamp),
     param("id", _.synchronizerId),
@@ -415,22 +423,6 @@ sealed abstract case class DeliverError private[sequencing] (
     param("reason", _.reason),
     paramIfDefined("traffic receipt", _.trafficReceipt),
   )
-
-  override def timestampOfSigningKey: CantonTimestamp = timestamp
-}
-
-object DeliverError {
-
-  implicit val prettyStatus: Pretty[Status] = new Pretty[Status] {
-    override def treeOf(t: Status): Tree =
-      Apply(
-        "Status",
-        Seq(
-          KeyValue("Code", Literal(t.code.toString)),
-          KeyValue("Message", Literal(t.message)),
-        ).iterator,
-      )
-  }
 
   def create(
       previousTimestamp: Option[CantonTimestamp],
@@ -550,15 +542,7 @@ case class Deliver[+B <: GenBatch[?]] private[sequencing] (
   def updateTrafficReceipt(trafficReceipt: Option[TrafficReceipt]): Deliver[B] =
     copy(batch = batch, trafficReceipt = trafficReceipt)
 
-  override protected def pretty: Pretty[this.type] =
-    prettyOfClass(
-      param("previous timestamp", _.previousTimestamp),
-      param("timestamp", _.timestamp),
-      paramIfNonEmpty("message id", _.messageIdO),
-      param("synchronizer id", _.synchronizerId),
-      unnamedParam(_.batch),
-      paramIfDefined("traffic receipt", _.trafficReceipt),
-    )
+  override def prettyCompanion: PrettyPrintingCompanion[Deliver[GenBatch[?]]] = Deliver
 
   def envelopes[Env <: Envelope[?]](implicit ev: B <:< Batch[Env]): Seq[Env] =
     ev(batch).envelopes
@@ -566,7 +550,17 @@ case class Deliver[+B <: GenBatch[?]] private[sequencing] (
   override def timestampOfSigningKey: CantonTimestamp = timestamp
 }
 
-object Deliver {
+object Deliver extends PrettyPrintingCompanion[Deliver[GenBatch[?]]] {
+  override protected val pretty: Pretty[Deliver[GenBatch[?]]] =
+    prettyOfClass(
+      param("previous timestamp", _.previousTimestamp),
+      param("timestamp", _.timestamp),
+      paramIfNonEmpty("message id", _.messageIdO),
+      param("synchronizer id", _.synchronizerId),
+      unnamedParam[Deliver[GenBatch[?]], GenBatch[?]](_.batch),
+      paramIfDefined("traffic receipt", _.trafficReceipt),
+    )
+
   def create[B <: GenBatch[?]](
       previousTimestamp: Option[CantonTimestamp],
       timestamp: CantonTimestamp,

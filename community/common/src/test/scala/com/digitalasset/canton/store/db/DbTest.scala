@@ -10,7 +10,7 @@ import com.digitalasset.canton.logging.NamedLogging
 import com.digitalasset.canton.resource.DbStorage
 import com.digitalasset.canton.store.db.DbStorageSetup.DbBasicConfig
 import com.digitalasset.canton.tracing.TraceContext
-import com.digitalasset.canton.{BaseTest, HasExecutionContext}
+import com.digitalasset.canton.{BaseTest, HasExecutionContext, RequiresPostgresSuite}
 import org.scalatest.*
 
 import scala.concurrent.Await
@@ -116,7 +116,7 @@ trait H2Test extends DbTest { this: Suite =>
 }
 
 /** Run db test for running against postgres */
-trait PostgresTest extends DbTest { this: Suite =>
+trait PostgresTest extends DbTest with RequiresPostgresSuite { this: Suite =>
 
   override protected def mkDbConfig(basicConfig: DbBasicConfig): Postgres =
     basicConfig.toPostgresDbConfig

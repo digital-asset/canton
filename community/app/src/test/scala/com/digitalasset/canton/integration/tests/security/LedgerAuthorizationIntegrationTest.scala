@@ -918,7 +918,7 @@ trait LedgerAuthorizationIntegrationTest
             LogEntryOptionality.Required -> (_.shouldBeCommandFailure(localReject.code)),
             // The duplicate receipts may sometimes be delivered together to participant1
             LogEntryOptionality.Optional -> (_.warningMessage should include(
-              "Ignoring duplicate SequencedSubmission"
+              "Ignoring duplicate sequencing"
             )),
             LogEntryOptionality.Required -> ((logEntry: LogEntry) => {
               logEntry.shouldBeCantonErrorCode(ParticipantEquivocation.code)

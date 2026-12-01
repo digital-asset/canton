@@ -5,7 +5,7 @@ package com.digitalasset.canton.integration.tests.multihostedparties
 
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.integration
-import com.digitalasset.canton.integration.plugins.{UseBftSequencer, UseH2, UsePostgres}
+import com.digitalasset.canton.integration.plugins.{UseBftSequencer, UsePostgres}
 import com.digitalasset.canton.integration.{
   CommunityIntegrationTest,
   ConfigTransforms,
@@ -31,12 +31,13 @@ import scala.concurrent.duration.DurationInt
   *   - 1 sequencer, 1 mediator used for regular canton transaction processing. Sequencer1 used by
   *     party replication and is restarted
   */
-sealed trait OnlinePartyReplicationRecoverFromDisruptionsTest
+final class OnlinePartyReplicationRecoverFromDisruptionsTestPostgres
     extends CommunityIntegrationTest
     with OnlinePartyReplicationTestHelpers
     with SharedEnvironment {
 
   registerPlugin(new UseBftSequencer(loggerFactory))
+  registerPlugin(new UsePostgres(loggerFactory))
 
   private var alice: PartyId = _
   private var carol: PartyId = _
@@ -337,14 +338,4 @@ sealed trait OnlinePartyReplicationRecoverFromDisruptionsTest
         },
       )
   }
-}
-
-class OnlinePartyReplicationRecoverFromDisruptionsTestH2
-    extends OnlinePartyReplicationRecoverFromDisruptionsTest {
-  registerPlugin(new UseH2(loggerFactory))
-}
-
-class OnlinePartyReplicationRecoverFromDisruptionsTestPostgres
-    extends OnlinePartyReplicationRecoverFromDisruptionsTest {
-  registerPlugin(new UsePostgres(loggerFactory))
 }

@@ -6,7 +6,7 @@ package com.digitalasset.canton.platform.apiserver.execution
 import cats.syntax.all.*
 import com.daml.metrics.{Timed, Tracked}
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
-import com.digitalasset.canton.data.LedgerTimeBoundaries
+import com.digitalasset.canton.data.{CantonTimestamp, LedgerTimeBoundaries}
 import com.digitalasset.canton.ledger.api
 import com.digitalasset.canton.ledger.api.DisclosedContract
 import com.digitalasset.canton.ledger.api.util.TimeProvider
@@ -414,11 +414,12 @@ final class StoreBackedCommandInterpreter(
                 case None => resume()
 
                 case Some(ledgerTimeRecordTimeTolerance) =>
-                  val let = ledgerEffectiveTime.toInstant
                   val currentTime = timeProvider.getCurrentTime
 
-                  val limitExceeded =
-                    currentTime.isAfter(let.plus(ledgerTimeRecordTimeTolerance.duration))
+                  // A limit beyond the timestamp range cannot be exceeded
+                  val limitExceeded = CantonTimestamp(ledgerEffectiveTime)
+                    .safeAdd(ledgerTimeRecordTimeTolerance)
+                    .exists(limit => currentTime.isAfter(limit.toInstant))
 
                   if (limitExceeded) {
                     val error: ErrorCause = ErrorCause

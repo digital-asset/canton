@@ -11,7 +11,7 @@ import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, PositiveInt}
 import com.digitalasset.canton.crypto.{HashOps, Signature, SignatureCheckError, SyncCryptoApi}
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
-import com.digitalasset.canton.logging.pretty.Pretty
+import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrintingCompanion}
 import com.digitalasset.canton.protocol.messages.{
   DefaultOpenEnvelope,
   EnvelopeContent,
@@ -97,10 +97,8 @@ final case class ClosedUncompressedEnvelope private[protocol] (
           }
     }
 
-  override protected def pretty: Pretty[ClosedUncompressedEnvelope] = prettyOfClass(
-    param("recipients", _.recipients),
-    paramIfNonEmpty("signatures", _.signatures),
-  )
+  override def prettyCompanion: PrettyPrintingCompanion[ClosedUncompressedEnvelope] =
+    ClosedUncompressedEnvelope
 
   override def forRecipient(
       member: Member,
@@ -183,7 +181,12 @@ final case class ClosedUncompressedEnvelope private[protocol] (
     copy(recipients = newRecipients)
 }
 
-object ClosedUncompressedEnvelope {
+object ClosedUncompressedEnvelope extends PrettyPrintingCompanion[ClosedUncompressedEnvelope] {
+  override protected val pretty: Pretty[ClosedUncompressedEnvelope] = prettyOfClass(
+    param("recipients", _.recipients),
+    paramIfNonEmpty("signatures", _.signatures),
+  )
+
   val recipientsLens: Lens[ClosedUncompressedEnvelope, Recipients] =
     Lens[ClosedUncompressedEnvelope, Recipients](_.recipients)(newRecipients =>
       envelope => envelope.withRecipients(newRecipients)

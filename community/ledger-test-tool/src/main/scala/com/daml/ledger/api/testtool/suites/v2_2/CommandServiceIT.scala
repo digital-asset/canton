@@ -1041,7 +1041,7 @@ object CommandServiceIT {
       ),
       filtersForAnyParty = None,
       verbose = false,
-      filtersByContractId = Seq.empty,
+      filtersByContractId = None,
     )
 
     UpdateFormat(

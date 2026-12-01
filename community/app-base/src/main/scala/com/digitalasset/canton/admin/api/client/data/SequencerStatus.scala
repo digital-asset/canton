@@ -44,26 +44,28 @@ final case class SequencerStatus(
 
   override def active: Boolean = sequencer.isActive
 
-  override protected def pretty: Pretty[SequencerStatus] =
-    prettyOfString(_ =>
-      Seq(
-        s"Sequencer id: ${uid.toProtoPrimitive}",
-        s"Synchronizer id: ${synchronizerId.toProtoPrimitive}",
-        show"Uptime: $uptime",
-        s"Ports: ${portsString(ports)}",
-        s"Connected participants: ${multiline(connectedParticipants.map(_.toString))}",
-        s"Connected mediators: ${multiline(connectedMediators.map(_.toString))}",
-        show"Sequencer: $sequencer",
-        s"details-extra: ${sequencer.details}",
-        s"Components: ${multiline(components.map(_.toString))}",
-        s"Accepts admin changes: ${admin.acceptsAdminChanges}",
-        s"Version: $version",
-        s"Protocol version: $protocolVersion",
-      ).mkString(System.lineSeparator())
-    )
+  override def prettyCompanion: PrettyPrintingCompanion[SequencerStatus] = SequencerStatus
 }
 
-object SequencerStatus {
+object SequencerStatus extends PrettyPrintingCompanion[SequencerStatus] {
+  override protected val pretty: Pretty[SequencerStatus] =
+    prettyOfString(status =>
+      Seq(
+        s"Sequencer id: ${status.uid.toProtoPrimitive}",
+        s"Synchronizer id: ${status.synchronizerId.toProtoPrimitive}",
+        show"Uptime: ${status.uptime}",
+        s"Ports: ${portsString(status.ports)}",
+        s"Connected participants: ${multiline(status.connectedParticipants.map(_.toString))}",
+        s"Connected mediators: ${multiline(status.connectedMediators.map(_.toString))}",
+        show"Sequencer: ${status.sequencer}",
+        s"details-extra: ${status.sequencer.details}",
+        s"Components: ${multiline(status.components.map(_.toString))}",
+        s"Accepts admin changes: ${status.admin.acceptsAdminChanges}",
+        s"Version: ${status.version}",
+        s"Protocol version: ${status.protocolVersion}",
+      ).mkString(System.lineSeparator())
+    )
+
   private def fromProtoV30(
       proto: sequencerV30.SequencerStatusResponse.ConnectedMediator
   ): ParsingResult[MediatorId] =

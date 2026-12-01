@@ -4,6 +4,7 @@
 package com.digitalasset.canton.util
 
 import cats.data.EitherT
+import cats.syntax.eq.*
 import com.digitalasset.canton.LfPackageId
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
@@ -12,6 +13,7 @@ import com.digitalasset.canton.logging.ErrorLoggingContext
 import com.digitalasset.canton.topology.ParticipantId
 import com.digitalasset.canton.topology.client.TopologySnapshot
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.EqInstances.*
 import com.digitalasset.canton.util.PackageConsumer.{ContinueOnInterruption, PackageResolver}
 import com.digitalasset.daml.lf.data.Ref.PackageId
 import com.digitalasset.daml.lf.engine.*
@@ -64,7 +66,7 @@ object PackageConsumer {
 
       topologySnapshot.vettedPackages(participantId).map { vettedPackages =>
         vettedPackages
-          .find(vp => vp.packageId == packageId && vp.validAt(ledgerTime))
+          .find(vp => vp.packageId === packageId && vp.validAt(ledgerTime))
           .foreach { vettedPackage =>
             ErrorUtil.internalError(
               new IllegalStateException(

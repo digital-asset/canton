@@ -27,7 +27,11 @@ import com.digitalasset.canton.crypto.Crypto
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.environment.*
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging, TracedLogger}
 import com.digitalasset.canton.metrics.MetricValue
 import com.digitalasset.canton.participant.config.{
@@ -69,6 +73,7 @@ import com.digitalasset.canton.topology.*
 import com.digitalasset.canton.topology.store.TimeQuery
 import com.digitalasset.canton.tracing.NoTracing
 import com.digitalasset.canton.util.ErrorUtil
+import com.digitalasset.canton.util.ShowUtil.*
 import com.digitalasset.canton.{SequencerAlias, config}
 import com.google.protobuf.ByteString
 
@@ -86,7 +91,7 @@ trait InstanceReference
     with Helpful
     with NamedLogging
     with FeatureFlagFilter
-    with PrettyPrinting {
+    with PrettyPrintingFromCompanion {
 
   @deprecated("admin tokens are not defined outside of local references", since = "3.7")
   def adminToken: Option[String]
@@ -98,8 +103,7 @@ trait InstanceReference
 
   protected[canton] def executionContext: ExecutionContext
 
-  override protected def pretty: Pretty[InstanceReference] =
-    prettyOfString(inst => show"${inst.instanceType.unquoted} ${inst.name.singleQuoted}")
+  override def prettyCompanion: PrettyPrintingCompanion[InstanceReference] = InstanceReference
 
   implicit val consoleEnvironment: ConsoleEnvironment
 
@@ -140,7 +144,10 @@ trait InstanceReference
   def topology: TopologyAdministrationGroup
 }
 
-object InstanceReference {
+object InstanceReference extends PrettyPrintingCompanion[InstanceReference] {
+  override protected val pretty: Pretty[InstanceReference] =
+    prettyOfString(inst => show"${inst.instanceType.unquoted} ${inst.name.singleQuoted}")
+
   implicit class Active[A <: InstanceReference](seq: Seq[A]) {
     def active: Seq[A] = seq.filter(_.health.active)
   }
@@ -739,7 +746,7 @@ class RemoteParticipantReference(environment: ConsoleEnvironment, override val n
     with RemoteInstanceReference {
 
   override protected[console] def adminApiToken: Option[String] =
-    config.adminApiToken.orElse(config.token)
+    config.adminApiToken.orElse(config.token).map(_.unwrap)
 
   @Help.Summary("Return remote participant config")
   def config: RemoteParticipantConfig =
@@ -752,10 +759,11 @@ class RemoteParticipantReference(environment: ConsoleEnvironment, override val n
       name,
       command,
       config.clientLedgerApi,
-      config.token,
+      ledgerApiToken,
     )
 
-  override protected[console] def ledgerApiToken: Option[String] = config.token
+  override protected[console] def ledgerApiToken: Option[String] =
+    config.token.map(_.unwrap)
 
   private lazy val testing_ = new ParticipantTestingGroup(this, consoleEnvironment, loggerFactory)
 
@@ -1228,7 +1236,11 @@ abstract class SequencerReference(
     )
     def prune_with_retention_period(retentionPeriod: FiniteDuration): String = {
       val status = this.status()
-      val pruningTimestamp = status.now.minus(retentionPeriod.toJava)
+      val pruningTimestamp = status.now
+        .safeSubtract(retentionPeriod.toJava)
+        .valueOr(err =>
+          this.consoleEnvironment.raiseError(s"Invalid retention period $retentionPeriod: $err")
+        )
 
       prune_at(pruningTimestamp)
     }
@@ -1245,7 +1257,11 @@ abstract class SequencerReference(
         dryRun: Boolean,
     ): String = {
       val status = this.status()
-      val pruningTimestamp = status.now.minus(retentionPeriod.toJava)
+      val pruningTimestamp = status.now
+        .safeSubtract(retentionPeriod.toJava)
+        .valueOr(err =>
+          this.consoleEnvironment.raiseError(s"Invalid retention period $retentionPeriod: $err")
+        )
 
       force_prune_at(pruningTimestamp, dryRun)
     }

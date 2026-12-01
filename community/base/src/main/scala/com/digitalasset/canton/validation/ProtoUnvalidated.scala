@@ -5,6 +5,8 @@ package com.digitalasset.canton.validation
 
 import com.digitalasset.canton.version.ProtocolVersionValidation
 import com.google.protobuf.ByteString
+import com.google.protobuf.duration.Duration as PbDuration
+import com.google.protobuf.timestamp.Timestamp as PbTimestamp
 import io.scalaland.chimney.{PartialTransformer, partial}
 
 /** An unvalidated value read off a protobuf message. Reachable only via `ProtoValidation`
@@ -37,6 +39,18 @@ object ProtoUnvalidated {
         private val bytes: ByteString
     ) extends AnyVal {
       def toProtoUnvalidated: ProtoUnvalidatedByteString = ProtoUnvalidatedByteString(bytes)
+    }
+
+    implicit class ProtoUnvalidatedTimestampSyntax(
+        private val timestamp: PbTimestamp
+    ) extends AnyVal {
+      def toProtoUnvalidated: ProtoUnvalidatedTimestamp = ProtoUnvalidatedTimestamp(timestamp)
+    }
+
+    implicit class ProtoUnvalidatedDurationSyntax(
+        private val duration: PbDuration
+    ) extends AnyVal {
+      def toProtoUnvalidated: ProtoUnvalidatedDuration = ProtoUnvalidatedDuration(duration)
     }
   }
 

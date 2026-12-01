@@ -4,7 +4,7 @@
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss
 
 import com.digitalasset.canton.crypto.Signature
-import com.digitalasset.canton.protocol.BftOrdererLimits
+import com.digitalasset.canton.protocol.BftOrdererLimitsView
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.BftOrderingIdentifiers.*
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.SignedMessage
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.bfttime.CanonicalCommitSet
@@ -88,13 +88,14 @@ final class ConsensusMessageOriginatorTest extends AnyWordSpec with BftSequencer
     )(synchronizerProtocolVersion)
 
   private val pvv = ProtocolVersionValidation.AlwaysValidation
-  private val limits = BftOrdererLimits.default
+  private val limits = BftOrdererLimitsView.default
   private val segmentContext =
     ConsensusSegmentDeserializationContext(claimedOriginator, Some(actualSender), limits)
 
   private def assertNetworkOriginatorBinding(message: PbftNetworkMessage): Unit = {
     message.from should not be actualSender
-    val signedProto = SignedMessage(message, Signature.noSignature).toProtoV1
+    val signedProto =
+      SignedMessage.create(message, Signature.noSignature)(synchronizerProtocolVersion).toProtoV30
 
     IssConsensusModule
       .parseNetworkMessage(pvv, limits, signedProto, actualSender)
@@ -138,15 +139,19 @@ final class ConsensusMessageOriginatorTest extends AnyWordSpec with BftSequencer
       val newView = NewView.create(
         nestedPrePrepare.blockMetadata,
         nestedPrePrepare.viewNumber,
-        Seq(SignedMessage(nestedViewChange, Signature.noSignature)),
-        Seq(SignedMessage(nestedPrePrepare, Signature.noSignature)),
+        Seq(
+          SignedMessage.create(nestedViewChange, Signature.noSignature)(synchronizerProtocolVersion)
+        ),
+        Seq(
+          SignedMessage.create(nestedPrePrepare, Signature.noSignature)(synchronizerProtocolVersion)
+        ),
         claimedOriginator,
         Some(actualSender),
       )(synchronizerProtocolVersion)
-      val protoNewView = newView.toProto
+      val protoNewView = newView.toProtoV30
 
       val parsedNewView = NewView
-        .fromProtoConsensusMessage(pvv, segmentContext, protoNewView)(
+        .fromProtoConsensusMessageV30(pvv, segmentContext, protoNewView)(
           newView.getCryptographicEvidence
         )
         .value
@@ -169,7 +174,7 @@ final class ConsensusMessageOriginatorTest extends AnyWordSpec with BftSequencer
         )
       )
       NewView
-        .fromProtoConsensusMessage(pvv, segmentContext, mismatchedViewChange)(
+        .fromProtoConsensusMessageV30(pvv, segmentContext, mismatchedViewChange)(
           newView.getCryptographicEvidence
         )
         .isLeft shouldBe true
@@ -185,7 +190,7 @@ final class ConsensusMessageOriginatorTest extends AnyWordSpec with BftSequencer
         )
       )
       NewView
-        .fromProtoConsensusMessage(pvv, segmentContext, mismatchedPrePrepare)(
+        .fromProtoConsensusMessageV30(pvv, segmentContext, mismatchedPrePrepare)(
           newView.getCryptographicEvidence
         )
         .isLeft shouldBe true
@@ -200,19 +205,22 @@ final class ConsensusMessageOriginatorTest extends AnyWordSpec with BftSequencer
           commitArb(Some(actualSender)).arbitrary.sample.value,
           claimedOriginator,
         )
-      val signedPrePrepare = SignedMessage(prePrepare, Signature.noSignature)
-      val signedPrepare = SignedMessage(prepare, Signature.noSignature)
-      val signedCommit = SignedMessage(commit, Signature.noSignature)
+      val signedPrePrepare =
+        SignedMessage.create(prePrepare, Signature.noSignature)(synchronizerProtocolVersion)
+      val signedPrepare =
+        SignedMessage.create(prepare, Signature.noSignature)(synchronizerProtocolVersion)
+      val signedCommit =
+        SignedMessage.create(commit, Signature.noSignature)(synchronizerProtocolVersion)
 
-      val prepareCertificate = PrepareCertificate(signedPrePrepare, Seq(signedPrepare)).toProto
+      val prepareCertificate = PrepareCertificate(signedPrePrepare, Seq(signedPrepare)).toProtoV30
       val parsedPrepareCertificate =
-        PrepareCertificate.fromProto(pvv, limits, prepareCertificate).value
+        PrepareCertificate.fromProtoV30(pvv, limits, prepareCertificate).value
       parsedPrepareCertificate.prePrepare.message.actualSender shouldBe None
       parsedPrepareCertificate.prePrepare.from shouldBe claimedOriginator
       parsedPrepareCertificate.prepares.map(_.message.actualSender) shouldBe Seq(None)
       parsedPrepareCertificate.prepares.map(_.from) shouldBe Seq(claimedOriginator)
       PrepareCertificate
-        .fromProto(
+        .fromProtoV30(
           pvv,
           limits,
           prepareCertificate.copy(
@@ -224,7 +232,7 @@ final class ConsensusMessageOriginatorTest extends AnyWordSpec with BftSequencer
         )
         .isLeft shouldBe true
       PrepareCertificate
-        .fromProto(
+        .fromProtoV30(
           pvv,
           limits,
           prepareCertificate.copy(
@@ -233,9 +241,9 @@ final class ConsensusMessageOriginatorTest extends AnyWordSpec with BftSequencer
         )
         .isLeft shouldBe true
 
-      val commitCertificate = CommitCertificate(signedPrePrepare, Seq(signedCommit)).toProto
+      val commitCertificate = CommitCertificate(signedPrePrepare, Seq(signedCommit)).toProtoV30
       val parsedCommitCertificate =
-        CommitCertificate.fromProto(pvv, limits, commitCertificate).value
+        CommitCertificate.fromProtoV30(pvv, limits, commitCertificate).value
       parsedCommitCertificate.prePrepare.message.actualSender shouldBe None
       parsedCommitCertificate.prePrepare.from shouldBe claimedOriginator
       parsedCommitCertificate.commits.map(_.message.actualSender) shouldBe Seq(None)
@@ -251,7 +259,7 @@ final class ConsensusMessageOriginatorTest extends AnyWordSpec with BftSequencer
         Some(actualSender),
       )(synchronizerProtocolVersion)
       val parsedViewChange = ViewChange
-        .fromProtoConsensusMessage(pvv, segmentContext, viewChange.toProto)(
+        .fromProtoConsensusMessageV30(pvv, segmentContext, viewChange.toProtoV30)(
           viewChange.getCryptographicEvidence
         )
         .value
@@ -263,7 +271,7 @@ final class ConsensusMessageOriginatorTest extends AnyWordSpec with BftSequencer
       )
 
       CommitCertificate
-        .fromProto(
+        .fromProtoV30(
           pvv,
           limits,
           commitCertificate.copy(
@@ -275,7 +283,7 @@ final class ConsensusMessageOriginatorTest extends AnyWordSpec with BftSequencer
         )
         .isLeft shouldBe true
       CommitCertificate
-        .fromProto(
+        .fromProtoV30(
           pvv,
           limits,
           commitCertificate.copy(
@@ -284,13 +292,13 @@ final class ConsensusMessageOriginatorTest extends AnyWordSpec with BftSequencer
         )
         .isLeft shouldBe true
 
-      val canonicalCommitSet = CanonicalCommitSet(Set(signedCommit)).toProto
+      val canonicalCommitSet = CanonicalCommitSet(Set(signedCommit)).toProtoV30
       val parsedCanonicalCommitSet =
-        CanonicalCommitSet.fromProto(pvv, limits, canonicalCommitSet).value
+        CanonicalCommitSet.fromProtoV30(pvv, limits, canonicalCommitSet).value
       parsedCanonicalCommitSet.sortedCommits.map(_.message.actualSender) shouldBe Seq(None)
       parsedCanonicalCommitSet.sortedCommits.map(_.from) shouldBe Seq(claimedOriginator)
       CanonicalCommitSet
-        .fromProto(
+        .fromProtoV30(
           pvv,
           limits,
           canonicalCommitSet.copy(

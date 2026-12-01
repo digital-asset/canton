@@ -8,6 +8,7 @@ import com.digitalasset.canton.crypto.provider.symbolic.SymbolicPureCrypto
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.lifecycle.{
+  CloseContext,
   FutureUnlessShutdown,
   PromiseUnlessShutdown,
   UnlessShutdown,
@@ -17,22 +18,35 @@ import com.digitalasset.canton.sequencing.authentication.{
   AuthenticationTokenManagerConfig,
 }
 import com.digitalasset.canton.time.Clock
+import com.digitalasset.canton.time.Clock.ClockHandle
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.version.HasTestCloseContext
 import com.digitalasset.canton.{BaseTest, HasExecutionContext}
 import io.grpc.Status
 import org.mockito.ArgumentMatchersSugar
 import org.scalatest.wordspec.AnyWordSpec
 
 import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
+import scala.concurrent.ExecutionContext
 
 object AuthenticationTokenManagerTest extends org.mockito.MockitoSugar with ArgumentMatchersSugar {
   val mockClock: Clock = mock[Clock]
-  when(mockClock.scheduleAt(any[CantonTimestamp => Unit], any[String], any[CantonTimestamp]))
-    .thenReturn(FutureUnlessShutdown.unit)
+  when(
+    mockClock.scheduleAtCancellableCancelledOnShutdown(
+      any[CantonTimestamp => Unit],
+      any[String],
+      any[CantonTimestamp],
+    )(any[ExecutionContext], any[CloseContext])
+  )
+    .thenReturn((FutureUnlessShutdown.unit, mock[ClockHandle[Unit]]))
   when(AuthenticationTokenManagerTest.mockClock.now).thenReturn(CantonTimestamp.Epoch)
 }
 
-class AuthenticationTokenManagerTest extends AnyWordSpec with BaseTest with HasExecutionContext {
+class AuthenticationTokenManagerTest
+    extends AnyWordSpec
+    with BaseTest
+    with HasExecutionContext
+    with HasTestCloseContext {
 
   private val crypto = new SymbolicPureCrypto
   private val token1 = AuthenticationToken.generate(crypto)
@@ -124,10 +138,16 @@ class AuthenticationTokenManagerTest extends AnyWordSpec with BaseTest with HasE
   "automatically renew token in due time" in {
     val clockMock = mock[Clock]
     val retryMe = new AtomicReference[Option[CantonTimestamp => Unit]](None)
-    when(clockMock.scheduleAt(any[CantonTimestamp => Unit], any[String], any[CantonTimestamp]))
+    when(
+      clockMock.scheduleAtCancellableCancelledOnShutdown(
+        any[CantonTimestamp => Unit],
+        any[String],
+        any[CantonTimestamp],
+      )(any[ExecutionContext], any[CloseContext])
+    )
       .thenAnswer[CantonTimestamp => Unit, String, CantonTimestamp] { case (action, _, _) =>
         retryMe.getAndUpdate(_ => Some(action)) shouldBe empty
-        FutureUnlessShutdown.unit
+        (FutureUnlessShutdown.unit, mock[ClockHandle[Unit]])
       }
     when(clockMock.now).thenReturn(CantonTimestamp.Epoch)
 
@@ -164,6 +184,14 @@ class AuthenticationTokenManagerTest extends AnyWordSpec with BaseTest with HasE
       CantonTimestamp.ofEpochSecond(50),
       CantonTimestamp.ofEpochSecond(200),
     )
+    when(
+      clockMock.scheduleAtCancellableCancelledOnShutdown(
+        any[CantonTimestamp => Unit],
+        any[String],
+        any[CantonTimestamp],
+      )(any[ExecutionContext], any[CloseContext])
+    )
+      .thenReturn((FutureUnlessShutdown.unit, mock[ClockHandle[Unit]]))
     val (tokenManager, obtainMock, _) = setup(Some(clockMock))
 
     obtainMock.succeed(token1)
@@ -208,7 +236,7 @@ class AuthenticationTokenManagerTest extends AnyWordSpec with BaseTest with HasE
     val clock = clockO.getOrElse(AuthenticationTokenManagerTest.mockClock)
     val tokenManager = new AuthenticationTokenManager(
       (_: TraceContext) => mck.obtain(),
-      isClosed = false,
+      testCloseContext,
       AuthenticationTokenManagerConfig(),
       clock,
       loggerFactory,

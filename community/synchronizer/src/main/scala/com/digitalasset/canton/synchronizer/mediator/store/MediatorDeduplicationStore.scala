@@ -367,8 +367,11 @@ private[mediator] class DbMediatorDeduplicationStore(
       callerCloseContext: CloseContext,
   ): FutureUnlessShutdown[Unit] = {
     val previousPruningTime = lastPruningTime.get()
-    val earliestNextPruningTime = previousPruningTime.map(_ + pruneAtMostEvery)
-    if (upToInclusive >= earliestNextPruningTime.getOrElse(CantonTimestamp.MinValue)) {
+    // a next pruning time beyond the timestamp range is never reached
+    val timeToPrune = previousPruningTime.forall(
+      _.safeAdd(pruneAtMostEvery).exists(upToInclusive >= _)
+    )
+    if (timeToPrune) {
       // time to prune
       if (lastPruningTime.compareAndSet(previousPruningTime, Some(upToInclusive))) {
         // we are the first to update the pruning time, so we do the pruning

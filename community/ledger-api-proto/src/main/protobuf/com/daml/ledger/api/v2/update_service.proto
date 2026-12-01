@@ -29,6 +29,7 @@ option java_package = "com.daml.ledger.api.v2";
 // offsets for the same synchronizer. Across different synchronizers this is not guaranteed.
 service UpdateService {
   // Read the ledger's filtered update stream for the specified contents and filters.
+  // This endpoint accepts ``filters_by_contract_id`` in ``EventFormat``.
   // It returns the event types in accordance with the stream contents selected. Also the selection criteria
   // for individual events depends on the transaction shape chosen.
   //
@@ -39,18 +40,21 @@ service UpdateService {
   rpc GetUpdates(GetUpdatesRequest) returns (stream GetUpdatesResponse);
 
   // Lookup an update by its offset.
+  // This endpoint does not accept ``filters_by_contract_id`` in ``EventFormat``.
   // If there is no update with this offset, or all the events are filtered, an UPDATE_NOT_FOUND error will be raised.
   //
   // Required permissions: ledger:read
   rpc GetUpdateByOffset(GetUpdateByOffsetRequest) returns (GetUpdateResponse);
 
   // Lookup an update by its ID.
+  // This endpoint does not accept ``filters_by_contract_id`` in ``EventFormat``.
   // If there is no update with this ID, or all the events are filtered, an UPDATE_NOT_FOUND error will be raised.
   //
   // Required permissions: ledger:read
   rpc GetUpdateById(GetUpdateByIdRequest) returns (GetUpdateResponse);
 
   // Look up an update by its transaction hash.
+  // This endpoint does not accept ``filters_by_contract_id`` in ``EventFormat``.
   // This is only available for updates received after upgrading to Canton version 3.6.
   // If there is no update with this transaction hash, or all the events are filtered,
   // or the update was populated before upgrading to Canton version 3.6, an UPDATE_NOT_FOUND error will be raised.
@@ -60,6 +64,7 @@ service UpdateService {
 
   // Read a page of ledger's filtered updates. It returns the event types in accordance with
   // the specified contents and filters.
+  // This endpoint accepts ``filters_by_contract_id`` in ``EventFormat``.
   // Additionally, the selection criteria for individual events depends on the transaction shape chosen.
   //
   // - ACS delta: an event is included only if the requesting party is a stakeholder.

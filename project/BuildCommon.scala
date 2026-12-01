@@ -30,7 +30,6 @@ import sbtprotoc.ProtocPlugin.autoImport.{AsProtocPlugin, PB}
 import scalafix.sbt.ScalafixPlugin
 import scalafix.sbt.ScalafixPlugin.autoImport.scalafix
 import Scala3Migration.onScalaVersion
-import scoverage.ScoverageKeys.*
 import wartremover.WartRemover
 import wartremover.WartRemover.autoImport.*
 import DamlLfPlugin.autoImport.*
@@ -61,14 +60,6 @@ object BuildCommon {
         // `bufLintCheck` and `bufWrapperValueCheck` violations cannot be fixed automatically -- they're here to make sure violations are caught before pushing to CI
         "; scalafmtCanton ; bufFormat ; bufLintCheck ; bufWrapperValueCheck ; scalafixAll ; scalafmtAll ; scalafmtSbt; createLicenseHeaders ; javafmtAll",
       ),
-      // To be used by CI:
-      // enable coverage and compile
-      addCommandAlias("compileWithCoverage", "; clean; coverage; Test/compile"),
-      // collect coverage information (once the tests have terminated)
-      addCommandAlias("collectCoverage", "; coverageReport; coverageAggregate"),
-      // To be used locally
-      // test coverage from just unit tests
-      addCommandAlias("unitTestCoverage", "; compileWithCoverage; unitTest; collectCoverage"),
       Global / commands += Release.publishToSonatype,
     )
 
@@ -241,9 +232,6 @@ object BuildCommon {
 
   private def maxConcurrentSbtTestTasks: Option[Tags.Rule] =
     sys.env.get("MAX_CONCURRENT_SBT_TEST_TASKS").map(v => Tags.limit(Tags.Test, v.toInt))
-
-  private def formatCoverageExcludes(excludes: String): String =
-    excludes.stripMargin.trim.split(System.lineSeparator).mkString(";")
 
   private def packDamlSources(damlSource: File, target: String): Seq[(File, String)] =
     // take all files except hidden and items under the `.daml` build directory
@@ -537,6 +525,15 @@ object BuildCommon {
     // Make sure that shared dependencies with the Daml repo force their version
     dependencyOverrides ++= SharedDependencies.allModuleIds,
     publish / skip := true,
+    // Notify when a test runs for more than 2 minutes, then every 30 seconds
+    Test / testOptions += Tests.Argument(TestFrameworks.ScalaTest, "-W", "120", "30"),
+    // CHP: Disable output for successful tests
+    // G: After finishing the tests of a module, output a summary of its failed tests with full stack traces
+    // F: Show full stack traces for exceptions in tests when they occur
+    // K: Do not print TestCanceledException at the end (still printed once due to F)
+    Test / testOptions += Tests.Argument("-oCHPGFK"),
+    // Allow notifications and alerts during test runs (like the slow test notification)
+    Test / logBuffered := false,
   )
 
   // Base of daml and Canton community settings
@@ -616,6 +613,10 @@ object BuildCommon {
       Compile / compile / wartremoverErrors += Wart.custom(s"${prefix}ConcurrentMapSize"),
       wartremoverErrors += Wart.custom(s"${prefix}SynchronizedFuture"),
       wartremoverErrors += Wart.custom(s"${prefix}TryFailed"),
+      // In tests, we allow to lift representative protocol versions for convenience
+      Compile / compile / wartremoverErrors += Wart.custom(
+        s"${prefix}NoLiftedRepresentativeProtocolVersion"
+      ),
     ).flatMap(_.settings)
   }
 
@@ -623,14 +624,6 @@ object BuildCommon {
   lazy val sharedCantonSettingsExternal: Seq[Def.Setting[_]] = Def.settings(
     sharedSettings,
     cantonWarts,
-    // Ignore daml codegen generated files from code coverage
-    coverageExcludedFiles := formatCoverageExcludes(
-      """
-        |<empty>
-        |.*sbt-buildinfo.BuildInfo
-        |.*daml-codegen.*
-      """
-    ),
   )
 
   // applies to all Canton-based sub-projects (descendants of util-external)
@@ -830,7 +823,6 @@ object BuildCommon {
           kotlin_stdlib,
         ),
         dependencyOverrides ++= Seq(log4j_core, log4j_api),
-        coverageEnabled := false,
       )
 
     lazy val `community-app` = project
@@ -1098,18 +1090,11 @@ object BuildCommon {
           scalaVersion,
           sbtVersion,
           BuildInfoKey("damlLibrariesVersion" -> Dependencies.daml_libraries_version),
-          BuildInfoKey("stableProtocolVersions" -> List("36", "37")),
+          BuildInfoKey("stableProtocolVersions" -> List("36", "37", "38")),
           BuildInfoKey("betaProtocolVersions" -> List()),
         ),
         buildInfoPackage := "com.digitalasset.canton.buildinfo",
         buildInfoObject := "BuildInfo",
-        // excluded generated protobuf classes from code coverage
-        coverageExcludedPackages := formatCoverageExcludes(
-          """
-            |<empty>
-            |com\.digitalasset\.canton\.protocol\.v30\..*
-      """
-        ),
         addProtobufFilesToHeaderCheck(Compile),
         // Remove custom LogReporter, as it is missing from classpath
         // LogReport is defined in `community-testing` which depends on `community-base`
@@ -1124,7 +1109,6 @@ object BuildCommon {
       .settings(
         sharedCommunitySettings,
         organization := "com.daml",
-        coverageEnabled := false,
         libraryDependencies ++= List(
           cats,
           google_protobuf_java,
@@ -1136,8 +1120,6 @@ object BuildCommon {
         excludeTranscodeConflictingDependencies,
         // TODO(#30144): replace with @nowarn once the bazel targets are deleted
         Test / scalacOptions ++= Seq("-Wconf:msg=match may not be exhaustive:s"),
-        Test / testOptions -= Tests.Argument("-oCHPGFK"),
-        Test / testOptions += Tests.Argument("-oDHPGFK"),
       )
       .dependsOn(
         DamlProjects.`daml-lf-archive`,
@@ -1181,6 +1163,8 @@ object BuildCommon {
       )
       .settings(
         sharedCantonCommunitySettings,
+        Compile / compile / wartremoverErrors ++= HouseRules
+          .unlessWartsAreDisabledWithSystemProperty(Wart.Equals),
         libraryDependencies ++= Seq(
           awaitility % Test,
           cats_scalacheck % Test,
@@ -1247,15 +1231,6 @@ object BuildCommon {
         Compile / PB.targets := Seq(
           scalapb.gen(flatPackage = true) -> (Compile / sourceManaged).value / "protobuf"
         ),
-        // excluded generated protobuf classes from code coverage
-        coverageExcludedPackages := formatCoverageExcludes(
-          """
-            |<empty>
-            |com\.digitalasset\.canton\.admin\.mediator\.v30\..*
-            |com\.digitalasset\.canton\.admin\.sequencer\.v30\..*
-            |com\.digitalasset\.canton\.admin\.synchronizer\.v30\..*
-      """
-        ),
         addProtobufFilesToHeaderCheck(Compile),
       )
 
@@ -1301,13 +1276,6 @@ object BuildCommon {
           Package.ManifestAttributes(
             "ScalaPB-Options-Proto" -> "com/digitalasset/canton/participant/scalapb/package.proto"
           )
-        ),
-        coverageExcludedPackages := formatCoverageExcludes(
-          """
-            |<empty>
-            |com\.digitalasset\.canton\.participant\.admin\.v0\..*
-            |com\.digitalasset\.canton\.participant\.protocol\.v0\..*
-      """
         ),
         Compile / damlJavaCodegen := Seq(
           (
@@ -1575,7 +1543,6 @@ object BuildCommon {
         ),
         // Exclude to apply our license header to any Java files
         headerSources / excludeFilter := "*.java",
-        coverageEnabled := false,
         enablePublishLibrary,
         licenses := List(
           "MIT" -> url("https://opensource.org/license/MIT")
@@ -1590,7 +1557,6 @@ object BuildCommon {
         libraryDependencies += slick,
         // Exclude to apply our license header to any Scala files
         headerSources / excludeFilter := "*.scala",
-        coverageEnabled := false,
         enablePublishLibrary,
         licenses := List(
           "BSD 2-Clause" -> url("https://opensource.org/license/bsd-2-clause")
@@ -1689,7 +1655,6 @@ object BuildCommon {
           scalacheck % Test,
           scalatestScalacheck % Test,
         ),
-        coverageEnabled := false,
       )
 
     lazy val `daml-tls` = project
@@ -1697,6 +1662,7 @@ object BuildCommon {
       .dependsOn(
         `util-external`,
         `wartremover-annotations`,
+        DamlProjects.`testing-utils` % Test,
       )
       .settings(
         baseCommunitySettings,
@@ -1713,15 +1679,13 @@ object BuildCommon {
           scopt,
           slf4j_api,
         ),
-        coverageEnabled := false,
       )
 
     lazy val `daml-adjustable-clock` = project
       .in(file("base/adjustable-clock"))
       .dependsOn(`wartremover-annotations`)
       .settings(
-        sharedCantonCommunitySettings,
-        coverageEnabled := false,
+        sharedCantonCommunitySettings
       )
 
     lazy val `ledger-common-dars` =
@@ -1962,7 +1926,6 @@ object BuildCommon {
           "-Xsource:3",
           "-Ywarn-unused",
         ),
-        coverageEnabled := false,
         libraryDependencies ++= Seq(
           protoc_gen_sbt,
           google_protobuf_java,
@@ -1987,7 +1950,6 @@ object BuildCommon {
       .settings(
         sharedCommunitySettings,
         enablePublishLibrary,
-        coverageEnabled := false,
         Compile / PB.protoSources := (DamlProjects.`ledger-api-proto` / Compile / PB.protoSources).value,
         // value.proto is imported, no config classes are generated for it: put it on the include path only
         Compile / PB.includePaths ++= (DamlProjects.`ledger-api-value-proto` / Compile / PB.protoSources).value,
@@ -2098,7 +2060,6 @@ object BuildCommon {
           .value,
         Test / damlSourceDirectory := (Test / sourceManaged).value / "damlForTests",
         Test / testGrouping := separateRevocationTest((Test / definedTests).value),
-        coverageEnabled := false,
         Compile / damlDarLfVersions := Seq("2.2"),
         inConfig(Perf)(Defaults.testSettings),
         inConfig(Perf)(Defaults.testTasks),
@@ -2174,7 +2135,6 @@ object BuildCommon {
             sourcecode % Runtime,
           ),
           excludeTranscodeConflictingDependencies,
-          coverageEnabled := false,
           Test / damlJavaCodegen := Seq(
             (
               (Test / sourceDirectory).value / "daml" / "v2_1",
@@ -2287,8 +2247,7 @@ object BuildCommon {
         DamlProjects.`daml-jwt`,
       )
       .settings(
-        sharedCantonCommunitySettings,
-        coverageEnabled := false,
+        sharedCantonCommunitySettings
       )
 
     lazy val `ledger-api-string-interning-benchmark` = project
@@ -2320,7 +2279,6 @@ object BuildCommon {
         ),
         excludeTranscodeConflictingDependencies,
         sharedCantonCommunitySettings,
-        coverageEnabled := false,
         HouseRules.damlRepoHeaderSettings,
         Compile / damlDarLfVersions := Seq("2.3"),
         Compile / damlJavaCodegen := Seq(
@@ -2829,7 +2787,6 @@ object BuildCommon {
       Compile / javacOptions ++= Seq("--release", "8"),
       scalacOptions += "-Wconf:src=src_managed/.*:silent",
       organization := "com.daml",
-      coverageEnabled := false,
     )
 
     lazy val `scalatest-utils` = project
@@ -3007,12 +2964,13 @@ object BuildCommon {
     lazy val crypto = project
       .in(file("base/crypto"))
       .disablePlugins(WartRemover)
-      .dependsOn(`scala-utils`)
+      .dependsOn(`scala-utils`, `testing-utils` % Test)
       .settings(
         libsScalaSettings,
         enablePublishLibrary,
         libraryDependencies ++= Seq(
           bouncycastle_bcprov,
+          logback_classic % Test,
           scalatest % Test,
           slf4j_api,
         ),
@@ -3252,7 +3210,6 @@ object BuildCommon {
           circe_generic,
           circe_parser,
         ),
-        coverageEnabled := false,
       )
 
     // this project builds scala protobuf versions that include
@@ -3283,7 +3240,6 @@ object BuildCommon {
             flatPackage = false, // consistent with upstream daml
           ) -> (Compile / sourceManaged).value
         ),
-        coverageEnabled := false,
         // skip header check
         headerSources / excludeFilter := HiddenFileFilter || "*",
         headerResources / excludeFilter := HiddenFileFilter || "*",
@@ -3414,7 +3370,6 @@ object BuildCommon {
         // javaOnlySettings,
         wartremoverErrors := damlWarts,
         enablePublishLibrary,
-        coverageEnabled := false,
         libraryDependencies ++= Seq(
           cats,
           google_protobuf_java,
@@ -3447,7 +3402,6 @@ object BuildCommon {
         scalacOptions := lf_scalaopts_stricter,
         // javaOnlySettings,
         wartremoverErrors := damlWarts,
-        coverageEnabled := false,
         libraryDependencies ++= Seq(
           google_protobuf_java,
           guava,
@@ -3480,7 +3434,6 @@ object BuildCommon {
         scalacOptions := lf_scalaopts_stricter,
         // javaOnlySettings,
         wartremoverErrors := damlWarts,
-        coverageEnabled := false,
         libraryDependencies ++= Seq(
           google_protobuf_java,
           guava,
@@ -3520,7 +3473,6 @@ object BuildCommon {
         // javaOnlySettings,
         wartremoverErrors := damlWarts,
         enablePublishLibrary,
-        coverageEnabled := false,
         libraryDependencies ++= Seq(jline),
         addProtobufFilesToHeaderCheck(Compile),
       )
@@ -3548,7 +3500,6 @@ object BuildCommon {
         // javaOnlySettings,
         wartremoverErrors := damlWarts,
         enablePublishLibrary,
-        coverageEnabled := false,
         libraryDependencies ++= Seq(
           google_protobuf_java,
           scalatest % Test,
@@ -3585,7 +3536,6 @@ object BuildCommon {
         wartremoverErrors := damlWarts,
         // javaOnlySettings,
         enablePublishLibrary,
-        coverageEnabled := false,
         libraryDependencies ++= Seq(
           google_protobuf_java,
           scalatest % Test,
@@ -3610,7 +3560,6 @@ object BuildCommon {
         wartremoverErrors := damlWarts,
         // javaOnlySettings,
         enablePublishLibrary,
-        coverageEnabled := false,
         libraryDependencies ++= Seq(
           cats,
           google_common_protos,
@@ -3650,7 +3599,6 @@ object BuildCommon {
         scalacOptions := lf_scalaopts_stricter,
         wartremoverErrors := damlWarts,
         // javaOnlySettings,
-        coverageEnabled := false,
         libraryDependencies ++= Seq(
           cats,
           google_common_protos,
@@ -3685,7 +3633,6 @@ object BuildCommon {
         scalacOptions := lf_scalaopts_stricter,
         wartremoverErrors := damlWarts,
         // javaOnlySettings,
-        coverageEnabled := false,
         libraryDependencies ++= Seq(
           google_protobuf_java % Test,
           scalacheck % Test,
@@ -3722,7 +3669,6 @@ object BuildCommon {
         wartremoverErrors := damlWarts,
         // javaOnlySettings,
         enablePublishLibrary,
-        coverageEnabled := false,
         libraryDependencies ++= List(
           cats,
           google_common_protos % "protobuf",
@@ -3764,7 +3710,6 @@ object BuildCommon {
         wartremoverErrors := damlWarts,
         // javaOnlySettings,
         enablePublishLibrary,
-        coverageEnabled := false,
         libraryDependencies ++= List(
           google_protobuf_java,
           scalatest % Test,
@@ -3791,7 +3736,6 @@ object BuildCommon {
         wartremoverErrors := damlWarts,
         // javaOnlySettings,
         enablePublishLibrary,
-        coverageEnabled := false,
         libraryDependencies ++= List(
           google_protobuf_java,
           scalatest % Test,
@@ -3820,7 +3764,6 @@ object BuildCommon {
         scalacOptions := lf_scalaopts_stricter,
         wartremoverErrors := damlWarts,
         enablePublishLibrary,
-        coverageEnabled := false,
         libraryDependencies ++= List(
           google_protobuf_java,
           circe_core,
@@ -3851,7 +3794,6 @@ object BuildCommon {
         scalacOptions := lf_scalaopts_stricter,
         wartremoverErrors := damlWarts,
         enablePublishLibrary,
-        coverageEnabled := false,
         libraryDependencies ++= List(
           scalatest % Test
         ),
@@ -3985,7 +3927,6 @@ object BuildCommon {
         wartremoverErrors := damlWarts,
         // javaOnlySettings,
         enablePublishLibrary,
-        coverageEnabled := false,
         libraryDependencies ++= List(
           google_protobuf_java,
           org_apache_commons_commons_text,
@@ -4027,6 +3968,7 @@ object BuildCommon {
         `daml-lf-validation`,
         `daml-lf-parser`,
         `daml-lf-transaction` % "test->test;test->compile",
+        `daml-lf-data-tests` % "test->test",
         `contextualized-logging`,
         crypto,
         nameof,
@@ -4072,7 +4014,6 @@ object BuildCommon {
         wartremoverErrors := damlWarts,
         // javaOnlySettings,
         enablePublishLibrary,
-        coverageEnabled := false,
         libraryDependencies ++= List(
           cats,
           google_protobuf_java,
@@ -4120,7 +4061,6 @@ object BuildCommon {
         wartremoverErrors := damlWarts,
         // javaOnlySettings,
         enablePublishLibrary,
-        coverageEnabled := false,
         libraryDependencies ++= List(
           cats,
           google_protobuf_java,
@@ -4165,7 +4105,6 @@ object BuildCommon {
         wartremoverErrors := damlWarts,
         // javaOnlySettings,
         enablePublishLibrary,
-        coverageEnabled := false,
         libraryDependencies ++= List(
           google_protobuf_java,
           shapeless,
@@ -4197,7 +4136,6 @@ object BuildCommon {
         wartremoverErrors := damlWarts,
         // javaOnlySettings,
         enablePublishLibrary,
-        coverageEnabled := false,
         libraryDependencies ++= List(
           google_protobuf_java,
           shapeless,
@@ -4230,7 +4168,6 @@ object BuildCommon {
         wartremoverErrors := damlWarts,
         // javaOnlySettings,
         enablePublishLibrary,
-        coverageEnabled := false,
         libraryDependencies ++= List(
           google_protobuf_java,
           logback_classic % Runtime,
@@ -4249,6 +4186,7 @@ object BuildCommon {
         `daml-lf-validation`,
         `daml-lf-parser`,
         crypto,
+        `testing-utils` % Test,
       )
 
     lazy val `daml-lf-archive-encoder` = project
@@ -4262,7 +4200,6 @@ object BuildCommon {
         wartremoverErrors := damlWarts,
         // javaOnlySettings,
         enablePublishLibrary,
-        coverageEnabled := false,
         libraryDependencies ++= List(
           google_protobuf_java
         ),
@@ -4298,7 +4235,6 @@ object BuildCommon {
           // the generated file can be found in src_managed, if another location is needed this can be specified via the --doc_out flag
           "--doc_opt=" + file("community/docs/rst_lapi.tmpl") + "," + "proto-docs.rst"
         ),
-        coverageEnabled := false,
         libraryDependencies ++= Seq(
           google_common_protos % "protobuf",
           google_common_protos,
@@ -4329,7 +4265,6 @@ object BuildCommon {
             flatPackage = false,
           ) -> (Compile / sourceManaged).value
         ),
-        coverageEnabled := false,
         libraryDependencies ++= Seq(
           scalapb_runtime_protobuf,
           scalapb_runtime_grpc,

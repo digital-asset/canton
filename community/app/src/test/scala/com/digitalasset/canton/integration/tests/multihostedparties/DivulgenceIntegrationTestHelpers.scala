@@ -117,7 +117,7 @@ object DivulgenceIntegrationTestHelpers {
             filtersByParty = parties.map(party => party.toLf -> Filters(Nil)).toMap,
             filtersForAnyParty = if (parties.isEmpty) Some(Filters(Nil)) else None,
             verbose = false,
-            filtersByContractId = Seq.empty,
+            filtersByContractId = None,
           )
         )
       } else None
@@ -131,7 +131,7 @@ object DivulgenceIntegrationTestHelpers {
                   filtersByParty = parties.map(party => party.toLf -> Filters(Nil)).toMap,
                   filtersForAnyParty = if (parties.isEmpty) Some(Filters(Nil)) else None,
                   verbose = false,
-                  filtersByContractId = Seq.empty,
+                  filtersByContractId = None,
                 )
               ),
               transactionShape = transactionShape,

@@ -61,44 +61,44 @@ object P2PNetworkOut {
   }
 
   sealed trait BftOrderingNetworkMessage {
-    def toProto: v30.BftOrderingMessageBody
+    def toProtoV30: v30.BftOrderingMessageBody
   }
 
   object BftOrderingNetworkMessage {
     final case class AvailabilityMessage(
         signedMessage: SignedMessage[Availability.RemoteProtocolMessage]
     ) extends BftOrderingNetworkMessage {
-      override def toProto: v30.BftOrderingMessageBody = v30.BftOrderingMessageBody(
-        v30.BftOrderingMessageBody.Message.AvailabilityMessage(signedMessage.toProtoV1)
+      override def toProtoV30: v30.BftOrderingMessageBody = v30.BftOrderingMessageBody(
+        v30.BftOrderingMessageBody.Message.AvailabilityMessage(signedMessage.toProtoV30)
       )
     }
 
     final case class ConsensusMessage(
         signedMessage: SignedMessage[ConsensusSegment.ConsensusMessage.PbftNetworkMessage]
     ) extends BftOrderingNetworkMessage {
-      override def toProto: v30.BftOrderingMessageBody = v30.BftOrderingMessageBody(
-        v30.BftOrderingMessageBody.Message.ConsensusMessage(signedMessage.toProtoV1)
+      override def toProtoV30: v30.BftOrderingMessageBody = v30.BftOrderingMessageBody(
+        v30.BftOrderingMessageBody.Message.ConsensusMessage(signedMessage.toProtoV30)
       )
     }
 
     final case class RetransmissionMessage(
         message: Consensus.RetransmissionsMessage.RetransmissionsNetworkMessage
     ) extends BftOrderingNetworkMessage {
-      override def toProto: v30.BftOrderingMessageBody = v30.BftOrderingMessageBody(
-        v30.BftOrderingMessageBody.Message.RetransmissionMessage(message.toProto)
+      override def toProtoV30: v30.BftOrderingMessageBody = v30.BftOrderingMessageBody(
+        v30.BftOrderingMessageBody.Message.RetransmissionMessage(message.toProtoV30)
       )
     }
 
     final case class StateTransferMessage(
         signedMessage: SignedMessage[Consensus.StateTransferMessage.StateTransferNetworkMessage]
     ) extends BftOrderingNetworkMessage {
-      override def toProto: v30.BftOrderingMessageBody = v30.BftOrderingMessageBody(
-        v30.BftOrderingMessageBody.Message.StateTransferMessage(signedMessage.toProtoV1)
+      override def toProtoV30: v30.BftOrderingMessageBody = v30.BftOrderingMessageBody(
+        v30.BftOrderingMessageBody.Message.StateTransferMessage(signedMessage.toProtoV30)
       )
     }
 
     final case object Empty extends BftOrderingNetworkMessage {
-      override def toProto: v30.BftOrderingMessageBody =
+      override def toProtoV30: v30.BftOrderingMessageBody =
         v30.BftOrderingMessageBody(v30.BftOrderingMessageBody.Message.Empty)
     }
   }

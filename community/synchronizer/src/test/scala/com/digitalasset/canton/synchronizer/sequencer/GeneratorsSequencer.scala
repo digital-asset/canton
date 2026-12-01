@@ -152,7 +152,9 @@ final class GeneratorsSequencer(
 
   implicit val onboardingStateForSequencerV2: Arbitrary[OnboardingStateForSequencerV2] = Arbitrary(
     for {
-      topologySnapshotO <- Gen.option(Arbitrary.arbitrary[GenericStoredTopologyTransaction])
+      topologySnapshotO <- Gen.option(
+        Arbitrary.arbitrary[GenericStoredTopologyTransaction].map(_.toByteString(protocolVersion))
+      )
       syncParamsAndSnapshotO <- Gen.option(
         Arbitrary.arbitrary[(StaticSynchronizerParameters, SequencerSnapshot)]
       )

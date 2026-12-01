@@ -58,7 +58,6 @@ import com.digitalasset.canton.lifecycle.UnlessShutdown.{AbortedDueToShutdown, O
 import com.digitalasset.canton.logging.*
 import com.digitalasset.canton.logging.pretty.{
   Pretty,
-  PrettyPrinting,
   PrettyPrintingCompanion,
   PrettyPrintingFromCompanion,
 }
@@ -718,16 +717,23 @@ class AcsCommitmentProcessor private (
           )
         }
         val crossesCheckpoint =
+          // a boundary beyond the timestamp range is never crossed
           if (
-            toc.timestamp > prevCheckpointBoundary
-              .plusSeconds(commitmentCheckpointInterval.duration.toSeconds)
+            prevCheckpointBoundary
+              .safeAdd(commitmentCheckpointInterval.asJava)
+              .exists(toc.timestamp > _)
           ) {
             prevCheckpointBoundary =
               previousBoundary(toc.timestamp, commitmentCheckpointInterval.duration.toSeconds)
             true
           } else false
         val crossesInterval = reconIntervalLength.exists { len =>
-          if (toc.timestamp > prevIntervalBoundary.plusSeconds(len)) {
+          // a boundary beyond the timestamp range is never crossed
+          if (
+            prevIntervalBoundary
+              .safeAdd(java.time.Duration.ofSeconds(len))
+              .exists(toc.timestamp > _)
+          ) {
             prevIntervalBoundary = previousBoundary(toc.timestamp, len)
             true
           } else false
@@ -1154,10 +1160,11 @@ class AcsCommitmentProcessor private (
       for {
         // store running commitments for checkpointing
         _ <-
+          // a checkpoint boundary beyond the timestamp range is never crossed
           if (
-            toc.timestamp > lastCheckpointTs.plusSeconds(
-              commitmentCheckpointInterval.duration.toSeconds
-            )
+            lastCheckpointTs
+              .safeAdd(commitmentCheckpointInterval.asJava)
+              .exists(toc.timestamp > _)
           ) {
             val checkpointTs = checkpointBefore(toc.timestamp)
             // snapshot still needs to run on the publish queue, so it needs to be taken here, not lower
@@ -3024,19 +3031,30 @@ object AcsCommitmentProcessor extends HasLoggerName {
     * @param deleted
     *   Stakeholder sets whose ACS has gone to empty since the last snapshot (no longer active)
     */
-  final case class CommitmentSnapshot[T: Pretty](
+  final case class CommitmentSnapshot[T](
       recordTime: RecordTime,
       active: Map[SortedSet[T], Digest.DigestType],
       delta: Map[SortedSet[T], Digest.DigestType],
       deleted: Set[SortedSet[T]],
       groupCountDelta: Long,
-  ) extends PrettyPrinting {
-    override protected def pretty: Pretty[CommitmentSnapshot[T]] = prettyOfClass(
-      param("record time", _.recordTime),
-      param("active", _.active, _.active.sizeCompare(20) < 0),
-      param("delta (parties)", _.delta.keySet, _.delta.sizeCompare(20) < 0),
-      param("deleted", _.deleted, _.deleted.sizeCompare(20) < 0),
-    )
+  )(implicit val prettyT: Pretty[T])
+      extends PrettyPrintingFromCompanion {
+    override def prettyCompanion: PrettyPrintingCompanion[CommitmentSnapshot[?]] =
+      CommitmentSnapshot
+  }
+
+  object CommitmentSnapshot extends PrettyPrintingCompanion[CommitmentSnapshot[?]] {
+    // The evidence for `T` is only available on the instance
+    override protected val pretty: Pretty[CommitmentSnapshot[?]] = {
+      case snapshot: CommitmentSnapshot[t] =>
+        implicit val prettyT: Pretty[t] = snapshot.prettyT
+        prettyOfClass[CommitmentSnapshot[t]](
+          param("record time", _.recordTime),
+          param("active", _.active, _.active.sizeCompare(20) < 0),
+          param("delta (parties)", _.delta.keySet, _.delta.sizeCompare(20) < 0),
+          param("deleted", _.deleted, _.deleted.sizeCompare(20) < 0),
+        ).treeOf(snapshot)
+    }
   }
 
   /** Compute the ACS commitments at the given timestamp.

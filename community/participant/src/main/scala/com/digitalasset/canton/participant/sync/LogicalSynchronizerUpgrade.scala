@@ -61,7 +61,7 @@ import com.digitalasset.canton.topology.{
 }
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.retry.Backoff
-import com.digitalasset.canton.util.{EitherTUtil, SimpleExecutionQueue}
+import com.digitalasset.canton.util.{EitherTUtil, SimpleExecutionQueueWithHandle}
 import com.digitalasset.canton.{SequencerAlias, SynchronizerAlias}
 import com.digitalasset.nonempty.NonEmpty
 
@@ -91,7 +91,7 @@ sealed trait LogicalSynchronizerUpgrade[Req <: LsuRequest] extends NamedLogging 
     *   - Since upgrades should be quick, not allowing reconnects to other synchronizers is
     *     reasonable as well.
     */
-  def executionQueue: SimpleExecutionQueue
+  def executionQueue: SimpleExecutionQueueWithHandle
 
   def connectedSynchronizersLookup: ConnectedSynchronizersLookup
   def synchronizerConnectionConfigStore: SynchronizerConnectionConfigStore
@@ -177,7 +177,7 @@ sealed trait LogicalSynchronizerUpgrade[Req <: LsuRequest] extends NamedLogging 
       shouldBeConnected: Boolean,
   )(implicit traceContext: TraceContext): FutureUnlessShutdown[Either[NegativeResult, T]] =
     executionQueue.executeUS(
-      {
+      _ => {
         val isConnected = connectedSynchronizersLookup.isConnected(lsid)
         val text = if (isConnected) "" else "not "
 
@@ -573,7 +573,7 @@ class AutomaticLogicalSynchronizerUpgrade(
     override val synchronizerConnectionConfigStore: SynchronizerConnectionConfigStore,
     override val ledgerApiIndexer: LifeCycleContainer[LedgerApiIndexer],
     syncPersistentStateManager: SyncPersistentStateManager,
-    override val executionQueue: SimpleExecutionQueue,
+    override val executionQueue: SimpleExecutionQueueWithHandle,
     override val connectedSynchronizersLookup: ConnectedSynchronizersLookup,
     override val connectSynchronizer: TraceContext => EitherT[
       FutureUnlessShutdown,
@@ -758,7 +758,7 @@ class AutomaticLogicalSynchronizerUpgrade(
 class FinishAutomaticLogicalSynchronizerUpgrade(
     override val synchronizerConnectionConfigStore: SynchronizerConnectionConfigStore,
     override val ledgerApiIndexer: LifeCycleContainer[LedgerApiIndexer],
-    override val executionQueue: SimpleExecutionQueue,
+    override val executionQueue: SimpleExecutionQueueWithHandle,
     override val connectedSynchronizersLookup: ConnectedSynchronizersLookup,
     override val connectSynchronizer: TraceContext => EitherT[
       FutureUnlessShutdown,
@@ -867,7 +867,7 @@ object ManualLogicalSynchronizerUpgrade {
   def upgrade(
       synchronizerConnectionConfigStore: SynchronizerConnectionConfigStore,
       ledgerApiIndexer: LifeCycleContainer[LedgerApiIndexer],
-      executionQueue: SimpleExecutionQueue,
+      executionQueue: SimpleExecutionQueueWithHandle,
       connectedSynchronizersLookup: ConnectedSynchronizersLookup,
       connectSynchronizer: TraceContext => EitherT[FutureUnlessShutdown, SyncServiceError, Option[
         PhysicalSynchronizerId
@@ -937,7 +937,7 @@ object ManualLogicalSynchronizerUpgrade {
 class OnlineManualLogicalSynchronizerUpgrade(
     override val synchronizerConnectionConfigStore: SynchronizerConnectionConfigStore,
     override val ledgerApiIndexer: LifeCycleContainer[LedgerApiIndexer],
-    override val executionQueue: SimpleExecutionQueue,
+    override val executionQueue: SimpleExecutionQueueWithHandle,
     override val connectedSynchronizersLookup: ConnectedSynchronizersLookup,
     override val connectSynchronizer: TraceContext => EitherT[
       FutureUnlessShutdown,
@@ -1006,7 +1006,7 @@ class OnlineManualLogicalSynchronizerUpgrade(
 class OfflineManualLogicalSynchronizerUpgrade(
     override val synchronizerConnectionConfigStore: SynchronizerConnectionConfigStore,
     override val ledgerApiIndexer: LifeCycleContainer[LedgerApiIndexer],
-    override val executionQueue: SimpleExecutionQueue,
+    override val executionQueue: SimpleExecutionQueueWithHandle,
     override val connectedSynchronizersLookup: ConnectedSynchronizersLookup,
     override val connectSynchronizer: TraceContext => EitherT[
       FutureUnlessShutdown,
@@ -1092,7 +1092,7 @@ class OfflineManualLogicalSynchronizerUpgrade(
   */
 class UncheckedLateLogicalSynchronizerUpgrade(
     override val synchronizerConnectionConfigStore: SynchronizerConnectionConfigStore,
-    override val executionQueue: SimpleExecutionQueue,
+    override val executionQueue: SimpleExecutionQueueWithHandle,
     override val connectedSynchronizersLookup: ConnectedSynchronizersLookup,
     override val disconnectSynchronizer: TraceContext => EitherT[
       FutureUnlessShutdown,

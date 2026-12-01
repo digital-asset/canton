@@ -113,7 +113,9 @@ class GrpcMediatorInspectionService(
         // But no request can be sequenced at upgrade time, therefore we can immediately return the completion signal and close the
         // response stream.
         case Some(successor)
-            if queryRange.fromRequestExclusive >= successor.upgradeTime.immediatePredecessor =>
+            // the predecessor of `MinValue` lies before every timestamp
+            if successor.upgradeTime.safeImmediatePredecessor
+              .forall(queryRange.fromRequestExclusive >= _) =>
           logger.info(
             s"The next event after fromRequestExclusive=${queryRange.fromRequestExclusive} would be at or after LSU upgrade time ${successor.upgradeTime}. Immediately completing the response stream."
           )

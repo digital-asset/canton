@@ -15,9 +15,14 @@ import com.digitalasset.canton.integration.{
 }
 import com.digitalasset.canton.version.ReleaseVersion
 
-sealed trait SimplestPingCommunityIntegrationTest
+// If this test is renamed, update `propose-open-source-code-drop.sh`
+final class SimplestPingCommunityIntegrationTest
     extends CommunityIntegrationTest
     with SharedEnvironment {
+
+  registerPlugin(
+    new UseBftSequencer(loggerFactory)
+  )
 
   override def environmentDefinition: EnvironmentDefinition =
     EnvironmentDefinition.simpleTopology
@@ -63,12 +68,4 @@ sealed trait SimplestPingCommunityIntegrationTest
       .fetch_synchronizer_time() // Test if the SynchronizerTimeService works for community mediators as well.
     participant1.health.ping(participant2)
   }
-}
-
-// If this test is renamed, update `propose-open-source-code-drop.sh`
-final class SimplestPingReferenceCommunityIntegrationTest
-    extends SimplestPingCommunityIntegrationTest {
-  registerPlugin(
-    new UseBftSequencer(loggerFactory)
-  )
 }

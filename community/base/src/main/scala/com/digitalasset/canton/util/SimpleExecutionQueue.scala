@@ -12,11 +12,14 @@ import com.digitalasset.canton.error.FatalError
 import com.digitalasset.canton.lifecycle.*
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.lifecycle.UnlessShutdown.AbortedDueToShutdown
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.logging.{ErrorLoggingContext, NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.FailureMode.*
-import com.digitalasset.canton.util.ShowUtil.*
 import com.digitalasset.canton.util.SimpleExecutionQueue.{QueueConfig, TaskCell}
 import com.digitalasset.canton.util.Thereafter.syntax.*
 
@@ -78,7 +81,7 @@ class SimpleExecutionQueue(
     override val loggerFactory: NamedLoggerFactory,
     private val logTaskTiming: Boolean,
     failureMode: FailureMode,
-) extends PrettyPrinting
+) extends PrettyPrintingFromCompanion
     with NamedLogging
     with FlagCloseableAsync {
 
@@ -114,39 +117,80 @@ class SimpleExecutionQueue(
 
   /** Will execute the given function after all previous executions have completed successfully and
     * return the future with the result of this execution.
+    *
+    * @param execution
+    *   Task to be executed.
+    * @param description
+    *   Human-readable description of the task
+    * @param forceRecoverOnFailure
+    *   * If true, will schedule the next task even if the queue uses
+    *   [[FailureMode.StopAfterFailure]]
     */
-  def execute[A](execution: => Future[A], description: String)(implicit
+  def execute[A](
+      execution: => Future[A],
+      description: String,
+      forceRecoverOnFailure: Boolean = false,
+  )(implicit
       loggingContext: ErrorLoggingContext
   ): FutureUnlessShutdown[A] =
     genExecute(
       FutureUnlessShutdown.outcomeF(execution)(directExecutionContext),
       description,
+      forceRecoverOnFailure = forceRecoverOnFailure,
     )
 
+  /** @param execution
+    *   Task to be executed.
+    * @param description
+    *   Human-readable task of the task
+    * @param forceRecoverOnFailure
+    *   * If true, will schedule the next task even if the queue uses
+    *   [[FailureMode.StopAfterFailure]]
+    */
   def executeE[A, B](
       execution: => EitherT[Future, A, B],
       description: String,
+      forceRecoverOnFailure: Boolean = false,
   )(implicit loggingContext: ErrorLoggingContext): EitherT[FutureUnlessShutdown, A, B] =
-    EitherT(execute(execution.value, description))
+    EitherT(execute(execution.value, description, forceRecoverOnFailure = forceRecoverOnFailure))
 
+  /** @param execution
+    *   Task to be executed.
+    * @param description
+    *   Human-readable task of the task
+    * @param forceRecoverOnFailure
+    *   If true, will schedule the next task even if the queue uses [[FailureMode.StopAfterFailure]]
+    */
   def executeEUS[A, B](
       execution: => EitherT[FutureUnlessShutdown, A, B],
       description: String,
+      forceRecoverOnFailure: Boolean = false,
   )(implicit loggingContext: ErrorLoggingContext): EitherT[FutureUnlessShutdown, A, B] =
-    EitherT(executeUS(execution.value, description))
+    EitherT(executeUS(execution.value, description, forceRecoverOnFailure = forceRecoverOnFailure))
 
+  /** @param execution
+    *   Task to be executed.
+    * @param description
+    *   Human-readable task of the task
+    * @param forceRecoverOnFailure
+    *   * If true, will schedule the next task even if the queue uses
+    *   [[FailureMode.StopAfterFailure]]
+    */
   def executeUS[A](
       execution: => FutureUnlessShutdown[A],
       description: String,
+      forceRecoverOnFailure: Boolean = false,
   )(implicit
       loggingContext: ErrorLoggingContext
-  ): FutureUnlessShutdown[A] = genExecute(execution, description)
+  ): FutureUnlessShutdown[A] =
+    genExecute(execution, description, forceRecoverOnFailure = forceRecoverOnFailure)
 
   private def genExecute[A](
       execution: => FutureUnlessShutdown[A],
       description: String,
+      forceRecoverOnFailure: Boolean,
   )(implicit loggingContext: ErrorLoggingContext): FutureUnlessShutdown[A] = {
-    val next = new TaskCell(queueConfig, description)
+    val next = new TaskCell(queueConfig, description, forceRecoverOnFailure = forceRecoverOnFailure)
     val oldHead = queueHead.getAndSet(next) // linearization point
     next.chain(
       oldHead,
@@ -211,9 +255,7 @@ class SimpleExecutionQueue(
     go(queueHead.get(), List.empty[String])
   }
 
-  override protected def pretty: Pretty[SimpleExecutionQueue] = prettyOfClass(
-    param("queued tasks", _.queued.map(_.unquoted))
-  )
+  override def prettyCompanion: PrettyPrintingCompanion[SimpleExecutionQueue] = SimpleExecutionQueue
 
   private def forceShutdownTasks(): Unit = {
     @tailrec
@@ -258,7 +300,10 @@ class SimpleExecutionQueue(
   }
 }
 
-object SimpleExecutionQueue {
+object SimpleExecutionQueue extends PrettyPrintingCompanion[SimpleExecutionQueue] {
+  override protected val pretty: Pretty[SimpleExecutionQueue] = prettyOfClass(
+    param("queued tasks", _.queued.map(_.unquoted))
+  )
 
   private final case class QueueConfig(
       queueName: String,
@@ -271,6 +316,7 @@ object SimpleExecutionQueue {
   private class TaskCell(
       private val queueConfig: QueueConfig,
       val description: String,
+      val forceRecoverOnFailure: Boolean,
   )(implicit errorLoggingContext: ErrorLoggingContext) {
 
     import queueConfig.*
@@ -393,8 +439,12 @@ object SimpleExecutionQueue {
                   implicit val traceContext: TraceContext = loggingContext.traceContext
                   FatalError.exitOnFatalError(message, exception, loggingContext.logger)
                 case StopAfterFailure | StopAfterFailureContinueAfterAbort =>
-                  logNotRunningTask(isShutdown = false)
-                  FutureUnlessShutdown.pure(Failure(exception))
+                  if (pred.forceRecoverOnFailure)
+                    runTask()
+                  else {
+                    logNotRunningTask(isShutdown = false)
+                    FutureUnlessShutdown.pure(Failure(exception))
+                  }
                 case ContinueAfterFailure =>
                   // this failureMode always runs the next task, independent of the previous task's failure
                   runTask()
@@ -461,10 +511,189 @@ object SimpleExecutionQueue {
       // We don't care about the logging context here because the promise is already completed
       import TraceContext.Implicits.Empty.*
       val errorLoggingContext = ErrorLoggingContext.fromTracedLogger(NamedLogging.noopLogger)
-      val cell = new TaskCell(queueConfig, "sentinel")(errorLoggingContext)
+      val cell = new TaskCell(queueConfig, "sentinel", forceRecoverOnFailure = false)(
+        errorLoggingContext
+      )
       cell.predecessorCell.set(None)
       cell.completionPromise.outcome_(Success(UnlessShutdown.Outcome(())))
       cell
     }
   }
+}
+
+/** Wrapper around [[SimpleExecutionQueue]] that only exposes handle-passing `execute*` methods.
+  *
+  * Each queued task receives an instance-scoped [[ExecutionHandle]] token when it starts running,
+  * allowing guarded methods to enforce at compile time that they are called on this queue (see
+  * [[StampedLockWithHandle]] for the same pattern on locks).
+  *
+  * @param name
+  *   For logging purposes
+  * @param logTaskTiming
+  *   If true, logs wait and run time for each of the tasks
+  * @param failureMode
+  *   How the queue handles the execution of tasks after a previous task had failed
+  */
+final class SimpleExecutionQueueWithHandle(
+    name: String,
+    futureSupervisor: FutureSupervisor,
+    override val timeouts: ProcessingTimeout,
+    override val loggerFactory: NamedLoggerFactory,
+    logTaskTiming: Boolean,
+    failureMode: FailureMode,
+) extends PrettyPrintingFromCompanion
+    with NamedLogging
+    with FlagCloseable {
+
+  /** @param name
+    *   For logging purposes
+    * @param logTaskTiming
+    *   If true, logs wait and run time for each of the tasks
+    * @param crashOnFailure
+    *   If true, crash when a task fails (because the queue is then stuck)
+    */
+  def this(
+      name: String,
+      futureSupervisor: FutureSupervisor,
+      timeouts: ProcessingTimeout,
+      loggerFactory: NamedLoggerFactory,
+      logTaskTiming: Boolean = false,
+      crashOnFailure: Boolean,
+  ) = this(
+    name,
+    futureSupervisor,
+    timeouts,
+    loggerFactory,
+    logTaskTiming,
+    failureMode = if (crashOnFailure) CrashAfterFailure else StopAfterFailure,
+  )
+
+  private val queue = new SimpleExecutionQueue(
+    name,
+    futureSupervisor,
+    timeouts,
+    loggerFactory,
+    logTaskTiming = logTaskTiming,
+    failureMode = failureMode,
+  )
+
+  /** Capability token requiring callers at compile time to enter this specific queue (see
+    * [[StampedLockWithHandle]] for the same pattern on locks).
+    *
+    * Acquire via `execute* { implicit handle => ... }` and require `(implicit handle:
+    * queue.ExecutionHandle)` on internal helpers that must not be called outside the queue. Do not
+    * return or store the handle outside the queued task.
+    */
+  final class ExecutionHandle private[SimpleExecutionQueueWithHandle] ()
+  private val executionHandle = new ExecutionHandle()
+
+  /** Executes the given task after all previous executions have completed successfully, passing
+    * this queue's [[ExecutionHandle]], and returns the future with the result.
+    *
+    * @param execution
+    *   Task to be executed
+    * @param description
+    *   Human-readable description of the task
+    * @param forceRecoverOnFailure
+    *   If true, will schedule the next task even if the queue uses [[FailureMode.StopAfterFailure]]
+    */
+  def execute[A](
+      execution: ExecutionHandle => Future[A],
+      description: String,
+      forceRecoverOnFailure: Boolean = false,
+  )(implicit
+      loggingContext: ErrorLoggingContext
+  ): FutureUnlessShutdown[A] =
+    queue.execute(
+      execution(executionHandle),
+      description,
+      forceRecoverOnFailure = forceRecoverOnFailure,
+    )
+
+  /** @param execution
+    *   Task to be executed
+    * @param description
+    *   Human-readable description of the task
+    * @param forceRecoverOnFailure
+    *   If true, will schedule the next task even if the queue uses [[FailureMode.StopAfterFailure]]
+    */
+  def executeE[A, B](
+      execution: ExecutionHandle => EitherT[Future, A, B],
+      description: String,
+      forceRecoverOnFailure: Boolean = false,
+  )(implicit loggingContext: ErrorLoggingContext): EitherT[FutureUnlessShutdown, A, B] =
+    queue.executeE(
+      execution(executionHandle),
+      description,
+      forceRecoverOnFailure = forceRecoverOnFailure,
+    )
+
+  /** @param execution
+    *   Task to be executed
+    * @param description
+    *   Human-readable description of the task
+    * @param forceRecoverOnFailure
+    *   If true, will schedule the next task even if the queue uses [[FailureMode.StopAfterFailure]]
+    */
+  def executeEUS[A, B](
+      execution: ExecutionHandle => EitherT[FutureUnlessShutdown, A, B],
+      description: String,
+      forceRecoverOnFailure: Boolean = false,
+  )(implicit loggingContext: ErrorLoggingContext): EitherT[FutureUnlessShutdown, A, B] =
+    queue.executeEUS(
+      execution(executionHandle),
+      description,
+      forceRecoverOnFailure = forceRecoverOnFailure,
+    )
+
+  /** @param execution
+    *   Task to be executed
+    * @param description
+    *   Human-readable description of the task
+    * @param forceRecoverOnFailure
+    *   If true, will schedule the next task even if the queue uses [[FailureMode.StopAfterFailure]]
+    */
+  def executeUS[A](
+      execution: ExecutionHandle => FutureUnlessShutdown[A],
+      description: String,
+      forceRecoverOnFailure: Boolean = false,
+  )(implicit
+      loggingContext: ErrorLoggingContext
+  ): FutureUnlessShutdown[A] =
+    queue.executeUS(
+      execution(executionHandle),
+      description,
+      forceRecoverOnFailure = forceRecoverOnFailure,
+    )
+
+  /** Returns a future that completes when all scheduled tasks up to now have completed or after a
+    * shutdown has been initiated. Never fails.
+    */
+  def flush(): Future[Unit] = queue.flush()
+
+  /** Check if any task is queued skipping the sentinel. */
+  def isEmpty: Boolean = queue.isEmpty
+
+  /** Check if at most one task is queued. */
+  def isAtMostOneTaskScheduled: Boolean = queue.isAtMostOneTaskScheduled
+
+  /** Slow and inefficient queue size, to be used for inspection. */
+  def queueSize: Int = queue.queueSize
+
+  /** Returns a sequence of tasks' descriptions in this execution queue. The first entry refers to
+    * the last known completed task, the others are running or queued.
+    */
+  def queued: Seq[String] = queue.queued
+
+  override def prettyCompanion: PrettyPrintingCompanion[SimpleExecutionQueueWithHandle] =
+    SimpleExecutionQueueWithHandle
+
+  override protected def onClosed(): Unit = LifeCycle.close(queue)(logger)
+}
+
+object SimpleExecutionQueueWithHandle
+    extends PrettyPrintingCompanion[SimpleExecutionQueueWithHandle] {
+  override protected val pretty: Pretty[SimpleExecutionQueueWithHandle] = prettyOfClass(
+    param("queued tasks", _.queued.map(_.unquoted))
+  )
 }

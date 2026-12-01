@@ -126,7 +126,7 @@ class ValueDecoderUpgradingIntegrationTest
                 filtersByParty = Map.empty,
                 filtersForAnyParty = Some(transaction_filter.Filters(cumulative = Seq())),
                 verbose = false,
-                filtersByContractId = Seq.empty,
+                filtersByContractId = None,
               )
             ).asJson,
             "activeAtOffset" -> endOffset.asJson,

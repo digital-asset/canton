@@ -53,7 +53,7 @@ final class WitnessesIT extends LedgerTestSuite {
                 .toMap,
               filtersForAnyParty = None,
               verbose = false,
-              filtersByContractId = Seq.empty,
+              filtersByContractId = None,
             )
           ),
           transactionShape = TRANSACTION_SHAPE_LEDGER_EFFECTS,

@@ -61,7 +61,7 @@ private[dao] sealed class EventsReader(
           .executeSql(dbMetrics.getEventsByContractId)(
             eventStorageBackend.eventReaderQueries.fetchContractIdEvents(
               internalContractId,
-              requestingParties = internalEventFormat.templatePartiesFilter.allFilterParties,
+              requestingParties = internalEventFormat.eventFilter.allFilterParties,
               endEventSequentialId = ledgerEndCache().map(_.lastEventSeqId).getOrElse(0L),
             )
           )
@@ -86,7 +86,7 @@ private[dao] sealed class EventsReader(
       // enough to filter the create, they have the same template and witnesses with the archive
       _ <- OptionT.when(
         UpdateReader
-          .eventFilter(Some(internalEventFormat.templatePartiesFilter))
+          .eventFilter(Some(internalEventFormat.eventFilter))
           .apply(fatCreatedEvent)
       )(())(FutureInstances.parallelApplicativeFuture)
       deserializedCreateEvent <- OptionT.liftF(
@@ -128,53 +128,4 @@ private[dao] sealed class EventsReader(
         )
     }
   }
-
-  // TODO(i16065): Re-enable getEventsByContractKey tests
-//  override def getEventsByContractKey(
-//      contractKey: Value,
-//      templateId: Ref.Identifier,
-//      requestingParties: Set[Party],
-//      endExclusiveSeqId: Option[EventSequentialId],
-//      maxIterations: Int,
-//  )(implicit loggingContext: LoggingContextWithTrace): Future[GetEventsByContractKeyResponse] = {
-//    val keyHash: String =
-//      platform.Key.assertBuild(templateId, contractKey).hash.bytes.toHexString
-//
-//    val eventProjectionProperties = EventProjectionProperties(
-//      // Used by LfEngineToApi
-//      verbose = true,
-//      // Needed to get create arguments mapped
-//      wildcardWitnesses = requestingParties.map(_.toString),
-//    )
-//
-//    for {
-//
-//      (
-//        rawCreate: Option[FlatEvent.Created],
-//        rawArchive: Option[FlatEvent.Archived],
-//        eventSequentialId,
-//      ) <- dbDispatcher
-//        .executeSql(dbMetrics.getEventsByContractKey) { conn =>
-//          eventStorageBackend.eventReaderQueries.fetchNextKeyEvents(
-//            keyHash,
-//            requestingParties,
-//            endExclusiveSeqId.getOrElse(ledgerEndCache()._2 + 1),
-//            maxIterations,
-//          )(conn)
-//        }
-//
-//      createEvent <- rawCreate.fold(Future[Option[CreatedEvent]](None)) { e =>
-//        e.deserializeCreateEvent(lfValueTranslation, eventProjectionProperties).map(Some(_))
-//      }
-//      archiveEvent = rawArchive.map(_.deserializedArchivedEvent())
-//
-//      continuationToken = eventSequentialId
-//        .map(_.toString)
-//        .getOrElse(GetEventsByContractKeyResponse.defaultInstance.continuationToken)
-//
-//    } yield {
-//      GetEventsByContractKeyResponse(createEvent, archiveEvent, continuationToken)
-//    }
-//  }
-
 }

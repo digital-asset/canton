@@ -9,11 +9,15 @@ import com.digitalasset.canton.data.*
 import com.digitalasset.canton.data.ReassignmentRef.ContractIdRef
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
+import com.digitalasset.canton.logging.ErrorLoggingContext
 import com.digitalasset.canton.participant.protocol.reassignment.ReassignmentValidationError.{
   ContractSerializationVersionNotSupported,
   PackageIdUnknownOrUnvetted,
+  StoredContractMismatch,
 }
 import com.digitalasset.canton.participant.protocol.submission.UsableSynchronizers
+import com.digitalasset.canton.participant.protocol.validation.LegacyContractV11StoreCheck
+import com.digitalasset.canton.participant.sync.SyncServiceError.SyncServiceAlarm
 import com.digitalasset.canton.protocol.{
   ContractInstance,
   LfContractId,
@@ -175,6 +179,43 @@ object ReassignmentValidation {
       ),
     )
   }
+
+  /** Rejects the request if one of its contracts differs from the copy in the local contract store.
+    * Raises an alarm for every such contract.
+    *
+    * The check only applies from
+    * [[com.digitalasset.canton.version.ProtocolVersion.legacyContractV11ReassignmentStoreCheck]]
+    * on.
+    *
+    * @param protocolVersion
+    *   the protocol version of the synchronizer that processes the request
+    */
+  // TODO(i33170): Remove this workaround together with UpgradeFriendlyUnsafe.
+  def checkContractsAgainstStore(
+      storeCheck: LegacyContractV11StoreCheck,
+      reassignmentRequest: FullReassignmentViewTree,
+      protocolVersion: ProtocolVersion,
+  )(implicit
+      ec: ExecutionContext,
+      traceContext: TraceContext,
+      errorLoggingContext: ErrorLoggingContext,
+  ): EitherT[FutureUnlessShutdown, ReassignmentValidationError, Unit] =
+    if (protocolVersion >= ProtocolVersion.legacyContractV11ReassignmentStoreCheck)
+      EitherT(
+        storeCheck
+          .mismatches(reassignmentRequest.contracts.contracts.map(_.contract.inst).forgetNE)
+          .map { mismatches =>
+            mismatches.foreach(contractId =>
+              SyncServiceAlarm
+                .Warn(LegacyContractV11StoreCheck.mismatchMessage(contractId))
+                .report()
+            )
+            mismatches.headOption
+              .map(StoredContractMismatch(reassignmentRequest.reassignmentRef, _))
+              .toLeft(())
+          }
+      )
+    else EitherT.rightT[FutureUnlessShutdown, ReassignmentValidationError](())
 
   def authenticateContractsAgainstSource(
       contractValidator: ContractValidator,

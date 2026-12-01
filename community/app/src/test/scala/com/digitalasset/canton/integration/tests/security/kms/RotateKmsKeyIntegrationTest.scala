@@ -84,7 +84,7 @@ trait RotateKmsKeyIntegrationTest
 }
 
 @RequiresExternalKms
-class RotateAwsKmsKeyReferenceIntegrationTest
+class RotateAwsKmsKeyIntegrationTest
     extends RotateKmsKeyIntegrationTest
     with AwsKmsCryptoIntegrationTestBase {
 
@@ -105,7 +105,7 @@ class RotateAwsKmsKeyReferenceIntegrationTest
 }
 
 @RequiresExternalKms
-class RotateGcpKmsKeyReferenceIntegrationTest
+class RotateGcpKmsKeyIntegrationTest
     extends RotateKmsKeyIntegrationTest
     with GcpKmsCryptoIntegrationTestBase {
 

@@ -44,12 +44,12 @@ final class SimplestPingIntegrationTestInMemory extends SimplestPingIntegrationT
   registerPlugin(new UseBftSequencer(loggerFactory))
 }
 
+// NOTE: If you change the class name you also need to adjust the name in the `smoke_test` test job!
 final class SimplestPingBftOrderingIntegrationTestH2 extends SimplestPingIntegrationTest {
   registerPlugin(new UseH2(loggerFactory))
   registerPlugin(new UseBftSequencer(loggerFactory))
 }
 
-// NOTE: If you change the class name you also need to adjust the name in the `smoke_test` test job!
 final class SimplestPingBftOrderingIntegrationTestPostgres extends SimplestPingIntegrationTest {
   registerPlugin(new UsePostgres(loggerFactory))
   registerPlugin(new UseBftSequencer(loggerFactory))

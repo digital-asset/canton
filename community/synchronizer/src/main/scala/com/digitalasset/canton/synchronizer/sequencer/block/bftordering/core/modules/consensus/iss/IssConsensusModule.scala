@@ -8,11 +8,10 @@ import com.digitalasset.canton.ProtoDeserializationError
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.logging.NamedLoggerFactory
-import com.digitalasset.canton.protocol.BftOrdererLimits
+import com.digitalasset.canton.protocol.BftOrdererLimitsView
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.synchronizer.metrics.BftOrderingMetrics
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.BftBlockOrdererConfig
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.integration.canton.SupportedVersions
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.integration.canton.crypto.CryptoProvider
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.BootstrapDetector.BootstrapKind
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.EpochState.Epoch
@@ -36,7 +35,6 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   EpochNumber,
   WorkflowId,
 }
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.SignedMessage
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.ordering.iss.EpochInfo
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.ordering.{
   CommitCertificate,
@@ -49,12 +47,15 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   Membership,
   OrderingTopologyInfo,
 }
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.{
+  SignedMessage,
+  SignedMessageContentParser,
+}
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.Consensus.ConsensusMessage.PbftVerifiedNetworkMessage
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.Consensus.Internal.WarnWaitingForNewEpochMembership
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.Consensus.NewEpochMembership
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.Consensus.StateTransferMessage.ConsensusDeserializationContext
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.ConsensusSegment.ConsensusMessage
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.ConsensusSegment.ConsensusMessage.PbftNetworkMessage.headerFromProto
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.ConsensusSegment.ConsensusMessage.PbftSignedNetworkMessage
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.ConsensusStatus.EpochStatus
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.dependencies.ConsensusModuleDependencies
@@ -71,12 +72,11 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   ModuleRef,
 }
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.FairBoundedQueue
-import com.digitalasset.canton.synchronizer.sequencing.sequencer.bftordering.{v30, v31}
+import com.digitalasset.canton.synchronizer.sequencing.sequencer.bftordering.v30
 import com.digitalasset.canton.time.Clock
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.version.{ProtocolVersion, ProtocolVersionValidation}
 import com.google.common.annotations.VisibleForTesting
-import com.google.protobuf.ByteString
 
 import java.time.Instant
 import java.util.UUID
@@ -594,6 +594,9 @@ final class IssConsensusModule[E <: Env[E]](
           )
         }
 
+      case Consensus.ConsensusMessage.EarlyFetchPrePrepare(prePrepareMessage) =>
+        informOutputOfBlockConsensusStart(prePrepareMessage)
+
       case Consensus.ConsensusMessage.CompleteEpochStored(epoch, commitCertificates) =>
         advanceEpoch(epoch, commitCertificates, Some(messageType))
 
@@ -880,7 +883,6 @@ final class IssConsensusModule[E <: Env[E]](
           s"at epoch $epochNumber because we've moved to later epoch ($thisNodeEpochNumber) during signature verification"
       )
     } else {
-      informOutputOfBlockConsensusStart(pbftMessage.message)
       epochState.processPbftMessage(PbftSignedNetworkMessage(pbftMessage))
     }
   }
@@ -1054,90 +1056,39 @@ object IssConsensusModule {
 
   def parseNetworkMessage(
       pvv: ProtocolVersionValidation,
-      limits: BftOrdererLimits,
+      limits: BftOrdererLimitsView,
       protoSignedMessage: v30.SignedMessage,
       actualSender: BftNodeId,
   ): ParsingResult[SignedMessage[ConsensusSegment.ConsensusMessage.PbftNetworkMessage]] =
-    SignedMessage
-      .fromProtoWithNodeId(pvv, v30.ConsensusMessage, SupportedVersions.ProtoData30)(
-        claimedOriginator =>
-          proto =>
-            originalByteString =>
-              parseConsensusNetworkMessage(
-                pvv,
-                limits,
-                claimedOriginator,
-                Some(actualSender),
-                proto,
-              )(
-                originalByteString
-              )
-      )(protoSignedMessage)
-
-  def parseConsensusNetworkMessage(
-      pvv: ProtocolVersionValidation,
-      limits: BftOrdererLimits,
-      claimedFrom: BftNodeId,
-      actualSender: Option[BftNodeId],
-      message: v30.ConsensusMessage,
-  )(
-      originalByteString: ByteString
-  ): ParsingResult[ConsensusSegment.ConsensusMessage.PbftNetworkMessage] =
-    for {
-      header <- headerFromProto(message)
-      result <- (message.message match {
-        case v30.ConsensusMessage.Message.PrePrepare(_) =>
-          ConsensusSegment.ConsensusMessage.PrePrepare.fromProtoConsensusMessage(
-            pvv,
-            ConsensusMessage
-              .ConsensusSegmentDeserializationContext(claimedFrom, actualSender, limits),
-            message,
-          )(originalByteString)
-        case v30.ConsensusMessage.Message.Prepare(_) =>
-          ConsensusSegment.ConsensusMessage.Prepare.fromProtoConsensusMessage(
-            (claimedFrom, actualSender),
-            message,
-          )(originalByteString)
-        case v30.ConsensusMessage.Message.Commit(_) =>
-          ConsensusSegment.ConsensusMessage.Commit.fromProtoConsensusMessage(
-            (claimedFrom, actualSender),
-            message,
-          )(originalByteString)
-        case v30.ConsensusMessage.Message.ViewChange(_) =>
-          ConsensusSegment.ConsensusMessage.ViewChange.fromProtoConsensusMessage(
-            pvv,
-            ConsensusMessage
-              .ConsensusSegmentDeserializationContext(claimedFrom, actualSender, limits),
-            message,
-          )(originalByteString)
-        case v30.ConsensusMessage.Message.NewView(_) =>
-          ConsensusSegment.ConsensusMessage.NewView.fromProtoConsensusMessage(
-            pvv,
-            ConsensusMessage
-              .ConsensusSegmentDeserializationContext(claimedFrom, actualSender, limits),
-            message,
-          )(originalByteString)
-        case v30.ConsensusMessage.Message.Empty =>
-          Left(ProtoDeserializationError.OtherError("Empty Received"))
-      }): ParsingResult[ConsensusSegment.ConsensusMessage.PbftNetworkMessage]
-    } yield result
+    SignedMessage.fromProtoV30(
+      pvv,
+      SignedMessageContentParser.fromCompanion(
+        ConsensusSegment.ConsensusMessage.PbftNetworkMessage
+      )(claimedOriginator =>
+        ConsensusMessage.ConsensusSegmentDeserializationContext(
+          claimedOriginator,
+          Some(actualSender),
+          limits,
+        )
+      ),
+    )(protoSignedMessage)
 
   def parseRetransmissionMessage(
       pvv: ProtocolVersionValidation,
-      limits: BftOrdererLimits,
+      limits: BftOrdererLimitsView,
       sentBy: BftNodeId,
       message: v30.RetransmissionMessage,
   ): ParsingResult[Consensus.RetransmissionsMessage] =
     (message.message match {
       case v30.RetransmissionMessage.Message.RetransmissionRequest(value) =>
-        Consensus.RetransmissionsMessage.RetransmissionRequest.fromProto(
+        Consensus.RetransmissionsMessage.RetransmissionRequest.fromProtoV30(
           pvv,
           limits,
           sentBy,
           value,
         )
       case v30.RetransmissionMessage.Message.RetransmissionResponse(value) =>
-        Consensus.RetransmissionsMessage.RetransmissionResponse.fromProto(
+        Consensus.RetransmissionsMessage.RetransmissionResponse.fromProtoV30(
           pvv,
           limits,
           sentBy,
@@ -1148,57 +1099,22 @@ object IssConsensusModule {
     })
       .map(Consensus.RetransmissionsMessage.UnverifiedNetworkMessage.apply)
 
+  /** Parses a signed state transfer message; the authenticated sender is assumed to be the
+    * originator, as state transfer messages are never forwarded (the claimed originator in the
+    * signed message is ignored).
+    */
   def parseStateTransferMessage(
       pvv: ProtocolVersionValidation,
-      limits: BftOrdererLimits,
+      limits: BftOrdererLimitsView,
       sentBy: BftNodeId,
-      message: v30.StateTransferMessage,
-  )(
-      originalByteString: ByteString
-  ): ParsingResult[Consensus.StateTransferMessage.StateTransferNetworkMessage] =
-    message.message match {
-      case v30.StateTransferMessage.Message.BlockRequest(value) =>
-        Consensus.StateTransferMessage.BlockTransferRequest.fromProto(
-          sentBy,
-          value,
-          SupportedVersions.ProtoData30,
-        )(
-          originalByteString
-        )
-      case v30.StateTransferMessage.Message.BlockResponse(value) =>
-        val context = ConsensusDeserializationContext(sentBy, limits)
-        Consensus.StateTransferMessage.BlockTransferResponse30.fromProto(pvv, context, value)(
-          originalByteString
-        )
-      case v30.StateTransferMessage.Message.Empty =>
-        Left(ProtoDeserializationError.OtherError("Empty Received"))
-    }
-
-  def parseStateTransferMessage31(
-      pvv: ProtocolVersionValidation,
-      limits: BftOrdererLimits,
-      sentBy: BftNodeId,
-      message: v31.StateTransferMessage,
-  )(
-      originalByteString: ByteString
-  ): ParsingResult[Consensus.StateTransferMessage.StateTransferNetworkMessage] =
-    message.message match {
-      case v31.StateTransferMessage.Message.BlockRequest(value) =>
-        Consensus.StateTransferMessage.BlockTransferRequest.fromProto(
-          sentBy,
-          value,
-          SupportedVersions.ProtoData31,
-        )(
-          originalByteString
-        )
-      case v31.StateTransferMessage.Message.BlockResponse(value) =>
-        val context = ConsensusDeserializationContext(sentBy, limits)
-        Consensus.StateTransferMessage.BlockTransferResponse31.fromProto(pvv, context, value)(
-          originalByteString
-        )
-      case v31.StateTransferMessage.Message.Empty =>
-        Left(ProtoDeserializationError.OtherError("Empty Received"))
-    }
+      protoSignedMessage: v30.SignedMessage,
+  ): ParsingResult[SignedMessage[Consensus.StateTransferMessage.StateTransferNetworkMessage]] =
+    SignedMessage.fromProtoV30(
+      pvv,
+      SignedMessageContentParser.fromCompanion(
+        Consensus.StateTransferMessage.StateTransferNetworkMessage
+      )(_ => ConsensusDeserializationContext(sentBy, limits)),
+    )(protoSignedMessage)
 
   @VisibleForTesting
   private[iss] def unapply(issConsensusModule: IssConsensusModule[?]): Option[

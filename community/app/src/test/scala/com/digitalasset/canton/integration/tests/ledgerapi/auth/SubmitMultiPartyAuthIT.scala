@@ -11,7 +11,8 @@ import scala.concurrent.Future
 
 final class SubmitMultiPartyAuthIT
     extends MultiPartyServiceCallAuthTests
-    with SubmitMultiPartyDummyCommand {
+    with SubmitMultiPartyDummyCommand
+    with AwaitInFlightSubmissionsAfterAll {
   registerPlugin(new UseH2(loggerFactory))
   registerPlugin(new UseBftSequencer(loggerFactory))
 

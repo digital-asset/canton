@@ -3,15 +3,27 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data
 
+import cats.implicits.catsSyntaxEitherId
 import com.digitalasset.canton.ProtoDeserializationError
 import com.digitalasset.canton.crypto.Signature
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
-import com.digitalasset.canton.serialization.{ProtoConverter, ProtocolVersionedMemoizedEvidence}
+import com.digitalasset.canton.serialization.ProtocolVersionedMemoizedEvidence
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.integration.canton.SupportedVersions
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.BftOrderingIdentifiers.BftNodeId
 import com.digitalasset.canton.synchronizer.sequencing.sequencer.bftordering.v30
-import com.digitalasset.canton.version.v1.UntypedVersionedMessage
-import com.digitalasset.canton.version.{ProtoVersion, ProtocolVersionValidation}
-import com.google.protobuf.ByteString
+import com.digitalasset.canton.version.{
+  BaseVersioningCompanionF,
+  HasProtocolVersionedWrapper,
+  HasRepresentativeProtocolVersion,
+  OriginalByteString,
+  ProtocolVersion,
+  ProtocolVersionValidation,
+  RepresentativeProtocolVersion,
+  VersionedProtoCodec,
+  VersioningCompanionContext,
+}
+
+import scala.reflect.ClassTag
 
 /** The claimed BFT node that originated this protocol message.
   *
@@ -26,10 +38,40 @@ trait MessageFrom {
   def from: BftNodeId
 }
 
+/** Parses versioned message bytes contained in the `v30.SignedMessage` wrapper.
+  *
+  * Receives the wrapper's (`SignedMessage`) claimed origin (`claimedFrom`), which is untrusted
+  * input at this point: a parser for the inner message that also encodes the origin must reject
+  * mismatches, and callers must verify the resulting signature before trusting `from`. A parser for
+  * a message format whose origin is defined by the message itself may ignore it.
+  */
+trait SignedMessageContentParser[+MessageT] {
+  def parse(
+      pvv: ProtocolVersionValidation,
+      claimedFrom: BftNodeId,
+      bytes: OriginalByteString,
+  ): ParsingResult[MessageT]
+}
+
+object SignedMessageContentParser {
+
+  /** Builds a parser that deserializes the message bytes using the message's versioning companion
+    * and a context derived from the wrapper's claimed origin.
+    */
+  def fromCompanion[
+      F[_],
+      MessageT <: HasRepresentativeProtocolVersion,
+      Context,
+  ](companion: BaseVersioningCompanionF[F, ?, Context, MessageT, ?])(
+      context: BftNodeId => Context
+  ): SignedMessageContentParser[MessageT] =
+    (pvv, claimedFrom, bytes) => companion.fromByteString(pvv, context(claimedFrom), bytes)
+}
+
 /** A protocol message together with its signature.
   *
   * The serialized `v30.SignedMessage` wrapper carries `from` alongside the message bytes and
-  * signature. `toProtoV1` writes `message.from` into the wrapper; after deserialization, `from`
+  * signature. `toProtoV30` writes `message.from` into the wrapper; after deserialization, `from`
   * delegates to the parsed message. This is a claimed signing identity, not proof of identity:
   * signature verification must check the signature against this node and the message. If the
   * message bytes also encode an origin, the parser must ensure it agrees with the wrapper's `from`
@@ -38,8 +80,17 @@ trait MessageFrom {
 final case class SignedMessage[+MessageT <: ProtocolVersionedMemoizedEvidence & MessageFrom](
     message: MessageT,
     signature: Signature,
-) {
-  def toProtoV1: v30.SignedMessage =
+)(
+    override val representativeProtocolVersion: RepresentativeProtocolVersion[
+      SignedMessage.type
+    ]
+) extends HasProtocolVersionedWrapper[
+      SignedMessage[ProtocolVersionedMemoizedEvidence & MessageFrom]
+    ] {
+
+  @transient override protected lazy val companionObj: SignedMessage.type = SignedMessage
+
+  def toProtoV30: v30.SignedMessage =
     v30.SignedMessage(
       message.getCryptographicEvidence,
       message.from,
@@ -49,72 +100,74 @@ final case class SignedMessage[+MessageT <: ProtocolVersionedMemoizedEvidence & 
   def from: BftNodeId = message.from
 }
 
-object SignedMessage {
+object SignedMessage
+    extends VersioningCompanionContext[
+      SignedMessage[ProtocolVersionedMemoizedEvidence & MessageFrom],
+      SignedMessageContentParser[ProtocolVersionedMemoizedEvidence & MessageFrom],
+    ] {
 
-  /** Parses the message bytes without using the `from` field in the outer `v30.SignedMessage`
-    * wrapper.
-    *
-    * The supplied parser must derive `MessageFrom.from` from the serialized protocol message
-    * itself. Use this when decoding signed messages whose message format carries its own origin.
-    * The wrapper's `from` is not compared with or substituted for that origin.
-    */
-  def fromProto[
-      MessageT <: ProtocolVersionedMemoizedEvidence & MessageFrom,
-      Proto <: scalapb.GeneratedMessage,
-  ](
-      pvv: ProtocolVersionValidation,
-      p: scalapb.GeneratedMessageCompanion[Proto],
-      expectedProtoVersion: ProtoVersion,
-  )(
-      parse: Proto => ByteString => ParsingResult[MessageT]
-  )(
-      proto: v30.SignedMessage
-  ): ParsingResult[SignedMessage[MessageT]] =
-    fromProtoWithNodeId(pvv, p, expectedProtoVersion)(_ => parse)(proto)
+  override def name: String = "SignedMessage"
 
-  /** Parses the outer `v30.SignedMessage` wrapper's claimed origin and supplies it to the message
-    * parser.
-    *
-    * Use this when the typed message's `from` is defined by the wrapper. The wrapper's `from` field
-    * is untrusted input at this point: this method does not authenticate it or compare it with an
-    * origin encoded in the message bytes. A parser for a format that encodes both must reject
-    * mismatches; callers must verify the resulting signature before trusting `from`.
+  override val versioningTable: VersioningTable = VersioningTable(
+    SupportedVersions.ProtoData30 ->
+      VersionedProtoCodec(ProtocolVersion.v36)(v30.SignedMessage)(
+        supportedProtoVersionPVV(_)((pvv, parser, proto) => fromProtoV30(pvv, parser)(proto)),
+        _.toProtoV30,
+      )
+  )
+
+  /** Creates a [[SignedMessage]] whose representative protocol version is derived from the
+    * contained message protocol version.
     */
-  def fromProtoWithNodeId[
-      A <: ProtocolVersionedMemoizedEvidence & MessageFrom,
-      Proto <: scalapb.GeneratedMessage,
-  ](
+  def create[MessageT <: ProtocolVersionedMemoizedEvidence & MessageFrom](
+      message: MessageT,
+      signature: Signature,
+  )(protocolVersion: ProtocolVersion): SignedMessage[MessageT] =
+    SignedMessage(message, signature)(
+      protocolVersionRepresentativeFor(protocolVersion)
+    )
+
+  /** Parses an unversioned `v30.SignedMessage` wrapper, supplying the wrapper's claimed origin to
+    * the message parser (see [[SignedMessageContentParser]]).
+    */
+  def fromProtoV30[MessageT <: ProtocolVersionedMemoizedEvidence & MessageFrom](
       pvv: ProtocolVersionValidation,
-      p: scalapb.GeneratedMessageCompanion[Proto],
-      expectedProtoVersion: ProtoVersion,
-  )(
-      parse: BftNodeId => Proto => ByteString => ParsingResult[A]
-  )(proto: v30.SignedMessage): ParsingResult[SignedMessage[A]] = {
-    val claimedFrom = BftNodeId(proto.from)
+      parser: SignedMessageContentParser[MessageT],
+  )(proto: v30.SignedMessage): ParsingResult[SignedMessage[MessageT]] =
     for {
-      versionedMessage <- ProtoConverter.protoParser(UntypedVersionedMessage.parseFrom)(
-        proto.message
-      )
-      // Validate the embedded wire version against the expected one (derived from the runtime protocol version):
-      //  selecting the decoder purely from the local protocol version would otherwise accept mismatched wire
-      //  versions whenever the payloads happen to be wire-compatible (e.g. a v30-tagged payload decoded with the
-      //  v31 decoder and mislabeled as such).
-      _ <- Either.cond(
-        versionedMessage.version == expectedProtoVersion.v,
-        (),
-        ProtoDeserializationError.OtherError(
-          s"Wire protobuf version ${versionedMessage.version} does not match the expected version " +
-            s"${expectedProtoVersion.v} for the runtime protocol version"
-        ),
-      )
-      unVersionedBytes <- versionedMessage.wrapper.data.toRight(
-        ProtoDeserializationError.OtherError("Missing data in UntypedVersionedMessage")
-      )
-      protoMessage <- ProtoConverter.protoParser(p.parseFrom)(unVersionedBytes)
-      message <- parse(claimedFrom)(protoMessage)(proto.message)
+      message <- parser.parse(pvv, BftNodeId(proto.from), proto.message)
       signature <- Signature.fromProtoV30(pvv, proto.getSignature)
-    } yield SignedMessage(message, signature)
-  }
+      rpv <- protocolVersionRepresentativeFor(SupportedVersions.ProtoData30)
+    } yield SignedMessage(message, signature)(rpv)
+
+  /** Like `fromTrustedByteString` in `BaseVersioningCompanionF`, but with a statically known
+    * contained message type.
+    */
+  def fromTrustedByteStringTyped[
+      MessageT <: ProtocolVersionedMemoizedEvidence & MessageFrom
+  ](
+      parser: SignedMessageContentParser[MessageT]
+  )(bytes: OriginalByteString)(implicit
+      classTag: ClassTag[MessageT]
+  ): ParsingResult[SignedMessage[MessageT]] =
+    fromTrustedByteString(parser)(bytes).flatMap(narrow[MessageT])
+
+  private def narrow[MessageT <: ProtocolVersionedMemoizedEvidence & MessageFrom](
+      signedMessage: SignedMessage[ProtocolVersionedMemoizedEvidence & MessageFrom]
+  )(implicit classTag: ClassTag[MessageT]): ParsingResult[SignedMessage[MessageT]] =
+    signedMessage.message match {
+      case message: MessageT =>
+        SignedMessage(message, signedMessage.signature)(
+          signedMessage.representativeProtocolVersion
+        ).asRight
+      case other =>
+        ProtoDeserializationError
+          .OtherError(
+            s"Unexpected signed message type ${other.getClass.getSimpleName}, " +
+              s"expected ${classTag.runtimeClass.getSimpleName}"
+          )
+          .asLeft
+    }
 
   implicit def ordering[A <: ProtocolVersionedMemoizedEvidence & MessageFrom](implicit
       ordering: Ordering[A]

@@ -46,9 +46,11 @@ final class LongRunningSingleSynchronizerIntegrationTest
   }
 }
 
-sealed trait LongRunningMultiSynchronizerIntegrationTest
+final class LongRunningMultiSynchronizerIntegrationTestPostgres
     extends CommunityIntegrationTest
     with SharedEnvironment {
+
+  registerPlugin(new UsePostgres(loggerFactory))
 
   override def environmentDefinition: EnvironmentDefinition =
     EnvironmentDefinition
@@ -77,16 +79,8 @@ sealed trait LongRunningMultiSynchronizerIntegrationTest
   }
 }
 
-class LongRunningMultiSynchronizerIntegrationTestPostgres
-    extends LongRunningMultiSynchronizerIntegrationTest {
-  registerPlugin(new UsePostgres(loggerFactory))
-}
-
 // H2 is not optimized for performance and therefore this test becomes flaky
 //class LongRunningMultiSynchronizerIntegrationTestH2
 //    extends LongRunningMultiSynchronizerIntegrationTest {
 //  registerPlugin(new UseH2(loggerFactory))
 //}
-
-class LongRunningMultiSynchronizerIntegrationTestInMemory
-    extends LongRunningMultiSynchronizerIntegrationTest

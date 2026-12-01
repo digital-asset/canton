@@ -3,6 +3,8 @@
 
 package com.digitalasset.canton.config
 
+import cats.Eq
+import cats.syntax.eq.*
 import com.digitalasset.canton.logging.ErrorLoggingContext
 import com.typesafe.config.{ConfigFactory, ConfigUtil, ConfigValue}
 import pureconfig.{ConfigCursor, ConfigReader, PathSegment}
@@ -28,24 +30,23 @@ object DeprecatedConfigUtils {
       valueFilter: Option[DeprecatedConfigPath.ValueFilter[?]],
   ) {
     def isDeprecatedValue(configValue: ConfigValue): Boolean =
-      valueFilter.forall { case (dValue, reader) =>
-        reader.from(configValue) match {
-          case Right(value) => dValue == value
-          case _ => false
-        }
-      }
+      valueFilter.forall(_.matches(configValue))
   }
 
   object DeprecatedConfigPath {
-    type ValueFilter[A] = (A, ConfigReader[A])
+
+    final case class ValueFilter[A: Eq](value: A, reader: ConfigReader[A]) {
+      def matches(configValue: ConfigValue): Boolean =
+        reader.from(configValue).exists(_ === value)
+    }
 
     def apply(path: String, since: String): DeprecatedConfigPath =
       new DeprecatedConfigPath(path, since, None)
 
-    def apply[T](path: String, since: String, value: T)(implicit
+    def apply[T: Eq](path: String, since: String, value: T)(implicit
         reader: ConfigReader[T]
     ): DeprecatedConfigPath =
-      new DeprecatedConfigPath(path, since, Some((value, reader)))
+      new DeprecatedConfigPath(path, since, Some(ValueFilter(value, reader)))
   }
 
   object DeprecatedFieldsFor {
@@ -139,7 +140,7 @@ object DeprecatedConfigUtils {
             .map { _ =>
               elc.info(
                 s"Config path '${deprecated.path}'${deprecated.valueFilter
-                    .map(v => s" with value '$v' ")
+                    .map(filter => s" with value '${filter.value}' ")
                     .getOrElse(" ")}is deprecated since ${deprecated.since}"
               )
               // Build a new config from scratch by adding all the values from the original config

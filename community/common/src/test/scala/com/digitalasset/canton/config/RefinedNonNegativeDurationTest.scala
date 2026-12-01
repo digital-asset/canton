@@ -4,7 +4,14 @@
 package com.digitalasset.canton.config
 
 import com.digitalasset.canton.BaseTest
+import com.digitalasset.canton.ProtoDeserializationError.ValueConversionError
 import com.digitalasset.canton.config.RefinedNonNegativeDuration.noisyAwaitResultForTesting
+import com.digitalasset.canton.version.ProtocolVersionValidation.{
+  AlwaysValidation,
+  NoValidation,
+  PV,
+}
+import com.google.protobuf.duration.Duration as PbDuration
 import org.scalatest.wordspec.AnyWordSpec
 import org.slf4j.event.Level
 
@@ -227,6 +234,46 @@ class RefinedNonNegativeDurationTest extends AnyWordSpec with BaseTest {
       numAwaits.get() shouldBe 4
     }
 
+  }
+
+  "fromJavaDuration" should {
+    val max = java.time.Duration.ofNanos(Long.MaxValue)
+    val min = java.time.Duration.ofNanos(0)
+
+    "accept the largest finite duration" in {
+      NonNegativeFiniteDuration.fromJavaDuration(max).value.asJava shouldBe max
+    }
+
+    "accept the smallest finite duration" in {
+      NonNegativeFiniteDuration.fromJavaDuration(min).value.asJava shouldBe min
+    }
+
+    "reject a duration outside the range of a FiniteDuration instead of throwing" in {
+      forEvery(
+        Seq(
+          max.plusNanos(1),
+          min.minusNanos(1),
+        )
+      ) { duration =>
+        NonNegativeFiniteDuration.fromJavaDuration(duration) shouldBe a[Left[?, ?]]
+      }
+    }
+
+    "report such a proto duration as a parsing error naming the field" in {
+      NonNegativeFiniteDuration
+        .fromProtoPrimitive("f")(PbDuration(seconds = Long.MaxValue, nanos = 0))
+        .left
+        .value should matchPattern { case ValueConversionError("f", _) => }
+    }
+
+    "report it the same way when validating a proto duration under every pvv" in {
+      forEvery(Seq(AlwaysValidation, NoValidation, PV(testedProtocolVersion))) { pvv =>
+        NonNegativeFiniteDuration
+          .fromProtoPrimitive(pvv, "f", PbDuration(seconds = Long.MaxValue, nanos = 0))
+          .left
+          .value should matchPattern { case ValueConversionError("f", _) => }
+      }
+    }
   }
 
   private def loggedMessages(

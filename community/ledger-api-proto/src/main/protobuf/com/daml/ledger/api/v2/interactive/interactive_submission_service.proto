@@ -44,6 +44,7 @@ service InteractiveSubmissionService {
   // Required permissions: ``ledger:execute`` and (``excecuteAs`` or ``actAs`` for the submitting party)
   rpc ExecuteSubmissionAndWait(ExecuteSubmissionAndWaitRequest) returns (ExecuteSubmissionAndWaitResponse);
   // Similar to ExecuteSubmissionAndWait but additionally returns the transaction
+  // This endpoint does not accept ``filters_by_contract_id`` in ``EventFormat``.
   //
   // Required permissions: ``ledger:execute`` and (``excecuteAs`` or ``actAs`` for the submitting party)
   rpc ExecuteSubmissionAndWaitForTransaction(ExecuteSubmissionAndWaitForTransactionRequest) returns (ExecuteSubmissionAndWaitForTransactionResponse);

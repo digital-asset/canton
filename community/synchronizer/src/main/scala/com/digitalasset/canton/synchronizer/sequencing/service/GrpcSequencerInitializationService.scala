@@ -6,6 +6,7 @@ package com.digitalasset.canton.synchronizer.sequencing.service
 import cats.data.EitherT
 import cats.syntax.either.*
 import cats.syntax.functorFilter.*
+import cats.syntax.traverse.*
 import com.digitalasset.base.error.RpcError
 import com.digitalasset.canton.ProtoDeserializationError
 import com.digitalasset.canton.ProtoDeserializationError.{
@@ -148,7 +149,7 @@ class GrpcSequencerInitializationService(
             FutureUnlessShutdown.failed(ProtoDeserializationFailure.WrapNoLogging(err).toGrpcError)
           )
         _ <- FutureUnlessShutdown.outcomeF(
-          initializeSequencerFromGenesisStateInternalStreaming(
+          initializeSequencerFromLsuPredecessorInternalStreaming(
             synchronizerId,
             source,
             synchronizerParametersE,
@@ -247,7 +248,7 @@ class GrpcSequencerInitializationService(
     }
   }
 
-  private def initializeSequencerFromGenesisStateInternalStreaming(
+  private[service] def initializeSequencerFromLsuPredecessorInternalStreaming(
       synchronizerId: SynchronizerId,
       topologyStateSource: Source[GenericStoredTopologyTransaction, NotUsed],
       synchronizerParametersE: ParsingResult[StaticSynchronizerParameters],
@@ -269,6 +270,7 @@ class GrpcSequencerInitializationService(
         synchronizerParameters,
         None,
         ignoreLsuPsidCheck = ignoreLsuPsidCheck,
+        isLsuSuccessorInit = true,
       )
       result <- handler
         .initialize(initializeRequest)
@@ -550,7 +552,10 @@ class GrpcSequencerInitializationService(
                 synchronizerIdO,
                 state.synchronizerId,
               )
-            } yield state.topologySnapshot
+              transaction <- state.topologySnapshot.traverse(
+                StoredTopologyTransaction.fromTrustedByteString
+              )
+            } yield transaction
 
             checkedForEqual.valueOr(err => throw ProtoDeserializationFailure.Wrap(err).toGrpcError)
           }

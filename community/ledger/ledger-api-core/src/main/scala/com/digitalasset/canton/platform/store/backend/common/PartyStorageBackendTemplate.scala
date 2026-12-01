@@ -187,21 +187,29 @@ class PartyStorageBackendTemplate(
   }
 
   private def partyIdsFilter(partyIds: Option[NonEmpty[Set[Int]]]): CompositeSql =
-    partyIds.map(ids => cSQL"AND party_id IN (${ids.forgetNE})").foldToEmptyQuery
+    partyIds
+      .map(ids => cSQL"AND party_id ${queryStrategy.anyOfInts(ids.forgetNE)}")
+      .foldToEmptyQuery
 
   private def participantIdFilter(participantId: Option[Int]): CompositeSql =
     participantId.map(id => cSQL"AND participant_id = $id").foldToEmptyQuery
 
   private def synchronizerIdsFilter(synchronizerIds: Option[NonEmpty[Set[Int]]]): CompositeSql =
-    synchronizerIds.map(ids => cSQL"AND synchronizer_id IN (${ids.forgetNE})").foldToEmptyQuery
+    synchronizerIds
+      .map(ids => cSQL"AND synchronizer_id ${queryStrategy.anyOfInts(ids.forgetNE)}")
+      .foldToEmptyQuery
 
+  // The scalar party_id bounds are implied by the triplet bounds, but avoid excessive
+  // index scans with tuple bounds and party-id ANY filters, and help cardinality estimation.
   private def fromPageBound(bound: HostedPartyPageBound): CompositeSql =
     cSQL"""AND (party_id, participant_id, synchronizer_id) >=
-      (${bound.partyId}, ${bound.participantId}, ${bound.synchronizerId})"""
+      (${bound.partyId}, ${bound.participantId}, ${bound.synchronizerId})
+      AND party_id >= ${bound.partyId}"""
 
   private def toPageBound(bound: HostedPartyPageBound): CompositeSql =
     cSQL"""AND (party_id, participant_id, synchronizer_id) <=
-      (${bound.partyId}, ${bound.participantId}, ${bound.synchronizerId})"""
+      (${bound.partyId}, ${bound.participantId}, ${bound.synchronizerId})
+      AND party_id <= ${bound.partyId}"""
 
   override def hostedPartyPageBoundary(
       partyIds: Option[NonEmpty[Set[Int]]],
@@ -227,7 +235,6 @@ class PartyStorageBackendTemplate(
       LIMIT 1
     """)(connection)
 
-  // The party_id bounds are implied by the triplet bounds, but help cardinality estimation.
   override def hostedPartyIds(
       partyIds: Option[NonEmpty[Set[Int]]],
       participantId: Option[Int],
@@ -249,8 +256,6 @@ class PartyStorageBackendTemplate(
           ${partyIdsFilter(partyIds)}
           ${fromPageBound(fromInclusive)}
           ${toPageBound(toInclusive)}
-          AND party_id >= ${fromInclusive.partyId}
-          AND party_id <= ${toInclusive.partyId}
         ORDER BY party_id, participant_id, synchronizer_id, event_sequential_id DESC
       ) latest
       WHERE latest.participant_authorization_event <> $revokedAuthorizationEvent

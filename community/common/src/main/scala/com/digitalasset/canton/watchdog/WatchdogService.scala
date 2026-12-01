@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.watchdog
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.concurrent.Threading
 import com.digitalasset.canton.config.{
   NonNegativeFiniteDuration,
@@ -13,6 +14,7 @@ import com.digitalasset.canton.health.LivenessHealthService
 import com.digitalasset.canton.lifecycle.FlagCloseable
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.EqInstances.eqServingStatus
 import io.grpc.health.v1.HealthCheckResponse.ServingStatus
 
 import java.util.concurrent.{ScheduledFuture, TimeUnit}
@@ -94,7 +96,7 @@ object WatchdogService {
   ): WatchdogService =
     new WatchdogService(
       checkInterval,
-      healthService.getState == ServingStatus.SERVING,
+      healthService.getState === ServingStatus.SERVING,
       killDelay,
       sys.exit(37),
       loggerFactory,

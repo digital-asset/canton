@@ -226,8 +226,9 @@ class BlockUpdateGeneratorImpl(
           // At this point no sequencing timestamp is assigned yet, so we cannot resolve the
           // topology snapshot the dynamic `maxRequestSize` depends on. We therefore use the
           // hardcoded value, which only bounds the eager decompression of the recipients (needed
-          // for chunking). The envelope contents are decompressed later, in the block chunk
-          // processor, with the dynamic `maxRequestSize` value.
+          // for chunking). The envelope contents are decompressed later with the dynamic
+          // `maxRequestSize` value: in the signature prevalidation (from the approximate snapshot)
+          // and in the block chunk processor (from the snapshot at sequencing time).
           val decompressionPolicy = DecompressionPolicy.HardcodedDefault
           // Synchronizer limits for collection sizes are part of the static synchronizer parameters,
           // so they can be applied here before we resolve the topology snapshot for this event.

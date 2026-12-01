@@ -256,23 +256,6 @@ final class TimedIndexService(delegate: IndexService, metrics: LedgerApiServerMe
       delegate.lookupContractKey(readers, key, pageToken, limit),
     )
 
-  // TODO(i16065): Re-enable getEventsByContractKey tests
-//  override def getEventsByContractKey(
-//      contractKey: Value,
-//      templateId: Ref.Identifier,
-//      requestingParties: Set[Ref.Party],
-//      endExclusiveSeqId: Option[Long],
-//  )(implicit loggingContext: LoggingContextWithTrace): Future[GetEventsByContractKeyResponse] =
-//    Timed.future(
-//      metrics.services.index.getEventsByContractKey,
-//      delegate.getEventsByContractKey(
-//        contractKey,
-//        templateId,
-//        requestingParties,
-//        endExclusiveSeqId,
-//      ),
-//    )
-
   override def updatesPage(getUpdatesPageRequest: GetUpdatesPageRequest)(implicit
       loggingContext: LoggingContextWithTrace
   ): Future[GetUpdatesPageResponse] = Timed.future(

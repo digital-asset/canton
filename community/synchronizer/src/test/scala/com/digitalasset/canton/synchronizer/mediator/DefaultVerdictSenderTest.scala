@@ -52,6 +52,7 @@ import com.digitalasset.canton.{
 }
 import com.digitalasset.nonempty.NonEmpty
 import org.scalatest.wordspec.AsyncWordSpec
+import org.slf4j.event.Level
 
 import java.time.Duration
 import scala.concurrent.{ExecutionContext, Future}
@@ -85,6 +86,44 @@ final class DefaultVerdictSenderTest
   )
 
   "DefaultVerdictSender" should {
+    "skip results with no informee participants and still send other results" in {
+      val tester = TestHelper(
+        mediatorId = activeMediator1,
+        transactionMediatorGroup = mediatorGroupRecipient,
+      )
+      val request =
+        InformeeMessage(
+          tester.factory.mkFullInformeeTree(),
+          Signature.noSignature,
+          testedProtocolVersion,
+        )
+      request.allInformees shouldBe empty
+
+      loggerFactory
+        .assertLogs(
+          tester.verdictSender
+            .sendResult(
+              tester.requestId,
+              request,
+              Verdict.Approve.create(testedProtocolVersion),
+              tester.decisionTime,
+            )
+            .failOnShutdown,
+          entry => {
+            entry.level shouldBe Level.WARN
+            entry.message shouldBe
+              s"Failed to create or send result message for ${tester.requestId}: No active participants for informees"
+          },
+        )
+        .flatMap { _ =>
+          tester.interceptedMessages shouldBe empty
+          tester.sendApproval()
+        }
+        .map { _ =>
+          tester.interceptedMessages should have size 1
+        }
+    }
+
     "work for pv <= dev" should {
       "send approvals" in {
         val tester = TestHelper(

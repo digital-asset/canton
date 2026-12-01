@@ -4,7 +4,7 @@
 package com.digitalasset.canton.participant.protocol.reassignment
 
 import com.digitalasset.canton.*
-import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, NonNegativeLong}
+import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, NonNegativeLong, PositiveInt}
 import com.digitalasset.canton.crypto.*
 import com.digitalasset.canton.crypto.provider.symbolic.SymbolicPureCrypto
 import com.digitalasset.canton.data.ReassignmentRef.ReassignmentIdRef
@@ -32,11 +32,18 @@ import com.digitalasset.canton.participant.protocol.reassignment.ReassignmentVal
   MultiSynchronizerIsNotEnabled,
   PackageIdUnknownOrUnvetted,
   ReassigningParticipantsMismatch,
+  StoredContractMismatch,
   SubmitterMustBeStakeholder,
 }
 import com.digitalasset.canton.participant.protocol.submission.SeedGenerator
 import com.digitalasset.canton.participant.protocol.submission.TransactionTreeFactory.PackageUnknownTo
+import com.digitalasset.canton.participant.protocol.validation.{
+  LegacyContractV11StoreCheck,
+  LegacyContractV11StoreCheckTest,
+}
 import com.digitalasset.canton.participant.store.ReassignmentStore.UnknownReassignmentId
+import com.digitalasset.canton.participant.store.memory.InMemoryContractStore
+import com.digitalasset.canton.participant.sync.SyncServiceError.SyncServiceAlarm
 import com.digitalasset.canton.protocol.*
 import com.digitalasset.canton.sequencing.protocol.{
   MediatorGroupRecipient,
@@ -152,12 +159,46 @@ final class AssignmentValidationTest
   private def assignmentValidation(
       participantId: ParticipantId = submittingParticipant,
       contractValidator: ContractValidator = ContractValidator.AllowAll,
+      legacyContractV11StoreCheck: LegacyContractV11StoreCheck =
+        LegacyContractV11StoreCheck.Disabled,
   ) =
-    testInstance(targetSynchronizer, cryptoSnapshot, None, participantId, contractValidator)
+    testInstance(
+      targetSynchronizer,
+      cryptoSnapshot,
+      None,
+      participantId,
+      contractValidator,
+      legacyContractV11StoreCheck,
+    )
 
   private val activenessF = FutureUnlessShutdown.pure(mkActivenessResult())
 
   private val reassignmentId = ReassignmentId.tryCreate("00")
+
+  /** Validates the assignment of a V11 contract that differs from the copy in the contract store.
+    *
+    * @return
+    *   the id of the contract and the validation result
+    */
+  private def validateV11ContractDifferingFromStore()
+      : (LfContractId, AssignmentValidationResult) = {
+    val (stored, tampered) = LegacyContractV11StoreCheckTest.contractWithSwappedMaps(
+      signatories = Set(signatory),
+      stakeholders = Set(signatory, observer),
+    )
+    val store = new InMemoryContractStore(timeouts, loggerFactory)
+    store.storeContract(stored).futureValueUS
+
+    val result = assignmentValidation(
+      legacyContractV11StoreCheck = LegacyContractV11StoreCheck.Enabled(store, PositiveInt.one)
+    ).perform(
+      unassignmentDataE = Left(UnknownReassignmentId(reassignmentId)),
+      activenessF = activenessF,
+    )(mkParsedRequest(makeFullAssignmentTree(reassignmentId, tampered)))
+      .futureValueUS
+      .value
+    stored.contractId -> result
+  }
 
   val engineController =
     EngineController(submittingParticipant, RequestId(CantonTimestamp.Epoch), loggerFactory)
@@ -563,6 +604,24 @@ final class AssignmentValidationTest
       result.reassigningParticipantValidationResult.contractAuthenticationResultF.futureValueUS.value shouldBe ()
     }
 
+    "create a common validation failure if a V11 contract differs from the stored copy" onlyRunWithOrGreaterThan
+      ProtocolVersion.legacyContractV11ReassignmentStoreCheck in {
+        val (contractId, result) = loggerFactory.assertLogs(
+          validateV11ContractDifferingFromStore(),
+          _.shouldBeCantonError(SyncServiceAlarm, _ should startWith("Contract data mismatch")),
+        )
+        result.commonValidationResult.storeCheckResult.value shouldBe
+          StoredContractMismatch(ReassignmentIdRef(reassignmentId), contractId)
+        result.isSuccessful.futureValueUS shouldBe false
+      }
+
+    "not compare V11 contracts with the stored copy before the protocol version of the check" onlyRunLessThan
+      ProtocolVersion.legacyContractV11ReassignmentStoreCheck in {
+        // No alarm is expected.
+        val (_, result) = loggerFactory.assertLogs(validateV11ContractDifferingFromStore())
+        result.commonValidationResult.contractAuthenticationResultF.futureValueUS.value shouldBe ()
+      }
+
     "create a common validation failure if the contract serialization version is not supported by the target synchronizer" onlyRunWhen (
       testedProtocolVersion > ProtocolVersion.v36 && testedProtocolVersion < ProtocolVersion.dev
     ) in {
@@ -706,6 +765,8 @@ final class AssignmentValidationTest
       awaitTimestampOverride: Option[Future[Unit]],
       participantId: ParticipantId,
       contractValidator: ContractValidator = ContractValidator.AllowAll,
+      legacyContractV11StoreCheck: LegacyContractV11StoreCheck =
+        LegacyContractV11StoreCheck.Disabled,
   ): AssignmentValidation =
     new AssignmentValidation(
       targetPsid = synchronizerId,
@@ -720,6 +781,7 @@ final class AssignmentValidationTest
       ),
       loggerFactory = loggerFactory,
       contractValidator = contractValidator,
+      legacyContractV11StoreCheck = legacyContractV11StoreCheck,
     )
 
   private def makeFullAssignmentTree(

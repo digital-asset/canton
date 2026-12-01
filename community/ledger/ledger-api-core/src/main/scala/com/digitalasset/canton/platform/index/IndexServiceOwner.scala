@@ -153,6 +153,7 @@ final class IndexServiceOwner(
         updateServiceConfig = updateServiceConfig,
         maxRejectedCompletionsByHash = config.maxRejectedCompletionsByHash,
         acsFilteringParallelism = config.acsFilteringParallelism,
+        lapiContractStore = participantContractStore,
       )
     } yield new TimedIndexService(indexService, metrics)
   }

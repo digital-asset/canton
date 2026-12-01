@@ -7,6 +7,8 @@ import cats.syntax.either.*
 import com.digitalasset.canton.ProtoDeserializationError
 import com.digitalasset.canton.data.{DeduplicationPeriod, Offset}
 import com.digitalasset.canton.serialization.ProtoConverter.{DurationConverter, ParsingResult}
+import com.digitalasset.canton.validation.ProtoValidation
+import com.digitalasset.canton.version.ProtocolVersionValidation
 
 final case class SerializableDeduplicationPeriod(deduplicationPeriod: DeduplicationPeriod) {
   def toProtoV30: v30.DeduplicationPeriod = deduplicationPeriod match {
@@ -26,14 +28,15 @@ final case class SerializableDeduplicationPeriod(deduplicationPeriod: Deduplicat
 }
 object SerializableDeduplicationPeriod {
   def fromProtoV30(
-      deduplicationPeriodP: v30.DeduplicationPeriod
+      pvv: ProtocolVersionValidation,
+      deduplicationPeriodP: v30.DeduplicationPeriod,
   ): ParsingResult[DeduplicationPeriod] = {
     val dedupP = v30.DeduplicationPeriod.Period
     deduplicationPeriodP.period match {
       case dedupP.Empty => Left(ProtoDeserializationError.FieldNotSet("DeduplicationPeriod.value"))
       case dedupP.Duration(duration) =>
-        DurationConverter
-          .fromProtoPrimitive(duration)
+        ProtoValidation
+          .validateDuration(duration, "duration", pvv)
           .flatMap { parsedDuration =>
             DeduplicationPeriod.DeduplicationDuration
               .create(parsedDuration)

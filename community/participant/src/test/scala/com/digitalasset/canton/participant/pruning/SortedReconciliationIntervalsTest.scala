@@ -354,6 +354,30 @@ class SortedReconciliationIntervalsTest
     }
   }
 
+  "SortedReconciliationIntervals.commitmentPeriodPrecedingFixedLowerBound" should {
+    def intervalsWithLength(seconds: Long): SortedReconciliationIntervals =
+      SortedReconciliationIntervals
+        .create(Seq(mkParameters(CantonTimestamp.MinValue, seconds)), CantonTimestamp.MaxValue)
+        .value
+
+    "start the period one reconciliation interval before its end" in {
+      intervalsWithLength(5).commitmentPeriodPrecedingFixedLowerBound(
+        fromEpochSecond(10),
+        endOfPreviousPeriod = None,
+      ) shouldBe Some(mkCommitmentPeriod((5L, 10L)))
+    }
+
+    "start the period at MinValue instead of throwing if the interval reaches below MinValue" in {
+      val fullRangeSeconds =
+        CantonTimestamp.MaxValue.getEpochSecond - CantonTimestamp.MinValue.getEpochSecond
+
+      intervalsWithLength(fullRangeSeconds).commitmentPeriodPrecedingFixedLowerBound(
+        fromEpochSecond(0),
+        endOfPreviousPeriod = None,
+      ) shouldBe Some(mkCommitmentPeriod((CantonTimestamp.MinValue.getEpochSecond, 0L)))
+    }
+  }
+
   "SortedReconciliationIntervals.commitmentPeriodPreceding" must {
     import SortedReconciliationIntervalsTestHelpers.*
 

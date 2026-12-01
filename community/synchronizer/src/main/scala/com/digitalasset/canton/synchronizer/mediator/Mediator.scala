@@ -501,7 +501,10 @@ private[mediator] object Mediator {
       cleanTs: CantonTimestamp,
   ): CantonTimestamp = {
     lazy val timeout = synchronizerParameters.parameters.confirmationResponseTimeout
-    lazy val cappedSafePruningTs = synchronizerParameters.validFrom.max(cleanTs - timeout)
+    // `validFrom` is the lower cap also when `cleanTs - timeout` lies before the timestamp range
+    lazy val cappedSafePruningTs = cleanTs
+      .safeSubtract(timeout)
+      .fold(_ => synchronizerParameters.validFrom, synchronizerParameters.validFrom.max)
 
     if (cleanTs <= synchronizerParameters.validFrom) // If these parameters apply only to the future
       cleanTs
@@ -512,7 +515,8 @@ private[mediator] object Mediator {
           // cleanTs falls within the validity period of the synchronizer parameters
           if (cleanTs <= validUntil) cappedSafePruningTs
           // requests governed by the synchronizer parameters have all been processed completely
-          else if (validUntil + timeout <= cleanTs) cleanTs
+          // (a bound beyond the timestamp range is never reached)
+          else if (validUntil.safeAdd(timeout).exists(_ <= cleanTs)) cleanTs
           // some pending requests governed by the synchronizer parameters could still time out
           else cappedSafePruningTs
       }

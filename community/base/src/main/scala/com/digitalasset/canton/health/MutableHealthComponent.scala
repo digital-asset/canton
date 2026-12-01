@@ -25,7 +25,8 @@ class MutableHealthQuasiComponent[H <: HealthQuasiComponent](
     override protected val initialHealthState: H#State,
     override protected val timeouts: ProcessingTimeout,
     initialClosingState: H#State,
-) extends CloseableHealthQuasiComponent
+)(implicit prettyH: Pretty[H#State])
+    extends CloseableHealthQuasiComponent
     with CompositeHealthElement[Unit, H]
     with NamedLogging {
   override type State = H#State
@@ -41,7 +42,7 @@ class MutableHealthQuasiComponent[H <: HealthQuasiComponent](
   def set(element: H): Unit =
     alterDependencies(remove = Set.empty, add = Map(() -> element))
 
-  override protected def prettyState: Pretty[H#State] = implicitly[Pretty[H#State]]
+  override protected def prettyState: Pretty[H#State] = prettyH
 
   override protected def combineDependentStates: State =
     currentDelegate.map(_.getState).getOrElse(initialHealthState)

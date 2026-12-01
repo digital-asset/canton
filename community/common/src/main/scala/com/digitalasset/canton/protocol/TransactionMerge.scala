@@ -79,6 +79,7 @@ object TransactionMerge {
     *   merging; in case of errors, the request should be rejected. If the mediator approves
     *   nevertheless, the transaction should be committed.
     */
+  @SuppressWarnings(Array("org.wartremover.warts.Equals"))
   def merge(
       transactionsWithRollbackScopes: NonEmpty[
         Seq[WithRollbackScope[WellFormedTransaction[WithAbsoluteSuffixes]]]

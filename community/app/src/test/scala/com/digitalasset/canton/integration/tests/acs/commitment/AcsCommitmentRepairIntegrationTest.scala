@@ -15,7 +15,7 @@ import com.digitalasset.canton.console.{LocalParticipantReference, LocalSequence
 import com.digitalasset.canton.crypto.LtHash16
 import com.digitalasset.canton.examples.java.iou.Iou
 import com.digitalasset.canton.integration.plugins.UseBftSequencer.MultiSynchronizer
-import com.digitalasset.canton.integration.plugins.{UseBftSequencer, UseH2, UsePostgres}
+import com.digitalasset.canton.integration.plugins.{UseBftSequencer, UsePostgres}
 import com.digitalasset.canton.integration.tests.acs.commitment.util.{
   CommitmentTestUtil,
   IntervalDuration,
@@ -48,11 +48,26 @@ import java.time.Duration as JDuration
 import scala.collection.immutable.SortedSet
 import scala.concurrent.Future
 
-trait AcsCommitmentRepairIntegrationTest
+// TODO(#37720): Fix this test before removing the old commitment processor with the removal of PV37
+@UnstableTest
+final class AcsCommitmentRepairIntegrationTestPostgres
     extends CommunityIntegrationTest
     with SharedEnvironment
     with SortedReconciliationIntervalsHelpers
     with CommitmentTestUtil {
+
+  registerPlugin(new UsePostgres(loggerFactory))
+  registerPlugin(
+    new UseBftSequencer(
+      loggerFactory,
+      sequencerGroups = MultiSynchronizer(
+        Seq(
+          Set(InstanceName.tryCreate("sequencer1")),
+          Set(InstanceName.tryCreate("sequencer2")),
+        )
+      ),
+    )
+  )
 
   private val interval: JDuration = JDuration.ofSeconds(5)
   private implicit val intervalDuration: IntervalDuration = IntervalDuration(interval)
@@ -488,38 +503,4 @@ trait AcsCommitmentRepairIntegrationTest
         res.futureValue
     }
   }
-}
-
-// TODO(#37720): Fix this test before removing the old commitment processor with the removal of PV37
-@UnstableTest
-class AcsCommitmentRepairIntegrationTestPostgres extends AcsCommitmentRepairIntegrationTest {
-  registerPlugin(new UsePostgres(loggerFactory))
-  registerPlugin(
-    new UseBftSequencer(
-      loggerFactory,
-      sequencerGroups = MultiSynchronizer(
-        Seq(
-          Set(InstanceName.tryCreate("sequencer1")),
-          Set(InstanceName.tryCreate("sequencer2")),
-        )
-      ),
-    )
-  )
-}
-
-// TODO(#37720): Fix this test before removing the old commitment processor with the removal of PV37
-@UnstableTest
-class AcsCommitmentRepairIntegrationTestH2 extends AcsCommitmentRepairIntegrationTest {
-  registerPlugin(new UseH2(loggerFactory))
-  registerPlugin(
-    new UseBftSequencer(
-      loggerFactory,
-      sequencerGroups = MultiSynchronizer(
-        Seq(
-          Set(InstanceName.tryCreate("sequencer1")),
-          Set(InstanceName.tryCreate("sequencer2")),
-        )
-      ),
-    )
-  )
 }

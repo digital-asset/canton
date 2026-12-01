@@ -21,6 +21,7 @@ import com.digitalasset.canton.participant.protocol.submission.{
   InFlightSubmissionSynchronizerTracker,
   SeedGenerator,
 }
+import com.digitalasset.canton.participant.protocol.validation.LegacyContractV11StoreCheck
 import com.digitalasset.canton.participant.store.memory.PackageMetadataView
 import com.digitalasset.canton.participant.sync.SyncEphemeralState
 import com.digitalasset.canton.platform.apiserver.services.command.TrafficEnforcementBackend
@@ -76,6 +77,7 @@ class UnassignmentProcessor private (
         seedGenerator,
         staticSynchronizerParameters,
         contractValidator,
+        LegacyContractV11StoreCheck(ephemeral.contractStore, participantNodeParameters),
         clock,
         sourceProtocolVersion,
         reassignmentMetrics,
@@ -123,6 +125,7 @@ class UnassignmentProcessor private (
       seedGenerator,
       staticSynchronizerParameters,
       contractValidator,
+      LegacyContractV11StoreCheck(ephemeral.contractStore, participantNodeParameters),
       clock,
       sourceProtocolVersion,
       reassignmentMetrics,

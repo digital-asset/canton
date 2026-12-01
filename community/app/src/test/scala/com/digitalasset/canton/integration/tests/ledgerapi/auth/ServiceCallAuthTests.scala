@@ -68,7 +68,7 @@ trait ServiceCallAuthTests
       filtersByParty = Map(party -> Filters(Nil)),
       filtersForAnyParty = None,
       verbose = false,
-      filtersByContractId = Seq.empty,
+      filtersByContractId = None,
     )
 
   protected def updateFormat(
@@ -95,7 +95,7 @@ trait ServiceCallAuthTests
         filtersByParty = Map.empty,
         filtersForAnyParty = Some(Filters(Nil)),
         verbose = false,
-        filtersByContractId = Seq.empty,
+        filtersByContractId = None,
       )
     )
 

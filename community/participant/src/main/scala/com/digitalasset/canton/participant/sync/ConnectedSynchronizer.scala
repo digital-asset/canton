@@ -1141,8 +1141,10 @@ class ConnectedSynchronizer(
       f: => EitherT[FutureUnlessShutdown, ERROR, FutureUnlessShutdown[RESULT]]
   )(implicit
       traceContext: TraceContext
-  ): EitherT[Future, ERROR, FutureUnlessShutdown[RESULT]] =
-    synchronizeWithClosing(name)(Nested(f)).value.onShutdown(Left(onClosing))
+  ): EitherT[FutureUnlessShutdown, ERROR, FutureUnlessShutdown[RESULT]] =
+    EitherT(
+      synchronizeWithClosing(name)(Nested(f)).value.value.transformOnShutdown(Left(onClosing))
+    )
 
   /** @param reassignContracts
     *   Reassigns the input contracts of the transaction to this synchronizer.
@@ -1160,7 +1162,7 @@ class ConnectedSynchronizer(
       reassignContracts: () => EitherT[FutureUnlessShutdown, TransactionRoutingError, Unit],
   )(implicit
       traceContext: TraceContext
-  ): EitherT[Future, TransactionSubmissionError, FutureUnlessShutdown[
+  ): EitherT[FutureUnlessShutdown, TransactionSubmissionError, FutureUnlessShutdown[
     TransactionSubmissionResult
   ]] =
     synchronizeSubmissionWithClosing[
@@ -1188,7 +1190,7 @@ class ConnectedSynchronizer(
       accounting: SubmissionAccounting,
   )(implicit
       traceContext: TraceContext
-  ): EitherT[Future, ReassignmentProcessorError, FutureUnlessShutdown[
+  ): EitherT[FutureUnlessShutdown, ReassignmentProcessorError, FutureUnlessShutdown[
     UnassignmentProcessingSteps.SubmissionResult
   ]] = submitUnassignmentsInternal(
     submissionInfo,
@@ -1217,7 +1219,7 @@ class ConnectedSynchronizer(
       accounting: SubmissionAccounting,
   )(implicit
       traceContext: TraceContext
-  ): EitherT[Future, ReassignmentProcessorError, FutureUnlessShutdown[
+  ): EitherT[FutureUnlessShutdown, ReassignmentProcessorError, FutureUnlessShutdown[
     UnassignmentProcessingSteps.SubmissionResult
   ]] = submitUnassignmentsInternal(
     submissionInfo,
@@ -1247,7 +1249,7 @@ class ConnectedSynchronizer(
       changeIdHash: ChangeIdHash,
   )(implicit
       traceContext: TraceContext
-  ): EitherT[Future, ReassignmentProcessorError, FutureUnlessShutdown[
+  ): EitherT[FutureUnlessShutdown, ReassignmentProcessorError, FutureUnlessShutdown[
     UnassignmentProcessingSteps.SubmissionResult
   ]] =
     synchronizeSubmissionWithClosing[
@@ -1290,7 +1292,7 @@ class ConnectedSynchronizer(
       accounting: SubmissionAccounting,
   )(implicit
       traceContext: TraceContext
-  ): EitherT[Future, ReassignmentProcessorError, FutureUnlessShutdown[
+  ): EitherT[FutureUnlessShutdown, ReassignmentProcessorError, FutureUnlessShutdown[
     AssignmentProcessingSteps.SubmissionResult
   ]] =
     synchronizeSubmissionWithClosing[

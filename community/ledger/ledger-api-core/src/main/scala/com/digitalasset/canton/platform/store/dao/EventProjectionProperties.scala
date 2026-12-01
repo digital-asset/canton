@@ -133,9 +133,34 @@ object EventProjectionProperties {
         interfaceImplementedBy,
         resolveTypeConRef,
       ),
+      contractIdProjections = contractIdProjections(
+        eventFormat,
+        interfaceImplementedBy,
+        resolveTypeConRef,
+      ),
     )(
       interfaceViewPackageUpgrade = interfaceViewPackageUpgrade
     )
+
+  /** Builds the per contract id projections from the contract id filters of the event format.
+    * Multiple filters for the same contract id are merged.
+    */
+  private def contractIdProjections(
+      apiEventFormat: EventFormat,
+      interfaceImplementedBy: FullIdentifier => Set[FullIdentifier],
+      resolveTypeConRef: NameTypeConRef => Set[FullIdentifier],
+  ): ContractIdProjections =
+    apiEventFormat.filtersByContractId.fold(ContractIdProjections.empty) { contractIdFilters =>
+      ContractIdProjections.withImplementors(
+        projections = contractIdFilters.filters.groupMapReduce(_.contractId)(filter =>
+          Projection(
+            interfaces = filter.includeInterfaceViews.view.flatMap(resolveTypeConRef).toSet,
+            createdEventBlob = filter.includeCreatedEventBlob,
+          )
+        )(_ append _),
+        interfaceImplementedBy = interfaceImplementedBy,
+      )
+    }
 
   @VisibleForTesting
   val UseOriginalViewPackageId: InterfaceViewPackageUpgrade =

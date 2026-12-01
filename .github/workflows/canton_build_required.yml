@@ -19,8 +19,10 @@ on:
         type: string
         default: none
 
-# On main and release-line branches, each run gets a unique concurrency group (based on run_id),
-# so runs never cancel or wait for each other.
+# On release-line branches and merge_group, each run gets a unique concurrency group (based on
+# run_id), so runs never cancel or wait for each other.
+# Pushes to main share one group without cancelling: at most one run is active and one is pending,
+# and a newer push replaces the pending run, so intermediate commits may be skipped.
 # Any PR event (a push, or marking the PR ready for review) cancels the PR's active run.
 # The planner reuses results only from completed runs, so marking a PR ready while its
 # draft run is still going reruns those tests.
@@ -30,6 +32,7 @@ concurrency:
       case(
         github.event_name == 'pull_request', format('{0}-pr-{1}', github.workflow, github.event.pull_request.number),
         github.event_name == 'merge_group', github.run_id,
+        github.event_name == 'push' && github.ref_name == 'main', format('{0}-main', github.workflow),
         github.ref_name == 'main', github.run_id,
         startsWith(github.ref_name, 'release-line'), github.run_id,
         format('{0}-{1}', github.workflow, github.ref_name)
@@ -72,8 +75,8 @@ jobs:
     outputs:
       draft-only: ${{ steps.plan.outputs.draft-only }}
       receipt-name: ${{ env.RECEIPT_NAME }}
-      reuse-test-37: ${{ steps.plan.outputs.reuse-test-37 }}
-      reuse-crash-recovery-37: ${{ steps.plan.outputs.reuse-crash-recovery-37 }}
+      reuse-test-38: ${{ steps.plan.outputs.reuse-test-38 }}
+      reuse-crash-recovery-38: ${{ steps.plan.outputs.reuse-crash-recovery-38 }}
     steps:
       - name: Find earlier test results for this PR head
         id: lookup
@@ -134,8 +137,8 @@ jobs:
               }
             }
             const reuse = {
-              'test-37': passed.includes('test_37'),
-              'crash-recovery-37': passed.includes('crash_recovery_test_37'),
+              'test-38': passed.includes('test_38'),
+              'crash-recovery-38': passed.includes('crash_recovery_test_38'),
             };
             core.setOutput('draft-only', process.env.DRAFT_ONLY);
             for (const [job, reused] of Object.entries(reuse)) core.setOutput(`reuse-${job}`, String(reused));
@@ -197,39 +200,6 @@ jobs:
       reset_classes_if_requested: true
       runner: ${{ needs.pick_runner.outputs.runner }}
 
-  test_36:
-    name: Test protocol version 36
-    needs: [pick_runner, plan_ci, compile]
-    if: |
-      github.event_name == 'push' &&
-      github.ref_type == 'branch' &&
-      (github.ref_name == 'main' || startsWith(github.ref_name, 'release-line'))
-    uses: ./.github/workflows/_test.yml
-    secrets: inherit
-    with:
-      include_only_requires_external_kms_tests: false
-      override_java_version_for_tests: ""
-      protocol_version: '36'
-      job_name: test
-      runner: ${{ needs.pick_runner.outputs.runner }}
-
-  test_36_requires_external_kms:
-    name: Test protocol version 36 (RequiresExternalKms)
-    needs: [pick_runner, plan_ci, compile]
-    if: |
-      needs.plan_ci.outputs.draft-only != 'true' &&
-      github.event_name != 'merge_group' &&
-      (github.event_name != 'pull_request' ||
-       github.event.pull_request.head.repo.full_name == github.repository)
-    uses: ./.github/workflows/_test.yml
-    secrets: inherit
-    with:
-      include_only_requires_external_kms_tests: true
-      override_java_version_for_tests: ""
-      protocol_version: '36'
-      job_name: test_requires_external_kms
-      runner: ${{ needs.pick_runner.outputs.runner }}
-
   build_docs:
     name: Build Docs
     needs:
@@ -278,33 +248,41 @@ jobs:
   crash_recovery_test_37:
     name: Crash Recovery Test 37
     needs: [pick_runner, plan_ci, compile]
-    # Part of draft PR coverage; skipped when a passing result for this PR head is reused.
+    # Not on PRs: PV38 is the stable version they test. Main and release lines still run PV37.
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
+    uses: ./.github/workflows/_crash_recovery_test.yml
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+      protocol_version: '37'
+
+  crash_recovery_test_38_requires_external_kms:
+    name: Crash Recovery Test 38 (RequiresExternalKms)
+    needs: [pick_runner, compile]
     if: |
-      needs.plan_ci.outputs.reuse-crash-recovery-37 != 'true' &&
+      github.event_name == 'push' &&
+      github.ref_type == 'branch' &&
+      (github.ref_name == 'main' || startsWith(github.ref_name, 'release-line-'))
+    uses: ./.github/workflows/_crash_recovery_test.yml
+    secrets: inherit
+    with:
+      include_only_requires_external_kms_tests: true
+      job_name: crash_recovery_test_38_requires_external_kms
+      runner: ${{ needs.pick_runner.outputs.runner }}
+      protocol_version: '38'
+  crash_recovery_test_38:
+    name: Crash Recovery Test 38
+    needs: [pick_runner, plan_ci, compile]
+    if: |
+      needs.plan_ci.outputs.reuse-crash-recovery-38 != 'true' &&
       github.event_name != 'merge_group'
     uses: ./.github/workflows/_crash_recovery_test.yml
     secrets: inherit
     with:
       runner: ${{ needs.pick_runner.outputs.runner }}
-      protocol_version: '37'
+      protocol_version: '38'
 
-  crash_recovery_test_37_requires_external_kms:
-    name: Crash Recovery Test 37 (RequiresExternalKms)
-    needs: [pick_runner, plan_ci, compile]
-    if: |
-      needs.plan_ci.outputs.draft-only != 'true' &&
-      github.event_name != 'merge_group' &&
-      (github.event_name != 'pull_request' ||
-       github.event.pull_request.head.repo.full_name == github.repository)
-    uses: ./.github/workflows/_crash_recovery_test.yml
-    secrets: inherit
-    with:
-      include_only_requires_external_kms_tests: true
-      job_name: crash_recovery_test_requires_external_kms
-      runner: ${{ needs.pick_runner.outputs.runner }}
-      protocol_version: '37'
-
-  ledger_api_compatibility_tests_37:
+  ledger_api_compatibility_tests_38:
     name: Ledger API Compatibility Tests
     needs: [pick_runner, compile]
     # Not on main: main gets this coverage from the nightly run (#36151).
@@ -318,8 +296,7 @@ jobs:
     secrets: inherit
     with:
       runner: ${{ needs.pick_runner.outputs.runner }}
-      protocol_version: '37'
-
+      protocol_version: '38'
   package_community:
     name: Package Community
     needs: [pick_runner, plan_ci, compile]
@@ -387,16 +364,6 @@ jobs:
     with:
       runner: ${{ needs.pick_runner.outputs.runner }}
 
-  sequential_test_37:
-    name: Sequential Test
-    if: github.event_name == 'push'
-    needs: [pick_runner, compile]
-    uses: ./.github/workflows/_sequential_test.yml
-    secrets: inherit
-    with:
-      runner: ${{ needs.pick_runner.outputs.runner }}
-      protocol_version: '37'
-
   smoke_test:
     name: Smoke Test
     needs: [pick_runner, compile]
@@ -411,17 +378,17 @@ jobs:
     needs: [pick_runner, plan_ci, compile]
     if: |
       needs.plan_ci.outputs.draft-only != 'true' &&
-      github.event_name != 'merge_group' && github.ref_type != 'tag'
+      github.event_name != 'merge_group' && github.ref_type != 'tag' &&
+      !(github.event_name == 'push' && github.ref == 'refs/heads/main')
     uses: ./.github/workflows/_test_data_continuity_dumps.yml
-    # Full coverage on main and release-line branches, scoped down on regular PR branches. A PR
-    # targeting a release-line still gets full coverage from the push to the release-line branch
-    # once it merges, right before the release that usually follows.
+    # The full main run is in canton_nightly; keep scoped PR coverage and full coverage on
+    # release-line pushes here.
     with:
       full_coverage: >-
         ${{
           github.event_name == 'push' &&
           github.ref_type == 'branch' &&
-          (github.ref_name == 'main' || startsWith(github.ref_name, 'release-line'))
+          startsWith(github.ref_name, 'release-line')
         }}
       runner: ${{ needs.pick_runner.outputs.runner }}
     secrets: inherit
@@ -439,47 +406,192 @@ jobs:
 
   test_37:
     name: Test Protocol Version 37
-    needs: [pick_runner, plan_ci, compile]
+    needs: [pick_runner, compile]
+    # Not on PRs: PV38 is the stable version they test. Main and release lines still run PV37.
     if: |
-      needs.plan_ci.outputs.reuse-test-37 != 'true' &&
+      github.event_name != 'pull_request' &&
       github.event_name != 'merge_group' && github.ref_type != 'tag'
     uses: ./.github/workflows/_test.yml
     secrets: inherit
     with:
       protocol_version: '37'
       job_name: test_37
+      test_environment_concurrency: 4
       runner: ${{ needs.pick_runner.outputs.runner }}
 
-  test_37_requires_external_kms:
-    name: Test Protocol Version 37 (RequiresExternalKms)
-    needs: [pick_runner, plan_ci, compile]
+  detect_new_tests:
+    name: 'Added Tests: Select'
+    needs: [plan_ci, compile]
+    # Pull requests only: the merge queue and branch pushes run every test anyway.
     if: |
-      needs.plan_ci.outputs.draft-only != 'true' &&
-      github.event_name != 'merge_group' &&
-      github.ref_type != 'tag'  &&
-      (github.event_name != 'pull_request' ||
-      github.event.pull_request.head.repo.full_name == github.repository)
+      github.event_name == 'pull_request' &&
+      needs.plan_ci.outputs.draft-only != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      tests: ${{ steps.detect.outputs.tests }}
+      dev_tests: ${{ steps.detect.outputs.dev_tests }}
+    env:
+      # Each selected class runs 50 times (the runner and repetition defaults of
+      # _test_many_times.yml); the cap bounds the cost of a PR that adds many tests.
+      # Integration tests are the likely flakes, so they take the budget first.
+      NEW_TESTS_MAX_CLASSES: 3
+      # On PV dev each selected class runs once, all of them one after another on one runner, so
+      # a higher cap still keeps that run short.
+      NEW_TESTS_DEV_MAX_CLASSES: 10
+      BASE_REF: ${{ github.event.pull_request.base.ref }}
+    steps:
+      # Depth 2 reaches the base side of GitHub's synthetic merge commit, so HEAD^1...HEAD is
+      # exactly what the PR adds on top of the current base.
+      - name: Checkout
+        uses: actions/checkout@v5
+        with: {fetch-depth: 2}
+
+      - name: Download test class names
+        uses: actions/download-artifact@v7
+        with:
+          name: test-full-class-names
+          path: .
+
+      - name: List test classes in added test files
+        id: detect
+        shell: bash
+        run: |
+          list_new_tests() {
+            python3 scripts/ci/list_new_test_classes.py \
+              --base HEAD^1 --head HEAD \
+              --test-classes-file test-full-class-names.log \
+              --exclude-patterns-file scripts/ci/split-tests/ordinary_tests_exclude_patterns.txt \
+              --max-classes "$1" \
+              --prefer-pattern '\.integration\.tests\.'
+          }
+
+          many=$(list_new_tests "$NEW_TESTS_MAX_CLASSES")
+          echo "$many"
+          echo "tests=$(jq -r '.selected | join(" ")' <<< "$many")" >> "$GITHUB_OUTPUT"
+
+          dev='{"selected": [], "over_limit": []}'
+          # PV dev changes land only on main, never on a release line.
+          if [[ "$BASE_REF" == "main" ]]; then
+            dev=$(list_new_tests "$NEW_TESTS_DEV_MAX_CLASSES")
+            echo "$dev"
+          fi
+          echo "dev_tests=$(jq -r '.selected | join(" ")' <<< "$dev")" >> "$GITHUB_OUTPUT"
+
+          docs="https://github.com/$GITHUB_REPOSITORY/blob/main/contributing/7_ci-github-actions-usage.md"
+          {
+            echo "### Added tests"
+            echo "Test classes in test files that this PR adds run many times to catch flakes, and"
+            echo "once on PV dev on PRs to main. A failure blocks the PR and is not rerun"
+            echo "automatically. See [Tests added in a pull request]($docs#tests-added-in-a-pull-request)."
+            echo
+            if [[ $(jq '.selected | length' <<< "$many") -eq 0 ]]; then
+              echo "No test classes in added test files."
+            else
+              echo "Run many times without failed-test reruns:"
+              jq -r '.selected[] | "- `\(.)`"' <<< "$many"
+            fi
+            if [[ $(jq '.selected | length' <<< "$dev") -gt 0 ]]; then
+              echo "Run once on PV dev:"
+              jq -r '.selected[] | "- `\(.)`"' <<< "$dev"
+            elif [[ $(jq '.selected | length' <<< "$many") -gt 0 ]]; then
+              echo "Not run on PV dev: PV dev is tested only on PRs to main."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          # warn_over_limit <result> <limit> <what the selected classes get>
+          warn_over_limit() {
+            local over_limit
+            over_limit=$(jq -r '.over_limit | join(", ")' <<< "$1")
+            if [[ -n "$over_limit" ]]; then
+              echo "::warning::Only the first $2 added test classes $3. Not $3: $over_limit"
+              echo "Not $3 (over the limit of $2): $over_limit" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          }
+          warn_over_limit "$many" "$NEW_TESTS_MAX_CLASSES" "run many times"
+          warn_over_limit "$dev" "$NEW_TESTS_DEV_MAX_CLASSES" "run on PV dev"
+
+  new_tests_many_times:
+    name: 'Added Tests: Flakiness'
+    needs: [pick_runner, detect_new_tests]
+    if: needs.detect_new_tests.outputs.tests != ''
+    uses: ./.github/workflows/_test_many_times.yml
+    secrets: inherit
+    with:
+      tests: ${{ needs.detect_new_tests.outputs.tests }}
+      # Keep in sync with test_38, the PR-gating test job on the latest stable protocol version,
+      # so that both run the same tests on the same version.
+      protocol_version: '38'
+      # The same tests as test_38 runs, and no secrets needed, so fork PRs work as there.
+      ordinary_tests_only: true
+      job_name: new_tests_many_times
+      runner: ${{ needs.pick_runner.outputs.runner }}
+
+  new_tests_dev:
+    name: 'Added Tests: PV Dev'
+    needs: [pick_runner, detect_new_tests]
+    # Runs the added tests once on PV dev, which PRs do not test otherwise, so that a test that is
+    # broken on dev fails here instead of in test_dev on main. Like new_tests_many_times, it is in
+    # the failed-job rerun policy: a failed added test is flaky or broken, and a rerun would hide it.
+    if: needs.detect_new_tests.outputs.dev_tests != ''
+    uses: ./.github/workflows/_test_many_times.yml
+    secrets: inherit
+    with:
+      tests: ${{ needs.detect_new_tests.outputs.dev_tests }}
+      protocol_version: 'DEV'
+      runners: 1
+      repetitions: 1
+      ordinary_tests_only: true
+      job_name: new_tests_dev
+      runner: ${{ needs.pick_runner.outputs.runner }}
+
+  test_38_requires_external_kms:
+    name: Test Protocol Version 38 (RequiresExternalKms)
+    needs: [pick_runner, compile]
+    if: |
+      github.event_name == 'push' &&
+      github.ref_type == 'branch' &&
+      (github.ref_name == 'main' || startsWith(github.ref_name, 'release-line-'))
     uses: ./.github/workflows/_test.yml
     secrets: inherit
     with:
       include_only_requires_external_kms_tests: true
-      protocol_version: '37'
-      job_name: test_protocol_version_37_requires_external_kms
+      protocol_version: '38'
+      job_name: test_protocol_version_38_requires_external_kms
+      test_environment_concurrency: 4
+      runner: ${{ needs.pick_runner.outputs.runner }}
+  test_38:
+    name: Test Protocol Version 38
+    needs: [pick_runner, plan_ci, compile]
+    if: |
+      needs.plan_ci.outputs.reuse-test-38 != 'true' &&
+      github.event_name != 'merge_group' && github.ref_type != 'tag'
+    uses: ./.github/workflows/_test.yml
+    secrets: inherit
+    with:
+      protocol_version: '38'
+      job_name: test_38
+      test_environment_concurrency: 4
       runner: ${{ needs.pick_runner.outputs.runner }}
 
   test_dev:
     name: Test Protocol Version Dev
     needs: [pick_runner, compile]
-    if: github.event_name == 'push'
+    # NOTE: PRs and release lines never run this, so changes to PV dev must only land on main,
+    # never on a release line.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     uses: ./.github/workflows/_test.yml
     secrets: inherit
     with:
       protocol_version: 'DEV'
       job_name: test_dev
+      test_environment_concurrency: 4
       runner: ${{ needs.pick_runner.outputs.runner }}
 
-  toxiproxy_test_fast_37:
-    name: Toxiproxy Test Fast 37
+  toxiproxy_test_fast_38:
+    name: Toxiproxy Test Fast 38
     needs: [pick_runner, plan_ci, compile]
     if: |
       needs.plan_ci.outputs.draft-only != 'true' &&
@@ -488,46 +600,42 @@ jobs:
     secrets: inherit
     with:
       runner: ${{ needs.pick_runner.outputs.runner }}
-      protocol_version: '37'
+      protocol_version: '38'
 
-  toxiproxy_test_fast_37_requires_external_kms:
-    name: Toxiproxy Test Fast 37 (RequiresExternalKms)
-    needs: [pick_runner, plan_ci, compile]
+  toxiproxy_test_fast_38_requires_external_kms:
+    name: Toxiproxy Test Fast 38 (RequiresExternalKms)
+    needs: [pick_runner, compile]
     if: |
-      needs.plan_ci.outputs.draft-only != 'true' &&
-      github.event_name != 'merge_group'  &&
-      (github.event_name != 'pull_request' ||
-       github.event.pull_request.head.repo.full_name == github.repository)
+      github.event_name == 'push' &&
+      github.ref_type == 'branch' &&
+      (github.ref_name == 'main' || startsWith(github.ref_name, 'release-line-'))
     uses: ./.github/workflows/_toxiproxy_test_fast.yml
     secrets: inherit
     with:
       include_only_requires_external_kms_tests: true
-      job_name: toxiproxy_test_fast_requires_external_kms
+      job_name: toxiproxy_test_fast_38_requires_external_kms
       runner: ${{ needs.pick_runner.outputs.runner }}
-      protocol_version: '37'
-
-  unstable_test_37:
-    name: Unstable Test 37
+      protocol_version: '38'
+  unstable_test_38:
+    name: Unstable Test 38
     needs: [pick_runner, package_community]
     if: github.event_name == 'push'
     uses: ./.github/workflows/_unstable_test.yml
     secrets: inherit
     with:
       runner: ${{ needs.pick_runner.outputs.runner }}
-      protocol_version: '37'
-
-  variations_test_37:
-    name: Variations Test 37
+      protocol_version: '38'
+  variations_test_38:
+    name: Variations Test 38
     needs: [pick_runner, compile]
     if: github.event_name == 'push'
     uses: ./.github/workflows/_variations_test.yml
     secrets: inherit
     with:
       runner: ${{ needs.pick_runner.outputs.runner }}
-      protocol_version: '37'
-
-  variations_test_37_selected_users:
-    name: Variations Test 37 (Selected Users)
+      protocol_version: '38'
+  variations_test_38_selected_users:
+    name: Variations Test 38 (Selected Users)
     needs: [pick_runner, plan_ci, compile]
     if: |
       needs.plan_ci.outputs.draft-only != 'true' &&
@@ -537,14 +645,14 @@ jobs:
     with:
       only_for_selected_users: true
       runner: ${{ needs.pick_runner.outputs.runner }}
-      protocol_version: '37'
+      protocol_version: '38'
 
   publish_draft_results:
     name: Publish test results for reuse
-    needs: [plan_ci, test_37, crash_recovery_test_37]
+    needs: [plan_ci, test_38, crash_recovery_test_38]
     if: >-
       ${{ !cancelled() && github.event_name == 'pull_request' &&
-          (needs.test_37.result == 'success' || needs.crash_recovery_test_37.result == 'success') }}
+          (needs.test_38.result == 'success' || needs.crash_recovery_test_38.result == 'success') }}
     runs-on: ubuntu-latest
     permissions: {}
     steps:
@@ -552,11 +660,12 @@ jobs:
         shell: bash
         env:
           RECEIPT_NAME: ${{ needs.plan_ci.outputs.receipt-name }}
-          TEST_37: ${{ needs.test_37.result }}
-          CRASH_RECOVERY_37: ${{ needs.crash_recovery_test_37.result }}
+          TEST_38: ${{ needs.test_38.result }}
+          CRASH_RECOVERY_38: ${{ needs.crash_recovery_test_38.result }}
         run: |
-          jq -n --arg key "$RECEIPT_NAME" --arg test "$TEST_37" --arg crash "$CRASH_RECOVERY_37" \
-            '{key: $key, passed: ({test_37: $test, crash_recovery_test_37: $crash} | to_entries | map(select(.value == "success").key))}' \
+          jq -n --arg key "$RECEIPT_NAME" --arg test38 "$TEST_38" --arg crash38 "$CRASH_RECOVERY_38" \
+            '{key: $key, passed: ({test_38: $test38, crash_recovery_test_38: $crash38}
+              | to_entries | map(select(.value == "success").key))}' \
             > "$RUNNER_TEMP/passed.json"
 
       - name: Upload test results for reuse
@@ -569,6 +678,62 @@ jobs:
           overwrite: true
           retention-days: 7
 
+  ci_costs:
+    name: CI Costs
+    # Reporting only, so neither the gate nor notify depends on it. Its `needs` is kept
+    # complete by scripts/ci/check_canton_build_required_gate.py.
+    # Costs come from OpenCost in the ARC runners' cluster, so skip GitHub-hosted runners.
+    needs:
+      - pick_runner
+      - plan_ci
+      - setup_and_validation
+      - static_tests
+      - compile
+      - build_docs
+      - build_docs_snippets
+      - build_scaladoc
+      - crash_recovery_test_37
+      - crash_recovery_test_38_requires_external_kms
+      - crash_recovery_test_38
+      - ledger_api_compatibility_tests_38
+      - package_community
+      - protobuf_continuity
+      - size_config_up_to_date
+      - protocol_continuity_test_latest
+      - scalafix
+      - smoke_test
+      - test_data_continuity_dumps
+      - test_docker_images
+      - test_37
+      - test_38_requires_external_kms
+      - test_38
+      - detect_new_tests
+      - new_tests_many_times
+      - new_tests_dev
+      - test_dev
+      - toxiproxy_test_fast_38
+      - toxiproxy_test_fast_38_requires_external_kms
+      - unstable_test_38
+      - variations_test_38
+      - variations_test_38_selected_users
+      - publish_draft_results
+    if: |
+      !cancelled() &&
+      needs.pick_runner.result == 'success' &&
+      needs.pick_runner.outputs.runner != 'ubuntu-latest'
+    runs-on: ${{ needs.pick_runner.outputs.runner }}
+    # Reporting only: a problem here must never turn the run red.
+    continue-on-error: true
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Compute cost
+        uses: ./.github/actions/utils/cost
+
   notify:
     name: Notify on Failure
     needs:
@@ -577,31 +742,33 @@ jobs:
       - setup_and_validation
       - static_tests
       - compile
-      - test_36
-      - test_36_requires_external_kms
       - build_docs
       - build_docs_snippets
       - build_scaladoc
       - crash_recovery_test_37
-      - crash_recovery_test_37_requires_external_kms
-      - ledger_api_compatibility_tests_37
+      - crash_recovery_test_38_requires_external_kms
+      - crash_recovery_test_38
+      - ledger_api_compatibility_tests_38
       - package_community
       - protobuf_continuity
       - size_config_up_to_date
       - protocol_continuity_test_latest
       - scalafix
-      - sequential_test_37
       - smoke_test
       - test_data_continuity_dumps
       - test_docker_images
       - test_37
-      - test_37_requires_external_kms
+      - test_38_requires_external_kms
+      - test_38
+      - detect_new_tests
+      - new_tests_many_times
+      - new_tests_dev
       - test_dev
-      - toxiproxy_test_fast_37
-      - toxiproxy_test_fast_37_requires_external_kms
-      - unstable_test_37
-      - variations_test_37
-      - variations_test_37_selected_users
+      - toxiproxy_test_fast_38
+      - toxiproxy_test_fast_38_requires_external_kms
+      - unstable_test_38
+      - variations_test_38
+      - variations_test_38_selected_users
       - publish_draft_results
     if: |
       always() &&
@@ -631,103 +798,112 @@ jobs:
       - setup_and_validation
       - static_tests
       - compile
-      - test_36
-      - test_36_requires_external_kms
       - build_docs
       - build_docs_snippets
       - build_scaladoc
       - crash_recovery_test_37
-      - crash_recovery_test_37_requires_external_kms
-      - ledger_api_compatibility_tests_37
+      - crash_recovery_test_38_requires_external_kms
+      - crash_recovery_test_38
+      - ledger_api_compatibility_tests_38
       - package_community
       - protobuf_continuity
       - size_config_up_to_date
       - protocol_continuity_test_latest
       - scalafix
-      - sequential_test_37
       - smoke_test
       - test_data_continuity_dumps
       - test_docker_images
       - test_37
-      - test_37_requires_external_kms
+      - test_38_requires_external_kms
+      - test_38
+      - detect_new_tests
+      - new_tests_many_times
+      - new_tests_dev
       - test_dev
-      - toxiproxy_test_fast_37
-      - toxiproxy_test_fast_37_requires_external_kms
-      - unstable_test_37
-      - variations_test_37
-      - variations_test_37_selected_users
+      - toxiproxy_test_fast_38
+      - toxiproxy_test_fast_38_requires_external_kms
+      - unstable_test_38
+      - variations_test_38
+      - variations_test_38_selected_users
       - publish_draft_results
     if: ${{ always() }}
-    # Keep required-gate runner selection independent from pick_runner output to avoid
-    # stalling merge queue if pick_runner fails before emitting outputs.
-    # Keep repo-to-runner labels in sync with .github/actions/utils/pick_runner/action.yml.
-    runs-on: >-
-      ${{
-        case(
-          github.repository == 'DACH-NY/canton', 'dach-ny-canton',
-          github.repository == 'digital-asset/canton', 'digital-asset-canton',
-          'ubuntu-latest'
-        )
-      }}
+    runs-on: ubuntu-latest
     steps:
-      # Required before the local nix_script_run action below: a `uses: ./...` action is only
-      # resolvable once the repository is present in the runner workspace.
-      - name: Checkout
-        uses: actions/checkout@v5
       - name: Evaluate workflow results
-        uses: ./.github/actions/nix/nix_script_run
+        shell: bash
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
           IS_PR: ${{ github.event_name == 'pull_request' }}
-        with:
-          command: |
-            python3 <<'PY'
-            import json
-            import os
-            import sys
+        run: |
+          python3 <<'PY'
+          import json
+          import os
+          import sys
 
-            needs = json.loads(os.environ["NEEDS_JSON"])
+          needs = json.loads(os.environ["NEEDS_JSON"])
 
-            # The `skip ci` label short-circuits every other job in this workflow to
-            # "skipped" via setup_and_validation's should-skip output, which the
-            # failure check below would otherwise treat as a pass. Fail here instead,
-            # so a skip-ci'd PR can only merge through an explicit branch-protection
-            # bypass rather than a silently green required check.
-            should_skip = (
-                needs.get("setup_and_validation", {}).get("outputs", {}).get("should-skip")
-                == "true"
-            )
-            if should_skip:
-                print(
-                    "The 'skip ci' label is set, so required jobs did not run. "
-                    "Failing this check intentionally: merging requires a branch-protection bypass."
-                )
-                sys.exit(1)
+          # The `skip ci` label short-circuits every other job in this workflow to
+          # "skipped" via setup_and_validation's should-skip output, which the
+          # failure check below would otherwise treat as a pass. Fail here instead,
+          # so a skip-ci'd PR can only merge through an explicit branch-protection
+          # bypass rather than a silently green required check.
+          should_skip = (
+              needs.get("setup_and_validation", {}).get("outputs", {}).get("should-skip")
+              == "true"
+          )
+          if should_skip:
+              print(
+                  "The 'skip ci' label is set, so required jobs did not run. "
+                  "Failing this check intentionally: merging requires a branch-protection bypass."
+              )
+              sys.exit(1)
 
-            failed_or_interrupted = {
-                job_name: job_data.get("result")
-                for job_name, job_data in needs.items()
-                if job_data.get("result") in {"failure", "cancelled"}
-            }
+          failed_or_interrupted = {
+              job_name: job_data.get("result")
+              for job_name, job_data in needs.items()
+              if job_data.get("result") in {"failure", "cancelled"}
+          }
 
-            if failed_or_interrupted:
-                print("The following jobs did not complete successfully:")
-                for job_name, result in failed_or_interrupted.items():
-                    print(f" - {job_name}: {result}")
-                sys.exit(1)
+          if failed_or_interrupted:
+              print("The following jobs did not complete successfully:")
+              for job_name, result in failed_or_interrupted.items():
+                  print(f" - {job_name}: {result}")
+              # The failed-job rerun policy (scripts/ci/rerun_failed_jobs_gate.py) skips the
+              # automatic rerun of the whole run then, which the author would not expect.
+              new_tests_jobs = {
+                  "new_tests_many_times": "Added Tests: Flakiness",
+                  "new_tests_dev": "Added Tests: PV Dev",
+              }
+              failed_new_tests = [
+                  display_name
+                  for job_name, display_name in new_tests_jobs.items()
+                  if job_name in failed_or_interrupted
+              ]
+              if failed_new_tests:
+                  print(
+                      f"::notice title=No automatic rerun::{' and '.join(failed_new_tests)} did not "
+                      "pass, so this run is not rerun automatically. Check whether the added tests are "
+                      "flaky or broken, and rerun other failed jobs by hand if needed."
+                  )
+              sys.exit(1)
 
-            if os.environ["IS_PR"] == "true":
-                plan = needs["plan_ci"]["outputs"]
-                required = {
-                    "compile": True,
-                    "test_37": plan.get("reuse-test-37") != "true",
-                    "crash_recovery_test_37": plan.get("reuse-crash-recovery-37") != "true",
-                }
-                missing = [job for job, run in required.items() if run and needs[job]["result"] != "success"]
-                if missing:
-                    print(f"Missing required PR coverage: {', '.join(missing)}")
-                    sys.exit(1)
+          # Docs-only PRs skip compile and every test by design, so they have no coverage to require.
+          docs_only = (
+              needs.get("setup_and_validation", {}).get("outputs", {}).get("docs-only")
+              == "true"
+          )
+          if os.environ["IS_PR"] == "true" and not docs_only:
+              plan = needs["plan_ci"]["outputs"]
+              required = {
+                  "compile": True,
+                  "test_38": plan.get("reuse-test-38") != "true",
+                  "crash_recovery_test_38": plan.get("reuse-crash-recovery-38") != "true",
+              }
+              missing = [job for job, run in required.items() if run and needs[job]["result"] != "success"]
+              if missing:
+                  print(f"Missing required PR coverage: {', '.join(missing)}")
+                  sys.exit(1)
 
-            print("All required canton_build_required jobs either succeeded or were skipped.")
-            sys.exit(0)
-            PY
+          print("All required canton_build_required jobs either succeeded or were skipped.")
+          sys.exit(0)
+          PY

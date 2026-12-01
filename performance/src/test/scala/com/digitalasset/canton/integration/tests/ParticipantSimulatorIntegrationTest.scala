@@ -29,9 +29,12 @@ import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 
 /** Trivial test which can be used as a first end to end test */
-sealed trait ParticipantSimulatorIntegrationTest
+final class ParticipantSimulatorBftOrderingIntegrationTestPostgres
     extends CommunityIntegrationTest
     with SharedEnvironment {
+
+  registerPlugin(new UsePostgres(loggerFactory))
+  registerPlugin(new UseBftSequencer(loggerFactory))
 
   override protected def numPermits: PositiveInt = PositiveInt.two
 
@@ -232,18 +235,4 @@ sealed trait ParticipantSimulatorIntegrationTest
 
     closables.foreach(_.close())
   }
-}
-
-class ParticipantSimulatorIntegrationTestInMemory extends ParticipantSimulatorIntegrationTest {
-  override def environmentDefinition: EnvironmentDefinition =
-    super.environmentDefinition
-      .addConfigTransform(ConfigTransforms.allInMemory)
-      .addConfigTransform(_.focus(_.monitoring.logging.api.messagePayloads).replace(false))
-  registerPlugin(new UseBftSequencer(loggerFactory))
-}
-
-class ParticipantSimulatorBftOrderingIntegrationTestPostgres
-    extends ParticipantSimulatorIntegrationTest {
-  registerPlugin(new UsePostgres(loggerFactory))
-  registerPlugin(new UseBftSequencer(loggerFactory))
 }

@@ -10,7 +10,11 @@ import com.digitalasset.canton.config.CantonRequireTypes.{
 }
 import com.digitalasset.canton.config.RequireTypes.NonNegativeLong
 import com.digitalasset.canton.data.CantonTimestamp
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.tea.AccountId
 import com.digitalasset.nonempty.NonEmpty
 import slick.jdbc.{GetResult, SetParameter}
@@ -35,7 +39,12 @@ import slick.jdbc.{GetResult, SetParameter}
   *   - [[AccountState]] is the derived, cumulative view: total debits, total credits and the last
   *     update time for an account, with `balance = totalCredits - totalDebits`.
   */
-object TrafficDelta {
+object TrafficDelta extends PrettyPrintingCompanion[TrafficDelta] {
+  override protected val pretty: Pretty[TrafficDelta] =
+    prettyOfClass(
+      param("value", _.value),
+      param("eventType", _.eventType),
+    )
 
   /** Constructs a TrafficDelta which value is to be added the [[AccountState.totalDebits]] balance
     * of the account.
@@ -65,12 +74,9 @@ object TrafficDelta {
   * @param eventType
   *   type of event: encodes how the event should be applied to the balance.
   */
-final case class TrafficDelta(value: Long, eventType: EventType) extends PrettyPrinting {
-  override protected def pretty: Pretty[TrafficDelta] =
-    prettyOfClass(
-      param("value", _.value),
-      param("eventType", _.eventType),
-    )
+final case class TrafficDelta(value: Long, eventType: EventType)
+    extends PrettyPrintingFromCompanion {
+  override def prettyCompanion: PrettyPrintingCompanion[TrafficDelta] = TrafficDelta
 
   def debitAndCreditDeltas: (Long, Long) = eventType match {
     case EventType.TotalCreditDelta => (0L, value)
@@ -201,7 +207,7 @@ object AccountState {
   * @param code
   *   unique code per balance type
   */
-sealed abstract class EventType(val code: Short) extends PrettyPrinting
+sealed abstract class EventType(val code: Short) extends PrettyPrintingFromCompanion
 object EventType {
 
   /** Event type that models a delta to be applied to the [[AccountState.totalCredits]] of the
@@ -210,7 +216,13 @@ object EventType {
     * credit clawback: it REMOVES from [[AccountState.totalCredits]]
     */
   case object TotalCreditDelta extends EventType(0) {
-    override protected def pretty: Pretty[TotalCreditDelta.this.type] =
+    override def prettyCompanion: PrettyPrintingCompanion[TotalCreditDelta.type] =
+      TotalCreditDeltaPrettyPrintingCompanion
+  }
+
+  private object TotalCreditDeltaPrettyPrintingCompanion
+      extends PrettyPrintingCompanion[TotalCreditDelta.type] {
+    override protected val pretty: Pretty[TotalCreditDelta.type] =
       prettyOfString(_ => "credit_delta")
   }
 
@@ -220,7 +232,13 @@ object EventType {
     * debit refund: it REMOVES from [[AccountState.totalDebits]]
     */
   case object TotalDebitDelta extends EventType(1) {
-    override protected def pretty: Pretty[TotalDebitDelta.this.type] =
+    override def prettyCompanion: PrettyPrintingCompanion[TotalDebitDelta.type] =
+      TotalDebitDeltaPrettyPrintingCompanion
+  }
+
+  private object TotalDebitDeltaPrettyPrintingCompanion
+      extends PrettyPrintingCompanion[TotalDebitDelta.type] {
+    override protected val pretty: Pretty[TotalDebitDelta.type] =
       prettyOfString(_ => "debit_delta")
   }
 

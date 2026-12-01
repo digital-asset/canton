@@ -53,6 +53,7 @@ import com.digitalasset.canton.participant.admin.data.{
   AcsReplicationStatus,
   ContractImportMode,
   ImportPartyAcsForceFlag,
+  LsuForceFlag,
   PartyReplicationStatus,
   RepresentativePackageIdOverride,
 }
@@ -70,7 +71,6 @@ import com.digitalasset.canton.scheduler.SafeToPruneCommitmentState
 import com.digitalasset.canton.sequencing.SequencerConnectionValidation
 import com.digitalasset.canton.sequencing.protocol.TrafficState
 import com.digitalasset.canton.serialization.ProtoConverter
-import com.digitalasset.canton.time.PositiveSeconds
 import com.digitalasset.canton.topology.transaction.{
   GrpcConnection,
   ParticipantPermission,
@@ -1366,6 +1366,7 @@ object ParticipantAdminCommands {
         upgradeTime: CantonTimestamp,
         successorConfig: InternalSynchronizerConnectionConfig,
         sequencerConnectionValidation: SequencerConnectionValidation,
+        forceFlags: Set[LsuForceFlag] = Set.empty,
     ) extends GrpcAdminCommand[
           v30.PerformLateLsuRequest,
           v30.PerformLateLsuResponse,
@@ -1377,19 +1378,22 @@ object ParticipantAdminCommands {
         v30.ParticipantRepairServiceGrpc.stub(channel)
 
       override protected def createRequest(): Either[String, v30.PerformLateLsuRequest] =
-        Right(
-          v30.PerformLateLsuRequest(
-            physicalSynchronizerId = currentPsid.toProtoPrimitive,
-            successor = v30.PerformLateLsuRequest
-              .Successor(
-                physicalSynchronizerId = successorPsid.toProtoPrimitive,
-                announcedUpgradeTime = upgradeTime.toProtoTimestamp.some,
-                config = successorConfig.toProtoV30.some,
-                sequencerConnectionValidation = sequencerConnectionValidation.toProtoV30,
-              )
-              .some,
-          )
-        )
+        LsuForceFlag
+          .checkConsecutiveSerial(currentPsid, successorPsid, forceFlags, isClientCheck = true)
+          .map { _ =>
+            v30.PerformLateLsuRequest(
+              physicalSynchronizerId = currentPsid.toProtoPrimitive,
+              successor = v30.PerformLateLsuRequest
+                .Successor(
+                  physicalSynchronizerId = successorPsid.toProtoPrimitive,
+                  announcedUpgradeTime = upgradeTime.toProtoTimestamp.some,
+                  config = successorConfig.toProtoV30.some,
+                  sequencerConnectionValidation = sequencerConnectionValidation.toProtoV30,
+                )
+                .some,
+              forceFlags = forceFlags.toSeq.map(_.toProtoV30),
+            )
+          }
 
       override protected def submitRequest(
           service: ParticipantRepairServiceStub,
@@ -1852,6 +1856,7 @@ object ParticipantAdminCommands {
           Map[SequencerId, GrpcConnection],
           SynchronizerConnectionConfig,
         ],
+        forceFlags: Set[LsuForceFlag],
     ) extends Base[v30.PerformManualLsuRequest, v30.PerformManualLsuResponse, Unit] {
 
       /*
@@ -1885,13 +1890,20 @@ object ParticipantAdminCommands {
               ),
           )
 
-        confE.map(conf =>
-          v30.PerformManualLsuRequest(
-            physicalSynchronizerId = currentPsid.toProtoPrimitive,
-            successorPhysicalSynchronizerId = successorPsid.toProtoPrimitive,
-            upgradeTime = upgradeTime.map(_.toProtoTimestamp),
-            successorConnectionConfiguration = conf,
+        for {
+          _ <- LsuForceFlag.checkConsecutiveSerial(
+            currentPsid,
+            successorPsid,
+            forceFlags,
+            isClientCheck = true,
           )
+          conf <- confE
+        } yield v30.PerformManualLsuRequest(
+          physicalSynchronizerId = currentPsid.toProtoPrimitive,
+          successorPhysicalSynchronizerId = successorPsid.toProtoPrimitive,
+          upgradeTime = upgradeTime.map(_.toProtoTimestamp),
+          successorConnectionConfiguration = conf,
+          forceFlags = forceFlags.toSeq.map(_.toProtoV30),
         )
       }
 
@@ -2154,12 +2166,8 @@ object ParticipantAdminCommands {
             toSecond <- CantonTimestampSecond.fromCantonTimestamp(
               to.getOrElse(CantonTimestamp.MinValue)
             )
-            len <- PositiveSeconds.create(
-              java.time.Duration.ofSeconds(
-                toSecond.minusSeconds(fromSecond.getEpochSecond).getEpochSecond
-              )
-            )
-          } yield LegacyCommitmentPeriod(fromSecond, len)
+            period <- LegacyCommitmentPeriod.create(fromSecond, toSecond)
+          } yield period
       }
 
     private def fromProtoToReceivedAcsCmt(

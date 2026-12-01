@@ -61,6 +61,7 @@ import com.digitalasset.canton.participant.protocol.reassignment.ReassignmentVal
   ContractValidationError,
   MultiSynchronizerIsNotEnabled,
   PackageIdUnknownOrUnvetted,
+  StoredContractMismatch,
 }
 import com.digitalasset.canton.participant.protocol.reassignment.UnassignmentProcessingSteps.PendingUnassignment
 import com.digitalasset.canton.participant.protocol.reassignment.UnassignmentProcessorError.*
@@ -82,6 +83,7 @@ import com.digitalasset.canton.participant.protocol.submission.{
 import com.digitalasset.canton.participant.protocol.validation.{
   AuthenticationError,
   AuthenticationValidator,
+  LegacyContractV11StoreCheck,
 }
 import com.digitalasset.canton.participant.protocol.{
   EngineController,
@@ -107,7 +109,6 @@ import com.digitalasset.canton.protocol.Phase37Processor.PublishUpdateViaRecordO
 import com.digitalasset.canton.protocol.messages.*
 import com.digitalasset.canton.sequencing.client.SendAsyncClientError
 import com.digitalasset.canton.sequencing.protocol.*
-import com.digitalasset.canton.sequencing.traffic.TrafficReceipt
 import com.digitalasset.canton.store.memory.InMemoryIndexedStringStore
 import com.digitalasset.canton.store.packagemeta.PackageMetadata
 import com.digitalasset.canton.store.packagemeta.PackageMetadata.{
@@ -416,6 +417,7 @@ final class UnassignmentProcessingStepsTest
       seedGenerator,
       Source(defaultStaticSynchronizerParameters),
       contractValidator,
+      LegacyContractV11StoreCheck.Disabled,
       clock,
       Source(testedProtocolVersion),
       reassignmentMetrics,
@@ -973,7 +975,7 @@ final class UnassignmentProcessingStepsTest
           .submissionErrorTrackingData(
             SequencerRequestError(SendAsyncClientError.RequestFailed("test"))
           )
-          .rejectionEvent(CantonTimestamp.Epoch, UUID.randomUUID())(
+          .unsequencedRejectionEvent(CantonTimestamp.Epoch, UUID.randomUUID())(
             NamedLoggingContext(loggerFactory, traceContext),
             traceContext,
           )
@@ -1282,6 +1284,7 @@ final class UnassignmentProcessingStepsTest
           ),
           DummyTickRequest,
           PublishUpdateViaRecordOrderPublisher.noop,
+          submissionTopologySnapshotO = None,
         )
         .value
         .onShutdown(fail("unexpected shutdown during a test"))
@@ -1415,30 +1418,8 @@ final class UnassignmentProcessingStepsTest
       CantonTimestamp.MinValue,
       None,
     )
-    val signedResult = SignedProtocolMessage
-      .trySignAndCreate(
-        reassignmentResult,
-        cryptoSnapshot,
-        None,
-        testedProtocolVersion,
-      )
-      .futureValueUS
 
-    val deliver: Deliver[Batch[OpenEnvelope[SignedProtocolMessage[ConfirmationResultMessage]]]] = {
-      val batch: Batch[OpenEnvelope[SignedProtocolMessage[ConfirmationResultMessage]]] =
-        Batch.of(testedProtocolVersion, (signedResult, Recipients.cc(submittingParticipant)))
-      Deliver.create(
-        None,
-        CantonTimestamp.Epoch,
-        sourceSynchronizer.unwrap,
-        Some(MessageId.tryCreate("msg-0")),
-        batch,
-        Option.empty[TrafficReceipt],
-        testedProtocolVersion,
-      )
-    }
-    val signedContent =
-      AggregatedSignedContent(deliver, SymbolicCrypto.emptySignature, testedProtocolVersion)
+    val resultTs = CantonTimestamp.Epoch
 
     val assignmentExclusivity = synchronizerParameters
       .assignmentExclusivityLimitFor(targetTs.unwrap)
@@ -1462,6 +1443,7 @@ final class UnassignmentProcessingStepsTest
         submitterCheckResult = None,
         multiSynchronizerFeatureFlagCheckResult = None,
         replayCheckResult = None,
+        storeCheckResult = None,
       ),
       reassigningParticipantValidationResult =
         ReassigningParticipantValidationResult(EitherT.pure(()), errors = Nil),
@@ -1481,12 +1463,21 @@ final class UnassignmentProcessingStepsTest
       trafficCost = NonNegativeLong.tryCreate(123L),
     )
 
+    "not reject in phase 7 because of a mismatch with the contract store" in {
+      val commonValidationResult = unassignmentValidationResult.commonValidationResult.copy(
+        storeCheckResult = Some(StoredContractMismatch(ReassignmentRef(contractId), contractId))
+      )
+      unassignmentProcessingSteps
+        .checkPhase7Validations(commonValidationResult)
+        .futureValueUS shouldBe None
+    }
+
     "succeed without errors" in {
       for {
         result <- valueOrFail(
           unassignmentProcessingSteps
             .getCommitSetAndContractsToBeStoredAndEventFactory(
-              NoOpeningErrors(signedContent),
+              resultTs,
               reassignmentResult.verdict,
               pendingUnassignment,
               None,
@@ -1509,7 +1500,7 @@ final class UnassignmentProcessingStepsTest
       valueOrFail(
         steps
           .getCommitSetAndContractsToBeStoredAndEventFactory(
-            NoOpeningErrors(signedContent),
+            resultTs,
             reassignmentResult.verdict,
             pendingUnassignment,
             pendingSubmissionDataO,
@@ -1535,7 +1526,7 @@ final class UnassignmentProcessingStepsTest
           valueOrFail(
             unassignmentProcessingSteps
               .getCommitSetAndContractsToBeStoredAndEventFactory(
-                NoOpeningErrors(signedContent),
+                resultTs,
                 reassignmentResult.verdict,
                 // request used MediatorGroupIndex.zero
                 pendingUnassignment.copy(mediator = MediatorGroupRecipient(MediatorGroupIndex.one)),
@@ -1567,7 +1558,7 @@ final class UnassignmentProcessingStepsTest
     ] =
       steps
         .getCommitSetAndContractsToBeStoredAndEventFactory(
-          NoOpeningErrors(signedContent),
+          resultTs,
           reassignmentResult.verdict,
           failingActivenessValidation,
           None,
@@ -1622,7 +1613,7 @@ final class UnassignmentProcessingStepsTest
       for {
         result <- unassignmentProcessingSteps
           .getCommitSetAndContractsToBeStoredAndEventFactory(
-            NoOpeningErrors(signedContent),
+            resultTs,
             reassignmentResult.verdict,
             failingUnassignmentValidation,
             None,

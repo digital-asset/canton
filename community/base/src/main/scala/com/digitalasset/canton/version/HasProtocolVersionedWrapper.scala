@@ -49,7 +49,12 @@ trait HasRepresentativeProtocolVersion {
   */
 
 // In the versioning framework, such calls are legitimate
-@SuppressWarnings(Array("com.digitalasset.canton.ProtobufToByteString"))
+@SuppressWarnings(
+  Array(
+    "com.digitalasset.canton.ProtobufToByteString",
+    "com.digitalasset.canton.NoLiftedRepresentativeProtocolVersion",
+  )
+)
 trait HasProtocolVersionedWrapperF[F[_], ValueClass <: HasRepresentativeProtocolVersion]
     extends HasRepresentativeProtocolVersion
     with HasToByteStringF[F] {
@@ -65,8 +70,8 @@ trait HasProtocolVersionedWrapperF[F[_], ValueClass <: HasRepresentativeProtocol
 
   def isAdmissibleFor(protocolVersion: ProtocolVersion): Boolean =
     companionObj
-      .admissibleRpvs(companionObj.protocolVersionRepresentativeFor(protocolVersion).representative)
-      .contains(representativeProtocolVersion.representative)
+      .admissibleRpvs(companionObj.protocolVersionRepresentativeFor(protocolVersion))
+      .contains(representativeProtocolVersion)
 
   private def toProtoVersioned(
       serializer: ValueClass => F[ByteString],

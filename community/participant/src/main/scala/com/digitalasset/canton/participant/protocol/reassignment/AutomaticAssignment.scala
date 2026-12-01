@@ -110,7 +110,6 @@ private[participant] object AutomaticAssignment {
             targetTopology,
             SubmissionAccounting.participantAdmin(participantId.adminParty.toLf),
           )
-          .mapK(FutureUnlessShutdown.outcomeK)
         completionF <- EitherT.fromEither[FutureUnlessShutdown](submissionResult match {
           case AssignmentProcessingSteps.AssignmentSubmitted(completionF) => Right(completionF)
           case notSubmitted =>
@@ -135,7 +134,7 @@ private[participant] object AutomaticAssignment {
     def performAutoAssignmentRepeatedly
         : EitherT[FutureUnlessShutdown, ReassignmentProcessorError, Unit] = {
       // SUBMISSION_ALREADY_IN_FLIGHT is retried: the entry of an earlier attempt is deleted only once its completion is indexed
-      // TODO(#15875): Wait for the completion of the earlier attempt on the Ledger API before retrying
+      // TODO(#38855): Wait for the completion of the earlier attempt on the Ledger API before retrying
       implicit val StopRetry: Success[Either[ReassignmentProcessorError, Unit]] = Success {
         case Left(e: AssignmentFailed) => !isStatusErrorCode(MediatorError.Timeout, e.status)
         case Left(_: ReassignmentSubmissionErrors.SubmissionAlreadyInFlight) => false

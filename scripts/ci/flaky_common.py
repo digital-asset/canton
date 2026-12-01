@@ -34,6 +34,8 @@ STREAK_COUNT_LIMIT: Final[int] = 30
 # land on non-adjacent commits, so the per-commit streak check never fires for
 # them; this is the nightly-specific equivalent.
 NIGHTLY_CONSECUTIVE_FAILURES: Final[int] = 3
+# Label applied to every flaky test tracking issue on creation.
+FLAKY_TEST_LABEL: Final[str] = "flaky-test"
 # Label applied to the tracking issue when a nightly streak is detected.
 NIGHTLY_BROKEN_LABEL: Final[str] = "broken-nightly"
 # Nightly cron from .circleci/config/workflows/canton_nightly.yml: "0 22 * * 1-5".
@@ -49,6 +51,8 @@ NIGHTLY_JOBS_WITHOUT_PREFIX: Final[frozenset[str]] = frozenset(
     {
         "toxiproxy_test_slow_36",
         "external_parties_test_36",
+        "test_36",
+        "test_data_continuity_dumps",
         "test_36_with_java17",
         "test_37_with_expensive_checks",
         "protocol_continuity_test_all",
@@ -60,7 +64,7 @@ NIGHTLY_JOBS_WITHOUT_PREFIX: Final[frozenset[str]] = frozenset(
         "topology_chaos_test_36",
         "stability_crash_recovery_test_36",
         "ledger_api_compatibility_test_36",
-        "ledger_api_compatibility_test_37",
+        "ledger_api_compatibility_test_38",
         "model_based_test_36",
     }
 )
@@ -613,7 +617,10 @@ def test_format_test_name_collapses_shards():
 
 def test_gh_flags():
     checks = [
-        (["issue", "create", "--help"], ["--title", "--body-file", "--milestone", "--repo"]),
+        (
+            ["issue", "create", "--help"],
+            ["--title", "--body-file", "--milestone", "--label", "--repo"],
+        ),
         (["issue", "edit", "--help"], ["--title", "--body-file", "--repo"]),
         (["issue", "reopen", "--help"], ["--repo"]),
     ]
@@ -797,6 +804,8 @@ def test_is_nightly_job():
     assert is_nightly_job("nightly_test_upgrades_matrix")
     assert is_nightly_job("toxiproxy_test_slow_36")  # nightly, keeps its historical name
     assert is_nightly_job("external_parties_test_36")  # nightly, keeps its historical name
+    assert is_nightly_job("test_36")  # nightly, keeps its historical name
+    assert is_nightly_job("test_data_continuity_dumps")  # nightly, keeps its historical name
     assert is_nightly_job("test_36_with_java17")  # nightly, keeps its historical name
     assert is_nightly_job("test_37_with_expensive_checks")  # nightly, listed without prefix
     assert not is_nightly_job("test_37")  # runs per-commit, not nightly
@@ -809,7 +818,7 @@ def test_is_nightly_job():
     assert is_nightly_job("topology_chaos_test_36")  # nightly, keeps its historical name
     assert is_nightly_job("stability_crash_recovery_test_36")  # nightly, keeps its historical name
     assert is_nightly_job("ledger_api_compatibility_test_36")  # nightly, keeps its historical name
-    assert is_nightly_job("ledger_api_compatibility_test_37")  # GHA nightly, CCI keeps _36
+    assert is_nightly_job("ledger_api_compatibility_test_38")  # GHA nightly, CCI keeps _36
     assert is_nightly_job("model_based_test_36")  # nightly, keeps its historical name
     assert not is_nightly_job("toxiproxy_test_fast")  # runs per-commit, not nightly
     assert not is_nightly_job("unstable_test")  # intentionally unstable, excluded

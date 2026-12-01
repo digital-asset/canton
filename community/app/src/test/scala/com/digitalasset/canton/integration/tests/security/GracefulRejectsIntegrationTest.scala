@@ -62,11 +62,22 @@ import scala.concurrent.{Await, Future, blocking}
 import scala.jdk.CollectionConverters.*
 import scala.util.{Random, Success, Try}
 
-sealed trait GracefulRejectsIntegrationTest
+final class GracefulRejectsBftOrderingIntegrationTestPostgres
     extends CommunityIntegrationTest
     with SharedEnvironment
     with HasCycleUtils
     with SecurityTestSuite {
+
+  registerPlugin(new UsePostgres(loggerFactory))
+  registerPlugin(
+    new UseBftSequencer(
+      loggerFactory,
+      sequencerGroups = MultiSynchronizer(
+        Seq(Set("sequencer1"), Set("sequencer2"))
+          .map(_.map(InstanceName.tryCreate))
+      ),
+    )
+  )
 
   private val confirmationRequestsMaxRate = NonNegativeInt.tryCreate(6)
   private val maxRequestSize = NonNegativeInt.tryCreate(30000)
@@ -507,7 +518,7 @@ sealed trait GracefulRejectsIntegrationTest
                 ),
                 filtersForAnyParty = None,
                 verbose = false,
-                filtersByContractId = Seq.empty,
+                filtersByContractId = None,
               )
             ),
             TRANSACTION_SHAPE_ACS_DELTA,
@@ -676,30 +687,4 @@ sealed trait GracefulRejectsIntegrationTest
         }
       }
   }
-}
-
-class GracefulRejectsReferenceIntegrationTestPostgres extends GracefulRejectsIntegrationTest {
-  registerPlugin(new UsePostgres(loggerFactory))
-  registerPlugin(
-    new UseBftSequencer(
-      loggerFactory,
-      sequencerGroups = MultiSynchronizer(
-        Seq(Set("sequencer1"), Set("sequencer2"))
-          .map(_.map(InstanceName.tryCreate))
-      ),
-    )
-  )
-}
-
-class GracefulRejectsBftOrderingIntegrationTestPostgres extends GracefulRejectsIntegrationTest {
-  registerPlugin(new UsePostgres(loggerFactory))
-  registerPlugin(
-    new UseBftSequencer(
-      loggerFactory,
-      sequencerGroups = MultiSynchronizer(
-        Seq(Set("sequencer1"), Set("sequencer2"))
-          .map(_.map(InstanceName.tryCreate))
-      ),
-    )
-  )
 }

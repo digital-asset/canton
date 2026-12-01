@@ -26,14 +26,8 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.int
   TopologyActivationTime,
 }
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.data.EpochStoreReader
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.output.OutputModule.*
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.output.OutputModule.BlocksRecoveredFromConsensusMessages.LoadPoint
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.output.OutputModule.{
-  BlocksRecoveredFromConsensusMessages,
-  DefaultRequestInspector,
-  PreviousStoredBlock,
-  RequestInspector,
-  StartupState,
-}
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.output.OutputModuleMetrics.emitRequestsOrderingStats
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.output.data.OutputMetadataStore
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.output.data.OutputMetadataStore.{
@@ -51,6 +45,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.mod
   HasDelayedInit,
   PeanoQueue,
 }
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.*
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.BftOrderingIdentifiers.{
   BftNodeId,
   BlockNumber,
@@ -68,43 +63,14 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   OrderingRequest,
   OrderingRequestBatch,
 }
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.*
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.Consensus.NewEpochMembership
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.Output.*
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.Output.Admin.GetOrderingTopologyResponse
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.Output.SequencerSnapshotMessage.{
   AdditionalInfo,
   AdditionalInfoRetrievalError,
   GetAdditionalInfo,
-}
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.Output.{
-  AddMessageChunkFromRestart,
-  AsyncException,
-  BlockConsensusStarted,
-  BlockDataFetched,
-  BlockDataStored,
-  BlockOrdered,
-  EarlyBlockDataFetched,
-  Message,
-  MetadataStoredForNewEpoch,
-  NoTopologyAvailable,
-  ProcessNewEpochTopologyMessagesIfPossible,
-  SequencerSnapshotMessage,
-  Start,
-  TopologyFetched,
-  UpdateLeaderSelection,
-}
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.{
-  Availability,
-  Consensus,
-  Mempool,
-  Output,
-  SequencerNode,
-}
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.{
-  BlockSubscription,
-  CancellableEvent,
-  Env,
-  ModuleRef,
-  PureFun,
 }
 import com.digitalasset.canton.topology.SequencerId
 import com.digitalasset.canton.topology.transaction.{
@@ -226,7 +192,7 @@ class OutputModule[E <: Env[E]](
     )
 
   @VisibleForTesting
-  private[output] val blocksBeingFetched = mutable.Map[BlockNumber, Instant]()
+  private[output] val blocksBeingFetched = mutable.Map[BlockNumber, BlockBeingFetched]()
   @VisibleForTesting
   private[output] val earlyFetchedBatchesForBlock =
     mutable.Map[BlockNumber, Seq[(BatchId, OrderingRequestBatch)]]()
@@ -627,19 +593,52 @@ class OutputModule[E <: Env[E]](
                 Availability.LocalOutputFetch
                   .EarlyFetchBlockData(blockNumber, originalLeader, block)
               )
-              blocksBeingFetched.put(blockNumber, Instant.now()).discard
+              blocksBeingFetched
+                .put(
+                  blockNumber,
+                  BlockBeingFetched(
+                    batchIds = block.proofs.map(_.batchId),
+                    timeWhenRequestWasMade = Instant.now(),
+                  ),
+                )
+                .discard
             }
 
           // From availability
           case EarlyBlockDataFetched(blockNumber, batches) =>
-            blocksBeingFetched.remove(blockNumber).foreach(emitFetchLatency)
-            orderedBlocksWaitingEarlyFetch.remove(blockNumber) match {
-              case Some(orderedBlockForOutput) =>
+            val fetchedBatchIds = batches.map(_._1)
+            blocksBeingFetched
+              .get(blockNumber)
+              .filter(_.batchIds == fetchedBatchIds)
+              .foreach { blockBeingFetched =>
+                blocksBeingFetched.remove(blockNumber).discard
+                emitFetchLatency(blockBeingFetched.timeWhenRequestWasMade)
+              }
+            orderedBlocksWaitingEarlyFetch.get(blockNumber) match {
+              case Some(orderedBlockForOutput)
+                  if orderedBlockForOutput.containsExactlyBatches(fetchedBatchIds) =>
+                orderedBlocksWaitingEarlyFetch.remove(blockNumber).discard
                 logger.debug(
                   s"Received early fetched data for block $blockNumber after block was ordered, processing it."
                 )
                 completeBlock(CompleteBlockData(orderedBlockForOutput, batches))
-              case _ =>
+              case Some(orderedBlockForOutput) =>
+                // The early fetched data does not match the ordered block's batch IDs (which were non-empty) so flag the inconsistency
+                emitWarningEarlyFetchNotSameAsCommitedBatches(
+                  blockNumber,
+                  earlyFetchBatchIds = fetchedBatchIds,
+                  commitedBlockBatchIds = orderedBlockForOutput.batchIds,
+                )
+                // only fetch data if we haven't already completed the block
+                if (
+                  !completedBlocksPeanoQueue.alreadyInserted(blockNumber) &&
+                  !blocksBeingFetched
+                    .get(blockNumber)
+                    .exists(_.batchIds == orderedBlockForOutput.batchIds)
+                ) {
+                  fetchBlockData(blockNumber, orderedBlockForOutput)
+                }
+              case None =>
                 // before the fetch completed, the block could have ended up completing empty (because of a view change),
                 // in which case we don't need the early fetched data, so we just drop it.
                 // Otherwise, we keep track of it for when the block is ordered, so that we can process it then.
@@ -663,7 +662,7 @@ class OutputModule[E <: Env[E]](
               blocksRecoveredFromConsensus.addMessages(Seq(orderedBlockForOutput))
             } else {
               val viewNumber = orderedBlockForOutput.viewNumber
-              val orderedBatchIds = orderedBlockForOutput.orderedBlock.batchRefs.map(_.batchId)
+              val orderedBatchIds = orderedBlockForOutput.batchIds
               val mode = orderedBlockForOutput.orderingMode
               val earlyFetchedBlockO = earlyFetchedBatchesForBlock.remove(blockNumber)
 
@@ -701,22 +700,31 @@ class OutputModule[E <: Env[E]](
                   val completedBlockData = CompleteBlockData(orderedBlockForOutput, batches)
                   completeBlock(completedBlockData)
                 }
-              } else if (!blocksBeingFetched.contains(blockNumber)) {
-                // Block batches will be fetched by the availability module either from the local store or,
-                //  if unavailable, from remote nodes.
-                //  We need to fetch the batches to provide requests, and their BFT sequencing time,
-                //  to the sequencer runtime, but this also ensures that all batches are stored locally
-                //  when the epoch ends, so that we can provide past block data (e.g. to a re-subscription from
-                //  the sequencer runtime after a crash) even if the topology changes drastically afterward.
-                logger.debug(s"Fetching data for block $blockNumber through local availability")
-                availability.asyncSend(
-                  Availability.LocalOutputFetch.FetchBlockData(orderedBlockForOutput)
-                )(newTraceContext, mc)
-                blocksBeingFetched.put(blockNumber, Instant.now()).discard
               } else {
-                // potentially an early fetch is in progress
-                orderedBlocksWaitingEarlyFetch.put(blockNumber, orderedBlockForOutput).discard
-                logger.debug(s"Block $blockNumber is already being fetched")
+                blocksBeingFetched.get(blockNumber) match {
+                  case None =>
+                    // Block batches will be fetched by the availability module either from the local store or,
+                    //  if unavailable, from remote nodes.
+                    //  We need to fetch the batches to provide requests, and their BFT sequencing time,
+                    //  to the sequencer runtime, but this also ensures that all batches are stored locally
+                    //  when the epoch ends, so that we can provide past block data (e.g. to a re-subscription from
+                    //  the sequencer runtime after a crash) even if the topology changes drastically afterward.
+                    logger.debug(s"Fetching data for block $blockNumber through local availability")
+                    fetchBlockData(blockNumber, orderedBlockForOutput)(newTraceContext)
+                  case Some(blockBeingFetched) =>
+                    if (blockBeingFetched.batchIds == orderedBatchIds) {
+                      // fetching already in progress with correct batches
+                      orderedBlocksWaitingEarlyFetch.put(blockNumber, orderedBlockForOutput).discard
+                      logger.debug(s"Block $blockNumber is already being fetched")
+                    } else {
+                      emitWarningEarlyFetchNotSameAsCommitedBatches(
+                        blockNumber,
+                        earlyFetchBatchIds = blockBeingFetched.batchIds,
+                        commitedBlockBatchIds = orderedBatchIds,
+                      )
+                      fetchBlockData(blockNumber, orderedBlockForOutput)(newTraceContext)
+                    }
+                }
               }
             }
 
@@ -727,7 +735,11 @@ class OutputModule[E <: Env[E]](
               orderedBlock.metadata.blockNumber
             }
             orderedBlocksWaitingEarlyFetch.remove(blockNumber).discard
-            blocksBeingFetched.remove(blockNumber).foreach(emitFetchLatency)
+            blocksBeingFetched
+              .remove(blockNumber)
+              .foreach(blockBeingFetched =>
+                emitFetchLatency(blockBeingFetched.timeWhenRequestWasMade)
+              )
             completeBlock(completedBlockData)
 
           case BlockDataStored(
@@ -1454,6 +1466,24 @@ class OutputModule[E <: Env[E]](
     cleanupStaleBlockKeyedState()
   }
 
+  private def fetchBlockData(
+      blockNumber: BlockNumber,
+      orderedBlockForOutput: OrderedBlockForOutput,
+  )(implicit trace: TraceContext): Unit = {
+    availability.asyncSend(
+      Availability.LocalOutputFetch.FetchBlockData(orderedBlockForOutput)
+    )
+    blocksBeingFetched
+      .put(
+        blockNumber,
+        BlockBeingFetched(
+          batchIds = orderedBlockForOutput.batchIds,
+          timeWhenRequestWasMade = Instant.now(),
+        ),
+      )
+      .discard
+  }
+
   private def blockDataToOrderedRequests(
       blockData: CompleteBlockData,
       blockBftTime: CantonTimestamp,
@@ -1520,6 +1550,17 @@ class OutputModule[E <: Env[E]](
       Some(start),
     )
   }
+
+  private def emitWarningEarlyFetchNotSameAsCommitedBatches(
+      blockNumber: BlockNumber,
+      earlyFetchBatchIds: Seq[BatchId],
+      commitedBlockBatchIds: Seq[BatchId],
+  )(implicit traceContext: TraceContext): Unit =
+    logger.warn(
+      s"Received early fetched data for block $blockNumber after block was ordered, but the batch IDs do not match. " +
+        s"Expected: $commitedBlockBatchIds, " +
+        s"received: $earlyFetchBatchIds. Dropping early fetched data."
+    )
 }
 
 object OutputModule {
@@ -1534,6 +1575,11 @@ object OutputModule {
       initialMembership: Membership,
       initialLowerBound: Option[(EpochNumber, BlockNumber)],
       initialLeaderSelectionPolicy: LeaderSelectionPolicy[E],
+  )
+
+  final case class BlockBeingFetched(
+      batchIds: Seq[BatchId],
+      timeWhenRequestWasMade: Instant,
   )
 
   private[bftordering] final class PreviousStoredBlock {

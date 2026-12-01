@@ -10,6 +10,7 @@ import com.digitalasset.canton.participant.protocol.v30
 import com.digitalasset.canton.protocol.*
 import com.digitalasset.canton.serialization.ProtoConverter
 import com.digitalasset.canton.serialization.ProtoConverter.*
+import com.digitalasset.canton.version.ProtocolVersionValidation
 import com.google.rpc.status.Status as RpcStatus
 
 final case class SerializableRejectionReasonTemplate(
@@ -50,7 +51,8 @@ final case class SerializableCompletionInfo(completionInfo: CompletionInfo) {
 
 object SerializableCompletionInfo {
   def fromProtoV30(
-      completionInfoP: v30.CompletionInfo
+      pvv: ProtocolVersionValidation,
+      completionInfoP: v30.CompletionInfo,
   ): ParsingResult[CompletionInfo] = {
     val v30.CompletionInfo(
       actAsP,
@@ -65,7 +67,9 @@ object SerializableCompletionInfo {
       actAs <- actAsP.toList.traverse(ProtoConverter.parseLfPartyId(_, "act_as"))
       userId <- ProtoConverter.parseLFUserId(userIdP)
       commandId <- ProtoConverter.parseCommandId(commandIdP)
-      deduplicateUntil <- deduplicateUntilP.traverse(SerializableDeduplicationPeriod.fromProtoV30)
+      deduplicateUntil <- deduplicateUntilP.traverse(
+        SerializableDeduplicationPeriod.fromProtoV30(pvv, _)
+      )
       submissionId <- ProtoConverter.parseLFSubmissionIdO(submissionIdP)
       paidTrafficCost <- ProtoConverter.parseNonNegativeLong("paid_traffic_cost", paidTrafficCostP)
     } yield CompletionInfo(

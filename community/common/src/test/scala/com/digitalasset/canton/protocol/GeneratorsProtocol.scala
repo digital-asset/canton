@@ -25,6 +25,7 @@ import magnolify.scalacheck.auto.*
 import org.scalacheck.util.Buildable
 import org.scalacheck.{Arbitrary, Gen}
 
+import scala.collection.immutable.SortedSet
 import scala.jdk.CollectionConverters.*
 
 final class GeneratorsProtocol(
@@ -67,10 +68,21 @@ final class GeneratorsProtocol(
       maxViewsPerMessage =
         StaticSynchronizerParameters.defaultMaxViewsPerMessageUntil
           .orValue(allLimits.transactionProtocolLimits.maxViewsPerMessage, protocolVersion)
+      maxContractsPerView =
+        StaticSynchronizerParameters.defaultMaxContractsPerViewUntil
+          .orValue(allLimits.transactionProtocolLimits.maxContractsPerView, protocolVersion)
+      maxExternalCallResultsPerView =
+        StaticSynchronizerParameters.defaultMaxExternalCallResultsPerViewUntil
+          .orValue(
+            allLimits.transactionProtocolLimits.maxExternalCallResultsPerView,
+            protocolVersion,
+          )
       transactionProtocolLimits = allLimits.transactionProtocolLimits.copy(
         maxSignaturesPerEnvelope = maxSignaturesPerEnvelope,
         maxQuorumSize = maxQuorumSize,
         maxViewsPerMessage = maxViewsPerMessage,
+        maxContractsPerView = maxContractsPerView,
+        maxExternalCallResultsPerView = maxExternalCallResultsPerView,
       )
       topologyLimitsV32 = StaticSynchronizerParameters.defaultTopologyLimitsUntil
         .orValue(allLimits.topologyLimits, protocolVersion)
@@ -78,9 +90,6 @@ final class GeneratorsProtocol(
         maxVettedPackagesPerParticipant =
           StaticSynchronizerParameters.defaultMaxVettedPackagesPerParticipantUntil
             .orValue(topologyLimitsV32.maxVettedPackagesPerParticipant, protocolVersion),
-        maxSequencersPerSynchronizer =
-          StaticSynchronizerParameters.defaultMaxSequencersPerSynchronizerUntil
-            .orValue(topologyLimitsV32.maxSequencersPerSynchronizer, protocolVersion),
         maxMediatorsPerGroup = StaticSynchronizerParameters.defaultMaxMediatorsPerGroupUntil
           .orValue(topologyLimitsV32.maxMediatorsPerGroup, protocolVersion),
         maxSignaturesPerTransaction =
@@ -100,17 +109,17 @@ final class GeneratorsProtocol(
       acsCommitmentLimits = StaticSynchronizerParameters.defaultAcsCommitmentLimitsUntil
         .orValue(allLimits.acsCommitmentLimits, protocolVersion)
       bftOrdererLimits = StaticSynchronizerParameters.defaultBftOrdererLimitsUntil
-        .orValue(
-          allLimits.bftOrdererLimits
-            .copy(maxSequencersInSynchronizer = SynchronizerLimits.MaxSequencersInSynchronizer),
-          protocolVersion,
-        )
+        .orValue(allLimits.bftOrdererLimits, protocolVersion)
+      maxSequencersPerSynchronizer =
+        StaticSynchronizerParameters.defaultMaxSequencersPerSynchronizerUntil
+          .orValue(allLimits.maxSequencersPerSynchronizer, protocolVersion)
 
       synchronizerLimits = allLimits.copy(
         transactionProtocolLimits = transactionProtocolLimits,
         topologyLimits = topologyLimits,
         acsCommitmentLimits = acsCommitmentLimits,
         bftOrdererLimits = bftOrdererLimits,
+        maxSequencersPerSynchronizer = maxSequencersPerSynchronizer,
       )
       parameters = StaticSynchronizerParameters
         .create(
@@ -383,4 +392,8 @@ final class GeneratorsProtocol(
         key <- Arbitrary.arbitrary[SymmetricKey]
       } yield ProtocolSymmetricKey(key, protocolVersion)
     )
+
+  implicit val storedPartiesArb: Arbitrary[StoredParties] = Arbitrary(
+    nonEmptySetGen[LfPartyId].map(parties => StoredParties(SortedSet.from(parties)))
+  )
 }

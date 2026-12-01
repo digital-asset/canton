@@ -60,7 +60,7 @@ import org.slf4j.LoggerFactory
 
 import java.util.concurrent.atomic.AtomicBoolean
 import scala.concurrent.duration.*
-import scala.concurrent.{Await, ExecutionContext, Future}
+import scala.concurrent.{Await, ExecutionContext}
 import scala.reflect.ClassTag
 import scala.util.Try
 
@@ -484,10 +484,6 @@ class TestingIdentityFactory(
         override protected def futureSupervisor: FutureSupervisor = FutureSupervisor.Noop
 
         override protected val executionContext: ExecutionContext = directExecutionContext
-
-        override def await(condition: TopologySnapshot => Future[Boolean], timeout: Duration)(
-            implicit traceContext: TraceContext
-        ): FutureUnlessShutdown[Boolean] = ???
 
         override def awaitUS(
             condition: TopologySnapshot => FutureUnlessShutdown[Boolean],
@@ -1161,7 +1157,7 @@ class TestingOwnerWithKeys(
       trans: SignedTopologyTransaction[TopologyChangeOp, TopologyMapping],
       serial: PositiveInt,
       signingKeys: NonEmpty[Set[SigningPublicKey]] = NonEmpty(Set, SigningKeys.key1),
-  )(implicit ec: ExecutionContext) = {
+  )(implicit ec: ExecutionContext): SignedTopologyTransaction[TopologyChangeOp, TopologyMapping] = {
     import trans.transaction as tx
     mkTrans(
       TopologyTransaction.tryCreate(

@@ -7,7 +7,6 @@ import cats.data.{EitherT, Nested}
 import cats.syntax.either.*
 import cats.syntax.flatMap.*
 import cats.syntax.foldable.*
-import cats.syntax.functorFilter.*
 import cats.syntax.traverse.*
 import com.daml.metrics.api.MetricsContext
 import com.daml.nameof.NameOf.functionFullName
@@ -337,50 +336,55 @@ abstract class ProtocolProcessor[
       submissionSynchronizerId = sequencerClient.psid.logical,
       messageUuid = messageUuid,
       rootHashO = None,
-      sequencingInfo =
-        UnsequencedSubmission(maxSequencingTime, tracked.submissionTimeoutTrackingData),
+      sequencingInfo = UnsequencedSubmission(
+        maxSequencingTime,
+        tracked.submissionTimeoutTrackingData,
+      ),
       submissionTraceContext = traceContext,
     )
     val messageId = inFlightSubmission.messageId
     logger.debug(s"Registering the submission as in-flight")
 
-    val registeredF = (tracked match {
-      case withDeduplication: steps.TrackedSubmissionWithDeduplication =>
-        inFlightSubmissionSynchronizerTracker
-          .register(inFlightSubmission, withDeduplication.specifiedDeduplicationPeriod)
-          .map {
-            case Left(failed) =>
-              EitherT.leftT[FutureUnlessShutdown, steps.PreparedBatch](
-                withDeduplication.commandDeduplicationFailure(failed)
-              )
-            case Right(actualDeduplicationOffset) =>
-              withDeduplication.prepareBatch(
-                actualDeduplicationOffset,
+    val registeredF = EitherT(
+      (tracked match {
+        case withDeduplication: steps.TrackedSubmissionWithDeduplication =>
+          inFlightSubmissionSynchronizerTracker
+            .register(inFlightSubmission, withDeduplication.specifiedDeduplicationPeriod)
+            .map {
+              case Left(failed) =>
+                EitherT.leftT[FutureUnlessShutdown, steps.PreparedBatch](
+                  withDeduplication.commandDeduplicationFailure(failed)
+                )
+              case Right(actualDeduplicationOffset) =>
+                withDeduplication.prepareBatch(
+                  actualDeduplicationOffset,
+                  approximateTimestampForSigning,
+                  maxSequencingTime,
+                  ephemeral.sessionKeyStore,
+                )
+            }
+        case withoutDeduplication: steps.TrackedSubmissionWithoutDeduplication =>
+          inFlightSubmissionSynchronizerTracker
+            .registerWithoutDeduplication(inFlightSubmission)
+            .map(_ =>
+              withoutDeduplication.prepareBatch(
                 approximateTimestampForSigning,
                 maxSequencingTime,
                 ephemeral.sessionKeyStore,
               )
-          }
-      case withoutDeduplication: steps.TrackedSubmissionWithoutDeduplication =>
-        inFlightSubmissionSynchronizerTracker
-          .registerWithoutDeduplication(inFlightSubmission)
-          .map(_ =>
-            withoutDeduplication.prepareBatch(
-              approximateTimestampForSigning,
-              maxSequencingTime,
-              ephemeral.sessionKeyStore,
             )
-          )
-    })
-      .leftMap(tracked.embedInFlightSubmissionTrackerError)
-      .onShutdown {
-        // If we abort due to a shutdown, we don't know whether the submission was registered.
-        // The ConnectedSynchronizer should guard this method call with a performUnlessClosing,
-        // so we should see a shutdown here only if the ConnectedSynchronizer close timeout was exceeded.
-        // Therefore, WARN makes sense as a logging level.
-        logger.warn(s"Shutdown while registering the submission as in-flight.")
-        Left(tracked.shutdownDuringInFlightRegistration)
-      }
+      })
+        .leftMap(tracked.embedInFlightSubmissionTrackerError)
+        .value
+        .transformOnShutdown {
+          // If we abort due to a shutdown, we don't know whether the submission was registered.
+          // The ConnectedSynchronizer should guard this method call with a performUnlessClosing,
+          // so we should see a shutdown here only if the ConnectedSynchronizer close timeout was exceeded.
+          // Therefore, WARN makes sense as a logging level.
+          logger.warn(s"Shutdown while registering the submission as in-flight.")
+          Left(tracked.shutdownDuringInFlightRegistration)
+        }
+    )
 
     def observeSubmissionError(
         newTrackingData: SubmissionTrackingData
@@ -488,7 +492,7 @@ abstract class ProtocolProcessor[
       unlessError(batchF, mayHaveBeenSent = false)(sendBatch)
     }
 
-    registeredF.mapK(FutureUnlessShutdown.outcomeK).map(afterRegistration)
+    registeredF.map(afterRegistration)
   }
 
   protected def metricsContextForSubmissionParam(submissionParam: SubmissionParam): MetricsContext
@@ -606,7 +610,7 @@ abstract class ProtocolProcessor[
         registration: Option[TrafficRegistration],
     ): EitherT[FutureUnlessShutdown, SubmissionSendFailure, SendResult] =
       EitherT(sendAndWait(prepared).value.flatTap { sent =>
-        sendOutcome(sent) match {
+        sendOutcome(sent, prepared.mayHaveSentMultipleCopies) match {
           case SendOutcome.Delivered(deliver) =>
             // We only need to schedule a removal if the submission data actually contains something
             if (pendingSubmission.isEmpty) FutureUnlessShutdown.unit
@@ -619,6 +623,10 @@ abstract class ProtocolProcessor[
             removePendingSubmission()
             registration.traverse_(releaseTrafficRegistration)
           case SendOutcome.Unknown =>
+            if (registration.isDefined)
+              logger.info(
+                s"Keeping the traffic registration of submission $submissionId because a copy of the request may still be delivered"
+              )
             FutureUnlessShutdown.pure(removePendingSubmission())
         }
       }).leftMap[SubmissionSendFailure](SequencerRequestError(_))
@@ -831,15 +839,20 @@ abstract class ProtocolProcessor[
         // This looks like a preplay attack, and we mark the request as sequenced in the in-flight
         // submission tracker to avoid the situation that our original submission never gets sequenced
         // and gets picked up by a timely rejection, which would emit a duplicate command completion.
-        val sequenced = SequencedSubmission(ts)
-        inFlightSubmissionSynchronizerTracker.observeSequencedRootHash(
-          rootHash,
-          sequenced,
-        )
+        inFlightSubmissionSynchronizerTracker.observeSequencedRootHash(rootHash, ts)
       } else FutureUnlessShutdown.unit
 
     synchronizeWithClosing(show"$functionFullName(rc=$rc, sc=$sc, traceId=$traceContext)") {
-      preliminaryChecksET(ts, rc, sc, batch, requestDataHandle, publishUpdate)
+      preliminaryChecksET(
+        ts,
+        rc,
+        sc,
+        batch,
+        requestDataHandle,
+        freshOwnTimelyTxF,
+        trafficCost,
+        publishUpdate,
+      )
         .leftMap { err =>
           ephemeral.submissionTracker.cancelRegistration(rootHash, requestId)
           err
@@ -862,6 +875,7 @@ abstract class ProtocolProcessor[
                 fullViewsWithCorrectRootHashAndRecipientsAndAbsoluteLedgerEffects,
                 submitterMetadataO,
                 malformedPayloads,
+                submissionTopologySnapshotO,
               ) = result
               submissionDataForTrackerO = submitterMetadataO.flatMap(_.submissionTrackerData)
               _ <- NonEmpty.from(
@@ -909,18 +923,24 @@ abstract class ProtocolProcessor[
                     case None =>
                       // We were not able to find submitter metadata within the decrypted views with correct root hash.
                       // Either there is no such view, or none of them are root views.
-                      // In any case, we don't need to generate a command completion.
-                      ephemeral.submissionTracker.cancelRegistration(rootHash, requestId)
-                      trackAndSendResponsesMalformed(
-                        rc,
-                        sc,
-                        ts,
-                        rootHash,
-                        requestDataHandle,
-                        mediator,
-                        malformedPayloads,
-                        publishUpdate,
-                      )
+                      // We generate a command completion only for our own receipt, from its in-flight submission.
+                      for {
+                        _ <- EitherT.right[steps.RequestError](
+                          provideSubmissionDataIfReceipt(rootHash, requestId, isReceipt)
+                        )
+                        _ <- trackAndSendResponsesMalformed(
+                          rc,
+                          sc,
+                          ts,
+                          rootHash,
+                          requestDataHandle,
+                          mediator,
+                          malformedPayloads,
+                          freshOwnTimelyTxF,
+                          trafficCost,
+                          publishUpdate,
+                        )
+                      } yield ()
                   }
 
                 case Some(goodViewsWithSignatures) =>
@@ -976,6 +996,7 @@ abstract class ProtocolProcessor[
                         parsedRequest,
                         requestDataHandle,
                         publishUpdate,
+                        submissionTopologySnapshotO,
                       )
                     } yield ()
                   } else {
@@ -1035,6 +1056,8 @@ abstract class ProtocolProcessor[
       requestDataHandle: Phase37Synchronizer.PendingRequestDataHandle[
         steps.requestType.PendingRequestData
       ],
+      freshOwnTimelyTxF: FutureUnlessShutdown[Boolean],
+      trafficCost: NonNegativeLong,
       publishUpdate: PublishUpdateViaRecordOrderPublisher[SequencedEventUpdate],
   )(implicit
       traceContext: TraceContext
@@ -1049,7 +1072,7 @@ abstract class ProtocolProcessor[
       )
     ],
   ] = {
-    val RequestAndRootHashMessage(viewMessages, rootHashMessage, mediator, _isReceipt) = batch
+    val RequestAndRootHashMessage(viewMessages, rootHashMessage, mediator, isReceipt) = batch
     val rootHash = rootHashMessage.rootHash
 
     def isMultiSynchronizerEnabled(
@@ -1104,17 +1127,23 @@ abstract class ProtocolProcessor[
                 s"but multi-synchronizer feature flag is not set. Ignoring the request."
             )
             .report()
-          ephemeral.submissionTracker.cancelRegistration(rootHash, RequestId(ts))
-          trackAndSendResponsesMalformed(
-            rc,
-            sc,
-            ts,
-            rootHash,
-            requestDataHandle,
-            mediator,
-            Nil,
-            publishUpdate,
-          ).map(_ => None)
+          for {
+            _ <- EitherT.right[steps.RequestError](
+              provideSubmissionDataIfReceipt(rootHash, RequestId(ts), isReceipt)
+            )
+            _ <- trackAndSendResponsesMalformed(
+              rc,
+              sc,
+              ts,
+              rootHash,
+              requestDataHandle,
+              mediator,
+              Nil,
+              freshOwnTimelyTxF,
+              trafficCost,
+              publishUpdate,
+            )
+          } yield None
         } else {
           for {
             synchronizerParameters <- fetchSynchronizerParameters(snapshot)
@@ -1144,6 +1173,7 @@ abstract class ProtocolProcessor[
         ],
         Option[steps.ViewSubmitterMetadata],
         Seq[MalformedPayload],
+        Option[TopologySnapshot],
     ),
   ] = {
     val correctRootHash = rootHashMessage.rootHash
@@ -1232,6 +1262,7 @@ abstract class ProtocolProcessor[
       fullViewsWithCorrectRootHashAndRecipientsAndAbsoluteLedgerEffects,
       submitterMetadataO,
       malformedPayloads,
+      submissionTopologySnapshotO.map(_.ipsSnapshot),
     )
   }
 
@@ -1294,6 +1325,7 @@ abstract class ProtocolProcessor[
         steps.requestType.PendingRequestData
       ],
       publishUpdate: PublishUpdateViaRecordOrderPublisher[SequencedEventUpdate],
+      submissionTopologySnapshotO: Option[TopologySnapshot],
   )(implicit
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, ProtocolProcessor.this.steps.RequestError, Unit] = {
@@ -1319,6 +1351,7 @@ abstract class ProtocolProcessor[
               activenessSet,
               requestDataHandle,
               publishUpdate,
+              submissionTopologySnapshotO,
             )
           } yield phase4responseCompleted(parsedRequest.rootHash)
         else {
@@ -1361,6 +1394,7 @@ abstract class ProtocolProcessor[
         steps.requestType.PendingRequestData
       ],
       publishUpdate: PublishUpdateViaRecordOrderPublisher[SequencedEventUpdate],
+      submissionTopologySnapshotO: Option[TopologySnapshot],
   )(implicit
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, steps.RequestError, Unit] = {
@@ -1418,6 +1452,7 @@ abstract class ProtocolProcessor[
               engineController,
               decisionTimeTick,
               publishUpdate,
+              submissionTopologySnapshotO,
             )
 
             steps.StorePendingDataAndSendResponseAndCreateTimeout(
@@ -1543,7 +1578,31 @@ abstract class ProtocolProcessor[
 
   }
 
-  // TODO(#38027): Delete the in-flight entry of the submission in a crash-resilient way
+  /** Only a receipt proves that this participant submitted the request. Taking its slot without
+    * submitter metadata ensures that at most one request with its root hash emits a completion.
+    */
+  private def provideSubmissionDataIfReceipt(
+      rootHash: RootHash,
+      requestId: RequestId,
+      isReceipt: Boolean,
+  )(implicit traceContext: TraceContext): FutureUnlessShutdown[Unit] =
+    if (isReceipt)
+      inFlightSubmissionSynchronizerTracker
+        .sequencedMaxSequencingTime(requestId.unwrap)
+        .map {
+          case Some(maxSequencingTime) =>
+            ephemeral.submissionTracker.provideSubmissionData(
+              rootHash,
+              requestId,
+              SubmissionTrackerData(participantId, maxSequencingTime),
+            )
+          case None => ephemeral.submissionTracker.cancelRegistration(rootHash, requestId)
+        }
+    else {
+      ephemeral.submissionTracker.cancelRegistration(rootHash, requestId)
+      FutureUnlessShutdown.unit
+    }
+
   /** Updates trackers and sends confirmation responses in the case that all views are malformed. */
   private def trackAndSendResponsesMalformed(
       rc: RequestCounter,
@@ -1555,6 +1614,8 @@ abstract class ProtocolProcessor[
       ],
       mediatorGroup: MediatorGroupRecipient,
       malformedPayloads: Seq[MalformedPayload],
+      freshOwnTimelyTxF: FutureUnlessShutdown[Boolean],
+      trafficCost: NonNegativeLong,
       publishUpdate: PublishUpdateViaRecordOrderPublisher[SequencedEventUpdate],
   )(implicit
       traceContext: TraceContext
@@ -1617,7 +1678,7 @@ abstract class ProtocolProcessor[
         _ = requestDataHandle.complete(None)
 
         _ <- EitherT.right[steps.RequestError](
-          terminateRequest(rc, ts, ts, None, publishUpdate)
+          terminateRequestWithoutEvent(rc, ts, ts, freshOwnTimelyTxF, trafficCost, publishUpdate)
         )
       } yield ()
     }
@@ -1642,39 +1703,28 @@ abstract class ProtocolProcessor[
 
   override def processResult(
       counter: SequencerCounter,
-      event: WithOpeningErrors[AggregatedSignedContent[Deliver[Batch[DefaultOpenEnvelope]]]],
+      resultTs: CantonTimestamp,
+      resultEnvelope: OpenEnvelope[SignedProtocolMessage[ConfirmationResultMessage]],
   )(implicit traceContext: TraceContext): HandlerResult = {
-    val content = event.event.content
-    val ts = content.timestamp
-
     val processedET = synchronizeWithClosing(
       s"ProtocolProcess.processResult(sc=$counter, traceId=${traceContext.traceId}"
     ) {
-      val resultEnvelopes =
-        content.batch.envelopes
-          .mapFilter(ProtocolMessage.select[SignedProtocolMessage[ConfirmationResultMessage]])
-      ErrorUtil.requireArgument(
-        resultEnvelopes.sizeCompare(1) == 0,
-        steps.requestKind + " result contains multiple such messages",
-      )
-
-      val result = resultEnvelopes(0).protocolMessage
+      val result = resultEnvelope.protocolMessage
       val requestId = result.message.requestId
 
       logger.debug(
-        show"Got result for ${steps.requestKind.unquoted} request at $requestId: $resultEnvelopes"
+        show"Got result for ${steps.requestKind.unquoted} request at $requestId: $resultEnvelope"
       )
       phase7startsWithVerdict(result.message.rootHash)
 
-      Nested(processResultInternal1(event, result, requestId, ts, counter))
+      Nested(processResultInternal1(result, requestId, resultTs, counter))
     }.value
 
-    handlerResultForConfirmationResult(ts, processedET)
+    handlerResultForConfirmationResult(resultTs, processedET)
   }
 
   @VisibleForTesting
   private[protocol] def processResultInternal1(
-      event: WithOpeningErrors[AggregatedSignedContent[Deliver[Batch[DefaultOpenEnvelope]]]],
       result: SignedProtocolMessage[ConfirmationResultMessage],
       requestId: RequestId,
       resultTs: CantonTimestamp,
@@ -1756,7 +1806,6 @@ abstract class ProtocolProcessor[
       asyncResult <-
         if (!precedesCleanReplay(requestId))
           processResultInternal2(
-            event,
             result,
             requestId,
             resultTs,
@@ -1774,7 +1823,6 @@ abstract class ProtocolProcessor[
     * confirmation result. The inner `EitherT` corresponds to the subsequent async stage.
     */
   private[this] def processResultInternal2(
-      event: WithOpeningErrors[AggregatedSignedContent[Deliver[Batch[DefaultOpenEnvelope]]]],
       result: SignedProtocolMessage[ConfirmationResultMessage],
       requestId: RequestId,
       resultTs: CantonTimestamp,
@@ -1875,7 +1923,6 @@ abstract class ProtocolProcessor[
           }
       ).flatMap { pendingRequestDataOrReplayData =>
         processResultInternal3(
-          event,
           unsignedResult.verdict,
           requestId,
           resultTs,
@@ -1894,7 +1941,6 @@ abstract class ProtocolProcessor[
   // Assigning the internal contract ids to the contracts requires that all the contracts are
   // already persisted in the contract store.
   private[this] def processResultInternal3(
-      event: WithOpeningErrors[AggregatedSignedContent[Deliver[Batch[DefaultOpenEnvelope]]]],
       verdict: Verdict,
       requestId: RequestId,
       resultTs: CantonTimestamp,
@@ -1931,7 +1977,7 @@ abstract class ProtocolProcessor[
           for {
             commitSetAndContractsAndEventFactory <- steps
               .getCommitSetAndContractsToBeStoredAndEventFactory(
-                event,
+                resultTs,
                 verdict,
                 pendingRequestData,
                 pendingSubmissionDataO,
@@ -2218,13 +2264,16 @@ object ProtocolProcessor {
   private sealed trait SendOutcome extends Product with Serializable
   private object SendOutcome {
     final case class Delivered(deliver: Deliver[Batch[Envelope[?]]]) extends SendOutcome
-    // Deliver errors are sequenced and charged, but no recipient processes the request.
+    // No copy of the request was delivered, and none can be later.
     case object NotDelivered extends SendOutcome
     // An amplified copy of this request may still be sequenced.
     case object Unknown extends SendOutcome
   }
 
-  private def sendOutcome(sent: Either[SendAsyncClientError, SendResult]): SendOutcome =
+  private def sendOutcome(
+      sent: Either[SendAsyncClientError, SendResult],
+      mayHaveSentMultipleCopies: Boolean,
+  ): SendOutcome =
     sent match {
       case Right(SendResult.Success(deliver)) => SendOutcome.Delivered(deliver)
       // An amplified copy of this request already reached the sequencers, so it may still be sequenced.
@@ -2238,8 +2287,8 @@ object ProtocolProcessor {
       case Right(SendResult.Error(error)) =>
         error.reason match {
           case SequencerErrors.AggregateSubmissionAlreadySent(_) => SendOutcome.Unknown
-          // An amplified copy sent before this rejection can still be delivered,
-          // and then its completion isn't charged in TEA. Will be fixed in a follow-up PR.
+          // The sequencer rejected one copy, but it can still deliver another one we sent.
+          case _ if mayHaveSentMultipleCopies => SendOutcome.Unknown
           case _ => SendOutcome.NotDelivered
         }
       case Right(SendResult.Timeout(_)) => SendOutcome.NotDelivered

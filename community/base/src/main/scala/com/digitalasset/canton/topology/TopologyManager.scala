@@ -1360,7 +1360,7 @@ abstract class TopologyManager[+StoreID <: TopologyStoreId, +CryptoType <: BaseC
     }
 
   // A transaction that replaces a party-to-participant mapping must express the mapping's hosting
-  // states. Otherwise it changes them implicitly: a topology transaction of protocol version 36
+  // states. Otherwise, it changes them implicitly: a topology transaction of protocol version 36
   // turns a listed Nominated or Freezing participant into an Onboarding or Active one.
   private def checkHostingStatesAreExpressible(
       current: PartyToParticipant,
@@ -1381,7 +1381,7 @@ abstract class TopologyManager[+StoreID <: TopologyStoreId, +CryptoType <: BaseC
           forceChanges.permits(ForceFlag.AllowV30PartyToParticipantAfterHostingStates),
         TopologyManagerError.HostingStatesNotExpressible.Reject(
           current.partyId,
-          transactionVersion.representative,
+          transactionVersion,
           notExpressible,
         ),
       )

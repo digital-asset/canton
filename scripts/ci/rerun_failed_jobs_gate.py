@@ -6,8 +6,16 @@ import tempfile
 
 
 # Per-workflow rerun policy: if any listed job fails, skip auto-rerun.
+# A failure of the added tests must not be rerun away: the added test is either flaky or broken on
+# PV dev, and the PR author has to look at it. Like any entry, it skips the automatic rerun of the
+# whole run, so other flaky jobs of the same run then need a manual rerun too.
 BLOCKED_JOBS_BY_WORKFLOW = {
-    "Canton Build Required": {"Static Tests", "Compile"},
+    "Canton Build Required": {
+        "Static Tests",
+        "Compile",
+        "Added Tests: Flakiness",
+        "Added Tests: PV Dev",
+    },
 }
 
 
@@ -15,7 +23,9 @@ def compute_rerun_gate(
     failed_job_names: list[str], workflow_name: str
 ) -> tuple[bool, list[str], list[str]]:
     blocked_names = sorted(BLOCKED_JOBS_BY_WORKFLOW.get(workflow_name, set()))
-    blocked_failed = sorted(set(failed_job_names) & set(blocked_names))
+    # The API names a job of a called workflow "<caller job> / <job>"; the policy names the caller.
+    failed_caller_names = {name.split(" / ", 1)[0] for name in failed_job_names}
+    blocked_failed = sorted(failed_caller_names & set(blocked_names))
     should_rerun = not blocked_failed
     return should_rerun, blocked_failed, blocked_names
 

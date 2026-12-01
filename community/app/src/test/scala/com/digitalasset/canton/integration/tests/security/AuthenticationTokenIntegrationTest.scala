@@ -15,6 +15,7 @@ import com.digitalasset.canton.console.LocalSequencerReference
 import com.digitalasset.canton.crypto.provider.symbolic.SymbolicPureCrypto
 import com.digitalasset.canton.crypto.{SigningKeyUsage, SynchronizerCrypto}
 import com.digitalasset.canton.data.CantonTimestamp
+import com.digitalasset.canton.integration.bootstrap.NetworkBootstrapper
 import com.digitalasset.canton.integration.plugins.{UseBftSequencer, UsePostgres}
 import com.digitalasset.canton.integration.{
   CommunityIntegrationTest,
@@ -25,9 +26,15 @@ import com.digitalasset.canton.integration.{
 }
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.logging.LogEntry
+import com.digitalasset.canton.networking.Endpoint
+import com.digitalasset.canton.networking.grpc.ClientChannelBuilder
+import com.digitalasset.canton.sequencer.api.v30.SequencerAuthentication.ChallengeRequest
+import com.digitalasset.canton.sequencer.api.v30.SequencerAuthenticationServiceGrpc.SequencerAuthenticationServiceStub
 import com.digitalasset.canton.sequencer.api.v30.SequencerServiceGrpc.SequencerServiceStub
-import com.digitalasset.canton.sequencing.authentication.AuthenticationToken
+import com.digitalasset.canton.sequencing.authentication.{AuthenticationToken, MemberAuthentication}
 import com.digitalasset.canton.sequencing.protocol.SequencerErrors.SubmissionRequestRefused
+import com.digitalasset.canton.synchronizer.sequencer.SequencerConfig
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.BftBlockOrdererConfig.P2PEndpointConfig
 import com.digitalasset.canton.topology.transaction.{ParticipantPermission, TopologyChangeOp}
 import com.digitalasset.canton.topology.{
   MediatorId,
@@ -36,6 +43,7 @@ import com.digitalasset.canton.topology.{
   PhysicalSynchronizerId,
   SequencerId,
 }
+import com.digitalasset.canton.version.{ProtocolVersion, ReleaseVersion}
 import io.grpc.*
 import io.grpc.Status.Code
 import monocle.macros.syntax.lens.*
@@ -45,22 +53,29 @@ import java.time.Duration as JDuration
 import scala.concurrent.{ExecutionContext, Future}
 
 @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.Null"))
-trait AuthenticationTokenIntegrationTest
+final class AuthenticationTokenIntegrationTestPostgres
     extends CommunityIntegrationTest
     with SharedEnvironment
     with SecurityTestSuite {
+
+  registerPlugin(new UsePostgres(loggerFactory))
+  registerPlugin(new UseBftSequencer(loggerFactory))
 
   lazy val securityAsset: SecurityTest =
     SecurityTest(property = Authenticity, asset = "synchronizer public api client")
 
   private var daChannel: ManagedChannel = _
+  private var p2pChannel: ManagedChannel = _
+  private var publicEndpoint: Endpoint = _
+  private var p2pEndpoint: Endpoint = _
   private var sequencerServiceStub: SequencerServiceStub = _
   private val confirmationRequestsMaxRate = NonNegativeInt.tryCreate(10000)
 
   override lazy val environmentDefinition: EnvironmentDefinition =
-    EnvironmentDefinition.P2_S2M2
+    EnvironmentDefinition.P3S2M2_Manual
       .addConfigTransforms(
         ConfigTransforms.useStaticTime,
+        _.focus(_.parameters.devVersionSupport).replace(true),
         // retries are needed so that pings succeed after rolling the token
         ConfigTransforms.setPingRetries(true),
         ConfigTransforms.updateAllSequencerConfigs_(
@@ -68,6 +83,27 @@ trait AuthenticationTokenIntegrationTest
             .replace(config.NonNegativeFiniteDuration.ofHours(1))
         ),
       )
+      .withSetup { implicit env =>
+        import env.*
+        participant1.start()
+        participant2.start()
+        participant3.start()
+        val participantUid = participant2.id.uid
+        val newConfig = ConfigTransforms.updateSequencerConfig("sequencer2")(
+          _.focus(_.publicApi.auth.allowLogin)
+            .replace(Set(participantUid))
+            .focus(_.publicApi.auth.denyLogin)
+            .replace(Set(participantUid))
+        )(
+          ConfigTransforms.updateSequencerConfig("sequencer1")(
+            _.focus(_.publicApi.auth.allowLogin).replace(Set(participantUid))
+          )(environment.config)
+        )
+        environment.pokeOrUpdateConfig(Some(Right(newConfig)))
+      }
+      .withNetworkBootstrap { implicit env =>
+        new NetworkBootstrapper(EnvironmentDefinition.S2M2)
+      }
       .withSetup { implicit env =>
         import env.*
 
@@ -83,14 +119,70 @@ trait AuthenticationTokenIntegrationTest
           executionContext,
         )
         sequencerServiceStub = new SequencerServiceStub(daChannel)
+        publicEndpoint =
+          Endpoint(sequencer1.config.publicApi.address, sequencer1.config.publicApi.port)
+        if (MemberAuthentication.requiresVerifier(sequencer1.id, testedProtocolVersion)) {
+          val serverConfig = sequencer1.config.sequencer match {
+            case SequencerConfig.BftSequencer(_, bftConfig) =>
+              bftConfig.initialNetwork.value.serverEndpoint
+            case other =>
+              fail(
+                s"Verifier-bound authentication requires a CantonBFT P2P listener, " +
+                  s"but got $other sequencer config"
+              )
+          }
+          p2pEndpoint = Endpoint(serverConfig.externalAddress, serverConfig.externalPort)
+          p2pChannel = ClientChannelBuilder
+            .createChannelBuilderToTrustedServer(
+              P2PEndpointConfig(
+                serverConfig.externalAddress,
+                serverConfig.externalPort,
+                serverConfig.externalTlsConfig,
+              )
+            )(executionContext)
+            .build()
+        }
       }
 
   override def afterAll(): Unit = {
     SequencerTestHelper.closeChannel(daChannel, logger, getClass.getSimpleName)
+    SequencerTestHelper.closeChannel(p2pChannel, logger, s"${getClass.getSimpleName}-p2p")
     super.afterAll()
   }
 
   "sequencers" should {
+    "reject public-listener authentication as a sequencer at PV38 or later" onlyRunWhen (testedProtocolVersion.v > 37) in {
+      implicit env =>
+        import env.*
+        val result = SequencerTestHelper
+          .requestToken(
+            daChannel,
+            publicEndpoint,
+            daId,
+            sequencer2.id,
+            SynchronizerCrypto(sequencer2.crypto, staticSynchronizerParameters1),
+            testedProtocolVersion,
+            loggerFactory,
+          )
+          .value
+          .futureValueUS
+        // Only sequencer identities require v31, which is not bound on the public listener.
+        // Participants and mediators continue authenticating there through v30 at every PV.
+        result.left.value.getCode shouldBe Code.UNIMPLEMENTED
+
+        val legacyError = new SequencerAuthenticationServiceStub(daChannel)
+          .challenge(
+            ChallengeRequest(
+              sequencer2.id.toProtoPrimitive,
+              Seq(testedProtocolVersion.v),
+              ReleaseVersion.current.toProtoPrimitive,
+            )
+          )
+          .failed
+          .futureValue
+        Status.fromThrowable(legacyError).getCode shouldBe Code.FAILED_PRECONDITION
+    }
+
     "be able to authenticate and talk to each other" in { implicit env =>
       import env.*
 
@@ -121,7 +213,7 @@ trait AuthenticationTokenIntegrationTest
       ) in { implicit env =>
         import env.*
 
-        Seq(participant1, participant2).foreach {
+        Seq(participant1, participant2, participant3).foreach {
           _.synchronizers.connect_local(sequencer1, alias = daName)
         }
 
@@ -133,6 +225,49 @@ trait AuthenticationTokenIntegrationTest
       // 2. run one ping (to ensure that the bongs have started)
       // 3. move the sim-clock
       // 4. wait for the bongs to conclude
+      }
+    }
+
+    "a participant is locally denied" should {
+      "deny authentication even when topology and the local allowlist permit it" in {
+        implicit env =>
+          import env.*
+          if (!participant2.synchronizers.is_connected(daId))
+            participant2.synchronizers.connect_local(sequencer1, alias = daName)
+          val channel =
+            SequencerTestHelper.createChannel(sequencer2, loggerFactory, executionContext)
+          val endpoint =
+            Endpoint(sequencer2.config.publicApi.address, sequencer2.config.publicApi.port)
+          try {
+            val crypto = SynchronizerCrypto(participant2.crypto, staticSynchronizerParameters1)
+            requestToken(daId, participant2, crypto).futureValueUS.value
+            eventually() {
+              val topology =
+                sequencer2.underlying.value.sequencer.syncCrypto.ips.currentSnapshotApproximation.futureValueUS
+              topology
+                .isParticipantActiveAndCanLoginAt(participant2.id, topology.timestamp)
+                .futureValueUS shouldBe true
+              topology
+                .signingKeys(participant2.id, SigningKeyUsage.SequencerAuthenticationOnly)
+                .futureValueUS should not be empty
+            }
+            val denied = SequencerTestHelper
+              .requestToken(
+                channel,
+                endpoint,
+                daId,
+                participant2.id,
+                crypto,
+                testedProtocolVersion,
+                loggerFactory,
+              )
+              .value
+              .futureValueUS
+            inside(denied) { case Left(status) =>
+              status.getCode shouldBe Code.PERMISSION_DENIED
+              status.getDescription should include("access is disabled")
+            }
+          } finally SequencerTestHelper.closeChannel(channel, logger, getClass.getSimpleName)
       }
     }
 
@@ -253,7 +388,22 @@ trait AuthenticationTokenIntegrationTest
         assertUnauthenticated(sendSubmissionUsingToken(daId, memberId, incorrectToken))
 
         // Test reusing token after logout
-        logout()
+        loggerFactory.assertLoggedWarningsAndErrorsSeq(
+          // When a member logs out, the sequencer revokes the member's tokens and closes its
+          // subscription before it replies. The member then rebuilds its sequencer connection,
+          // which also closes the channel the logout reply should arrive on. If that happens first,
+          // the logout fails with ABORTED_DUE_TO_SHUTDOWN even though it worked, so we retry it.
+          eventually(retryOnTestFailuresOnly = false)(logout()),
+          LogEntry.assertLogSeq(
+            mustContainWithClue = Seq.empty,
+            mayContain = Seq {
+              // Logouts aborted by the connection restart, see the retry above
+              entry =>
+                entry.errorMessage should include("ABORTED_DUE_TO_SHUTDOWN")
+                entry.errorMessage should include("Request: Logout(")
+            },
+          ),
+        )
         assertUnauthenticated(sendSubmissionUsingToken(daId, memberId, token))
       }
 
@@ -430,103 +580,229 @@ trait AuthenticationTokenIntegrationTest
           inside(newAttempt) { case Left(status) =>
             status.getCode shouldBe Code.PERMISSION_DENIED
           }
+
+          // Restore participant1
+          sequencer1.topology.participant_synchronizer_permissions.propose(
+            daId,
+            participant1,
+            ParticipantPermission.Submission,
+            loginAfter = None,
+            mustFullyAuthorize = true,
+          )
+          participant1.synchronizers.reconnect_all()
+          participant1.health.ping(participant1)
+      }
+
+      "allow a locally allowed participant to authenticate but still reject submissions after loginAfter" in {
+        implicit env =>
+          import env.*
+
+          if (!participant2.synchronizers.is_connected(daId))
+            participant2.synchronizers.connect_local(sequencer1, alias = daName)
+          val crypto = SynchronizerCrypto(participant2.crypto, staticSynchronizerParameters1)
+          val farInTheFuture = env.environment.clock.now.add(java.time.Duration.ofDays(10000))
+          synchronizerOwners1.foreach { owner =>
+            owner.topology.participant_synchronizer_permissions.propose(
+              synchronizerId = daId,
+              participantId = participant2.id,
+              permission = ParticipantPermission.Submission,
+              loginAfter = Some(farInTheFuture),
+              change = TopologyChangeOp.Replace,
+            )
+          }
+
+          sequencer1.topology.synchronisation.await_idle()
+          eventually() {
+            sequencer1.topology.participant_synchronizer_permissions
+              .find(daId, participant2.id)
+              .flatMap(_.item.loginAfter) shouldBe Some(farInTheFuture)
+          }
+
+          try {
+            val token = requestToken(daId, participant2, crypto).futureValueUS.value
+            loggerFactory.assertLogs(
+              inside(sendSubmissionUsingToken(daId, participant2, token).failed.futureValue) {
+                case error: StatusRuntimeException =>
+                  error.getStatus.getCode shouldBe SubmissionRequestRefused.category.grpcCode.value
+                  error.getStatus.getDescription should include(
+                    "is not active or login is disabled"
+                  )
+              },
+              _.warningMessage should (include(participant2.id.toString) and include(
+                "is not active or login is disabled"
+              )),
+            )
+          } finally {
+            synchronizerOwners1.foreach { owner =>
+              owner.topology.participant_synchronizer_permissions.propose(
+                synchronizerId = daId,
+                participantId = participant2.id,
+                permission = ParticipantPermission.Submission,
+                loginAfter = None,
+                change = TopologyChangeOp.Replace,
+              )
+            }
+            sequencer1.topology.synchronisation.await_idle()
+          }
       }
 
       "not be able to use the synchronizer when removed, even with a previously valid token" in {
         implicit env =>
           import env.*
 
-          // Avoid participant1 resubscribing while the revoke in this test takes effect - it was flaky.
-          withParticipant1Disconnected {
-            // Activate synchronizer restrictions (allowlist only) and enable p1 on the synchronizer
-            // setup: Enable restrictions and grant permission
-            sequencer1.topology.synchronizer_parameters.propose_update(
-              daId,
-              _.update(onboardingRestriction = OnboardingRestriction.RestrictedOpen),
-              mustFullyAuthorize = true,
-            )
-            sequencer1.topology.participant_synchronizer_permissions.propose(
-              daId,
-              participant1,
-              ParticipantPermission.Submission,
-              loginAfter = None, // restore loginAfter to None
-              mustFullyAuthorize = true,
-            )
+          // Avoid participant3 resubscribing while the revoke in this test takes effect - it was flaky.
+          participant3.synchronizers.disconnect_all()
 
-            // Active member gets a valid token
-            val crypto = SynchronizerCrypto(participant1.crypto, staticSynchronizerParameters1)
-            val validToken = requestToken(daId, participant1, crypto).futureValueUS.value
+          // Activate synchronizer restrictions (allowlist only) and enable p3 on the synchronizer
+          // setup: Enable restrictions and grant permission
+          sequencer1.topology.synchronizer_parameters.propose_update(
+            daId,
+            _.update(onboardingRestriction = OnboardingRestriction.RestrictedOpen),
+            mustFullyAuthorize = true,
+          )
 
-            // Test that the existing token is accepted by the sequencer
-            assertRefused(
-              sendSubmissionUsingToken(daId, participant1, validToken)
-            )
+          sequencer1.topology.participant_synchronizer_permissions.propose(
+            daId,
+            participant3,
+            ParticipantPermission.Submission,
+            loginAfter = None, // restore loginAfter to None
+            mustFullyAuthorize = true,
+          )
 
-            // revoke the participant permission and verify refusal
-            // wrap the whole block after revoke to suppress background "unable to find participantSynchronizerPermissions..." warnings
-            loggerFactory.assertLoggedWarningsAndErrorsSeq(
-              {
+          // Active member gets a valid token
+          val crypto = SynchronizerCrypto(participant3.crypto, staticSynchronizerParameters1)
+          val validToken = requestToken(daId, participant3, crypto).futureValueUS.value
+
+          // Test that the existing token is accepted by the sequencer
+          assertRefused(
+            sendSubmissionUsingToken(daId, participant3, validToken)
+          )
+
+          // revoke the participant permission (up to PV 37) or the synchronizer trust certificate (PV 38 or higher) and verify refusal
+          // wrap the whole block after revoke to suppress background "unable to find participantSynchronizerPermissions..." warnings
+          loggerFactory.assertLoggedWarningsAndErrorsSeq(
+            {
+              if (testedProtocolVersion > ProtocolVersion.v37) {
+                sequencer1.topology.synchronizer_trust_certificates.revoke(
+                  synchronizerId = daId,
+                  participantId = participant3.id,
+                )
+                sequencer1.topology.synchronisation.await_idle()
+                // check to make sure the state is reached and no permissions exist
+                eventually() {
+                  sequencer1.topology.synchronizer_trust_certificates
+                    .list(store = Some(daId), filterUid = participant3.filterString) shouldBe empty
+                }
+              } else {
                 sequencer1.topology.participant_synchronizer_permissions.revoke(
                   synchronizerId = daId,
-                  participantId = participant1.id,
+                  participantId = participant3.id,
                 )
-
                 sequencer1.topology.synchronisation.await_idle()
-
                 // check to make sure the state is reached and no permissions exist
                 eventually() {
                   sequencer1.topology.participant_synchronizer_permissions
-                    .find(daId, participant1.id) shouldBe empty
+                    .find(daId, participant3.id) shouldBe empty
                 }
+              }
 
-                // Test the existing token
-                // the Sequencer should now reject it because the member is disabled
+              // Test the existing token
+              // the Sequencer should eventually reject it because the member is disabled
+              // once the authentication service observes the latest topology transactions
+              eventually() {
                 assertUnauthenticated(
-                  sendSubmissionUsingToken(daId, participant1, validToken)
+                  sendSubmissionUsingToken(daId, participant3, validToken)
                 )
+              }
 
-                // Test if the participant can get a new token
-                val newAttempt = requestToken(daId, participant1, crypto).value.futureValueUS
+              // Test if the participant can get a new token
+              val newAttempt = requestToken(daId, participant3, crypto).value.futureValueUS
 
-                inside(newAttempt) { case Left(status) =>
-                  status.getCode shouldBe Code.PERMISSION_DENIED
-                }
+              inside(newAttempt) { case Left(status) =>
+                status.getCode shouldBe Code.PERMISSION_DENIED
+              }
 
-                // restore UnrestrictedOpen permissions in the test environment
-                sequencer1.topology.synchronizer_parameters.propose_update(
-                  daId,
-                  _.update(onboardingRestriction = UnrestrictedOpen),
-                  mustFullyAuthorize = true,
-                )
-                sequencer1.topology.synchronisation.await_idle()
+              // restore UnrestrictedOpen permissions in the test environment
+              sequencer1.topology.synchronizer_parameters.propose_update(
+                daId,
+                _.update(onboardingRestriction = UnrestrictedOpen),
+                mustFullyAuthorize = true,
+              )
+              sequencer1.topology.synchronisation.await_idle()
 
-                // reactivate the participant
+              // reactivate the participant up to PV 37. We cannot revert the revoked synchronizer trust certificate for later PVs.
+              if (testedProtocolVersion <= ProtocolVersion.v37) {
                 sequencer1.topology.participant_synchronizer_permissions.propose(
                   daId,
-                  participant1,
+                  participant3,
                   ParticipantPermission.Submission,
                   loginAfter = None,
                   mustFullyAuthorize = true,
                 )
+
                 sequencer1.topology.synchronisation.await_idle()
-              },
-              LogEntry.assertLogSeq(
-                mustContainWithClue = Seq.empty,
-                mayContain = Seq(
-                  _.warningMessage should include(
-                    "Unable to find ParticipantSynchronizerPermission"
-                  ),
-                  _.warningMessage should include("PERMISSION_DENIED"),
-                  _.warningMessage should include("SYNC_SERVICE_SYNCHRONIZER_DISABLED_US"),
-                  _.warningMessage should include("Failed to establish subscription for"),
-                  _.warningMessage should include("Permanently closing sequencer subscription"),
-                  _.warningMessage should include(
-                    "rejected our subscription attempt with permission denied"
-                  ),
+
+                participant3.synchronizers.reconnect_all()
+                participant3.topology.synchronisation.await_idle()
+                eventually() {
+                  participant3.synchronizers.active(daName) shouldBe true
+                  val perm = participant3.topology.participant_synchronizer_permissions
+                    .find(daId, participant3.id)
+                  perm should not be empty
+                  perm.value.context.serial.value should be >= 3
+                }
+                assertPingSucceeds(participant3, participant1)
+              }
+            },
+            LogEntry.assertLogSeq(
+              mustContainWithClue = Seq.empty,
+              mayContain = Seq(
+                _.warningMessage should include(
+                  "Unable to find ParticipantSynchronizerPermission"
+                ),
+                _.warningMessage should include("PERMISSION_DENIED"),
+                _.warningMessage should include("SYNC_SERVICE_SYNCHRONIZER_DISABLED_US"),
+                _.warningMessage should include("Failed to establish subscription for"),
+                _.warningMessage should include("Permanently closing sequencer subscription"),
+                _.warningMessage should include(
+                  "rejected our subscription attempt with permission denied"
                 ),
               ),
-            )
-          }
+            ),
+          )
+
+      }
+    }
+
+    // test for the working of case 7 in MemberAuthenticationService.observed
+    // Runs before "deactivated sequencer": sequencer2 must still be active, so that it also
+    // processes mediator2's removal and closes the subscription mediator2 fails over to.
+    "deactivated mediator" should {
+      "be disconnected when removed from its mediator group" in { implicit env =>
+        import env.*
+        val med2Id = mediator2.id // Target Mediator 2 for removal
+        val crypto = SynchronizerCrypto(mediator2.crypto, staticSynchronizerParameters1)
+        val crypto1 = SynchronizerCrypto(mediator1.crypto, staticSynchronizerParameters1)
+        testMemberRemoval(
+          daId = daId,
+          leaverIdentity = med2Id,
+          leaverCrypto = crypto,
+          stayingMember = mediator1.id,
+          stayingCrypto = crypto1,
+          proposer = sequencer1,
+          // mediator2 keeps running: when sequencer1 drops its subscription, it fails over to
+          // sequencer2, which may still accept the subscription before closing it as revoked,
+          // making mediator2 warn "Closing sequencer subscription due to permission denied".
+          // Wait until mediator2 has no subscription left, so that this happens while the
+          // warning is still suppressed.
+          awaitLeaverSettled = () =>
+            eventually() {
+              mediator2.health.status.trySuccess.components
+                .filter(_.name == "sequencer-subscription-pool")
+                .loneElement
+                .state shouldBe a[ComponentHealthState.Failed]
+            },
+        )
       }
     }
 
@@ -542,24 +818,6 @@ trait AuthenticationTokenIntegrationTest
           leaverIdentity = seq2Id,
           leaverCrypto = crypto,
           stayingMember = sequencer1.id,
-          stayingCrypto = crypto1,
-          proposer = sequencer1,
-        )
-      }
-    }
-
-    // test for the working of case 7 in MemberAuthenticationService.observed
-    "deactivated mediator" should {
-      "be disconnected when removed from its mediator group" in { implicit env =>
-        import env.*
-        val med2Id = mediator2.id // Target Mediator 2 for removal
-        val crypto = SynchronizerCrypto(mediator2.crypto, staticSynchronizerParameters1)
-        val crypto1 = SynchronizerCrypto(mediator1.crypto, staticSynchronizerParameters1)
-        testMemberRemoval(
-          daId = daId,
-          leaverIdentity = med2Id,
-          leaverCrypto = crypto,
-          stayingMember = mediator1.id,
           stayingCrypto = crypto1,
           proposer = sequencer1,
         )
@@ -705,16 +963,21 @@ trait AuthenticationTokenIntegrationTest
       synchronizerId: PhysicalSynchronizerId,
       memberId: Member,
       crypto: SynchronizerCrypto,
-  )(implicit ec: ExecutionContext): EitherT[FutureUnlessShutdown, Status, AuthenticationToken] =
+  )(implicit ec: ExecutionContext): EitherT[FutureUnlessShutdown, Status, AuthenticationToken] = {
+    // Only sequencer identities at PV38+ require the P2P listener.
+    //  Participants and mediators always use the public channel and endpoint.
+    val useP2P = MemberAuthentication.requiresVerifier(memberId, testedProtocolVersion)
     SequencerTestHelper
       .requestToken(
-        daChannel,
+        if (useP2P) p2pChannel else daChannel,
+        if (useP2P) p2pEndpoint else publicEndpoint,
         synchronizerId,
         memberId,
         crypto,
         testedProtocolVersion,
         loggerFactory,
       )
+  }
 
   private def sendSubmissionUsingToken(
       synchronizerId: PhysicalSynchronizerId,
@@ -739,37 +1002,11 @@ trait AuthenticationTokenIntegrationTest
       sre.getStatus.getCode shouldBe SubmissionRequestRefused.category.grpcCode.value
     }
 
-  private def withParticipant1Disconnected(test: => Unit)(implicit env: FixtureParam): Unit = {
-    import env.*
-
-    participant1.synchronizers.disconnect_all()
-    test
-    participant1.synchronizers.reconnect_all()
-
-    def waitForParticipant1TopologyCatchUp() =
-      eventually() {
-        val participantTopology = participant1.topology.transactions
-          .list(store = daId)
-          .result
-          .map(_.transaction.hash)
-          .toSet
-
-        val sequencerTopology = sequencer1.topology.transactions
-          .list(store = daId)
-          .result
-          .map(_.transaction.hash)
-          .toSet
-
-        participantTopology shouldBe sequencerTopology
-      }
-
-    waitForParticipant1TopologyCatchUp()
-    assertPingSucceeds(participant1, participant1)
-  }
-
   // helper for removal of individual sequencers and mediators from their groups
   // do not use for participants
   // parameters include one of the members remaining in the group and their crypto object
+  // awaitLeaverSettled runs at the end of the log-suppression block: use it to wait for background
+  // activity of the leaver node that may log the expected warnings
   def testMemberRemoval[T <: Member](
       daId: PhysicalSynchronizerId,
       leaverIdentity: T,
@@ -777,6 +1014,7 @@ trait AuthenticationTokenIntegrationTest
       stayingMember: T,
       stayingCrypto: SynchronizerCrypto,
       proposer: LocalSequencerReference,
+      awaitLeaverSettled: () => Unit = () => (),
   )(implicit ec: ExecutionContext): Unit = {
     val token = requestToken(daId, leaverIdentity, leaverCrypto).futureValueUS.value
 
@@ -834,6 +1072,7 @@ trait AuthenticationTokenIntegrationTest
           status.getCode shouldBe io.grpc.Status.Code.PERMISSION_DENIED
         }
         proposer.topology.synchronisation.await_idle()
+        awaitLeaverSettled()
       },
       LogEntry.assertLogSeq(
         mustContainWithClue = Seq.empty,
@@ -848,13 +1087,4 @@ trait AuthenticationTokenIntegrationTest
       ),
     )
   }
-}
-
-class AuthenticationTokenIntegrationTestInMemory extends AuthenticationTokenIntegrationTest {
-  registerPlugin(new UseBftSequencer(loggerFactory))
-}
-
-class AuthenticationTokenIntegrationTestPostgres extends AuthenticationTokenIntegrationTest {
-  registerPlugin(new UsePostgres(loggerFactory))
-  registerPlugin(new UseBftSequencer(loggerFactory))
 }

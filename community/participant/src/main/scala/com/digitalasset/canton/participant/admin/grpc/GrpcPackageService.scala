@@ -80,7 +80,7 @@ class GrpcPackageService(
     implicit val traceContext: TraceContext = TraceContextGrpc.fromGrpcContext
     val ret =
       for {
-        psid <- findSynchronizerId(request.synchronizerId).mapK(FutureUnlessShutdown.outcomeK)
+        psid <- EitherT.fromEither[FutureUnlessShutdown](findSynchronizerId(request.synchronizerId))
         result <- service
           .validateDar(request.data, request.filename, psid)
           .map(mainPackageId => v30.ValidateDarResponse(mainPackageId = mainPackageId.unwrap))
@@ -115,7 +115,7 @@ class GrpcPackageService(
           .leftMap(_.asGrpcError)
         psidO <- Option
           .when(vetAllPackages)(synchronizerIdP)
-          .traverse(findSynchronizerId(_).mapK(FutureUnlessShutdown.outcomeK))
+          .traverse(id => EitherT.fromEither[FutureUnlessShutdown](findSynchronizerId(id)))
         darIds <- service
           .upload(
             dars = uploadDarData,
@@ -173,7 +173,7 @@ class GrpcPackageService(
       synchronizerIdRaw: Option[String]
   )(implicit
       traceContext: TraceContext
-  ): EitherT[Future, StatusRuntimeException, PhysicalSynchronizerId] = {
+  ): Either[StatusRuntimeException, PhysicalSynchronizerId] = {
     def singleConnectedSynchronizer(
         connected: Set[PhysicalSynchronizerId]
     ): Either[CannotAutodetectSynchronizer.Failure, PhysicalSynchronizerId] =
@@ -186,10 +186,8 @@ class GrpcPackageService(
           )
       }
     for {
-      synchronizerIdO <- EitherT
-        .fromEither[Future](
-          synchronizerIdRaw.traverse(SynchronizerId.fromProtoPrimitive(_, "synchronizer_id"))
-        )
+      synchronizerIdO <- synchronizerIdRaw
+        .traverse(SynchronizerId.fromProtoPrimitive(_, "synchronizer_id"))
         .leftMap(ProtoDeserializationFailure.Wrap(_).asGrpcError)
 
       connected = connectedSynchronizers()
@@ -200,20 +198,16 @@ class GrpcPackageService(
             CantonPackageServiceError.NotConnectedToSynchronizer.Error(synchronizerId.toString)
           )
       )
-      synchronizerId <- EitherT
-        .fromEither[Future](
-          validatedSpecifiedSynchronizerIdO
-            .map(_.leftMap(_.asGrpcError))
-            .getOrElse(singleConnectedSynchronizer(connected).leftMap(_.asGrpcError))
-        )
-
+      synchronizerId <- validatedSpecifiedSynchronizerIdO
+        .map(_.leftMap(_.asGrpcError))
+        .getOrElse(singleConnectedSynchronizer(connected).leftMap(_.asGrpcError))
     } yield synchronizerId
   }
 
   override def vetDar(request: v30.VetDarRequest): Future[v30.VetDarResponse] = {
     implicit val traceContext: TraceContext = TraceContextGrpc.fromGrpcContext
     val ret = for {
-      psid <- findSynchronizerId(request.synchronizerId)
+      psid <- EitherT.fromEither[Future](findSynchronizerId(request.synchronizerId))
       hash <- EitherT.fromEither[Future](extractMainPackageId(request.mainPackageId))
       _unit <- service
         .vetDar(
@@ -232,7 +226,7 @@ class GrpcPackageService(
     implicit val traceContext: TraceContext = TraceContextGrpc.fromGrpcContext
 
     val ret = for {
-      synchronizerId <- findSynchronizerId(request.synchronizerId)
+      synchronizerId <- EitherT.fromEither[Future](findSynchronizerId(request.synchronizerId))
       hash <- EitherT.fromEither[Future](extractMainPackageId(request.mainPackageId))
       unsafeUnvetDarDependencies <- validateUnvetScope(request)
       _unit <- service

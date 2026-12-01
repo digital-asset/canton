@@ -225,12 +225,14 @@ object PrettyUtil extends PrettyUtil {
 
 /** A trait for case classes that should be pretty-printed with their name only.
   */
-trait PrettyNameOnlyCase extends Product with PrettyPrinting {
-  @SuppressWarnings(Array("org.wartremover.warts.Product"))
-  override protected def pretty: Pretty[this.type] = prettyOfObject
+trait PrettyNameOnlyCase extends Product with PrettyPrintingFromCompanion {
+  override def prettyCompanion: PrettyPrintingCompanion[this.type] = PrettyNameOnlyCase
 }
-object PrettyNameOnlyCase {
+object PrettyNameOnlyCase extends PrettyPrintingCompanion[PrettyNameOnlyCase] {
   import scala.language.implicitConversions
+
+  @SuppressWarnings(Array("org.wartremover.warts.Product"))
+  override protected val pretty: Pretty[PrettyNameOnlyCase] = prettyOfObject
 
   implicit def toString(pt: PrettyNameOnlyCase): String = pt.toString
 }

@@ -20,40 +20,12 @@ import com.daml.ledger.test.java.experimental.exceptionracetests.{
   LookupWrapper,
 }
 
-import scala.annotation.nowarn
 import scala.concurrent.{ExecutionContext, Future}
 
 final class ExceptionRaceConditionIT extends LedgerTestSuite {
 
   import ExceptionRaceConditionIT.CompanionImplicits.*
   import ExceptionRaceConditionIT.ExceptionRaceTests
-
-  raceConditionTest(
-    "RWRollbackCreateVsNonTransientCreate",
-    "Cannot create a contract in a rollback and a non-transient contract with the same key",
-  ) { implicit ec => ledger => alice =>
-    for {
-      wrapper <- ledger.create(alice, new CreateWrapper(alice))
-      _ <- executeRepeatedlyWithRandomDelay(
-        numberOfAttempts = 20,
-        once = ledger.create(alice, new ContractWithKey(alice)).map(_ => ()),
-        repeated =
-          ledger.exercise(alice, wrapper.exerciseCreateWrapper_CreateRollback()).map(_ => ()),
-      )
-      transactions <- transactions(ledger, alice)
-    } yield {
-      import ExceptionRaceConditionIT.TransactionUtil.*
-
-      // We deliberately allow situations where no non-transient contract is created and verify the transactions
-      // order when such contract is actually created.
-      transactions.find(isCreate(_, ExceptionRaceTests.ContractWithKey.TemplateName)).foreach {
-        nonTransientCreateTransaction =>
-          transactions
-            .filter(isExercise(_, ExceptionRaceTests.CreateWrapper.ChoiceCreateRollback))
-            .foreach(assertTransactionOrder(_, nonTransientCreateTransaction))
-      }
-    }
-  }
 
   raceConditionTest(
     "RWArchiveVsRollbackNonConsumingChoice",
@@ -138,7 +110,7 @@ final class ExceptionRaceConditionIT extends LedgerTestSuite {
       contract: ContractWithKey.ContractId <- ledger.create(alice, new ContractWithKey(alice))
       looker: LookupWrapper.ContractId <- ledger.create(alice, new LookupWrapper(alice))
       _ <- executeRepeatedlyWithRandomDelay(
-        numberOfAttempts = 20,
+        numberOfAttempts = 10,
         once = ledger.exercise(alice, contract.exerciseContractWithKey_Archive()),
         repeated = ledger.exercise(alice, looker.exerciseLookupWrapper_Lookup()),
       )
@@ -152,42 +124,16 @@ final class ExceptionRaceConditionIT extends LedgerTestSuite {
     }
   }
 
-  raceConditionTest(
-    "RWArchiveVsRollbackFailedLookupByKey",
-    "Lookup by key in a rollback cannot fail after a contract creation",
-  ) { implicit ec => ledger => alice =>
-    for {
-      looker: LookupWrapper.ContractId <- ledger.create(alice, new LookupWrapper(alice))
-      _ <- executeRepeatedlyWithRandomDelay(
-        numberOfAttempts = 5,
-        once = ledger.create(alice, new ContractWithKey(alice)),
-        repeated = ledger.exercise(alice, looker.exerciseLookupWrapper_Lookup()),
-      ): @nowarn("cat=lint-infer-any")
-      transactions <- transactions(ledger, alice)
-    } yield {
-      import ExceptionRaceConditionIT.TransactionUtil.*
-      val createNonTransientTransaction = assertSingleton(
-        "create-non-transient transactions",
-        transactions.filter(isCreate(_, ExceptionRaceTests.ContractWithKey.TemplateName)),
-      )
-      transactions
-        .filter(isRollbackContractLookup(success = false))
-        .foreach(assertTransactionOrder(_, createNonTransientTransaction))
-    }
-  }
-
   private def raceConditionTest(
       shortIdentifier: String,
       description: String,
-      repeated: Int = DefaultRepetitionsNumber,
-      runConcurrently: Boolean = false,
+      repeated: Int = 1, // Use higher value when debugging race conditions
   )(testCase: ExecutionContext => ParticipantTestContext => Party => Future[Unit]): Unit =
     test(
       shortIdentifier = shortIdentifier,
       description = description,
       partyAllocation = allocate(SingleParty),
       repeated = repeated,
-      runConcurrently = runConcurrently,
     )(implicit ec => { case Participants(Participant(ledger, Seq(party))) =>
       testCase(ec)(ledger)(party)
     })

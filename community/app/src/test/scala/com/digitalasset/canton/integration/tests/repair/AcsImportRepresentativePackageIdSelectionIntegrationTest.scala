@@ -326,7 +326,7 @@ abstract class AcsImportRepresentativePackageIdSelectionIntegrationTest
       ),
       filtersForAnyParty = None,
       verbose = true,
-      filtersByContractId = Seq.empty,
+      filtersByContractId = None,
     )
 
     // We assert as follows:

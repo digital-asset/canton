@@ -1558,10 +1558,10 @@ class RequiredTopologyMappingChecksTest
     "validating the key count of key mappings" should {
       import factory.SigningKeys.{key1, key2, key3}
 
-      val limits = testedTopologyLimits.copy(maxSigningKeysPerEntity = PositiveInt.two)
-      // Only from ProtocolVersion.newBoundsOnPV37 can the topology limits differ from the default
+      val limits = testedTopologyLimits.limits.copy(maxSigningKeysPerEntity = PositiveInt.two)
+      // Only from ProtocolVersion.v37 can the topology limits differ from the default
       lazy val parameters = BaseTest.defaultStaticSynchronizerParametersWith(
-        protocolVersion = ProtocolVersion.newBoundsOnPV37,
+        protocolVersion = ProtocolVersion.v37,
         synchronizerLimits =
           defaultStaticSynchronizerParameters.synchronizerLimits.copy(topologyLimits = limits),
       )
@@ -1577,12 +1577,12 @@ class RequiredTopologyMappingChecksTest
         mkChecks(mk()._2, parameters, protocolVersion)
 
       "accept a mapping at the synchronizer's limit" in {
-        val checks = checksAt(ProtocolVersion.newBoundsOnPV37, Some(parameters))
+        val checks = checksAt(ProtocolVersion.v37, Some(parameters))
         checkTransaction(checks, partyToKeyMapping(NonEmpty(Seq, key1, key2))) shouldBe Either.unit
       }
 
-      "reject a mapping above the synchronizer's limit from ProtocolVersion.newBoundsOnPV37" in {
-        val checks = checksAt(ProtocolVersion.newBoundsOnPV37, Some(parameters))
+      "reject a mapping above the synchronizer's limit from ProtocolVersion.v37" in {
+        val checks = checksAt(ProtocolVersion.v37, Some(parameters))
         checkTransaction(checks, partyToKeyMapping(NonEmpty(Seq, key1, key2, key3))) shouldBe Left(
           TopologyTransactionRejection.RequiredMapping.InvalidTopologyMapping(
             s"At most ${limits.maxSigningKeysPerEntity} key(s) can be specified, got 3."
@@ -1591,7 +1591,7 @@ class RequiredTopologyMappingChecksTest
       }
 
       "reject an owner to key mapping above the synchronizer's limit" in {
-        val checks = checksAt(ProtocolVersion.newBoundsOnPV37, Some(parameters))
+        val checks = checksAt(ProtocolVersion.v37, Some(parameters))
         val otk = factory.mkAddMultiKey(
           OwnerToKeyMapping.tryCreate(sequencerId, NonEmpty(Seq, key1, key2, key3)),
           NonEmpty(Set, key1),
@@ -1602,7 +1602,7 @@ class RequiredTopologyMappingChecksTest
       }
 
       "reject party signing keys of a party to participant mapping above the synchronizer's limit" in {
-        val checks = checksAt(ProtocolVersion.newBoundsOnPV37, Some(parameters))
+        val checks = checksAt(ProtocolVersion.v37, Some(parameters))
         val ptp = factory.mkAdd(
           PartyToParticipant.tryCreate(
             party,
@@ -1620,9 +1620,9 @@ class RequiredTopologyMappingChecksTest
         )
       }
 
-      "apply KeyMapping.MaxKeys before ProtocolVersion.newBoundsOnPV37" in {
+      "apply KeyMapping.MaxKeys before ProtocolVersion.v37" in {
         val pvBeforeValidationBound =
-          ProtocolVersion.supported.forgetNE.filter(_ < ProtocolVersion.newBoundsOnPV37).max
+          ProtocolVersion.supported.forgetNE.filter(_ < ProtocolVersion.v37).max
         val checks = checksAt(
           pvBeforeValidationBound,
           Some(
@@ -1645,7 +1645,7 @@ class RequiredTopologyMappingChecksTest
       }
 
       "not apply a limit without synchronizer parameters" in {
-        val checks = checksAt(ProtocolVersion.newBoundsOnPV37, None)
+        val checks = checksAt(ProtocolVersion.v37, None)
         checkTransaction(
           checks,
           partyToKeyMapping(NonEmpty(Seq, key1, key2, key3)),

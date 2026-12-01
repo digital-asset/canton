@@ -25,7 +25,12 @@ def test_compute_rerun_gate_blocks_when_blocked_job_failed():
 
     assert should_rerun is False
     assert blocked_failed == ["Compile"]
-    assert blocked_jobs == ["Compile", "Static Tests"]
+    assert blocked_jobs == [
+        "Added Tests: Flakiness",
+        "Added Tests: PV Dev",
+        "Compile",
+        "Static Tests",
+    ]
 
 
 def test_compute_rerun_gate_allows_when_only_non_blocked_jobs_fail():
@@ -36,7 +41,12 @@ def test_compute_rerun_gate_allows_when_only_non_blocked_jobs_fail():
 
     assert should_rerun is True
     assert blocked_failed == []
-    assert blocked_jobs == ["Compile", "Static Tests"]
+    assert blocked_jobs == [
+        "Added Tests: Flakiness",
+        "Added Tests: PV Dev",
+        "Compile",
+        "Static Tests",
+    ]
 
 
 def test_compute_rerun_gate_allows_when_workflow_has_no_policy():
@@ -58,4 +68,54 @@ def test_compute_rerun_gate_blocks_when_blocked_job_cancelled():
 
     assert should_rerun is False
     assert blocked_failed == ["Static Tests"]
-    assert blocked_jobs == ["Compile", "Static Tests"]
+    assert blocked_jobs == [
+        "Added Tests: Flakiness",
+        "Added Tests: PV Dev",
+        "Compile",
+        "Static Tests",
+    ]
+
+
+def test_compute_rerun_gate_matches_jobs_of_reusable_workflows():
+    # The API names a job of a called workflow "<caller job> / <job>".
+    should_rerun, blocked_failed, _ = compute_rerun_gate(
+        failed_job_names=["Compile / Compile", "Static Tests / Check SQL table definitions"],
+        workflow_name="Canton Build Required",
+    )
+
+    assert should_rerun is False
+    assert blocked_failed == ["Compile", "Static Tests"]
+
+
+def test_compute_rerun_gate_ignores_blocked_names_of_called_jobs():
+    # Only the caller job counts: a job named "Compile" inside another caller does not block.
+    should_rerun, blocked_failed, _ = compute_rerun_gate(
+        failed_job_names=["Unit Tests / Compile", "Docs / Static Tests"],
+        workflow_name="Canton Build Required",
+    )
+
+    assert should_rerun is True
+    assert blocked_failed == []
+
+
+def test_compute_rerun_gate_blocks_when_new_tests_failed():
+    should_rerun, blocked_failed, _ = compute_rerun_gate(
+        failed_job_names=[
+            "Added Tests: Flakiness / Test many times (runner 3)",
+            "Test Protocol Version 37 / Test (shard 1)",
+        ],
+        workflow_name="Canton Build Required",
+    )
+
+    assert should_rerun is False
+    assert blocked_failed == ["Added Tests: Flakiness"]
+
+
+def test_compute_rerun_gate_blocks_when_new_tests_failed_on_dev():
+    should_rerun, blocked_failed, _ = compute_rerun_gate(
+        failed_job_names=["Added Tests: PV Dev / Test many times (runner 1)"],
+        workflow_name="Canton Build Required",
+    )
+
+    assert should_rerun is False
+    assert blocked_failed == ["Added Tests: PV Dev"]

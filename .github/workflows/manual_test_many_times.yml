@@ -1,0 +1,127 @@
+# Runs the given tests many times on a branch, to reproduce a flake or check a fix for one.
+#
+# How to trigger:
+#   gh workflow run manual_test_many_times.yml -R DACH-NY/canton --ref <branch> \
+#     -f tests=FooIntegrationTest -f protocol_version=dev
+name: Manual Test Many Times
+on:
+  workflow_dispatch:
+    inputs:
+      tests:
+        description: >-
+          Whitespace-separated test classes: fully qualified names, or regexes matched against
+          them (e.g. FooIntegrationTest, as on CircleCI)
+        required: true
+        type: string
+      protocol_version:
+        description: Protocol version to run the tests with, e.g. 37 or dev
+        required: true
+        type: string
+      runners:
+        description: Number of runners, each running all the tests (at most 20)
+        default: 10
+        type: number
+      repetitions:
+        description: Number of times each runner runs the tests (at most 20)
+        default: 5
+        type: number
+
+permissions:
+  actions: write
+  contents: read
+  id-token: write
+  issues: write
+
+jobs:
+  pick_runner:
+    name: Pick runner
+    if: ${{ contains(fromJSON('["DACH-NY/canton", "digital-asset/canton"]'), github.repository) }}
+    runs-on: ubuntu-latest
+    outputs:
+      runner: ${{ steps.pick_runner.outputs.runner }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github
+      - id: pick_runner
+        uses: ./.github/actions/utils/pick_runner
+
+  compile:
+    name: Compile
+    needs: pick_runner
+    uses: ./.github/workflows/_compile.yml
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+
+  # Like the CircleCI flow, picks the test classes whose fully qualified names match the input,
+  # so that a plain class name works too. Fails when an entry matches no test class: testOnly
+  # would run nothing and pass.
+  select_tests:
+    name: Select Tests
+    needs: compile
+    runs-on: ubuntu-latest
+    outputs:
+      tests: ${{ steps.select.outputs.tests }}
+    steps:
+      - name: Download test class names
+        uses: actions/download-artifact@v7
+        with:
+          name: test-full-class-names
+          path: .
+
+      - name: Select test classes
+        id: select
+        shell: bash
+        env:
+          TESTS: ${{ inputs.tests }}
+          # Every runner runs all the selected classes, so a broad regex would make a run very long.
+          MAX_CLASSES: 20
+        run: |
+          read -r -a entries <<< "$(tr -s '[:space:]' ' ' <<< "$TESTS")"
+          if (( ${#entries[@]} == 0 )); then
+            echo "::error::No tests given."
+            exit 1
+          fi
+          selected=()
+          for entry in "${entries[@]}"; do
+            # An exact name selects only that class, not also e.g. FooTestPostgres.
+            if grep -qxF -e "$entry" test-full-class-names.log; then
+              matches="$entry"
+            else
+              status=0
+              matches=$(grep -E -e "$entry" test-full-class-names.log) || status=$?
+              if (( status == 1 )); then
+                echo "::error::'$entry' matches no test class. Give a fully qualified class name, a class name or a regex."
+                exit 1
+              elif (( status != 0 )); then
+                echo "::error::'$entry' is not a valid regex."
+                exit 1
+              fi
+            fi
+            mapfile -t found <<< "$matches"
+            echo "$entry:"
+            printf '  %s\n' "${found[@]}"
+            selected+=("${found[@]}")
+          done
+          mapfile -t selected < <(printf '%s\n' "${selected[@]}" | sort -u)
+          if (( ${#selected[@]} > MAX_CLASSES )); then
+            echo "::error::The tests match ${#selected[@]} test classes, more than $MAX_CLASSES. Narrow them down."
+            exit 1
+          fi
+          echo "tests=${selected[*]}" >> "$GITHUB_OUTPUT"
+
+  test_many_times:
+    name: Test Many Times
+    needs: [pick_runner, select_tests]
+    uses: ./.github/workflows/_test_many_times.yml
+    secrets: inherit
+    with:
+      tests: ${{ needs.select_tests.outputs.tests }}
+      protocol_version: ${{ inputs.protocol_version }}
+      # workflow_dispatch passes number inputs on as strings, which a number input of a called
+      # workflow rejects.
+      runners: ${{ fromJSON(inputs.runners) }}
+      repetitions: ${{ fromJSON(inputs.repetitions) }}
+      runner: ${{ needs.pick_runner.outputs.runner }}

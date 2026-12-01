@@ -20,7 +20,7 @@ import com.daml.ledger.api.v2.interactive.interactive_submission_service.{
 import com.daml.ledger.api.v2.reassignment_commands.{ReassignmentCommand, ReassignmentCommands}
 import com.digitalasset.canton.config.NonNegativeFiniteDuration
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
-import com.digitalasset.canton.data.{DeduplicationPeriod, Offset}
+import com.digitalasset.canton.data.{CantonTimestamp, DeduplicationPeriod, Offset}
 import com.digitalasset.canton.ledger.api.messages.command.submission
 import com.digitalasset.canton.ledger.api.util.{DurationConversion, TimestampConversion}
 import com.digitalasset.canton.ledger.api.validation.CommandsValidator.{
@@ -35,6 +35,7 @@ import com.digitalasset.canton.platform.config.CommandServiceConfig
 import com.digitalasset.canton.protocol.ReassignmentId
 import com.digitalasset.canton.util.OptionUtil
 import com.digitalasset.canton.util.ReassignmentTag.{Source, Target}
+import com.digitalasset.canton.version.ProtocolVersionValidation
 import com.digitalasset.daml.lf.command.*
 import com.digitalasset.daml.lf.data.*
 import com.digitalasset.daml.lf.value.Value as Lf
@@ -216,7 +217,10 @@ final class CommandsValidator(
               sourceSynchronizerId <- requireSynchronizerId(assignCommand.value.source, "source")
               targetSynchronizerId <- requireSynchronizerId(assignCommand.value.target, "target")
               reassignmentId <- ReassignmentId
-                .fromProtoPrimitive(assignCommand.value.reassignmentId)
+                .fromProtoPrimitive(
+                  assignCommand.value.reassignmentId,
+                  ProtocolVersionValidation.AlwaysValidation,
+                )
                 .left
                 .map(_ =>
                   ValidationErrors.invalidField("reassignment_id", "Invalid reassignment ID")
@@ -286,7 +290,11 @@ final class CommandsValidator(
         case (Some(minAbs), None) =>
           bounded("min_ledger_time_abs", TimestampConversion.toInstant(minAbs)).map(currentTime.max)
         case (None, Some(minRel)) =>
-          bounded("min_ledger_time_rel", currentTime.plus(DurationConversion.fromProto(minRel)))
+          CantonTimestamp
+            .fromInstant(currentTime)
+            .flatMap(_.safeAdd(DurationConversion.fromProto(minRel)))
+            .leftMap(err => invalidField("min_ledger_time_rel", err))
+            .flatMap(minLedgerTime => bounded("min_ledger_time_rel", minLedgerTime.toInstant))
         case (Some(_), Some(_)) =>
           Left(
             invalidArgument(

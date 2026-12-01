@@ -27,7 +27,7 @@ import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.canton.util.ReassignmentTag.{Source, Target}
 import com.digitalasset.nonempty.NonEmpty
 
-import scala.concurrent.{ExecutionContext, Future}
+import scala.concurrent.ExecutionContext
 
 import TransactionRoutingError.AutomaticReassignmentForTransactionFailure
 
@@ -185,7 +185,7 @@ private[routing] class SynchronizerRankComputation(
               contract = c,
               stakeholders = stakeholders,
               readers = readers,
-            ).mapK(FutureUnlessShutdown.outcomeK)
+            )
           } yield ((submitter, contractAssignation, stakeholders) -> c.id): SingleReassignment
         }
     } yield SynchronizerRank(
@@ -207,7 +207,9 @@ private[routing] class SynchronizerRankComputation(
       contract: ContractData,
       stakeholders: Stakeholders,
       readers: Set[LfPartyId],
-  )(implicit traceContext: TraceContext): EitherT[Future, TransactionRoutingError, LfPartyId] = {
+  )(implicit
+      traceContext: TraceContext
+  ): EitherT[FutureUnlessShutdown, TransactionRoutingError, LfPartyId] = {
     logger.debug(
       s"Computing submitter that can submit reassignment of ${contract.id} with stakeholders $stakeholders from $sourceSynchronizerId to $targetSynchronizerId. Candidates are: $readers"
     )
@@ -216,7 +218,7 @@ private[routing] class SynchronizerRankComputation(
     def go(
         readers: List[LfPartyId],
         errAccum: List[String] = List.empty,
-    ): EitherT[Future, String, LfPartyId] =
+    ): EitherT[FutureUnlessShutdown, String, LfPartyId] =
       readers match {
         case Nil =>
           EitherT.leftT(
@@ -240,8 +242,11 @@ private[routing] class SynchronizerRankComputation(
                 targetSnapshot,
               ).compute.leftWiden[ReassignmentValidationError]
             } yield ()
-          result
-            .onShutdown(Left(ReassignmentValidationError.AbortedDueToShutdownOut(contract.id)))
+          EitherT(
+            result.value.transformOnShutdown(
+              Left(ReassignmentValidationError.AbortedDueToShutdownOut(contract.id))
+            )
+          )
             .biflatMap(
               left => go(rest, errAccum :+ show"Read $reader cannot reassign: $left"),
               _ => EitherT.rightT(reader),

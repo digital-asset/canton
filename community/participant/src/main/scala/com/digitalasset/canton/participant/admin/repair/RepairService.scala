@@ -78,7 +78,7 @@ import scala.concurrent.{ExecutionContext, Future}
   *   ensures only one repair runs at a time. This ensures concurrent activity among repair
   *   operations does not corrupt state.
   */
-final class RepairService(
+final class RepairService[Q <: SimpleExecutionQueueWithHandle with Singleton](
     participantId: ParticipantId,
     syncCrypto: SyncCryptoApiParticipantProvider,
     packageMetadataView: PackageMetadataView,
@@ -90,16 +90,19 @@ final class RepairService(
     connectedSynchronizersLookup: ConnectedSynchronizersLookup,
     contractValidator: ContractValidator,
     @VisibleForTesting
-    private[canton] val executionQueue: SimpleExecutionQueue,
+    private[canton] val executionQueue: Q,
     protected val loggerFactory: NamedLoggerFactory,
 )(implicit ec: ExecutionContext, mat: Materializer)
     extends NamedLogging
     with FlagCloseable
     with HasCloseContext {
 
+  @VisibleForTesting
+  private[canton] def testExecutionQueue: SimpleExecutionQueueWithHandle = executionQueue
+
   override protected def timeouts: ProcessingTimeout = parameters.processingTimeouts
 
-  private val helpers = new RepairServiceHelpers(
+  private val helpers = new RepairServiceHelpers[executionQueue.type](
     participantId,
     packageMetadataView,
     ledgerApiIndexer,
@@ -110,7 +113,7 @@ final class RepairService(
     loggerFactory,
   )
 
-  private val contractsImporter = new RepairServiceContractsImporter(
+  private val contractsImporter = new RepairServiceContractsImporter[executionQueue.type](
     syncCrypto,
     syncPersistentStateLookup,
     packageMetadataView,
@@ -185,7 +188,7 @@ final class RepairService(
       contractIds: NonEmpty[Seq[LfContractId]],
       ignoreAlreadyPurged: Boolean,
       forceRepairWhenTopologyTransactionAtLedgerEnd: Boolean,
-  )(implicit traceContext: TraceContext): Either[String, Unit] = {
+  )(implicit traceContext: TraceContext): EitherT[FutureUnlessShutdown, String, Unit] = {
     val eventMode = RepairLedgerApiEventMode.fromParameters(parameters)
     val modeDescription = eventMode match {
       case RepairLedgerApiEventMode.Reassignments =>
@@ -205,116 +208,117 @@ final class RepairService(
       case RepairLedgerApiEventMode.Reassignments => PositiveInt.one
     }
 
-    helpers.runConsecutiveAndAwaitUS(
+    helpers.runConsecutive(
       "repair.purge",
-      helpers.withRepairIndexer { repairIndexer =>
-        (for {
-          synchronizerId <- EitherT.fromEither[FutureUnlessShutdown](
-            aliasManager
-              .synchronizerIdForAlias(synchronizerAlias)
-              .toRight(s"Could not find $synchronizerAlias")
-          )
-
-          repair <- helpers.initRepairRequestAndVerifyPreconditions(
-            synchronizerId,
-            repairIndexer,
-            forceRepairWhenTopologyTransactionAtLedgerEnd,
-            repairCountersToAllocate,
-          )
-
-          contractStates <- EitherT.right[String](
-            helpers.readContractAcsStates(
-              repair.synchronizer.persistentState,
-              contractIds,
+      implicit executionHandle =>
+        helpers.withRepairIndexer { repairIndexer =>
+          (for {
+            synchronizerId <- EitherT.fromEither[FutureUnlessShutdown](
+              aliasManager
+                .synchronizerIdForAlias(synchronizerAlias)
+                .toRight(s"Could not find $synchronizerAlias")
             )
-          )
 
-          contractInstances <-
-            helpers
-              .logOnFailureWithInfoLevel(
-                contractStore.value.lookupManyUncached(contractIds),
-                "Unable to lookup contracts in contract store",
+            repair <- helpers.initRepairRequestAndVerifyPreconditions(
+              synchronizerId,
+              repairIndexer,
+              forceRepairWhenTopologyTransactionAtLedgerEnd,
+              repairCountersToAllocate,
+            )
+
+            contractStates <- EitherT.right[String](
+              helpers.readContractAcsStates(
+                repair.synchronizer.persistentState,
+                contractIds,
               )
+            )
 
-          storedContracts = contractInstances.flatten.map { contract =>
-            contract.contractId -> contract
-          }.toMap
-
-          // Times of repair used for the transaction carrying the Archive events (first) and the
-          // reassignment carrying the Unassign events (last). Both are the same unless in the
-          // ByReassignmentCounter mode.
-          archiveTimeOfRepair = repair.firstTimeOfRepair
-          unassignTimeOfRepair = TimeOfRepair(repair.timestamp, repair.repairCounters.last1)
-
-          tocFor = (reassignmentCounter: ReassignmentCounter) =>
-            if (eventMode.useReassignmentEvent(reassignmentCounter)) unassignTimeOfRepair.toToc
-            else archiveTimeOfRepair.toToc
-
-          operationsE <- EitherT.fromEither[FutureUnlessShutdown](
-            contractIds
-              .zip(contractStates)
-              .foldMapM { case (cid, acsStatus) =>
-                val storedContract = storedContracts.get(cid)
-                computePurgeOperations(tocFor, eventMode, ignoreAlreadyPurged)(
-                  cid,
-                  acsStatus,
-                  storedContract,
+            contractInstances <-
+              helpers
+                .logOnFailureWithInfoLevel(
+                  contractStore.value.lookupManyUncached(contractIds),
+                  "Unable to lookup contracts in contract store",
                 )
-                  .map { case PurgeOperations(missingPurge, upstream) =>
-                    (upstream.toList, missingPurge.toList)
-                  }
-              }
-          )
 
-          (contractsToPublishUpstream, missingPurges) = operationsE
+            storedContracts = contractInstances.flatten.map { contract =>
+              contract.contractId -> contract
+            }.toMap
 
-          // Update the stores
-          _ <- repair.synchronizer.persistentState.activeContractStore
-            .purgeContracts(missingPurges)
-            .toEitherTWithNonaborts
-            .leftMap(e => s"Failed to purge contracts $missingPurges in ActiveContractStore: $e")
+            // Times of repair used for the transaction carrying the Archive events (first) and the
+            // reassignment carrying the Unassign events (last). Both are the same unless in the
+            // ByReassignmentCounter mode.
+            archiveTimeOfRepair = repair.firstTimeOfRepair
+            unassignTimeOfRepair = TimeOfRepair(repair.timestamp, repair.repairCounters.last1)
 
-          (contractsToUnassign, contractsToArchive) = contractsToPublishUpstream.partition {
-            case (_, reassignmentCounter) => eventMode.useReassignmentEvent(reassignmentCounter)
-          }
+            tocFor = (reassignmentCounter: ReassignmentCounter) =>
+              if (eventMode.useReassignmentEvent(reassignmentCounter)) unassignTimeOfRepair.toToc
+              else archiveTimeOfRepair.toToc
 
-          // Publish purged contracts via the indexer to the ledger api.
-          _ <-
-            if (contractsToArchive.nonEmpty)
-              EitherTUtil.rightUS[String, Unit](
-                publishRemoveEvent(
-                  contractsToArchive,
-                  repair,
-                  archiveTimeOfRepair.repairCounter,
-                  eventMode,
-                  repairIndexer,
+            operationsE <- EitherT.fromEither[FutureUnlessShutdown](
+              contractIds
+                .zip(contractStates)
+                .foldMapM { case (cid, acsStatus) =>
+                  val storedContract = storedContracts.get(cid)
+                  computePurgeOperations(tocFor, eventMode, ignoreAlreadyPurged)(
+                    cid,
+                    acsStatus,
+                    storedContract,
+                  )
+                    .map { case PurgeOperations(missingPurge, upstream) =>
+                      (upstream.toList, missingPurge.toList)
+                    }
+                }
+            )
+
+            (contractsToPublishUpstream, missingPurges) = operationsE
+
+            // Update the stores
+            _ <- repair.synchronizer.persistentState.activeContractStore
+              .purgeContracts(missingPurges)
+              .toEitherTWithNonaborts
+              .leftMap(e => s"Failed to purge contracts $missingPurges in ActiveContractStore: $e")
+
+            (contractsToUnassign, contractsToArchive) = contractsToPublishUpstream.partition {
+              case (_, reassignmentCounter) => eventMode.useReassignmentEvent(reassignmentCounter)
+            }
+
+            // Publish purged contracts via the indexer to the ledger api.
+            _ <-
+              if (contractsToArchive.nonEmpty)
+                EitherTUtil.rightUS[String, Unit](
+                  publishRemoveEvent(
+                    contractsToArchive,
+                    repair,
+                    archiveTimeOfRepair.repairCounter,
+                    eventMode,
+                    repairIndexer,
+                  )
                 )
-              )
-            else EitherTUtil.unitUS[String]
+              else EitherTUtil.unitUS[String]
 
-          _ <-
-            if (contractsToUnassign.nonEmpty)
-              EitherTUtil.rightUS[String, Unit](
-                publishRemoveEvent(
-                  contractsToUnassign,
-                  repair,
-                  unassignTimeOfRepair.repairCounter,
-                  eventMode,
-                  repairIndexer,
+            _ <-
+              if (contractsToUnassign.nonEmpty)
+                EitherTUtil.rightUS[String, Unit](
+                  publishRemoveEvent(
+                    contractsToUnassign,
+                    repair,
+                    unassignTimeOfRepair.repairCounter,
+                    eventMode,
+                    repairIndexer,
+                  )
                 )
-              )
-            else EitherTUtil.unitUS[String]
-        } yield ()).mapK(FutureUnlessShutdown.failOnShutdownToAbortExceptionK("purgeContracts"))
-      },
+              else EitherTUtil.unitUS[String]
+          } yield ()).mapK(FutureUnlessShutdown.failOnShutdownToAbortExceptionK("purgeContracts"))
+        },
     )
   }
 
   /** Change the assignation of a contract from one synchronizer to another
     *
-    * This function here allows us to manually insert a unassignment/assignment into the respective
+    * This function here allows us to manually insert an unassignment/assignment into the respective
     * journals in order to change the assignation of a contract from one synchronizer to another.
     * The procedure will result in a consistent state if and only if all the counter parties run the
-    * same command. Failure to do so, will results in participants reporting errors and possibly
+    * same command. Failure to do so will results in participants reporting errors and possibly
     * break.
     *
     * @param contracts
@@ -330,7 +334,40 @@ final class RepairService(
       targetSynchronizer: ReassignmentTag.Target[SynchronizerId],
       skipInactive: Boolean,
       forceRepairWhenTopologyTransactionAtLedgerEnd: Boolean,
-  )(implicit traceContext: TraceContext): EitherT[FutureUnlessShutdown, String, Unit] = {
+  )(implicit traceContext: TraceContext): EitherT[FutureUnlessShutdown, String, Unit] =
+    helpers.runConsecutive(
+      "repair.change_assignation",
+      implicit executionHandle =>
+        changeAssignationWithHandle(
+          contracts,
+          sourceSynchronizer,
+          targetSynchronizer,
+          skipInactive,
+          forceRepairWhenTopologyTransactionAtLedgerEnd,
+        ),
+    )
+
+  /** Runs the contract assignation change directly without calling [[helpers.runConsecutive]] (i.e.
+    * without scheduling a new task on [[executionQueue]]).
+    *
+    * This avoids a deadlock when a caller is already executing inside [[executionQueue]]. Calling
+    * [[changeAssignation]] from inside that task would enqueue a nested task behind the currently
+    * running one, blocking forever.
+    *
+    * Requiring an implicit [[executionQueue.ExecutionHandle]] ensures at compile time that callers
+    * have already entered [[executionQueue]], preventing external callers from bypassing the queue
+    * and racing with concurrent synchronizer connections or repairs.
+    */
+  private[participant] def changeAssignationWithHandle(
+      contracts: NonEmpty[Seq[(LfContractId, Option[ReassignmentCounter])]],
+      sourceSynchronizer: ReassignmentTag.Source[SynchronizerId],
+      targetSynchronizer: ReassignmentTag.Target[SynchronizerId],
+      skipInactive: Boolean,
+      forceRepairWhenTopologyTransactionAtLedgerEnd: Boolean,
+  )(implicit
+      traceContext: TraceContext,
+      executionHandle: executionQueue.ExecutionHandle,
+  ): EitherT[FutureUnlessShutdown, String, Unit] = {
     val contractsCount = PositiveInt.tryCreate(contracts.size)
     for {
       _ <- EitherTUtil.condUnitET[FutureUnlessShutdown](
@@ -365,6 +402,7 @@ final class RepairService(
             syncCrypto,
             repairIndexer,
             contractStore.value,
+            contractValidator,
             loggerFactory,
           )
 
@@ -373,10 +411,15 @@ final class RepairService(
           )
           // Note the following purposely fails if any contract fails which results in not all contracts being processed.
           _ <- changeAssignation
-            .changeAssignation(changeAssignationData, skipInactive)
+            .changeAssignation(
+              changeAssignationData,
+              skipInactive,
+              packageMetadataView.getSnapshot,
+            )
             .map(_ => Seq[Unit]())
 
-        } yield ()).mapK(FutureUnlessShutdown.failOnShutdownToAbortExceptionK("changeAssignation"))
+        } yield ())
+          .mapK(FutureUnlessShutdown.failOnShutdownToAbortExceptionK("changeAssignation"))
       }
     } yield ()
   }
@@ -392,12 +435,13 @@ final class RepairService(
     logger.info(s"Ignoring sequenced events from $fromInclusive to $toInclusive (force = $force).")
     helpers.runConsecutive(
       "repair.skip_messages",
-      for {
-        _ <- synchronizerNotConnected(synchronizerId)
-        _ <- performIfRangeSuitableForIgnoreOperations(synchronizerId, fromInclusive, force)(
-          _.ignoreEvents(fromInclusive, toInclusive).leftMap(_.toString)
-        )
-      } yield (),
+      _ =>
+        for {
+          _ <- synchronizerNotConnected(synchronizerId)
+          _ <- performIfRangeSuitableForIgnoreOperations(synchronizerId, fromInclusive, force)(
+            _.ignoreEvents(fromInclusive, toInclusive).leftMap(_.toString)
+          )
+        } yield (),
     )
   }
 
@@ -412,102 +456,106 @@ final class RepairService(
       target: ReassignmentTag.Target[SynchronizerId],
       forceRepairWhenTopologyTransactionAtLedgerEnd: Boolean,
   )(implicit context: TraceContext): EitherT[FutureUnlessShutdown, String, Unit] =
-    helpers.withRepairIndexer { repairIndexer =>
-      (for {
-        // Initial init: looks up reassignmentData via target's persistent state. We don't yet know
-        // how many RepairCounters we'll need, so allocate the default (1) and rebuild below.
-        initialSourceRepairRequest <- source.traverse(
-          helpers.initRepairRequestAndVerifyPreconditions(
-            _,
-            repairIndexer,
-            forceRepairWhenTopologyTransactionAtLedgerEnd,
-          )
-        )
-        initialTargetRepairRequest <- target.traverse(
-          helpers.initRepairRequestAndVerifyPreconditions(
-            _,
-            repairIndexer,
-            forceRepairWhenTopologyTransactionAtLedgerEnd,
-          )
-        )
-        reassignmentData <-
-          initialTargetRepairRequest.unwrap.synchronizer.persistentState.reassignmentStore
-            .lookup(reassignmentId)
-            .leftMap(_.message)
+    helpers.runConsecutive(
+      s"rollback-$reassignmentId-$source-$target",
+      implicit executionHandle =>
+        helpers.withRepairIndexer { repairIndexer =>
+          (for {
+            // Initial init: looks up reassignmentData via target's persistent state. We don't yet know
+            // how many RepairCounters we'll need, so allocate the default (1) and rebuild below.
+            initialSourceRepairRequest <- source.traverse(
+              helpers.initRepairRequestAndVerifyPreconditions(
+                _,
+                repairIndexer,
+                forceRepairWhenTopologyTransactionAtLedgerEnd,
+              )
+            )
+            initialTargetRepairRequest <- target.traverse(
+              helpers.initRepairRequestAndVerifyPreconditions(
+                _,
+                repairIndexer,
+                forceRepairWhenTopologyTransactionAtLedgerEnd,
+              )
+            )
+            reassignmentData <-
+              initialTargetRepairRequest.unwrap.synchronizer.persistentState.reassignmentStore
+                .lookup(reassignmentId)
+                .leftMap(_.message)
 
-        contractsCount <- EitherT.fromEither[FutureUnlessShutdown](
-          PositiveInt
-            .create(reassignmentData.contractsBatch.contractIds.size)
-            .leftMap(_.toString)
-        )
+            contractsCount <- EitherT.fromEither[FutureUnlessShutdown](
+              PositiveInt
+                .create(reassignmentData.contractsBatch.contractIds.size)
+                .leftMap(_.toString)
+            )
 
-        // Allocate one RepairCounter per emitted Update:
-        //  - source: one assign Update per batch in the back-swap (≤ contractsCount counters)
-        //  - target: one assign Update per batch in completeUnassigned plus one unassign Update
-        //    per batch in the back-swap (≤ 2 * contractsCount counters)
-        sourceCounters <- EitherT.fromEither[FutureUnlessShutdown](
-          helpers.repairCounterSequence(
-            initialSourceRepairRequest.unwrap.repairCounters.head1,
-            contractsCount,
-          )
-        )
-        targetCounters <- EitherT.fromEither[FutureUnlessShutdown](
-          helpers.repairCounterSequence(
-            initialTargetRepairRequest.unwrap.repairCounters.head1,
-            PositiveInt.tryCreate(contractsCount.value * 2),
-          )
-        )
-        sourceRepairRequest = initialSourceRepairRequest.map(
-          _.copy(repairCounters = sourceCounters)
-        )
-        targetRepairRequest = initialTargetRepairRequest.map(
-          _.copy(repairCounters = targetCounters)
-        )
+            // Allocate one RepairCounter per emitted Update:
+            //  - source: one assign Update per batch in the back-swap (≤ contractsCount counters)
+            //  - target: one assign Update per batch in completeUnassigned plus one unassign Update
+            //    per batch in the back-swap (≤ 2 * contractsCount counters)
+            sourceCounters <- EitherT.fromEither[FutureUnlessShutdown](
+              helpers.repairCounterSequence(
+                initialSourceRepairRequest.unwrap.repairCounters.head1,
+                contractsCount,
+              )
+            )
+            targetCounters <- EitherT.fromEither[FutureUnlessShutdown](
+              helpers.repairCounterSequence(
+                initialTargetRepairRequest.unwrap.repairCounters.head1,
+                PositiveInt.tryCreate(contractsCount.value * 2),
+              )
+            )
+            sourceRepairRequest = initialSourceRepairRequest.map(
+              _.copy(repairCounters = sourceCounters)
+            )
+            targetRepairRequest = initialTargetRepairRequest.map(
+              _.copy(repairCounters = targetCounters)
+            )
 
-        changeAssignation = new ChangeAssignation(
-          sourceRepairRequest,
-          targetRepairRequest,
-          participantId,
-          syncCrypto,
-          repairIndexer,
-          contractStore.value,
-          loggerFactory,
-        )
+            changeAssignation = new ChangeAssignation(
+              sourceRepairRequest,
+              targetRepairRequest,
+              participantId,
+              syncCrypto,
+              repairIndexer,
+              contractStore.value,
+              contractValidator,
+              loggerFactory,
+            )
 
-        // completeUnassigned only emits assignments (target side), so it consumes the first
-        // contractsCount target times-of-repair.
-        unassignmentData = ChangeAssignation.Data(
-          reassignmentData,
-          ReassignmentTag.Source(Seq.empty[TimeOfRepair]),
-          targetRepairRequest.map(_.timesOfRepair.take(contractsCount.value)),
-        )
-        _ <- changeAssignation.completeUnassigned(unassignmentData)
+            // completeUnassigned only emits assignments (target side), so it consumes the first
+            // contractsCount target times-of-repair.
+            unassignmentData = ChangeAssignation.Data(
+              reassignmentData,
+              ReassignmentTag.Source(Seq.empty[TimeOfRepair]),
+              targetRepairRequest.map(_.timesOfRepair.take(contractsCount.value)),
+            )
+            _ <- changeAssignation.completeUnassigned(unassignmentData)
 
-        // For the back-swap, the original target becomes the source (emits unassign Updates), so
-        // it consumes the remaining contractsCount target times-of-repair. The original source
-        // becomes the target (emits assign Updates) and consumes its full counter sequence.
-        changeAssignationBack = new ChangeAssignation(
-          ReassignmentTag.Source(targetRepairRequest.unwrap),
-          ReassignmentTag.Target(sourceRepairRequest.unwrap),
-          participantId,
-          syncCrypto,
-          repairIndexer,
-          contractStore.value,
-          loggerFactory,
-        )
-        contractIdsData = ChangeAssignation.Data[Seq[(LfContractId, Option[ReassignmentCounter])]](
-          reassignmentData.contractsBatch.contractIds.map(_ -> None).toSeq,
-          ReassignmentTag.Source(
-            targetRepairRequest.unwrap.timesOfRepair.drop(contractsCount.value)
-          ),
-          ReassignmentTag.Target(sourceRepairRequest.unwrap.timesOfRepair),
-        )
-        _ <- changeAssignationBack.changeAssignation(
-          contractIdsData,
-          skipInactive = false,
-        )
-      } yield ()).mapK(FutureUnlessShutdown.failOnShutdownToAbortExceptionK("rollbackUnassignment"))
-    }
+            // For the back-swap, the original target becomes the source (emits unassign Updates), so
+            // it consumes the remaining contractsCount target times-of-repair. The original source
+            // becomes the target (emits assign Updates) and consumes its full counter sequence.
+            changeAssignationBack = new ChangeAssignation(
+              ReassignmentTag.Source(targetRepairRequest.unwrap),
+              ReassignmentTag.Target(sourceRepairRequest.unwrap),
+              participantId,
+              syncCrypto,
+              repairIndexer,
+              contractStore.value,
+              contractValidator,
+              loggerFactory,
+            )
+            changeData = ChangeAssignation.Data(
+              reassignmentData.contractsBatch,
+              ReassignmentTag.Source(
+                targetRepairRequest.unwrap.timesOfRepair.drop(contractsCount.value)
+              ),
+              ReassignmentTag.Target(sourceRepairRequest.unwrap.timesOfRepair),
+            )
+            _ <- changeAssignationBack.reverseAssignation(changeData)
+          } yield ())
+            .mapK(FutureUnlessShutdown.failOnShutdownToAbortExceptionK("rollbackUnassignment"))
+        },
+    )
 
   private def performIfRangeSuitableForIgnoreOperations[T](
       psid: PhysicalSynchronizerId,
@@ -564,13 +612,14 @@ final class RepairService(
     )
     helpers.runConsecutive(
       "repair.unskip_messages",
-      for {
-        _ <- synchronizerNotConnected(synchronizerId)
-        _ <- performIfRangeSuitableForIgnoreOperations(synchronizerId, fromInclusive, force)(
-          sequencedEventStore =>
-            sequencedEventStore.unignoreEvents(fromInclusive, toInclusive).leftMap(_.toString)
-        )
-      } yield (),
+      _ =>
+        for {
+          _ <- synchronizerNotConnected(synchronizerId)
+          _ <- performIfRangeSuitableForIgnoreOperations(synchronizerId, fromInclusive, force)(
+            sequencedEventStore =>
+              sequencedEventStore.unignoreEvents(fromInclusive, toInclusive).leftMap(_.toString)
+          )
+        } yield (),
     )
   }
 
