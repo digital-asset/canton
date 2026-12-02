@@ -52,6 +52,7 @@ import com.digitalasset.canton.participant.protocol.reassignment.ReassignmentVal
   NotHostedOnParticipant,
   PackageIdUnknownOrUnvetted,
   StakeholdersMismatch,
+  StoredContractMismatch,
   SubmitterMustBeStakeholder,
 }
 import com.digitalasset.canton.participant.protocol.submission.EncryptedViewMessageFactory.ViewHashAndRecipients
@@ -64,6 +65,7 @@ import com.digitalasset.canton.participant.protocol.submission.{
 import com.digitalasset.canton.participant.protocol.validation.{
   AuthenticationError,
   AuthenticationValidator,
+  LegacyContractV11StoreCheck,
 }
 import com.digitalasset.canton.participant.protocol.{
   EngineController,
@@ -682,6 +684,7 @@ final class AssignmentProcessingStepsTest
                 EngineController(participant, RequestId(CantonTimestamp.Epoch), loggerFactory),
               DummyTickRequest,
               PublishUpdateViaRecordOrderPublisher.noop,
+              submissionTopologySnapshotO = None,
             )
         )("construction of pending data and response failed").failOnShutdown
       } yield {
@@ -713,6 +716,7 @@ final class AssignmentProcessingStepsTest
                 EngineController(participant, RequestId(CantonTimestamp.Epoch), loggerFactory),
               DummyTickRequest,
               PublishUpdateViaRecordOrderPublisher.noop,
+              submissionTopologySnapshotO = None,
             )
         )("construction of pending data and response failed").failOnShutdown
         confirmationResponse <- result.confirmationResponsesF.failOnShutdown
@@ -741,6 +745,7 @@ final class AssignmentProcessingStepsTest
                 EngineController(participant, RequestId(CantonTimestamp.Epoch), loggerFactory),
               DummyTickRequest,
               PublishUpdateViaRecordOrderPublisher.noop,
+              submissionTopologySnapshotO = None,
             )
         )("construction of pending data and response failed").failOnShutdown
         confirmationResponse <- result.confirmationResponsesF.failOnShutdown
@@ -768,6 +773,7 @@ final class AssignmentProcessingStepsTest
                   EngineController(participant, RequestId(CantonTimestamp.Epoch), loggerFactory),
                 DummyTickRequest,
                 PublishUpdateViaRecordOrderPublisher.noop,
+                submissionTopologySnapshotO = None,
               )
           )("construction of pending data and response failed").failOnShutdown,
           LogEntry.assertLogSeq(
@@ -839,6 +845,7 @@ final class AssignmentProcessingStepsTest
                 EngineController(participant, RequestId(CantonTimestamp.Epoch), loggerFactory),
               DummyTickRequest,
               PublishUpdateViaRecordOrderPublisher.noop,
+              submissionTopologySnapshotO = None,
             )
         )("construction of pending data and response failed").failOnShutdown
       } yield result).futureValue
@@ -899,6 +906,7 @@ final class AssignmentProcessingStepsTest
                     EngineController(participant, RequestId(CantonTimestamp.Epoch), loggerFactory),
                   DummyTickRequest,
                   PublishUpdateViaRecordOrderPublisher.noop,
+                  submissionTopologySnapshotO = None,
                 )
             )("construction of pending data and response failed").failOnShutdown
 
@@ -952,6 +960,7 @@ final class AssignmentProcessingStepsTest
           reassignmentIdResult = None,
           multiSynchronizerFeatureFlagCheckResult = None,
           replayCheckResult = None,
+          storeCheckResult = None,
         ),
         reassigningParticipantValidationResult =
           ReassigningParticipantValidationResult(errors = Seq.empty),
@@ -965,8 +974,18 @@ final class AssignmentProcessingStepsTest
       PublishUpdateViaRecordOrderPublisher.noop,
       trafficCost = NonNegativeLong.tryCreate(123L),
     )
-    val mockDeliver = mock[Deliver[Batch[DefaultOpenEnvelope]]]
-    when(mockDeliver.timestamp).thenReturn(CantonTimestamp.Epoch)
+    val resultTs = CantonTimestamp.Epoch
+
+    "not reject in phase 7 because of a mismatch with the contract store" in {
+      val commonValidationResult =
+        pendingRequestData.assignmentValidationResult.commonValidationResult.copy(
+          storeCheckResult =
+            Some(StoredContractMismatch(ReassignmentRef(contract.contractId), contract.contractId))
+        )
+      assignmentProcessingSteps
+        .checkPhase7Validations(commonValidationResult)
+        .futureValueUS shouldBe None
+    }
 
     "succeed without errors" in {
 
@@ -977,9 +996,7 @@ final class AssignmentProcessingStepsTest
         result <- valueOrFail(
           assignmentProcessingSteps
             .getCommitSetAndContractsToBeStoredAndEventFactory(
-              NoOpeningErrors(
-                AggregatedSignedContent(mockDeliver, Signature.noSignature, testedProtocolVersion)
-              ),
+              resultTs,
               Verdict.Approve.create(testedProtocolVersion),
               pendingRequestData,
               None,
@@ -999,13 +1016,7 @@ final class AssignmentProcessingStepsTest
             valueOrFail(
               assignmentProcessingSteps
                 .getCommitSetAndContractsToBeStoredAndEventFactory(
-                  NoOpeningErrors(
-                    AggregatedSignedContent(
-                      mockDeliver,
-                      Signature.noSignature,
-                      testedProtocolVersion,
-                    )
-                  ),
+                  resultTs,
                   Verdict.Approve.create(testedProtocolVersion),
                   // request used MediatorGroupIndex.zero
                   pendingRequestData
@@ -1041,9 +1052,7 @@ final class AssignmentProcessingStepsTest
           valueOrFail(
             assignmentProcessingSteps
               .getCommitSetAndContractsToBeStoredAndEventFactory(
-                NoOpeningErrors(
-                  AggregatedSignedContent(mockDeliver, Signature.noSignature, testedProtocolVersion)
-                ),
+                resultTs,
                 Verdict.Approve.create(testedProtocolVersion),
                 failingAssignmentValidation,
                 None,
@@ -1065,9 +1074,7 @@ final class AssignmentProcessingStepsTest
         (_persistentState, state) = deps
         result <- steps
           .getCommitSetAndContractsToBeStoredAndEventFactory(
-            NoOpeningErrors(
-              AggregatedSignedContent(mockDeliver, Signature.noSignature, testedProtocolVersion)
-            ),
+            resultTs,
             Verdict.Approve.create(testedProtocolVersion),
             pendingAssignment,
             None,
@@ -1186,9 +1193,7 @@ final class AssignmentProcessingStepsTest
           valueOrFail(
             assignmentProcessingSteps
               .getCommitSetAndContractsToBeStoredAndEventFactory(
-                NoOpeningErrors(
-                  AggregatedSignedContent(mockDeliver, Signature.noSignature, testedProtocolVersion)
-                ),
+                resultTs,
                 Verdict.Approve.create(testedProtocolVersion),
                 reassigningParticipantData,
                 None,
@@ -1208,9 +1213,7 @@ final class AssignmentProcessingStepsTest
           valueOrFail(
             assignmentProcessingSteps
               .getCommitSetAndContractsToBeStoredAndEventFactory(
-                NoOpeningErrors(
-                  AggregatedSignedContent(mockDeliver, Signature.noSignature, testedProtocolVersion)
-                ),
+                resultTs,
                 Verdict.Approve.create(testedProtocolVersion),
                 pendingRequestData,
                 None,
@@ -1348,6 +1351,7 @@ final class AssignmentProcessingStepsTest
       snapshotOverride,
       seedGenerator,
       contractValidator,
+      LegacyContractV11StoreCheck.Disabled,
       Target(defaultStaticSynchronizerParameters),
       clock,
       Target(testedProtocolVersion),

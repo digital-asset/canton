@@ -6,7 +6,6 @@ package org.scalactic
 import com.digitalasset.canton.BaseTest
 import com.digitalasset.canton.logging.pretty.{
   Pretty,
-  PrettyPrinting,
   PrettyPrintingCompanion,
   PrettyPrintingFromCompanion,
 }
@@ -59,8 +58,12 @@ class PrettyPrettifierTest extends AnyWordSpec with BaseTest {
 }
 
 object PrettyPrettifierTest {
-  private final case class PrettyPrintingCaseClass(x: Int) extends PrettyPrinting {
-    override protected def pretty: Pretty[PrettyPrintingCaseClass] = prettyOfClass(param("x", _.x))
+  private final case class PrettyPrintingCaseClass(x: Int) extends PrettyPrintingFromCompanion {
+    override def prettyCompanion: PrettyPrintingCompanion[PrettyPrintingCaseClass] =
+      PrettyPrintingCaseClass
+  }
+  private object PrettyPrintingCaseClass extends PrettyPrintingCompanion[PrettyPrintingCaseClass] {
+    override protected val pretty: Pretty[PrettyPrintingCaseClass] = prettyOfClass(param("x", _.x))
   }
 
   private final case class PrettyPrintingCaseClassCompanion(y: Int)

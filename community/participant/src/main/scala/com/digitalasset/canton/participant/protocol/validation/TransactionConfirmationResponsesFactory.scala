@@ -18,6 +18,7 @@ import com.digitalasset.canton.topology.{ParticipantId, PhysicalSynchronizerId}
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.{LfPartyId, checked}
 import com.digitalasset.nonempty.NonEmpty
+import org.slf4j.event.Level
 
 import scala.concurrent.ExecutionContext
 
@@ -146,12 +147,20 @@ class TransactionConfirmationResponsesFactory(
         // Aborts are logged by the Engine callback when the abort happens
         modelConformanceRejections =
           modelConformanceResultE.swap.toSeq.flatMap(error =>
-            error.nonAbortErrors.map(cause =>
+            error.nonAbortErrors.map { cause =>
+              val overrideLogLevel = cause match {
+                case p: ModelConformanceChecker.UnvettedPackages if p.dueToTopologyChange =>
+                  Some(Level.INFO)
+                case _ => None
+              }
               logged(
                 requestId,
-                LocalRejectError.MalformedRejects.ModelConformance.Reject(cause.toString),
+                LocalRejectError.MalformedRejects.ModelConformance.Reject(
+                  cause.toString,
+                  overrideLogLevel = overrideLogLevel,
+                ),
               ).toLocalReject(protocolVersion)
-            )
+            }
           )
 
         contractKeyHashMismatchError = modelConformanceResultE.toOption.flatMap {

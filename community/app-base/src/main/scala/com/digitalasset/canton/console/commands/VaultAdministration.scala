@@ -21,9 +21,11 @@ import com.digitalasset.canton.console.{
 }
 import com.digitalasset.canton.crypto.*
 import com.digitalasset.canton.crypto.admin.grpc.{BaseVaultRequest, PrivateKeyMetadata}
+import com.digitalasset.canton.crypto.provider.jce.{JcePasswordBasedEncryption, JcePkcs8Encryption}
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.logging.NamedLoggerFactory
+import com.digitalasset.canton.serialization.DefaultDeserializationError
 import com.digitalasset.canton.time.Clock
 import com.digitalasset.canton.topology.transaction.{
   SignedTopologyTransaction,
@@ -518,6 +520,60 @@ class SecretKeyAdministration(
       password: Option[String] = None,
   ): Unit =
     writeToFile(outputFile, download(fingerprint, protocolVersion, password))
+
+  @Help.Summary(
+    "Download the private key of a signing key pair as an encrypted PKCS#8 file content"
+  )
+  @Help.Description(
+    """Download the private key of a signing key pair as an encrypted PKCS#8 PEM.
+      |
+      |The result is a standard file (PBES2 with PBKDF2-HMAC-SHA256 and AES-256-CBC)
+      |that tools such as `openssl` read with the password, for example to keep the
+      |key on a machine that has no Canton.
+      |
+      |The key is encrypted with the password when it leaves the node, and again, in
+      |the format above, before this command returns it: it is never in clear text
+      |on the wire or in the result.
+      |
+      |The node must allow key download with
+      |`canton.parameters.enable-key-download = yes`.
+      |
+      |Parameters:
+      |- fingerprint: The identifier of the signing key pair to download.
+      |- password: The password to encrypt the key with, and to read the result.
+      """
+  )
+  def download_signing_private_key_pkcs8_encrypted(
+      fingerprint: Fingerprint,
+      password: String,
+  ): String = {
+    val keyPair = for {
+      encrypted <- PasswordBasedEncrypted
+        .fromTrustedByteString(download(fingerprint, password = Some(password)))
+        .leftMap(_.toString)
+      keyPair <- JcePasswordBasedEncryption
+        .decryptWithPassword(encrypted, password)(bytes =>
+          CryptoKeyPair
+            .fromTrustedByteString(bytes)
+            .leftMap(err => DefaultDeserializationError(err.toString))
+        )
+        .leftMap(_.toString)
+    } yield keyPair
+    keyPair
+      .leftMap(err => s"Can't read the downloaded key pair $fingerprint: $err")
+      .flatMap {
+        case signingKeyPair: SigningKeyPair =>
+          signingKeyPair.privateKey.toProtoV30
+            .leftMap(err => s"Can't serialize the private key $fingerprint: $err")
+            .flatMap(proto =>
+              JcePkcs8Encryption
+                .encryptToPem(proto.privateKey.toByteArray, password)
+                .leftMap(err => s"$fingerprint: $err")
+            )
+        case _ => Left(s"The key $fingerprint is not a signing key")
+      }
+      .valueOr(consoleEnvironment.raiseError)
+  }
 
   @Help.Summary("Delete private key")
   def delete(fingerprint: Fingerprint, force: Boolean = false): Unit = {

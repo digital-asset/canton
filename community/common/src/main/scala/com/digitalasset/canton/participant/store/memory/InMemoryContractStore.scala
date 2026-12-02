@@ -4,6 +4,7 @@
 package com.digitalasset.canton.participant.store.memory
 
 import cats.data.{EitherT, OptionT}
+import cats.syntax.eq.*
 import com.digitalasset.canton.LfPartyId
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.discard.Implicits.DiscardOps
@@ -14,6 +15,7 @@ import com.digitalasset.canton.participant.store.*
 import com.digitalasset.canton.participant.store.ContractStore.InternalContractId
 import com.digitalasset.canton.protocol.*
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.EqInstances.*
 import com.digitalasset.canton.util.ErrorUtil
 import com.digitalasset.nonempty.NonEmpty
 
@@ -52,7 +54,7 @@ class InMemoryContractStore(
         accessor: PersistedContractInstance => String,
     ): PersistedContractInstance => Boolean =
       needle match {
-        case rs if rs.startsWith("!") => accessor(_) == needle.drop(1)
+        case rs if rs.startsWith("!") => accessor(_) === needle.drop(1)
         case rs if rs.startsWith("^") => accessor(_).startsWith(needle.drop(1))
         case _ => accessor(_).contains(needle)
       }
@@ -118,7 +120,7 @@ class InMemoryContractStore(
           PersistedContractInstance(newIdx, storedContract.inst),
         ) match {
         case Some(PersistedContractInstance(existingIdx, inst)) =>
-          if (inst != storedContract.inst)
+          if (inst =!= storedContract.inst)
             ErrorUtil.internalError(
               new IllegalStateException(
                 s"Stored contracts are immutable, but found different contract ${storedContract.contractId}"
@@ -148,7 +150,7 @@ class InMemoryContractStore(
       case (cid, PersistedContractInstance(_, c)) =>
         (cid, c.stakeholders)
     }
-    EitherT.cond(res.sizeCompare(ids) == 0, res.toMap, UnknownContracts(ids -- res.keySet))
+    EitherT.cond(res.sizeCompare(ids) === 0, res.toMap, UnknownContracts(ids -- res.keySet))
   }
 
   override def lookupSignatories(ids: Set[LfContractId])(implicit
@@ -158,7 +160,7 @@ class InMemoryContractStore(
       case (cid, PersistedContractInstance(_, c)) =>
         (cid, c.signatories)
     }
-    EitherT.cond(res.sizeCompare(ids) == 0, res.toMap, UnknownContracts(ids -- res.keySet))
+    EitherT.cond(res.sizeCompare(ids) === 0, res.toMap, UnknownContracts(ids -- res.keySet))
   }
 
   override def lookupMetadata(ids: Set[LfContractId])(implicit
@@ -167,7 +169,7 @@ class InMemoryContractStore(
     val res = contracts.filter { case (cid, _) => ids.contains(cid) }.map { case (cid, persisted) =>
       (cid, persisted.asContractInstance.metadata)
     }
-    EitherT.cond(res.sizeCompare(ids) == 0, res.toMap, UnknownContracts(ids -- res.keySet))
+    EitherT.cond(res.sizeCompare(ids) === 0, res.toMap, UnknownContracts(ids -- res.keySet))
   }
 
   @SuppressWarnings(Array("com.digitalasset.canton.ConcurrentMapSize"))

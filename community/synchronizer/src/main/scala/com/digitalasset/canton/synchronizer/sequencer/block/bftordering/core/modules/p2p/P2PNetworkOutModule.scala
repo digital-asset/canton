@@ -224,7 +224,7 @@ final class P2PNetworkOutModule[
 
       case P2PNetworkOut.Multicast(message, recipientBftNodeIds) =>
         if (recipientBftNodeIds.nonEmpty) {
-          val serializedMessage = message.toProto
+          val serializedMessage = message.toProtoV30
           checkForOversizedNetworkMessage(message, serializedMessage, isMulticast = true)
           recipientBftNodeIds.toSeq.sorted // For determinism
             .foreach(sendIfKnown(_, serializedMessage))
@@ -268,7 +268,7 @@ final class P2PNetworkOutModule[
             )
           )
         else {
-          val serializedMessage = message.toProto
+          val serializedMessage = message.toProtoV30
           checkForOversizedNetworkMessage(message, serializedMessage, isMulticast = false)
           recipientNodeIds.foreach(sendIfKnown(_, serializedMessage))
         }

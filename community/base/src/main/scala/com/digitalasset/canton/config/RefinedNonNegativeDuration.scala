@@ -14,7 +14,11 @@ import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.lifecycle.{FutureUnlessShutdown, UnlessShutdown}
 import com.digitalasset.canton.logging.ErrorLoggingContext
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.serialization.ProtoConverter
 import com.digitalasset.canton.serialization.ProtoConverter.{DurationConverter, ParsingResult}
 import com.digitalasset.canton.time.{
@@ -24,6 +28,8 @@ import com.digitalasset.canton.time.{
 import com.digitalasset.canton.util.FutureUtil.defaultStackTraceFilter
 import com.digitalasset.canton.util.ShowUtil.*
 import com.digitalasset.canton.util.{FutureUtil, LoggerUtil, StackTraceUtil}
+import com.digitalasset.canton.validation.{ProtoUnvalidatedDuration, ProtoValidation}
+import com.digitalasset.canton.version.ProtocolVersionValidation
 import com.google.common.annotations.VisibleForTesting
 import com.google.protobuf.duration.Duration as PbDuration
 import io.circe.Encoder
@@ -39,11 +45,13 @@ import scala.concurrent.duration.*
 import scala.concurrent.{Await, Future, TimeoutException}
 import scala.util.{Failure, Success, Try}
 
-trait RefinedNonNegativeDuration[D <: RefinedNonNegativeDuration[D]] extends PrettyPrinting {
+trait RefinedNonNegativeDuration[D <: RefinedNonNegativeDuration[D]]
+    extends PrettyPrintingFromCompanion {
 
   protected[this] def update(newDuration: Duration): D
 
-  override protected def pretty: Pretty[RefinedNonNegativeDuration[D]] = prettyOfParam(_.duration)
+  override def prettyCompanion: PrettyPrintingCompanion[this.type] =
+    RefinedNonNegativeDurationPrettyPrinting
 
   def duration: Duration
 
@@ -127,6 +135,21 @@ trait RefinedNonNegativeDurationCompanion[D <: RefinedNonNegativeDuration[D]] {
       refinedDuration <- fromJavaDuration(duration).leftMap(err => ValueConversionError(field, err))
     } yield refinedDuration
 
+  /** Validates an untrusted proto duration and refines it, naming `field` in the error.
+    *
+    * @param pvv
+    *   see [[com.digitalasset.canton.validation.ProtoValidation.validateDuration]]
+    */
+  def fromProtoPrimitive(
+      pvv: ProtocolVersionValidation,
+      field: String,
+      unvalidated: ProtoUnvalidatedDuration,
+  ): ParsingResult[D] =
+    for {
+      duration <- ProtoValidation.validateDuration(unvalidated, field, pvv)
+      refinedDuration <- fromJavaDuration(duration).leftMap(err => ValueConversionError(field, err))
+    } yield refinedDuration
+
   def fromProtoPrimitiveO(
       field: String
   )(durationPO: Option[PbDuration]): ParsingResult[D] =
@@ -141,7 +164,10 @@ trait RefinedNonNegativeDurationCompanion[D <: RefinedNonNegativeDuration[D]] {
   }
 
   def fromJavaDuration(duration: java.time.Duration): Either[String, D] =
-    fromDuration(Duration.fromNanos(duration.toNanos))
+    Either
+      .catchNonFatal(Duration.fromNanos(duration.toNanos))
+      .leftMap(_.getMessage)
+      .flatMap(fromDuration)
 
   def tryFromJavaDuration(duration: java.time.Duration): D =
     tryFromDuration(Duration.fromNanos(duration.toNanos))
@@ -155,6 +181,12 @@ trait RefinedNonNegativeDurationCompanion[D <: RefinedNonNegativeDuration[D]] {
   def ofHours(hours: Long): D = apply(Duration(hours, TimeUnit.HOURS))
 
   def ofDays(days: Long): D = apply(Duration(days, TimeUnit.DAYS))
+}
+
+private object RefinedNonNegativeDurationPrettyPrinting
+    extends PrettyPrintingCompanion[RefinedNonNegativeDuration[?]] {
+  override protected val pretty: Pretty[RefinedNonNegativeDuration[?]] =
+    prettyOfParam(_.duration)
 }
 
 object RefinedNonNegativeDuration {

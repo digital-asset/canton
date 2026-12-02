@@ -4,9 +4,11 @@
 package com.digitalasset.canton.health
 
 import cats.implicits.showInterpolator
+import cats.syntax.eq.*
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.tracing.{NoTracing, TraceContext}
+import com.digitalasset.canton.util.EqInstances.eqServingStatus
 import com.digitalasset.canton.util.Mutex
 import io.grpc.health.v1.HealthCheckResponse.ServingStatus
 import io.grpc.protobuf.services.HealthStatusManager
@@ -24,7 +26,7 @@ class GrpcHealthReporter(override val loggerFactory: NamedLoggerFactory)
 
   private val lock = new Mutex()
   private def allServicesAreServing(healthStatusManager: ServiceHealthStatusManager): Boolean =
-    healthStatusManager.services.map(_.getState).forall(_ == ServingStatus.SERVING)
+    healthStatusManager.services.map(_.getState).forall(_ === ServingStatus.SERVING)
 
   /** Update a service in a health manager. If the status is not SERVING, the aggregated health
     * status will be updated to NOT_SERVING If all statuses are SERVING, the aggregated health
@@ -44,7 +46,7 @@ class GrpcHealthReporter(override val loggerFactory: NamedLoggerFactory)
       healthStatusManager.manager.setStatus(serviceHealth.name, status)
 
       // Update the default service status
-      if (status != ServingStatus.SERVING) {
+      if (status =!= ServingStatus.SERVING) {
         logger.debug(
           s"${healthStatusManager.name} is ${ServingStatus.NOT_SERVING.name()}"
         )
@@ -89,7 +91,7 @@ class GrpcHealthReporter(override val loggerFactory: NamedLoggerFactory)
               .recover {
                 // Can happen if we update the status while a listening RPC is being cancelled
                 case sre: io.grpc.StatusRuntimeException
-                    if sre.getStatus.getCode.value() == io.grpc.Status.CANCELLED.getCode.value() =>
+                    if sre.getStatus.getCode.value() === io.grpc.Status.CANCELLED.getCode.value() =>
                   logger.info(
                     s"RPC was cancelled while updating health manager ${healthStatusManager.name} with service ${service.name}",
                     sre,

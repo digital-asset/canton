@@ -111,11 +111,9 @@ object ReassignmentSubmitterMetadata
     ) = reassignmentSubmitterMetadataP
 
     for {
-      maxSequencingTime <- ProtoConverter.parseRequired(
-        CantonTimestamp.fromProtoTimestamp,
-        "max_sequencing_time",
-        maxSequencingTimeP,
-      )
+      maxSequencingTime <- ProtoConverter
+        .required("max_sequencing_time", maxSequencingTimeP)
+        .flatMap(CantonTimestamp.fromProtoTimestamp(pvv, "max_sequencing_time", _))
       metadata <- fromProto(
         pvv,
         submitterP,

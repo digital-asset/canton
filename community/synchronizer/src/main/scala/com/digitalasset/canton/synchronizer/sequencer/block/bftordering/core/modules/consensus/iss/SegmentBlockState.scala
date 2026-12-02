@@ -20,6 +20,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   PbftMessagesStored,
   PbftNetworkMessage,
   PbftNormalCaseMessage,
+  PrePrepare,
   PrePrepareStored,
   PreparesStored,
 }
@@ -42,6 +43,7 @@ class SegmentBlockState(
 
   private var commitCertificate: Option[CommitCertificate] = None
   private var unconfirmedStorageCommitCertificate: Option[CommitCertificate] = None
+  private var newViewPrePrepareAccepted = false
 
   private var discardedMessageCount: Int = 0
 
@@ -79,6 +81,7 @@ class SegmentBlockState(
   ) {
     currentViewNumber = newViewNumber
     views(currentViewNumber) = factory(currentViewNumber)
+    newViewPrePrepareAccepted = false
     cleanUpPreviousViews()
   }
 
@@ -138,6 +141,20 @@ class SegmentBlockState(
       Seq.empty
     }
 
+  def processNewViewPrePrepare(
+      prePrepare: SignedMessage[PrePrepare]
+  )(implicit traceContext: TraceContext): Seq[ProcessResult] =
+    if (isComplete) {
+      discardedMessageCount += 1
+      Seq.empty
+    } else if (views(currentViewNumber).processMessage(prePrepare)) {
+      newViewPrePrepareAccepted = true
+      advance()
+    } else {
+      discardedMessageCount += 1
+      Seq.empty
+    }
+
   def processMessagesStored(pbftMessagesStored: PbftMessagesStored): Seq[ProcessResult] =
     if (!isComplete && pbftMessagesStored.viewNumber == currentViewNumber) {
       val block = views(currentViewNumber)
@@ -148,9 +165,8 @@ class SegmentBlockState(
         case _: PreparesStored =>
           block.confirmPreparesStored()
           advance()
-        // if we're waiting for a commit certificate to have storage confirmed, we don't need to process NewViewStored
-        // because in this case we would have skipped processing the pre-prepare from the NewView message for this block
-        case _: NewViewStored if unconfirmedStorageCommitCertificate.isEmpty =>
+        case _: NewViewStored
+            if newViewPrePrepareAccepted && unconfirmedStorageCommitCertificate.isEmpty =>
           block.confirmPrePrepareStored()
           advance()
         case _ => Seq.empty

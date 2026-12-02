@@ -306,22 +306,20 @@ class CantonSyncService(
     new PackageVettingSynchronization {
       override def sync(packages: Set[VettedPackage], psid: PhysicalSynchronizerId)(implicit
           traceContext: TraceContext
-      ): EitherT[Future, TopologyManagerError, Unit] =
+      ): EitherT[FutureUnlessShutdown, TopologyManagerError, Unit] =
         // wait for packages to be vetted on the currently connected synchronizers
         EitherT
           .right[TopologyManagerError](
             connectedSynchronizersLookup.get(psid).traverse { connectedSynchronizer =>
               connectedSynchronizer.topologyClient
-                .await(
-                  _.vettedPackages(participantId)
-                    .map(_ == packages)
-                    .onShutdown(false),
+                .awaitUS(
+                  _.vettedPackages(participantId).map(_ == packages),
                   timeouts.network.duration,
                 )
                 // turn AbortedDuToShutdown into a verdict, as we don't want to turn
                 // the overall result into AbortedDueToShutdown, just because one of
                 // the synchronizers disconnected in the meantime.
-                .onShutdown(false)
+                .transformOnShutdown(false)
                 .map(connectedSynchronizer.psid -> _)
             }
           )
@@ -363,13 +361,9 @@ class CantonSyncService(
         val trafficCreditPackagesIfShouldVet =
           if (parameters.damlTopUpEnabled) AdminWorkflowServices.TrafficCreditPackages.keySet
           else Set.empty
-        // TODO(#38227): Always vet the AcsReplication packages
-        val acsReplicationPackagesIfShouldVet =
-          if (parameters.alphaAcsReplicationSupport.isDefined)
-            AdminWorkflowServices.AcsReplicationPackages.keySet
-          else Set.empty
         val packagesToVet =
-          AdminWorkflowServices.PingPackages.keySet ++ acsReplicationPackagesIfShouldVet ++
+          AdminWorkflowServices.PingPackages.keySet ++
+            AdminWorkflowServices.AcsReplicationPackages.keySet ++
             trafficCreditPackagesIfShouldVet
         logger.debug("Checking whether admin workflows need to be vetted still.")
 
@@ -468,7 +462,9 @@ class CantonSyncService(
   private val contractValidator: ContractValidator =
     ContractValidator(syncCrypto.pureCrypto, engine, packageResolver)
 
-  val repairService: RepairService = new RepairService(
+  // Keep the concrete connectQueue.type private so connectionsManager does not escape into
+  // the public repairService signature, while letting migrationService pass its ExecutionHandle.
+  private val repairServiceWithQueue = new RepairService[connectionsManager.connectQueue.type](
     participantId,
     syncCrypto,
     packageService.getPackageMetadataView,
@@ -482,6 +478,7 @@ class CantonSyncService(
     connectionsManager.connectQueue,
     loggerFactory,
   )
+  val repairService: RepairService[?] = repairServiceWithQueue
 
   private val migrationService =
     new SynchronizerMigration(
@@ -489,8 +486,7 @@ class CantonSyncService(
       connectionsManager,
       synchronizerConnectionConfigStore,
       stateInspection,
-      repairService,
-      prepareSynchronizerConnectionForMigration,
+      repairServiceWithQueue,
       parameters.processingTimeouts,
       loggerFactory,
     )
@@ -1365,18 +1361,21 @@ class CantonSyncService(
 
       _ <-
         connectionsManager.connectQueue.executeEUS(
-          migrationService
-            .migrateSynchronizer(
-              source,
-              target,
-              targetPsid,
-              forceRepairWhenTopologyTransactionAtLedgerEnd,
-              commitmentProcessorManager,
-            )
-            .leftMap[SyncServiceError](
-              SyncServiceError.SyncServiceMigrationError(source, target.map(_.synchronizerAlias), _)
-            ),
-          "migrate synchronizer",
+          implicit executionHandle =>
+            migrationService
+              .migrateSynchronizer(
+                source,
+                target,
+                targetPsid,
+                forceRepairWhenTopologyTransactionAtLedgerEnd,
+                commitmentProcessorManager,
+                prepareSynchronizerConnectionForMigration(_),
+              )
+              .leftMap[SyncServiceError](
+                SyncServiceError
+                  .SyncServiceMigrationError(source, target.map(_.synchronizerAlias), _)
+              ),
+          s"migrate-synchronizer-$source-$target",
         )
 
       _ <- purgeDeactivatedSynchronizer(source.unwrap)
@@ -1764,6 +1763,8 @@ class CantonSyncService(
     */
   private def prepareSynchronizerConnectionForMigration(
       aliasT: Traced[SynchronizerAlias]
+  )(implicit
+      executionHandle: connectionsManager.connectQueue.ExecutionHandle
   ): EitherT[FutureUnlessShutdown, SynchronizerMigrationError, Unit] = aliasT.withTraceContext {
     implicit tx => alias =>
       logger.debug(s"Preparing connection to $alias for migration")
@@ -1891,7 +1892,7 @@ class CantonSyncService(
           reassign: (
               ConnectedSynchronizer,
               TopologySnapshot,
-          ) => EitherT[Future, E, FutureUnlessShutdown[T]]
+          ) => EitherT[FutureUnlessShutdown, E, FutureUnlessShutdown[T]]
       )(implicit traceContext: TraceContext): Future[SubmissionResult] = {
         for {
           connectedSynchronizer <- EitherT.fromOption[Future](
@@ -1922,7 +1923,6 @@ class CantonSyncService(
                 // TODO(#13240): Improve reassignment-submission Ledger API errors
                 RequestValidationErrors.InvalidArgument.Reject(error.message): RpcError
             }
-            .mapK(FutureUnlessShutdown.outcomeK)
             .semiflatMap(Predef.identity)
             .onShutdown(Left(GrpcErrors.AbortedDueToShutdown.Error()))
         } yield SubmissionResult.Acknowledged

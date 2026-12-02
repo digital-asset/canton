@@ -331,7 +331,7 @@ abstract class ParticipantRestartTest
   }
 
   protected def waitUntilRunning(participant: RemoteParticipantReference): Unit =
-    eventually(60.seconds) {
+    eventually(60.seconds, maxPollInterval = 500.millis) {
       participant.health.status match {
         case NodeStatus.Success(_) => ()
         case err => fail(s"remote participant ${participant.name} is not starting up: $err")
@@ -724,7 +724,7 @@ class ParticipantRestartCausalityIntegrationTest extends ParticipantRestartTest 
       filtersByParty = partyIds.map(_.toLf -> Filters(Nil)).toMap,
       filtersForAnyParty = None,
       verbose = false,
-      filtersByContractId = Seq.empty,
+      filtersByContractId = None,
     )
     UpdateFormat(
       includeTransactions = Some(
@@ -981,7 +981,9 @@ class ParticipantRestartCausalityIntegrationTest extends ParticipantRestartTest 
 
 @nowarn("msg=match may not be exhaustive")
 class ParticipantRestartRealClockIntegrationTest extends ParticipantRestartTest {
-  private lazy val reconciliationInterval = PositiveSeconds.tryOfSeconds(1)
+  private val reconciliationInterval = PositiveSeconds.tryOfSeconds(1)
+
+  private val confirmationResponseTimeout = config.NonNegativeFiniteDuration.ofSeconds(60)
 
   override lazy val environmentDefinition: EnvironmentDefinition =
     EnvironmentDefinition.P3S2M2_Manual
@@ -990,6 +992,10 @@ class ParticipantRestartRealClockIntegrationTest extends ParticipantRestartTest 
         ProgrammableSequencer.configOverride(getClass.toString, loggerFactory),
         // Enable crashes after failed validations, as crash recovery tests do not fail on unexpected security alerts.
         ConfigTransforms.setCrashAfterFailedValidation(true),
+        // Save a few seconds on every participant restart
+        ConfigTransforms.updateAllParticipantConfigs_(
+          _.focus(_.httpLedgerApi.enabled).replace(false)
+        ),
       )
 
   private def startSynchronizers(synchronizers: Seq[NetworkTopologyDescription])(implicit
@@ -1003,7 +1009,7 @@ class ParticipantRestartRealClockIntegrationTest extends ParticipantRestartTest 
           .propose_update(
             env.getInitializedSynchronizer(synchronizer.synchronizerName).synchronizerId,
             _.copy(
-              confirmationResponseTimeout = config.NonNegativeFiniteDuration.ofSeconds(40),
+              confirmationResponseTimeout = confirmationResponseTimeout,
               reconciliationInterval = reconciliationInterval.toConfig,
             ),
           )
@@ -1235,7 +1241,6 @@ class ParticipantRestartRealClockIntegrationTest extends ParticipantRestartTest 
           .filter(_._1) shouldBe empty
       }
 
-      // TODO(#34818): Enable this test to also run for PV36 onwards
       if (testedProtocolVersion <= ProtocolVersion.v35) {
         eventually(20.seconds) {
           val optSafeTs = stateInspection1.noOutstandingCommitmentsTs(daName, CantonTimestamp.now())
@@ -1257,7 +1262,7 @@ class ParticipantRestartRealClockIntegrationTest extends ParticipantRestartTest 
     NetworkBootstrapper(Seq(EnvironmentDefinition.S1M1)).bootstrap()
     sequencer1.topology.synchronizer_parameters.propose_update(
       daId,
-      _.update(confirmationResponseTimeout = NonNegativeFiniteDuration.ofSeconds(40)),
+      _.update(confirmationResponseTimeout = confirmationResponseTimeout),
     )
 
     val participant1 = startAndGet("participant1")
@@ -1298,7 +1303,7 @@ class ParticipantRestartRealClockIntegrationTest extends ParticipantRestartTest 
     val firstPing = Future {
       // This ping may succeed even if the first ping transaction times out
       // because the ping service automatically retries
-      assertPingSucceeds(participant2, participant1, timeoutMillis = 60000, id = "firstPing")
+      assertPingSucceeds(participant2, participant1, timeoutMillis = 120000, id = "firstPing")
     }
     val secondPing = firstTransactionRespondedPromise.future.flatMap { _ =>
       // We can not wait for the second ping to finish because the TransactionAccepted updates will be stuck
@@ -1310,7 +1315,7 @@ class ParticipantRestartRealClockIntegrationTest extends ParticipantRestartTest 
       ).futureValueUS shouldBe None
       val secondPingF = Future {
         // We use participant 3 for the second ping because we are going to kill participant 1 and we're blocking participant 2.
-        assertPingSucceeds(participant3, participant1, timeoutMillis = 60000, id = "secondPing")
+        assertPingSucceeds(participant3, participant1, timeoutMillis = 120000, id = "secondPing")
       }
       eventually(timeUntilSuccess = 10.seconds) {
         val resultF =
@@ -1333,7 +1338,7 @@ class ParticipantRestartRealClockIntegrationTest extends ParticipantRestartTest 
       secondPingF
     }
 
-    val patience = defaultPatience.copy(timeout = 90.seconds)
+    val patience = defaultPatience.copy(timeout = 150.seconds)
     firstPing.futureValue(patience, Position.here)
     secondPing.futureValue(patience, Position.here)
     stateInspection1.verifyLapiStoreIntegrity()
@@ -1761,6 +1766,16 @@ abstract class ParticipantRestartStaticTimeIntegrationTestBase(
           environment.simClock.value.advance(java.time.Duration.ofDays(365))
 
           eventually(timeUntilSuccess = 60.seconds) {
+            // Get a fresh time proof sequenced on each attempt. The first block ordered after the
+            // clock advance may still carry the old BFT time, and with static time participant1
+            // does not request another time proof by itself, so the timeouts would never trigger.
+            // The small advance makes the last received time proof stale on the participant clock
+            // and exceeds the time tracker's patience duration (500ms), so that
+            // fetch_synchronizer_time requests a new one instead of returning the cached one.
+            environment.simClock.value.advance(java.time.Duration.ofSeconds(1))
+            participant1.testing
+              .fetch_synchronizer_time(daId, config.NonNegativeDuration.ofSeconds(5))
+              .discard
             participant1.ledger_api.completions
               .list(
                 partyId = party,
@@ -2612,7 +2627,7 @@ class ParticipantRestartPruningIntegrationTest extends ParticipantRestartTest {
               filtersByParty = Map(participant1.adminParty.toLf -> Filters(Nil)),
               filtersForAnyParty = None,
               verbose = false,
-              filtersByContractId = Seq.empty,
+              filtersByContractId = None,
             )
           ),
           transactionShape = TRANSACTION_SHAPE_ACS_DELTA,

@@ -40,7 +40,7 @@ import org.scalatest.Assertion
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger}
 import scala.collection.mutable
 import scala.concurrent.duration.{Duration, DurationInt}
-import scala.concurrent.{Future, Promise, blocking}
+import scala.concurrent.{ExecutionContext, Future, Promise, blocking}
 import scala.util.Random
 
 /** This test checks that the sequencer connection pool properly recovers connections and
@@ -170,7 +170,8 @@ sealed trait ToxiproxyBftSequencerConnectionsIntegrationTest
     }
 
     def runCyclesUnderDisruptions(nbOfDisruptions: Int, maxTimeoutMillis: Int)(implicit
-        env: TestConsoleEnvironment
+        env: TestConsoleEnvironment,
+        ec: ExecutionContext,
     ): Double = {
       val disrupter = new SequencerDisrupter(nbOfDisruptions, maxTimeoutMillis = maxTimeoutMillis)
 
@@ -203,6 +204,8 @@ sealed trait ToxiproxyBftSequencerConnectionsIntegrationTest
 
     "Handle sequencer connections randomly going up and down (2 disruptions, liveness margin = 0)" in {
       implicit env =>
+        import env.executionContext
+
         runCyclesUnderDisruptions(nbOfDisruptions = 2, maxTimeoutMillis = 4000)
     }
 
@@ -221,6 +224,8 @@ sealed trait ToxiproxyBftSequencerConnectionsIntegrationTest
 
     "Handle sequencer connections randomly going up and down (2 disruptions, liveness margin = 2)" in {
       implicit env =>
+        import env.executionContext
+
         runCyclesUnderDisruptions(nbOfDisruptions = 2, maxTimeoutMillis = 1)
     }
 
@@ -351,7 +356,7 @@ sealed trait ToxiproxyBftSequencerConnectionsIntegrationTest
       maxDurationMillis: Int = 10000,
       minTimeoutMillis: Int = 1, // 0 disables timeout but blocks all traffic
       maxTimeoutMillis: Int = 4000,
-  )(implicit env: TestConsoleEnvironment) {
+  )(implicit env: TestConsoleEnvironment, ec: ExecutionContext) {
     private val isRunning = new AtomicBoolean(false)
     private val nbRunning = new AtomicInteger(0)
     private val doneP = Promise[Unit]()
@@ -376,7 +381,7 @@ sealed trait ToxiproxyBftSequencerConnectionsIntegrationTest
           pickSequencersAndActivateToxics(disrupter, iteration, durationOfDisruption)
 
         FutureUnlessShutdownUtil.doNotAwaitUnlessShutdown(
-          env.environment.clock.scheduleAfter(
+          env.environment.clock.scheduleAfterCancelledOnShutdown(
             action = { _ =>
               toxics.foreach(_.remove())
               blocking(lock.exclusive(availableProxies += pickedProxy))

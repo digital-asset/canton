@@ -51,6 +51,30 @@ object ComponentTestDamlGenerator {
                                   |
                                   |""".stripMargin))
 
+    sourceFileContents.append(
+      """
+        |data TestInterfaceView = TestInterfaceView with
+        |  payload: Text
+        |
+        |interface TestInterface where
+        |  viewtype TestInterfaceView
+        |
+        |template TemplateImplementingTestInterface
+        |  with
+        |   payload: Text
+        |   party: [Party]
+        |  where
+        |    signatory party
+        |    interface instance TestInterface for TemplateImplementingTestInterface where
+        |      view = TestInterfaceView payload
+        |    choice ArchivingTemplateImplementingTestInterface : Text
+        |        with
+        |           argument: Text
+        |        controller party
+        |        do pure argument
+        |""".stripMargin
+    )
+
     IO.write(damlFile.toFile, damlYamlContents)
     IO.write(sourceFile.toFile, sourceFileContents.toString())
 

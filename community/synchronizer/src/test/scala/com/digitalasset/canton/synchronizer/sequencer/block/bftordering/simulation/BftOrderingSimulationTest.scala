@@ -7,7 +7,11 @@ import com.digitalasset.canton.config.RequireTypes.Port
 import com.digitalasset.canton.crypto.HashOps
 import com.digitalasset.canton.crypto.provider.symbolic.SymbolicPureCrypto
 import com.digitalasset.canton.data.CantonTimestamp
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.logging.{LogEntry, NamedLoggerFactory, NamedLogging, TracedLogger}
 import com.digitalasset.canton.protocol.SynchronizerLimits
 import com.digitalasset.canton.synchronizer.block.BlockFormat
@@ -586,8 +590,13 @@ object BftOrderingSimulationTest {
       endpoint: P2PEndpoint,
       stores: BftOrderingStores[SimulationEnv],
       initializeImmediately: Boolean,
-  ) extends PrettyPrinting {
-    override protected def pretty: Pretty[SimulationTestNodeData.this.type] = adHocPrettyInstance
+  ) extends PrettyPrintingFromCompanion {
+    override def prettyCompanion: PrettyPrintingCompanion[SimulationTestNodeData] =
+      SimulationTestNodeData
+  }
+
+  object SimulationTestNodeData extends PrettyPrintingCompanion[SimulationTestNodeData] {
+    override protected val pretty: Pretty[SimulationTestNodeData] = adHocPrettyInstance
   }
 
   final case class SimulationTestStage(

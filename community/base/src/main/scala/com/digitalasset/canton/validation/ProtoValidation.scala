@@ -3,13 +3,17 @@
 
 package com.digitalasset.canton.validation
 
+import cats.syntax.either.*
 import cats.syntax.traverse.*
 import com.digitalasset.canton.ProtoDeserializationError
-import com.digitalasset.canton.ProtoDeserializationError.InvariantViolation
+import com.digitalasset.canton.ProtoDeserializationError.{InvariantViolation, ValueConversionError}
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
+import com.digitalasset.canton.serialization.ProtoConverter
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.version.{ProtocolVersion, ProtocolVersionValidation}
 import com.google.protobuf.ByteString
+
+import java.time.{Duration, Instant}
 
 object ProtoValidation {
 
@@ -85,6 +89,40 @@ object ProtoValidation {
       validator: ProtoValidator[A]
   ): ParsingResult[Option[B]] =
     value.traverse(validateThen(_, field, pvv)(parse))
+
+  /** Validate a `google.protobuf.Timestamp` field and convert it to an `Instant`.
+    *
+    * Total for every `pvv`: `NoValidation` skips the validator, not the conversion, so a value that
+    * does not fit an `Instant` is a `Left` and never an exception.
+    *
+    * @param field
+    *   the validated field, named in the error
+    */
+  def validateTimestamp(
+      timestamp: ProtoUnvalidatedTimestamp,
+      field: String,
+      pvv: ProtocolVersionValidation,
+  ): ParsingResult[Instant] =
+    validateThen(timestamp, field, pvv)(convertWith(ProtoConverter.InstantConverter))
+
+  /** Validate a `google.protobuf.Duration` field and convert it to a `java.time.Duration`. Total
+    * for every `pvv`, as [[validateTimestamp]].
+    *
+    * @param field
+    *   the validated field, named in the error
+    */
+  def validateDuration(
+      duration: ProtoUnvalidatedDuration,
+      field: String,
+      pvv: ProtocolVersionValidation,
+  ): ParsingResult[Duration] =
+    validateThen(duration, field, pvv)(convertWith(ProtoConverter.DurationConverter))
+
+  private def convertWith[A, P](converter: ProtoConverter[A, P, ProtoDeserializationError])(
+      proto: P,
+      field: String,
+  ): ParsingResult[A] =
+    converter.fromProtoPrimitive(proto).leftMap(err => ValueConversionError(field, err.message))
 
   /** Bound the number of elements of a repeated field and hand back its raw elements. A repeated
     * field with no bound lets a peer send an arbitrarily large message. Use this for a repeated
@@ -228,6 +266,24 @@ object ProtoValidation {
     valueForPvv(pvv, param).fold[ParsingResult[Unit]](Right(())) { value =>
       Either.cond(condition(value), (), mkError(value))
     }
+
+  /** Check a condition from a protocol version on, for a check that a later version introduced.
+    *
+    * @param pvv
+    *   `PV(pv)` checks the condition if `pv` is at least `since`, `NoValidation` skips it,
+    *   `AlwaysValidation` checks it
+    * @param since
+    *   the first protocol version that checks the condition
+    * @param condition
+    *   `false` means the message is rejected
+    * @param error
+    *   the error for a rejected message
+    */
+  def validateConditionSince(pvv: ProtocolVersionValidation, since: ProtocolVersion)(
+      condition: => Boolean,
+      error: => ProtoDeserializationError,
+  ): ParsingResult[Unit] =
+    validateCondition(pvv, ValidationParam(since -> ()))(_ => condition, _ => error)
 
   /** `validateLength`, then `parse` every element, for elements with no [[ProtoValidator]] of their
     * own, i.e. a repeated message or enum field.

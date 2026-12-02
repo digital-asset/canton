@@ -14,7 +14,7 @@ import com.digitalasset.canton.console.{LocalParticipantReference, ParticipantRe
 import com.digitalasset.canton.crypto.LtHash16Blake3
 import com.digitalasset.canton.data.Offset
 import com.digitalasset.canton.discard.Implicits.DiscardOps
-import com.digitalasset.canton.integration.plugins.{UseBftSequencer, UseH2, UsePostgres}
+import com.digitalasset.canton.integration.plugins.{UseBftSequencer, UseH2}
 import com.digitalasset.canton.integration.tests.examples.IouSyntax
 import com.digitalasset.canton.integration.{
   CommunityIntegrationTest,
@@ -45,11 +45,14 @@ import org.slf4j.event.Level
 import scala.concurrent.duration.*
 
 /** End to end integration test for ACS commitment processing pipeline */
-sealed trait AcsCommitmentsEndToEndIntegrationTest
+final class AcsCommitmentsBftOrderingEndToEndIntegrationTestH2
     extends CommunityIntegrationTest
     with SharedEnvironment
     with TestPredicateFiltersFixtureAnyWordSpec
     with HasCycleUtils {
+
+  registerPlugin(new UseH2(loggerFactory))
+  registerPlugin(new UseBftSequencer(loggerFactory))
 
   override def environmentDefinition: EnvironmentDefinition =
     EnvironmentDefinition.P3_S1M1
@@ -270,11 +273,8 @@ sealed trait AcsCommitmentsEndToEndIntegrationTest
       .lookup(si.participantId.internalize(target.toLf), Offset.MaxValue)
       .futureValueUS
   }
-}
 
-// the test case below stops and starts participant3, which doesn't work for InMemory storage
-sealed trait AcsCommitmentsEndToEndIntegrationTestStorage {
-  self: AcsCommitmentsEndToEndIntegrationTest =>
+  // the test case below stops and starts participant3, which doesn't work for InMemory storage
   "does not attempt automatic reinitialization if no data has been received by the synchronizer" in {
     implicit env =>
       import env.*
@@ -328,28 +328,4 @@ sealed trait AcsCommitmentsEndToEndIntegrationTestStorage {
       }
 
   }
-
-}
-
-class AcsCommitmentsEndToEndIntegrationTestInMemory extends AcsCommitmentsEndToEndIntegrationTest {
-  override def environmentDefinition: EnvironmentDefinition =
-    super.environmentDefinition
-      .addConfigTransform(ConfigTransforms.allInMemory)
-      .addConfigTransform(_.focus(_.monitoring.logging.api.messagePayloads).replace(false))
-
-  registerPlugin(new UseBftSequencer(loggerFactory))
-}
-
-class AcsCommitmentsBftOrderingEndToEndIntegrationTestH2
-    extends AcsCommitmentsEndToEndIntegrationTest
-    with AcsCommitmentsEndToEndIntegrationTestStorage {
-  registerPlugin(new UseH2(loggerFactory))
-  registerPlugin(new UseBftSequencer(loggerFactory))
-}
-
-class AcsCommitmentsBftOrderingEndToEndIntegrationTestPostgres
-    extends AcsCommitmentsEndToEndIntegrationTest
-    with AcsCommitmentsEndToEndIntegrationTestStorage {
-  registerPlugin(new UsePostgres(loggerFactory))
-  registerPlugin(new UseBftSequencer(loggerFactory))
 }

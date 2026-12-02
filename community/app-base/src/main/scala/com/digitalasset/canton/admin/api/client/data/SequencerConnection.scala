@@ -8,7 +8,11 @@ import cats.syntax.traverse.*
 import com.digitalasset.canton.SequencerAlias
 import com.digitalasset.canton.console.ConsoleEnvironment
 import com.digitalasset.canton.crypto.ValidatedPemCertificate
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.networking.{Endpoint, UrlValidator}
 import com.digitalasset.canton.sequencing.{
   GrpcSequencerConnection as GrpcSequencerConnectionInternal,
@@ -27,7 +31,7 @@ import java.net.URI
   * of these connections is more dynamic. The structures below are used to represent the dynamic
   * configuration of how a participant connects to a sequencer.
   */
-sealed trait SequencerConnection extends PrettyPrinting {
+sealed trait SequencerConnection extends PrettyPrintingFromCompanion {
   def withAlias(alias: SequencerAlias): SequencerConnection
 
   def addEndpoints(
@@ -70,14 +74,8 @@ final case class GrpcSequencerConnection(
 ) extends SequencerConnection {
   override def certificates: Option[ValidatedPemCertificate] = customTrustCertificates
 
-  override protected def pretty: Pretty[GrpcSequencerConnection] =
-    prettyOfClass(
-      param("sequencerAlias", _.sequencerAlias),
-      paramIfDefined("sequencerId", _.sequencerId),
-      param("endpoints", _.endpoints.map(_.toURI(transportSecurity)).toList),
-      paramIfTrue("transportSecurity", _.transportSecurity),
-      paramIfTrue("customTrustCertificates", _.customTrustCertificates.nonEmpty),
-    )
+  override def prettyCompanion: PrettyPrintingCompanion[GrpcSequencerConnection] =
+    GrpcSequencerConnection
 
   override def addEndpoints(
       connection: URI,
@@ -109,7 +107,16 @@ final case class GrpcSequencerConnection(
   private[canton] override def toInternal: Internal = this.transformInto[Internal]
 }
 
-object GrpcSequencerConnection {
+object GrpcSequencerConnection extends PrettyPrintingCompanion[GrpcSequencerConnection] {
+  override protected val pretty: Pretty[GrpcSequencerConnection] =
+    prettyOfClass(
+      param("sequencerAlias", _.sequencerAlias),
+      paramIfDefined("sequencerId", _.sequencerId),
+      param("endpoints", c => c.endpoints.map(_.toURI(c.transportSecurity)).toList),
+      paramIfTrue("transportSecurity", _.transportSecurity),
+      paramIfTrue("customTrustCertificates", _.customTrustCertificates.nonEmpty),
+    )
+
   def create(
       connection: String,
       customTrustCertificates: Option[ByteString] = None,

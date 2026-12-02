@@ -4,12 +4,14 @@
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.ordering
 
 import com.digitalasset.canton.ProtoDeserializationError
-import com.digitalasset.canton.protocol.BftOrdererLimits
+import com.digitalasset.canton.protocol.BftOrdererLimitsView
 import com.digitalasset.canton.serialization.ProtoConverter
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.integration.canton.SupportedVersions
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.SignedMessage
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.ordering.iss.BlockMetadata
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.{
+  SignedMessage,
+  SignedMessageContentParser,
+}
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.ConsensusSegment.ConsensusMessage.{
   Commit,
   ConsensusSegmentDeserializationContext,
@@ -36,8 +38,8 @@ final case class PrepareCertificate(
 ) extends ConsensusCertificate {
   private lazy val sortedPrepares: Seq[SignedMessage[Prepare]] = prepares.sorted
 
-  def toProto: ProtoPrepareCertificate =
-    ProtoPrepareCertificate(Some(prePrepare.toProtoV1), sortedPrepares.map(_.toProtoV1))
+  def toProtoV30: ProtoPrepareCertificate =
+    ProtoPrepareCertificate(Some(prePrepare.toProtoV30), sortedPrepares.map(_.toProtoV30))
 }
 
 final case class CommitCertificate(
@@ -46,23 +48,23 @@ final case class CommitCertificate(
 ) extends ConsensusCertificate {
   private lazy val sortedCommits: Seq[SignedMessage[Commit]] = commits.sorted
 
-  def toProto: ProtoCommitCertificate =
-    ProtoCommitCertificate(Some(prePrepare.toProtoV1), sortedCommits.map(_.toProtoV1))
+  def toProtoV30: ProtoCommitCertificate =
+    ProtoCommitCertificate(Some(prePrepare.toProtoV30), sortedCommits.map(_.toProtoV30))
 }
 
 object ConsensusCertificate {
-  def fromProto(
+  def fromProtoV30(
       pvv: ProtocolVersionValidation,
-      limits: BftOrdererLimits,
+      limits: BftOrdererLimitsView,
       consensusCertificate: ProtoConsensusCertificate,
   ): ParsingResult[ConsensusCertificate] =
     consensusCertificate.certificate match {
       case ProtoConsensusCertificate.Certificate.Empty =>
         Left(ProtoDeserializationError.OtherError("consensus certificate is empty"))
       case ProtoConsensusCertificate.Certificate.PrepareCertificate(prepareCertificate) =>
-        PrepareCertificate.fromProto(pvv, limits, prepareCertificate)
+        PrepareCertificate.fromProtoV30(pvv, limits, prepareCertificate)
       case ProtoConsensusCertificate.Certificate.CommitCertificate(commitCertificate) =>
-        CommitCertificate.fromProto(pvv, limits, commitCertificate)
+        CommitCertificate.fromProtoV30(pvv, limits, commitCertificate)
     }
 }
 
@@ -76,9 +78,9 @@ object PrepareCertificate {
     val sortedPrepares = prepares.sorted
     new PrepareCertificate(prePrepare, sortedPrepares)
   }
-  def fromProto(
+  def fromProtoV30(
       pvv: ProtocolVersionValidation,
-      limits: BftOrdererLimits,
+      limits: BftOrdererLimitsView,
       prepareCertificate: v30.PrepareCertificate,
   ): ParsingResult[PrepareCertificate] =
     for {
@@ -86,16 +88,11 @@ object PrepareCertificate {
       //  as the sender is set in the outer message and is unused for nested messages.
       prePrepare <- ProtoConverter
         .parseRequired(
-          SignedMessage.fromProtoWithNodeId(
+          SignedMessage.fromProtoV30(
             pvv,
-            v30.ConsensusMessage,
-            SupportedVersions.ProtoData30,
-          )(nestedClaimedOriginator =>
-            PrePrepare.fromProtoConsensusMessage(
-              pvv,
-              ConsensusSegmentDeserializationContext(nestedClaimedOriginator, None, limits),
-              _,
-            )
+            SignedMessageContentParser.fromCompanion(PrePrepare)(nestedClaimedOriginator =>
+              ConsensusSegmentDeserializationContext(nestedClaimedOriginator, None, limits)
+            ),
           ),
           "prePrepare",
           prepareCertificate.prePrepare,
@@ -104,11 +101,9 @@ object PrepareCertificate {
         prepareCertificate.prepares,
         "prepares",
         pvv,
-        ValidationParam(ProtocolVersion.nextValidationBoundPV -> limits.maxPrepares),
+        ValidationParam(ProtocolVersion.v38 -> limits.maxPrepares),
       ) { (prepare, _) =>
-        SignedMessage.fromProtoWithNodeId(pvv, v30.ConsensusMessage, SupportedVersions.ProtoData30)(
-          claimedOriginator => Prepare.fromProtoConsensusMessage((claimedOriginator, None), _)
-        )(prepare)
+        SignedMessage.fromProtoV30(pvv, Prepare.nestedSignedMessageParser)(prepare)
       }
     } yield PrepareCertificate(prePrepare, prepares)
 }
@@ -126,9 +121,9 @@ object CommitCertificate {
     new CommitCertificate(prePrepare, sortedCommits)
   }
 
-  def fromProto(
+  def fromProtoV30(
       pvv: ProtocolVersionValidation,
-      limits: BftOrdererLimits,
+      limits: BftOrdererLimitsView,
       commitCertificate: v30.CommitCertificate,
   ): ParsingResult[CommitCertificate] =
     // We set the actual sender of nested messages to `None`
@@ -136,16 +131,11 @@ object CommitCertificate {
     for {
       prePrepare <- ProtoConverter
         .parseRequired(
-          SignedMessage.fromProtoWithNodeId(
+          SignedMessage.fromProtoV30(
             pvv,
-            v30.ConsensusMessage,
-            SupportedVersions.ProtoData30,
-          )(nestedClaimedOriginator =>
-            PrePrepare.fromProtoConsensusMessage(
-              pvv,
-              ConsensusSegmentDeserializationContext(nestedClaimedOriginator, None, limits),
-              _,
-            )
+            SignedMessageContentParser.fromCompanion(PrePrepare)(nestedClaimedOriginator =>
+              ConsensusSegmentDeserializationContext(nestedClaimedOriginator, None, limits)
+            ),
           ),
           "prePrepare",
           commitCertificate.prePrepare,
@@ -154,11 +144,9 @@ object CommitCertificate {
         commitCertificate.commits,
         "commits",
         pvv,
-        ValidationParam(ProtocolVersion.nextValidationBoundPV -> limits.maxCommits),
+        ValidationParam(ProtocolVersion.v38 -> limits.maxCommits),
       ) { (commit, _) =>
-        SignedMessage.fromProtoWithNodeId(pvv, v30.ConsensusMessage, SupportedVersions.ProtoData30)(
-          claimedOriginator => Commit.fromProtoConsensusMessage((claimedOriginator, None), _)
-        )(commit)
+        SignedMessage.fromProtoV30(pvv, Commit.innerSignedMessageParser)(commit)
       }
     } yield CommitCertificate(prePrepare, commits)
 }

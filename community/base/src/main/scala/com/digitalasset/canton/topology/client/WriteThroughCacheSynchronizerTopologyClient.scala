@@ -57,8 +57,8 @@ import com.digitalasset.daml.lf.data.Ref.PackageId
 import java.util.concurrent.atomic.AtomicReference
 import scala.Ordering.Implicits.*
 import scala.annotation.nowarn
+import scala.concurrent.ExecutionContext
 import scala.concurrent.duration.Duration
-import scala.concurrent.{ExecutionContext, Future}
 
 /** A topology client that produces topology snapshots backed by the topology state write through
   * cache.
@@ -103,7 +103,8 @@ class WriteThroughCacheSynchronizerTopologyClient(
         (stateLookup.cacheCleanAsOf, cacheDuringCrashRecovery.get()) match {
           // use primary cache if possible
           case (Some(cleanAsOf), secondary)
-              if cleanAsOf.value.immediateSuccessor >= targetTimestamp =>
+              // the successor of `MaxValue` lies beyond every target timestamp
+              if cleanAsOf.value.safeImmediateSuccessor.forall(_ >= targetTimestamp) =>
             // if primary cache advanced beyond secondary, drop secondary
             if (secondary.exists(_._1 <= cleanAsOf)) {
               logger.info(
@@ -273,18 +274,6 @@ class WriteThroughCacheSynchronizerTopologyClient(
   ): FutureUnlessShutdown[TopologySnapshotLoader] = snapshot(approximateTimestamp)
 
   override def topologyKnownUntilTimestamp: CantonTimestamp = delegate.topologyKnownUntilTimestamp
-
-  override def await(condition: TopologySnapshot => Future[Boolean], timeout: Duration)(implicit
-      traceContext: TraceContext
-  ): FutureUnlessShutdown[
-    Boolean
-  ] = // we use our implementation such that we can benefit from cached data
-    delegate.scheduleAwait(
-      currentSnapshotApproximation.flatMap(snapshot =>
-        FutureUnlessShutdown.outcomeF(condition(snapshot))
-      ),
-      timeout,
-    )
 
   override def awaitUS(
       condition: TopologySnapshot => FutureUnlessShutdown[Boolean],

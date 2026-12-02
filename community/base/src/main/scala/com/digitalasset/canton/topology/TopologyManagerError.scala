@@ -36,7 +36,7 @@ import com.digitalasset.canton.topology.transaction.TopologyTransaction.{
   PositiveTopologyTransaction,
   TxHash,
 }
-import com.digitalasset.canton.version.ProtocolVersion
+import com.digitalasset.canton.version.RepresentativeProtocolVersion
 import com.digitalasset.daml.lf.data.Ref
 import com.digitalasset.daml.lf.language.Util
 import com.digitalasset.nonempty.NonEmpty
@@ -770,6 +770,14 @@ object TopologyManagerError extends TopologyManagerErrorGroup {
         id = "TOPOLOGY_MISSING_MAPPING",
         ErrorCategory.InvalidGivenCurrentSystemStateResourceMissing,
       ) {
+    final case class MissingLsuAnnouncement(successor: PhysicalSynchronizerId)(implicit
+        override val loggingContext: ErrorLoggingContext
+    ) extends CantonError.Impl(
+          cause = "The topology snapshot does not contain an LSU announcement " +
+            s"that is effective and fully authorized for successor $successor"
+        )
+        with TopologyManagerError
+
     final case class Reject(
         missingMappings: Map[Member, Seq[TopologyMapping.Code]]
     )(implicit
@@ -939,13 +947,13 @@ object TopologyManagerError extends TopologyManagerErrorGroup {
       ) {
     final case class Reject(
         partyId: PartyId,
-        protocolVersion: ProtocolVersion,
+        representativeProtocolVersion: RepresentativeProtocolVersion[TopologyTransaction.type],
         participants: Seq[HostingParticipant],
     )(implicit
         override val loggingContext: ErrorLoggingContext
     ) extends CantonError.Impl(
           cause =
-            s"The party-to-participant mapping of $partyId has hosting states that a topology transaction of protocol version $protocolVersion cannot express: " +
+            s"The party-to-participant mapping of $partyId has hosting states that a topology transaction of representative protocol version $representativeProtocolVersion cannot express: " +
               participants.map(p => s"${p.participantId} -> ${p.state}").mkString(", ") +
               ". Submit the transaction for a protocol version that can express them, or set the" +
               " ForceFlag.AllowV30PartyToParticipantAfterHostingStates if you really know what you are doing."

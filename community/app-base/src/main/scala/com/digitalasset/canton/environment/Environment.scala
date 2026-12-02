@@ -51,6 +51,7 @@ import io.circe.Encoder
 import io.circe.generic.semiauto.deriveEncoder
 import org.apache.pekko.actor.ActorSystem
 import org.slf4j.bridge.SLF4JBridgeHandler
+import org.slf4j.event.Level
 
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.atomic.AtomicReference
@@ -235,7 +236,12 @@ abstract class Environment[Config <: SharedCantonConfig[Config]](
 
   protected[canton] val futureSupervisor =
     if (config.monitoring.logging.logSlowFutures)
-      new FutureSupervisor.Impl(timeouts.slowFutureWarn, loggerFactory)
+      new FutureSupervisor.Impl(
+        timeouts.slowFutureWarn,
+        loggerFactory,
+        maxLogLevel =
+          if (config.monitoring.logging.capSlowFuturesLoggingAtInfo) Level.INFO else Level.ERROR,
+      )
     else FutureSupervisor.Noop
 
   private lazy val monitorO = if (deadlockConfig.enabled) {

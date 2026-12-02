@@ -9,7 +9,7 @@ import com.digitalasset.canton.discard.Implicits.*
 import com.digitalasset.canton.error.FatalError
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.lifecycle.UnlessShutdown.{AbortedDueToShutdown, Outcome}
-import com.digitalasset.canton.lifecycle.{FutureUnlessShutdown, UnlessShutdown}
+import com.digitalasset.canton.lifecycle.{CloseContext, FutureUnlessShutdown, UnlessShutdown}
 import com.digitalasset.canton.logging.{
   HasLoggerName,
   NamedLoggerFactory,
@@ -42,7 +42,10 @@ class TimeLimitingApplicationEventHandler(
 
   def timeLimit[E <: Envelope[?]](
       handler: PossiblyIgnoredApplicationHandler[E]
-  )(implicit ec: ExecutionContext): PossiblyIgnoredApplicationHandler[E] =
+  )(implicit
+      ec: ExecutionContext,
+      closeContext: CloseContext,
+  ): PossiblyIgnoredApplicationHandler[E] =
     if (timeLimit.duration.isFinite) {
       handler.replace { boxedEnvelopes =>
         implicit val traceContext: TraceContext = boxedEnvelopes.traceContext
@@ -63,7 +66,7 @@ class TimeLimitingApplicationEventHandler(
             )
             val trigger = ApplicationEventHandlerTimeoutTrigger(logger, exitOnTimeout, data)
             val (timeoutFuture, timeoutHandle) =
-              clock.scheduleAtCancellable(
+              clock.scheduleAtCancellableCancelledOnShutdown(
                 trigger.trigger,
                 s"${getClass.getName}: trigger application event timeout",
                 deadline,

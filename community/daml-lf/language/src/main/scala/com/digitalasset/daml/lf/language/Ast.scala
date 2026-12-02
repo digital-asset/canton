@@ -237,23 +237,113 @@ object Ast {
   ) extends ExprInterface
 
   //
+  // Pretty printing
+  //
+
+  /** Bounds on the text produced by `pretty`. Output cut by either limit contains `…`, which never
+    * occurs in a complete type or kind. `pretty` is for humans only: never compare or key on it,
+    * compare the [[Type]] or [[Kind]] instead.
+    */
+  final case class PrettyLimits(maxDepth: Int, maxLength: Int)
+
+  object PrettyLimits {
+    // far above real packages: deepest type 61 levels, longest 18479 characters
+    val Default: PrettyLimits = PrettyLimits(maxDepth = 100, maxLength = 100000)
+  }
+
+  // Elides subtrees deeper than maxDepth and stops once maxLength is reached, so printing is
+  // stack safe and linear in maxLength even for deep or heavily shared types.
+  @SuppressWarnings(Array("org.wartremover.warts.Var"))
+  private final class BoundedPrinter(limits: PrettyLimits) {
+    private val sb = new StringBuilder
+    private var truncated = false
+
+    def append(s: String): Unit =
+      if (!truncated) {
+        val room = limits.maxLength - sb.length
+        if (s.length > room) {
+          sb.append(s.take(room))
+          truncated = true
+        } else sb.append(s)
+      }
+
+    def nested(depth: Int)(body: => Unit): Unit =
+      if (!truncated) {
+        if (depth > limits.maxDepth) append("…") else body
+      }
+
+    // stops at the length limit, so wide nodes stay linear in maxLength too
+    def sepBy[A](items: Iterator[A], sep: String)(f: A => Unit): Unit = {
+      if (!truncated && items.hasNext) f(items.next())
+      while (!truncated && items.hasNext) {
+        append(sep)
+        f(items.next())
+      }
+    }
+
+    def result: String = if (truncated) sb.toString + "…" else sb.toString
+  }
+
+  private[Ast] trait BoundedPretty {
+    private[Ast] def renderPretty(out: BoundedPrinter): Unit
+    // the format of the generated case-class toString
+    private[Ast] def renderCaseClass(out: BoundedPrinter): Unit
+
+    private def run(limits: PrettyLimits, render: BoundedPrinter => Unit): String = {
+      val out = new BoundedPrinter(limits)
+      render(out)
+      out.result
+    }
+
+    def pretty: String = prettyWithLimits(PrettyLimits.Default)
+    def prettyWithLimits(limits: PrettyLimits): String = run(limits, renderPretty)
+    // the generated one recurses without bound
+    override def toString: String = run(PrettyLimits.Default, renderCaseClass)
+  }
+
+  //
   // Kinds
   //
 
-  sealed abstract class Kind extends Product with Serializable {
-    def pretty: String = Kind.prettyKind(this)
+  sealed abstract class Kind extends Product with Serializable with BoundedPretty {
+    private[Ast] def renderPretty(out: BoundedPrinter): Unit = Kind.renderPretty(out, this)
+    private[Ast] def renderCaseClass(out: BoundedPrinter): Unit = Kind.renderCaseClass(out, this, 0)
   }
 
   object Kind {
 
-    def prettyKind(kind: Kind, needParens: Boolean = false): String = kind match {
-      case KStar => "*"
-      case KNat => "nat"
-      case KArrow(fun, arg) if needParens =>
-        "(" + prettyKind(fun, true) + "->" + prettyKind(arg, false) +
-          ")"
-      case KArrow(fun, arg) =>
-        prettyKind(fun, true) + "->" + prettyKind(arg, false)
+    private[Ast] def renderCaseClass(out: BoundedPrinter, kind: Kind, depth: Int): Unit =
+      out.nested(depth) {
+        kind match {
+          case KStar => out.append("KStar")
+          case KNat => out.append("KNat")
+          case KArrow(param, result) =>
+            out.append("KArrow(")
+            renderCaseClass(out, param, depth + 1)
+            out.append(",")
+            renderCaseClass(out, result, depth + 1)
+            out.append(")")
+        }
+      }
+
+    def prettyKind(kind: Kind, limits: PrettyLimits = PrettyLimits.Default): String =
+      kind.prettyWithLimits(limits)
+
+    private def renderPretty(out: BoundedPrinter, kind: Kind): Unit = {
+      def go(kind: Kind, needParens: Boolean, depth: Int): Unit = out.nested(depth) {
+        kind match {
+          case KStar => out.append("*")
+          case KNat => out.append("nat")
+          case KArrow(fun, arg) =>
+            if (needParens) out.append("(")
+            go(fun, needParens = true, depth + 1)
+            out.append("->")
+            go(arg, needParens = false, depth + 1)
+            if (needParens) out.append(")")
+        }
+      }
+
+      go(kind, needParens = false, 0)
     }
   }
 
@@ -273,60 +363,112 @@ object Ast {
   // Note that we rely on the equality of Type so this must stay sealed
   // and all inhabitants should be case classes or case objects.
 
-  sealed abstract class Type extends Product with Serializable {
-    def pretty: String = Type.prettyType(this)
+  sealed abstract class Type extends Product with Serializable with BoundedPretty {
+    private[Ast] def renderPretty(out: BoundedPrinter): Unit = Type.renderPretty(out, this)
+    private[Ast] def renderCaseClass(out: BoundedPrinter): Unit = Type.renderCaseClass(out, this, 0)
   }
 
   object Type {
 
-    def prettyType(typ: Type): String = {
+    private[Ast] def renderCaseClass(out: BoundedPrinter, typ: Type, depth: Int): Unit =
+      out.nested(depth) {
+        typ match {
+          case TVar(name) => out.append(s"TVar($name)")
+          case TNat(n) => out.append(s"TNat($n)")
+          case TSynApp(syn, args) =>
+            out.append(s"TSynApp($syn,ImmArray(")
+            out.sepBy(args.iterator, ",")(renderCaseClass(out, _, depth + 1))
+            out.append("))")
+          case TTyCon(con) => out.append(s"TTyCon($con)")
+          case TBuiltin(bt) => out.append(s"TBuiltin($bt)")
+          case TApp(fun, arg) =>
+            out.append("TApp(")
+            renderCaseClass(out, fun, depth + 1)
+            out.append(",")
+            renderCaseClass(out, arg, depth + 1)
+            out.append(")")
+          case TForall((v, k), body) =>
+            out.append(s"TForall(($v,")
+            Kind.renderCaseClass(out, k, depth + 1)
+            out.append("),")
+            renderCaseClass(out, body, depth + 1)
+            out.append(")")
+          case TStruct(fields) =>
+            out.append("TStruct(Struct(")
+            out.sepBy(fields.iterator, ",") { case (n, t) =>
+              out.append(s"($n,")
+              renderCaseClass(out, t, depth + 1)
+              out.append(")")
+            }
+            out.append("))")
+        }
+      }
+
+    def prettyType(typ: Type, limits: PrettyLimits = PrettyLimits.Default): String =
+      typ.prettyWithLimits(limits)
+
+    private def renderPretty(out: BoundedPrinter, typ: Type): Unit = {
       val precTApp = 2
       val precTFun = 1
       val precTForall = 0
 
-      def maybeParens(needParens: Boolean, s: String): String =
-        if (needParens) s"($s)" else s
-
-      def prettyType(t0: Type, prec: Int = precTForall): String = t0 match {
-        case TVar(n) => n
-        case TNat(n) => n.toString
-        case TSynApp(syn, args) =>
-          maybeParens(
-            prec > precTApp,
-            syn.qualifiedName.toString + " " +
-              args
-                .map(t => prettyType(t, precTApp + 1))
-                .toSeq
-                .mkString(" "),
-          )
-        case TTyCon(con) => con.qualifiedName.toString
-        case TBuiltin(BTArrow) => "(->)"
-        case TBuiltin(bt) => bt.toString.stripPrefix("BT")
-        case TApp(TApp(TBuiltin(BTArrow), param), result) =>
-          maybeParens(
-            prec > precTFun,
-            prettyType(param, precTFun + 1) + " → " + prettyType(result, precTFun),
-          )
-        case TApp(fun, arg) =>
-          maybeParens(
-            prec > precTApp,
-            prettyType(fun, precTApp) + " " + prettyType(arg, precTApp + 1),
-          )
-        case TForall((v, _), body) =>
-          maybeParens(prec > precTForall, "∀" + v + prettyForAll(body))
-        case TStruct(fields) =>
-          "(" + fields.iterator
-            .map { case (n, t) => n + ": " + prettyType(t, precTForall) }
-            .toSeq
-            .mkString(", ") + ")"
+      def parens(needParens: Boolean)(body: => Unit): Unit = {
+        if (needParens) out.append("(")
+        body
+        if (needParens) out.append(")")
       }
 
-      def prettyForAll(t: Type): String = t match {
-        case TForall((v, _), body) => " " + v + prettyForAll(body)
-        case _ => ". " + prettyType(t, precTForall)
+      def go(t0: Type, prec: Int, depth: Int): Unit = out.nested(depth) {
+        t0 match {
+          case TVar(n) => out.append(n)
+          case TNat(n) => out.append(n.toString)
+          case TSynApp(syn, args) =>
+            parens(prec > precTApp) {
+              out.append(syn.qualifiedName.toString + " ")
+              out.sepBy(args.iterator, " ")(go(_, precTApp + 1, depth + 1))
+            }
+          case TTyCon(con) => out.append(con.qualifiedName.toString)
+          case TBuiltin(BTArrow) => out.append("(->)")
+          case TBuiltin(bt) => out.append(bt.toString.stripPrefix("BT"))
+          case TApp(TApp(TBuiltin(BTArrow), param), result) =>
+            parens(prec > precTFun) {
+              go(param, precTFun + 1, depth + 1)
+              out.append(" → ")
+              go(result, precTFun, depth + 1)
+            }
+          case TApp(fun, arg) =>
+            parens(prec > precTApp) {
+              go(fun, precTApp, depth + 1)
+              out.append(" ")
+              go(arg, precTApp + 1, depth + 1)
+            }
+          case TForall((v, _), body) =>
+            parens(prec > precTForall) {
+              out.append("∀" + v)
+              goForAll(body, depth + 1)
+            }
+          case TStruct(fields) =>
+            out.append("(")
+            out.sepBy(fields.iterator, ", ") { case (n, t) =>
+              out.append(n + ": ")
+              go(t, precTForall, depth + 1)
+            }
+            out.append(")")
+        }
       }
 
-      prettyType(typ)
+      def goForAll(t: Type, depth: Int): Unit = out.nested(depth) {
+        t match {
+          case TForall((v, _), body) =>
+            out.append(" " + v)
+            goForAll(body, depth + 1)
+          case _ =>
+            out.append(". ")
+            go(t, precTForall, depth)
+        }
+      }
+
+      go(typ, precTForall, 0)
     }
   }
 

@@ -20,7 +20,7 @@ import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.error.CantonBaseError
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.lifecycle.{FutureUnlessShutdown, LifeCycle}
-import com.digitalasset.canton.logging.pretty.Pretty
+import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrintingCompanion}
 import com.digitalasset.canton.logging.{LogEntry, SuppressionRule}
 import com.digitalasset.canton.protocol.DynamicSynchronizerParameters
 import com.digitalasset.canton.sequencing.ConnectionSerializedEvent
@@ -1180,7 +1180,11 @@ trait SequencerApiTestUtils
         .forMember(member, groupAddresses)
         .map(recipients => TestingEnvelope(content, recipients))
 
-    override protected def pretty: Pretty[TestingEnvelope] = adHocPrettyInstance
+    override def prettyCompanion: PrettyPrintingCompanion[TestingEnvelope] = TestingEnvelope
+  }
+
+  object TestingEnvelope extends PrettyPrintingCompanion[TestingEnvelope] {
+    override protected val pretty: Pretty[TestingEnvelope] = adHocPrettyInstance
   }
 
   /** Registers all the members present in the topology snapshot with the sequencer. Used for unit

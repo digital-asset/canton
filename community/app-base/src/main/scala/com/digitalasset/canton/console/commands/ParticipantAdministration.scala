@@ -59,6 +59,7 @@ import com.digitalasset.canton.grpc.ByteStringStreamObserver
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging, TracedLogger}
 import com.digitalasset.canton.participant.ParticipantNode
 import com.digitalasset.canton.participant.admin.ResourceLimits
+import com.digitalasset.canton.participant.admin.data.LsuForceFlag
 import com.digitalasset.canton.participant.admin.inspection.SyncStateInspection
 import com.digitalasset.canton.participant.commitment.DigestConsistencyCheckProcessor
 import com.digitalasset.canton.participant.pruning.AcsCommitmentProcessor.{
@@ -2910,16 +2911,24 @@ trait ParticipantAdministration extends FeatureFlagFilter {
         |- sequencerSuccessors:
         |     The sequencer connection definitions to connect to the new sequencers.
         |     SHOULD contain one entry for each sequencer currently registered by the participant
+        |- forceFlags: Overrides of safety checks (`LsuForceFlag`).
         |""")
     def perform_manual_lsu(
         currentPsid: PhysicalSynchronizerId,
         successorPsid: PhysicalSynchronizerId,
         upgradeTime: Option[CantonTimestamp],
         sequencerSuccessors: Map[SequencerId, GrpcConnection],
+        forceFlags: Set[LsuForceFlag] = Set.empty,
     ): Unit = consoleEnvironment.run {
       adminCommand(
         ParticipantAdminCommands.SynchronizerConnectivity
-          .PerformManualLsu(currentPsid, successorPsid, upgradeTime, Left(sequencerSuccessors))
+          .PerformManualLsu(
+            currentPsid,
+            successorPsid,
+            upgradeTime,
+            Left(sequencerSuccessors),
+            forceFlags,
+          )
       )
     }
 
@@ -2942,16 +2951,18 @@ trait ParticipantAdministration extends FeatureFlagFilter {
         |     If empty:
         |       - Clean synchronizer index from ledger api server will be used.
         |- config: Config for the the new synchronizer
+        |- forceFlags: Overrides of safety checks (`LsuForceFlag`).
         |""")
     def perform_manual_lsu(
         currentPsid: PhysicalSynchronizerId,
         successorPsid: PhysicalSynchronizerId,
         upgradeTime: Option[CantonTimestamp],
         config: SynchronizerConnectionConfig,
+        forceFlags: Set[LsuForceFlag],
     ): Unit = consoleEnvironment.run {
       adminCommand(
         ParticipantAdminCommands.SynchronizerConnectivity
-          .PerformManualLsu(currentPsid, successorPsid, upgradeTime, Right(config))
+          .PerformManualLsu(currentPsid, successorPsid, upgradeTime, Right(config), forceFlags)
       )
     }
 

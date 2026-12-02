@@ -14,7 +14,7 @@ import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.lifecycle.*
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.lifecycle.UnlessShutdown.AbortedDueToShutdown
-import com.digitalasset.canton.logging.pretty.Pretty
+import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrintingCompanion}
 import com.digitalasset.canton.logging.{ErrorLoggingContext, NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.participant.admin.party.PartyReplicator.AddPartyRequestId
 import com.digitalasset.canton.participant.protocol.conflictdetection.ConflictDetector.ReplicatedContract
@@ -386,13 +386,19 @@ private[participant] class NaiveRequestTracker(
         }
       }.tapOnShutdown(activenessResult.shutdown_())
 
-    override protected def pretty: Pretty[this.type] = prettyOfClass(
+    override def prettyCompanion: PrettyPrintingCompanion[CheckActivenessAndLock] =
+      CheckActivenessAndLock
+
+    override def close(): Unit = activenessResult.shutdown_()
+  }
+
+  private[this] object CheckActivenessAndLock
+      extends PrettyPrintingCompanion[CheckActivenessAndLock] {
+    override protected val pretty: Pretty[CheckActivenessAndLock] = prettyOfClass(
       param("timestamp", _.timestamp),
       param("sequencerCounter", _.sequencerCounter),
       param("rc", _.rc),
     )
-
-    override def close(): Unit = activenessResult.shutdown_()
   }
 
   /** The action for triggering a timeout.
@@ -440,15 +446,19 @@ private[participant] class NaiveRequestTracker(
         }
       } else { FutureUnlessShutdown.unit }
 
-    override protected def pretty: Pretty[this.type] =
+    override def prettyCompanion: PrettyPrintingCompanion[TriggerTimeout] = TriggerTimeout
+
+    override def close(): Unit = timeoutPromise.shutdown_()
+  }
+
+  private[this] object TriggerTimeout extends PrettyPrintingCompanion[TriggerTimeout] {
+    override protected val pretty: Pretty[TriggerTimeout] =
       prettyOfClass(
         param("timestamp", _.timestamp),
         param("sequencerCounter", _.sequencerCounter),
         param("requestTimestamp", _.requestTimestamp),
         param("rc", _.rc),
       )
-
-    override def close(): Unit = timeoutPromise.shutdown_()
   }
 
   /** The action for finalizing a request by committing and rolling back contract changes.
@@ -522,7 +532,13 @@ private[participant] class NaiveRequestTracker(
         }
       }
 
-    override protected def pretty: Pretty[this.type] =
+    override def prettyCompanion: PrettyPrintingCompanion[FinalizeRequest] = FinalizeRequest
+
+    override def close(): Unit = finalizationResult.shutdown_()
+  }
+
+  private[this] object FinalizeRequest extends PrettyPrintingCompanion[FinalizeRequest] {
+    override protected val pretty: Pretty[FinalizeRequest] =
       prettyOfClass(
         param("timestamp", _.timestamp),
         param("sequencerCounter", _.sequencerCounter),
@@ -530,8 +546,6 @@ private[participant] class NaiveRequestTracker(
         param("rc", _.rc),
         param("commitTime", _.commitTime),
       )
-
-    override def close(): Unit = finalizationResult.shutdown_()
   }
 }
 

@@ -8,6 +8,19 @@ on:
     tags:
       - 'v*'
 
+# Pushes to main share one group without cancelling: at most one run is active and one is pending,
+# and a newer push replaces the pending run, so intermediate commits may be skipped.
+# All other runs (release lines, tags, manual runs) get a unique group and never wait.
+concurrency:
+  group: >-
+    ${{
+      case(
+        github.event_name == 'push' && github.ref_name == 'main', format('{0}-main', github.workflow),
+        github.run_id
+      )
+    }}
+  cancel-in-progress: false
+
 permissions:
   actions: read
   contents: read

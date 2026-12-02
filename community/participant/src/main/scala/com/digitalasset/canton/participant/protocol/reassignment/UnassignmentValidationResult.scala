@@ -140,6 +140,7 @@ object UnassignmentValidationResult {
       submitterCheckResult: Option[ReassignmentValidationError],
       multiSynchronizerFeatureFlagCheckResult: Option[ReassignmentValidationError],
       replayCheckResult: Option[ReassignmentValidationError],
+      storeCheckResult: Option[ReassignmentValidationError],
   ) extends ReassignmentValidationResult.CommonValidationResult {
 
     // The contract must be serializable on the source synchronizer

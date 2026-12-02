@@ -13,7 +13,7 @@ import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.logging.pretty.Pretty
-import com.digitalasset.canton.protocol.v30
+import com.digitalasset.canton.protocol.{v30, v31}
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.serialization.{
   BytestringWithCryptographicEvidence,
@@ -40,6 +40,8 @@ import scala.concurrent.ExecutionContext
 /** Content signed by a single member. Content signed by several sequencers is a
   * [[AggregatedSignedContent]].
   *
+  * @param content
+  *   The content that was signed.
   * @param signature
   *   The signature of the content.
   * @param timestampOfSigningKey
@@ -62,6 +64,13 @@ final case class SignedContent[+A <: HasCryptographicEvidence] private (
     v30.SignedContent(
       Some(content.getCryptographicEvidence),
       Seq(signature.toProtoV30),
+      timestampOfSigningKey.map(_.toProtoPrimitive),
+    )
+
+  def toProtoV31: v31.SignedContent =
+    v31.SignedContent(
+      content.getCryptographicEvidence,
+      Some(signature.toProtoV30),
       timestampOfSigningKey.map(_.toProtoPrimitive),
     )
 
@@ -132,11 +141,16 @@ object SignedContent
   override def name: String = "SignedContent"
 
   override val versioningTable: VersioningTable = VersioningTable(
-    // TODO(i37895): Split the wire format of SignedContent and AggregatedSignedContent
     ProtoVersion(30) -> VersionedProtoCodec(ProtocolVersion.minimum)(v30.SignedContent)(
       supportedProtoVersionMemoizedPVV(_)(fromProtoV30),
       _.toProtoV30,
-    )
+    ),
+    ProtoVersion(31) -> VersionedProtoCodec(ProtocolVersion.signedContentProtobuf)(
+      v31.SignedContent
+    )(
+      supportedProtoVersionMemoizedPVV(_)((pvv, _, proto) => fromProtoV31(pvv, proto)),
+      _.toProtoV31,
+    ),
   )
 
   def apply[A <: HasCryptographicEvidence](
@@ -249,7 +263,7 @@ object SignedContent
           ValidationParam(ProtocolVersion.minimum -> PositiveInt.one),
         )
       case SignatureCountCheck.ByProtocolVersion =>
-        (pvv, ValidationParam(ProtocolVersion.nextValidationBoundPV -> PositiveInt.one))
+        (pvv, ValidationParam(ProtocolVersion.v38 -> PositiveInt.one))
     }
     for {
       contentB <- ProtoConverter.required("content", content)
@@ -270,6 +284,28 @@ object SignedContent
     )
   }
 
+  private def fromProtoV31(
+      pvv: ProtocolVersionValidation,
+      signedValueP: v31.SignedContent,
+  )(
+      bytes: ByteString
+  ): ParsingResult[SignedContent[BytestringWithCryptographicEvidence]] = {
+    val v31.SignedContent(content, signatureP, timestampOfSigningKey) = signedValueP
+    for {
+      signature <- ProtoConverter.parseRequired(
+        Signature.fromProtoV30(pvv, _),
+        "signature",
+        signatureP,
+      )
+      ts <- timestampOfSigningKey.traverse(CantonTimestamp.fromProtoPrimitive)
+      rpv <- protocolVersionRepresentativeFor(ProtoVersion(31))
+    } yield new SignedContent(
+      BytestringWithCryptographicEvidence(content),
+      signature,
+      ts,
+    )(rpv, Some(bytes))
+  }
+
   implicit def prettySignedContent[A <: HasCryptographicEvidence](implicit
       prettyA: Pretty[A]
   ): Pretty[SignedContent[A]] = {
@@ -283,7 +319,10 @@ object SignedContent
 
 }
 
-/** How [[SignedContent]] deserialization treats a message with more than one signature. */
+/** How [[SignedContent]] deserialization treats a message with more than one signature. Only
+  * relevant up to proto version 30: from proto version 31 on, the wire format holds exactly one
+  * signature.
+  */
 sealed trait SignatureCountCheck extends Product with Serializable
 
 object SignatureCountCheck {
@@ -293,11 +332,10 @@ object SignatureCountCheck {
     */
   case object Strict extends SignatureCountCheck
 
-  /** Reject more than one signature from
-    * [[com.digitalasset.canton.version.ProtocolVersion.nextValidationBoundPV]] on, and keep only
-    * the last signature on earlier protocol versions. Use where all nodes must reach the same
-    * result, e.g. after ordering, including nodes on different releases in cross-version
-    * deployments.
+  /** Reject more than one signature from [[com.digitalasset.canton.version.ProtocolVersion.v38]]
+    * on, and keep only the last signature on earlier protocol versions. Use where all nodes must
+    * reach the same result, e.g. after ordering, including nodes on different releases in
+    * cross-version deployments.
     */
   case object ByProtocolVersion extends SignatureCountCheck
 }

@@ -8,7 +8,7 @@ import com.digitalasset.canton.ProtoDeserializationError.InvariantViolation
 import com.digitalasset.canton.crypto.*
 import com.digitalasset.canton.logging.pretty.Pretty
 import com.digitalasset.canton.protocol.messages.DefaultOpenEnvelope
-import com.digitalasset.canton.protocol.{SynchronizerLimits, v30}
+import com.digitalasset.canton.protocol.{SynchronizerLimits, v30, v31}
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.serialization.{
   BytestringWithCryptographicEvidence,
@@ -21,6 +21,7 @@ import com.digitalasset.canton.version.{
   ProtoVersion,
   ProtocolVersion,
   ProtocolVersionValidation,
+  ReleaseProtocolVersion,
   RepresentativeProtocolVersion,
   VersionedProtoCodec,
   VersioningCompanion2,
@@ -31,9 +32,6 @@ import com.google.protobuf.ByteString
 /** Content together with the signatures of several sequencers on it, as produced by the sequencer
   * client when it aggregates the copies of the same event received from several sequencers. The
   * signatures are not verified after aggregation, so this class offers no way to verify them.
-  *
-  * Shares the wire format with [[SignedContent]], without the timestamp of the signing key: the
-  * signing key of a sequenced event is always determined by the event itself.
   *
   * @param signatures
   *   Signatures of the content provided by the different sequencers.
@@ -55,6 +53,12 @@ final case class AggregatedSignedContent[+A <: HasCryptographicEvidence] private
       Some(content.getCryptographicEvidence),
       signatures.map(_.toProtoV30),
       timestampOfSigningKey = None,
+    )
+
+  def toProtoV31: v31.AggregatedSignedContent =
+    v31.AggregatedSignedContent(
+      content.getCryptographicEvidence,
+      signatures.map(_.toProtoV30),
     )
 
   @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
@@ -89,11 +93,18 @@ object AggregatedSignedContent
   override def name: String = "AggregatedSignedContent"
 
   override val versioningTable: VersioningTable = VersioningTable(
-    // TODO(i37895): Split the wire format of SignedContent and AggregatedSignedContent
     ProtoVersion(30) -> VersionedProtoCodec(ProtocolVersion.minimum)(v30.SignedContent)(
       supportedProtoVersionPVV(_)(fromProtoV30),
       _.toProtoV30,
-    )
+    ),
+    ProtoVersion(31) -> VersionedProtoCodec
+      .storage(
+        ReleaseProtocolVersion(ProtocolVersion.signedContentProtobuf),
+        v31.AggregatedSignedContent,
+      )(
+        supportedProtoVersionPVV(_)(fromProtoV31),
+        _.toProtoV31,
+      ),
   )
 
   /** Creates an [[AggregatedSignedContent]] from the content and the signatures. */
@@ -120,7 +131,7 @@ object AggregatedSignedContent
   ): ParsingResult[AggregatedSignedContent[BytestringWithCryptographicEvidence]] = {
     val v30.SignedContent(content, signatures, timestampOfSigningKey) = signedValueP
     for {
-      contentB <- ProtoConverter.required("content", content)
+      content <- ProtoConverter.required("content", content)
       signaturesSeq <- ProtoValidation
         .validateLength(signatures, "signature", pvv, ProtoValidation.MaxCollectionSize)
       signatures <- ProtoConverter.parseRequiredNonEmpty(
@@ -137,7 +148,26 @@ object AggregatedSignedContent
         ),
       )
       rpv <- protocolVersionRepresentativeFor(ProtoVersion(30))
-    } yield new AggregatedSignedContent(BytestringWithCryptographicEvidence(contentB), signatures)(
+    } yield new AggregatedSignedContent(BytestringWithCryptographicEvidence(content), signatures)(
+      rpv
+    )
+  }
+
+  private def fromProtoV31(
+      pvv: ProtocolVersionValidation,
+      signedValueP: v31.AggregatedSignedContent,
+  ): ParsingResult[AggregatedSignedContent[BytestringWithCryptographicEvidence]] = {
+    val v31.AggregatedSignedContent(content, signaturesP) = signedValueP
+    for {
+      signaturesSeq <- ProtoValidation
+        .validateLength(signaturesP, "signatures", pvv, ProtoValidation.MaxCollectionSize)
+      signatures <- ProtoConverter.parseRequiredNonEmpty(
+        Signature.fromProtoV30(pvv, _),
+        "signatures",
+        signaturesSeq,
+      )
+      rpv <- protocolVersionRepresentativeFor(ProtoVersion(31))
+    } yield new AggregatedSignedContent(BytestringWithCryptographicEvidence(content), signatures)(
       rpv
     )
   }

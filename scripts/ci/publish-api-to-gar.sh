@@ -51,6 +51,37 @@ else
   ACCESS_TOKEN="$(gcloud auth activate-service-account --key-file="$GOOGLE_CREDENTIALS_FILE" 2>/dev/null && gcloud auth print-access-token)"
 fi
 
+# A repeated upload is a skip only when GAR already holds the same content.
+# Checksum files and maven-metadata.xml only warn on a difference, the artifacts decide.
+verify_existing_in_gar() {
+  local source="$1"
+  local remote_url="$2"
+  local remote http_code
+
+  remote="$(mktemp)"
+  http_code=$(curl -sS -o "$remote" -w "%{http_code}" \
+    -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+    "${remote_url}") || true
+
+  if [[ "$http_code" != "200" ]]; then
+    warn "Artifact already exists but could not be read back (HTTP ${http_code:-000}), skipping unverified: $(basename "${source}")"
+  elif [[ "$(sha256sum < "$remote")" == "$(sha256sum < "${source}")" ]]; then
+    info "Artifact already exists with the same content, skipping: $(basename "${source}")"
+  else
+    case "$remote_url" in
+      *.sha1|*.md5|*/maven-metadata.xml)
+        warn "Artifact already exists with different content, keeping it: $(basename "${source}")"
+        ;;
+      *)
+        err "Artifact already exists in GAR with different content: ${remote_url}"
+        rm -f "$remote"
+        exit 1
+        ;;
+    esac
+  fi
+  rm -f "$remote"
+}
+
 put_to_gar() {
   local source="$1"
   local remote_url="$2"
@@ -75,8 +106,9 @@ put_to_gar() {
 
   if [[ "$http_code" -ge 200 && "$http_code" -lt 300 ]]; then
     info "Successfully published $(basename "${source}") (HTTP ${http_code})"
-  elif [[ "$http_code" == "409" ]]; then
-    warn "Artifact already exists (HTTP 409), skipping: $(basename "${source}")"
+  elif [[ "$http_code" == "409" ]] || { [[ "$http_code" == "400" ]] && grep -qi "already_exists" <<< "$body"; }; then
+    # GAR answers a repeated upload with HTTP 400 and generic::already_exists, so a rerun can finish.
+    verify_existing_in_gar "${source}" "${remote_url}"
   else
     err "Failed to publish $(basename "${source}") (HTTP ${http_code:-000}): ${body}"
     exit 1

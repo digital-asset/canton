@@ -3,10 +3,15 @@
 
 package com.digitalasset.canton.version
 
+import cats.Eq
 import cats.syntax.either.*
 import com.digitalasset.canton.ProtoDeserializationError.OtherError
 import com.digitalasset.canton.buildinfo.BuildInfo
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.version.ProtocolVersion.{
   alpha,
@@ -80,7 +85,7 @@ import slick.jdbc.{GetResult, PositionedParameters, SetParameter}
 // or [code walkthrough](https://drive.google.com/file/d/199wHq-P5pVPkitu_AYLR4V3i0fJtYRPg/view?usp=sharing)
 sealed case class ProtocolVersion private[version] (v: Int)
     extends Ordered[ProtocolVersion]
-    with PrettyPrinting {
+    with PrettyPrintingFromCompanion {
   type Status <: ProtocolVersionAnnotation.Status
 
   def isDeprecated: Boolean = deprecated.contains(this)
@@ -97,8 +102,7 @@ sealed case class ProtocolVersion private[version] (v: Int)
 
   def isSupported: Boolean = supported.contains(this)
 
-  override protected def pretty: Pretty[ProtocolVersion] =
-    prettyOfString(_ => if (isDev) "dev" else v.toString)
+  override def prettyCompanion: PrettyPrintingCompanion[ProtocolVersion] = ProtocolVersion
 
   def toProtoPrimitive: Int = v
 
@@ -111,7 +115,12 @@ sealed case class ProtocolVersion private[version] (v: Int)
   def previousSupported: Option[ProtocolVersion] = supported.filter(_.v < v).maxOption
 }
 
-object ProtocolVersion {
+object ProtocolVersion extends PrettyPrintingCompanion[ProtocolVersion] {
+  implicit val eqProtocolVersion: Eq[ProtocolVersion] = Eq.fromUniversalEquals
+
+  override protected val pretty: Pretty[ProtocolVersion] =
+    prettyOfString(pv => if (pv.isDev) "dev" else pv.v.toString)
+
   type ProtocolVersionWithStatus[S <: ProtocolVersionAnnotation.Status] = ProtocolVersion {
     type Status = S
   }
@@ -254,7 +263,7 @@ object ProtocolVersion {
     )
 
   val stable: NonEmpty[List[StableProtocolVersion]] =
-    NonEmpty.mk(List, ProtocolVersion.v36, ProtocolVersion.v37)
+    NonEmpty.mk(List, ProtocolVersion.v36, ProtocolVersion.v37, ProtocolVersion.v38)
 
   // LF versions that should only be used with alpha/beta protocol versions
   val alphaOnlyLfVersions: NonEmpty[List[LanguageVersion]] =
@@ -271,15 +280,11 @@ object ProtocolVersion {
     s"stable protocol versions $stable should be in sync with build info $releaseStable",
   )
 
-  val alpha: List[AlphaProtocolVersion] = List(ProtocolVersion.v38, ProtocolVersion.almostDev)
+  val alpha: List[AlphaProtocolVersion] = List(ProtocolVersion.almostDev)
 
   val beta: List[BetaProtocolVersion] =
     parseFromBuildInfo(BuildInfo.betaProtocolVersions)
       .map(pv => ProtocolVersion.createBeta(pv.v))
-
-  val newBoundsOnPV37: StableProtocolVersion = ProtocolVersion.v37
-
-  val nextValidationBoundPV: AlphaProtocolVersion = ProtocolVersion.dev
 
   val supported: NonEmpty[List[ProtocolVersion]] =
     (NonEmpty.mk(List, dev) ++ alpha ++ beta ++ stable).sorted
@@ -342,12 +347,21 @@ object ProtocolVersion {
   // First protocol version with sequencer channels and the ACS replication over them, i.e. all code
   // paths of get_remote_acs. Online party replication stays on dev.
   // TODO(#37839) Move to the stable protocol version that ships get_remote_acs; the proto messages
-  //  then also need to extend `StableProtoVersion`.
+  //  then also need to extend `StableProtoVersion`. The compiler checks this only for messages with
+  //  their own codec, e.g. not for PingRequest, PingResponse and the nested messages of
+  //  acs_replication.proto.
   lazy val sequencerChannel: ProtocolVersionWithStatus[ProtocolVersionAnnotation.Alpha] = dev
 
   // TODO(#35449) Remove this once we have a stable protocol version that supports multi-hash signatures
   lazy val multiHashSignatures: ProtocolVersionWithStatus[ProtocolVersionAnnotation.Alpha] =
     dev
+
+  // TODO(#38464): Pin to `v39` once created
+  lazy val signedContentProtobuf: ProtocolVersionWithStatus[ProtocolVersionAnnotation.Alpha] = dev
+
+  // TODO(#38886): Pin to `v39` once created
+  lazy val legacyContractV11ReassignmentStoreCheck
+      : ProtocolVersionWithStatus[ProtocolVersionAnnotation.Alpha] = dev
 
   /*
   Ensure the list of alpha versions is not empty (required for some tests)
@@ -371,8 +385,8 @@ object ProtocolVersion {
   lazy val v37: ProtocolVersionWithStatus[ProtocolVersionAnnotation.Stable] =
     ProtocolVersion.createStable(37)
 
-  lazy val v38: ProtocolVersionWithStatus[ProtocolVersionAnnotation.Alpha] =
-    ProtocolVersion.createAlpha(38)
+  lazy val v38: ProtocolVersionWithStatus[ProtocolVersionAnnotation.Stable] =
+    ProtocolVersion.createStable(38)
 
   // Minimum stable protocol version introduced
   lazy val minimum: ProtocolVersionWithStatus[ProtocolVersionAnnotation.Stable] = v36

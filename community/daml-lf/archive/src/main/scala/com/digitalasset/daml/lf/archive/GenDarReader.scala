@@ -102,7 +102,7 @@ private[archive] final class GenDarReaderImpl[A](reader: GenReader[A]) extends G
   private[this] def parseAll(getPayload: String => Either[Error, Bytes])(
       names: List[String]
   ): Either[Error, List[A]] =
-    names.traverse(parseOne(getPayload))
+    names.distinct.traverse(parseOne(getPayload))
 
   private[this] def parseOne(
       getPayload: String => Either[Error, Bytes]

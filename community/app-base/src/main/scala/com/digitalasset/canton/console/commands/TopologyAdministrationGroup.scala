@@ -42,8 +42,9 @@ import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.error.CantonError
 import com.digitalasset.canton.grpc.{ByteStringStreamObserver, OutputFileStreamObserver}
+import com.digitalasset.canton.lifecycle.{CloseContext, FlagCloseable, RunOnClosing}
 import com.digitalasset.canton.logging.NamedLoggerFactory
-import com.digitalasset.canton.protocol.TopologyLimits
+import com.digitalasset.canton.protocol.TopologyLimitsView
 import com.digitalasset.canton.topology.*
 import com.digitalasset.canton.topology.admin.grpc.{BaseQuery, BaseWriteRequest, TopologyStoreId}
 import com.digitalasset.canton.topology.admin.v30.{
@@ -84,7 +85,6 @@ import scala.collection.immutable.SeqMap
 import scala.concurrent.{ExecutionContext, Future}
 import scala.math.Ordering.Implicits.infixOrderingOps
 import scala.reflect.ClassTag
-import scala.util.control.NoStackTrace
 
 class TopologyAdministrationGroup(
     protected val instance: InstanceReference,
@@ -197,7 +197,7 @@ class TopologyAdministrationGroup(
           SignedTopologyTransaction
             .fromByteString(
               ProtocolVersionValidation.AlwaysValidation,
-              TopologyTransactionDeserializationContext(TopologyLimits.default),
+              TopologyTransactionDeserializationContext(TopologyLimitsView.default),
               bytes,
             )
             .leftMap(_.message)
@@ -534,7 +534,7 @@ class TopologyAdministrationGroup(
         ),
         password: Option[String] = None,
     ): Unit = {
-      val context = TopologyTransactionDeserializationContext(TopologyLimits.default)
+      val context = TopologyTransactionDeserializationContext(TopologyLimitsView.default)
       val transactionE = password match {
         case Some(password) =>
           for {
@@ -612,7 +612,7 @@ class TopologyAdministrationGroup(
       val transactions = files.map { file =>
         SignedTopologyTransaction
           .readFromTrustedFile(
-            TopologyTransactionDeserializationContext(TopologyLimits.default),
+            TopologyTransactionDeserializationContext(TopologyLimitsView.default),
             file,
           )
           .valueOr { err =>
@@ -642,7 +642,7 @@ class TopologyAdministrationGroup(
     ): Unit = {
       val transactions = SignedTopologyTransactions
         .readFromTrustedFile(
-          TopologyTransactionDeserializationContext(TopologyLimits.default),
+          TopologyTransactionDeserializationContext(TopologyLimitsView.default),
           file,
         )
         .valueOr { err =>
@@ -2939,6 +2939,64 @@ class TopologyAdministrationGroup(
       runAdminCommand(cmd)
     }
 
+    @Help.Summary("Revokes the synchronizer trust certificate of a participant")
+    @Help.Description(
+      """Synchronizer operators and the participant operator may use this command to revoke a
+        |participant's permissions on a synchronizer.
+        |
+        |Parameters:
+        |- synchronizerId: The target synchronizer.
+        |- participantId: The participant whose synchronizer trust certificate should be revoked.
+        |- mustFullyAuthorize: When set to true, the proposal's previously received signatures and
+        |  the signature of this node must be sufficient to fully authorize the topology
+        |  transaction. If this is not the case, the request fails.
+        |  When set to false, the proposal retains the proposal status until enough signatures are
+        |  accumulated to satisfy the mapping's authorization requirements.
+        |- store:
+        |  - "Authorized": The topology transaction will be stored in the node's authorized store
+        |  and automatically propagated to connected synchronizers, if applicable.
+        |  - "<synchronizer id>": The topology transaction will be directly submitted to the
+        |  specified synchronizer without storing it locally first. This also means it will _not_
+        |  be synchronized to other synchronizers automatically.
+        """
+    )
+    def revoke(
+        synchronizerId: SynchronizerId,
+        participantId: ParticipantId,
+        synchronize: Option[NonNegativeDuration] = Some(
+          consoleEnvironment.commandTimeouts.bounded
+        ),
+        mustFullyAuthorize: Boolean = false,
+        store: Option[TopologyStoreId] = None,
+    ): SignedTopologyTransaction[TopologyChangeOp, SynchronizerTrustCertificate] =
+      list(
+        store = store,
+        filterUid = participantId.filterString,
+      ) match {
+        case Seq() =>
+          consoleEnvironment.raiseError(
+            s"No SynchronizerTrustCertificate found for participant $participantId."
+          )
+        case Seq(result) =>
+          val item = result.item
+          propose(
+            item.participantId,
+            item.synchronizerId,
+            synchronize,
+            store = store,
+            serial = Some(
+              result.context.serial.increment.getOrElse(
+                consoleEnvironment.raiseError("SynchronizerTrustCertificate max serial reached")
+              )
+            ),
+            mustFullyAuthorize = mustFullyAuthorize,
+            change = TopologyChangeOp.Remove,
+          )
+        case _ =>
+          consoleEnvironment.raiseError(
+            s"Found more than one SynchronizerTrustCertificate for participant $participantId on synchronizer $synchronizerId"
+          )
+      }
   }
 
   @Help.Summary("Inspect participant synchronizer permissions")
@@ -3047,9 +3105,9 @@ class TopologyAdministrationGroup(
         filterUid = participantId.filterString,
       ) match {
         case Seq() =>
-          throw new IllegalStateException(
+          consoleEnvironment.raiseError(
             s"No ParticipantSynchronizerPermission found for participant $participantId."
-          ) with NoStackTrace
+          )
         case Seq(result) =>
           val item = result.item
           propose(
@@ -3071,9 +3129,9 @@ class TopologyAdministrationGroup(
             change = TopologyChangeOp.Remove,
           )
         case _ =>
-          throw new IllegalStateException(
+          consoleEnvironment.raiseError(
             s"Found more than one ParticipantSynchronizerPermission for participant $participantId on synchronizer $synchronizerId"
-          ) with NoStackTrace
+          )
       }
 
     def list(
@@ -3245,9 +3303,9 @@ class TopologyAdministrationGroup(
 
       val duplicatePackageIds = adds.map(_.packageId).intersect(removes)
       if (duplicatePackageIds.nonEmpty) {
-        throw new IllegalArgumentException(
+        consoleEnvironment.raiseError(
           s"Cannot both add and remove a packageId: $duplicatePackageIds"
-        ) with NoStackTrace
+        )
       }
       // compute the diff and then call the propose method
       val current0 = expectAtMostOneResult(
@@ -3260,9 +3318,9 @@ class TopologyAdministrationGroup(
 
       (adds, removes) match {
         case (Nil, Nil) =>
-          throw new IllegalArgumentException(
+          consoleEnvironment.raiseError(
             "Ensure that at least one of the two parameters (adds or removes) is not empty."
-          ) with NoStackTrace
+          )
         case (_, _) =>
           val allChangedPackageIds = (adds.map(_.packageId) ++ removes).toSet
 
@@ -4085,7 +4143,7 @@ class TopologyAdministrationGroup(
       )
 
       // Poll until it is safe to increase preparationTimeRecordTimeTolerance
-      def checkPreconditions(): Future[Unit] = {
+      def checkPreconditions()(implicit closeContext: CloseContext): Future[Unit] = {
         val startTs = consoleEnvironment.environment.clock.now
 
         // Doing a no-op update so that the resulting topology transaction gives us a meaningful lower bound on the sequencer clock
@@ -4139,16 +4197,20 @@ class TopologyAdministrationGroup(
             show"Found incompatible past synchronizer parameters. Waiting for $waitDuration..."
           )
 
+          val waitUntil = startTs
+            .safeAdd(waitDuration)
+            .valueOr(err => consoleEnvironment.raiseError(s"Cannot wait $waitDuration: $err"))
+
           // Use the clock instead of Threading.sleep to support sim clock based tests.
           val delayF = consoleEnvironment.environment.clock
-            .scheduleAt(
+            .scheduleAtCancelledOnShutdown(
               action = _ => (),
               taskName = s"${getClass.getName}: delay",
-              timestamp = startTs.plus(waitDuration),
-            ) // avoid scheduleAfter, because that causes a race condition in integration tests
+              timestamp = waitUntil,
+            ) // avoid scheduleAfterCancelledOnShutdown, because that causes a race condition in integration tests
             .onShutdown(
               throw new IllegalStateException(
-                "Update of preparationTimeRecordTimeTolerance interrupted due to shutdown."
+                "Update of preparationTimeRecordTimeTolerance interrupted (command aborted or console closed)."
               )
             )
           // Do not submit checkPreconditions() to the clock because it is blocking and would therefore block the clock.
@@ -4158,11 +4220,23 @@ class TopologyAdministrationGroup(
         }
       }
 
-      consoleEnvironment.commandTimeouts.unbounded.await(
-        "Wait until preparationTimeRecordTimeTolerance can be increased."
-      )(
-        checkPreconditions()
-      )
+      val commandScopeCloseable =
+        FlagCloseable.withCloseContext(logger, consoleEnvironment.environmentTimeouts)
+      val consoleEnvCloseHandle = consoleEnvironment.runOnOrAfterClose(new RunOnClosing {
+        override def name: String = "cancel-scheduled-checks-for-set-prep-time-tolerance"
+        override def done: Boolean = commandScopeCloseable.isClosing
+        override def run()(implicit tc: TraceContext): Unit = commandScopeCloseable.close()
+      })
+      try {
+        consoleEnvironment.commandTimeouts.unbounded.await(
+          "Wait until preparationTimeRecordTimeTolerance can be increased."
+        )(
+          checkPreconditions()(commandScopeCloseable.closeContext)
+        )
+      } finally {
+        consoleEnvCloseHandle.cancel().discard
+        commandScopeCloseable.close()
+      }
 
       // Now that past values of mediatorDeduplicationTimeout have been large enough,
       // we can change preparationTimeRecordTimeTolerance.

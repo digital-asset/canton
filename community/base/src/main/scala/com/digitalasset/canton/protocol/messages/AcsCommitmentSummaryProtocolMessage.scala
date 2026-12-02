@@ -93,7 +93,7 @@ object AcsCommitmentSummaryProtocolMessage
         acsCommitmentSummary.toByteString,
         "acs_commitment_summary",
         pvv,
-        ValidationParam(ProtocolVersion.newBoundsOnPV37 -> sizeLimit),
+        ValidationParam(ProtocolVersion.v37 -> sizeLimit),
       )
       .leftMap(_.message)
       .map(_ =>
@@ -116,7 +116,7 @@ object AcsCommitmentSummaryProtocolMessage
         "acs_commitment_summary",
         pvv,
         ValidationParam(
-          ProtocolVersion.newBoundsOnPV37 -> context.synchronizerLimits.acsCommitmentLimits.maxCommitmentSummarySizeBytes
+          ProtocolVersion.v37 -> context.synchronizerLimits.acsCommitmentLimits.maxCommitmentSummarySizeBytes
         ),
       )(AcsCommitmentSummary.fromByteString(pvv, context, _))
 

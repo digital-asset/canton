@@ -51,7 +51,12 @@ import com.digitalasset.canton.topology.{
 import com.digitalasset.canton.tracing.{TraceContext, Traced}
 import com.digitalasset.canton.util.ReassignmentTag.{Source, Target}
 import com.digitalasset.canton.util.ShowUtil.*
-import com.digitalasset.canton.util.{MonadUtil, ReassignmentTag, SameReassignmentType}
+import com.digitalasset.canton.util.{
+  MonadUtil,
+  ReassignmentTag,
+  SameReassignmentType,
+  SimpleExecutionQueueWithHandle,
+}
 import com.digitalasset.nonempty.NonEmpty
 
 import scala.concurrent.ExecutionContext
@@ -64,17 +69,12 @@ sealed trait SynchronizerMigrationError
 /** Migration of contracts from a source synchronizer to target synchronizer by re-associating them
   * in the participant's persistent store.
   */
-class SynchronizerMigration(
+class SynchronizerMigration[Q <: SimpleExecutionQueueWithHandle with Singleton](
     aliasManager: SynchronizerAliasManager,
     connectionsManager: SynchronizerConnectionsManager,
     synchronizerConnectionConfigStore: SynchronizerConnectionConfigStore,
     inspection: SyncStateInspection,
-    repair: RepairService,
-    prepareSynchronizerConnection: Traced[SynchronizerAlias] => EitherT[
-      FutureUnlessShutdown,
-      SynchronizerMigrationError,
-      Unit,
-    ],
+    val repair: RepairService[Q],
     override val timeouts: ProcessingTimeout,
     override val loggerFactory: NamedLoggerFactory,
 )(implicit executionContext: ExecutionContext)
@@ -279,6 +279,10 @@ class SynchronizerMigration(
 
   /** Performs the synchronizer migration. Assumes that [[isSynchronizerMigrationPossible]] was
     * called before to check preconditions.
+    *
+    * Must be called from within `repair.executionQueue` (enforced via `executionHandle`), which
+    * prevents concurrent synchronizer connections or repairs and lets `migrateContracts` invoke
+    * repair directly without re-queuing onto the same queue.
     */
   def migrateSynchronizer(
       source: Source[SynchronizerAlias],
@@ -286,8 +290,14 @@ class SynchronizerMigration(
       targetPsid: Target[PhysicalSynchronizerId],
       forceRepairWhenTopologyTransactionAtLedgerEnd: Boolean,
       commitmentProcessorManager: AcsCommitmentProcessorManager,
+      prepareSynchronizerConnection: Traced[SynchronizerAlias] => EitherT[
+        FutureUnlessShutdown,
+        SynchronizerMigrationError,
+        Unit,
+      ],
   )(implicit
-      traceContext: TraceContext
+      traceContext: TraceContext,
+      executionHandle: repair.executionQueue.ExecutionHandle,
   ): EitherT[FutureUnlessShutdown, SynchronizerMigrationError, Unit] = {
     def prepare(): EitherT[FutureUnlessShutdown, SynchronizerMigrationError, Source[
       ConfiguredPhysicalSynchronizerId
@@ -398,7 +408,8 @@ class SynchronizerMigration(
       target: Target[SynchronizerId],
       forceRepairWhenTopologyTransactionAtLedgerEnd: Boolean,
   )(implicit
-      traceContext: TraceContext
+      traceContext: TraceContext,
+      executionHandle: repair.executionQueue.ExecutionHandle,
   ): EitherT[FutureUnlessShutdown, SynchronizerMigrationError, Unit] =
     for {
       // load all contracts on source synchronizer
@@ -416,9 +427,12 @@ class SynchronizerMigration(
         .from(acs.keys.toSeq.distinct) match {
         case None => EitherT.right[SynchronizerMigrationError](FutureUnlessShutdown.unit)
         case Some(contractIds) =>
-          // move contracts from one synchronizer to the other synchronizer using repair service in batches of batchSize
+          // move contracts from one synchronizer to the other synchronizer using repair service in batches of batchSize.
+          // Use changeAssignationWithHandle instead of changeAssignation: we are already executing
+          // inside repair.executionQueue (proven by executionHandle), so re-queuing via
+          // changeAssignation would deadlock waiting for this migration task to finish.
           synchronizeWithClosing(functionFullName)(
-            repair.changeAssignation(
+            repair.changeAssignationWithHandle(
               contractIds.map((_, None)),
               source,
               target,

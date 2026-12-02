@@ -16,7 +16,7 @@ import com.digitalasset.canton.sequencing.client.time.fetcher.SequencingTimeFetc
   ts,
 }
 import com.digitalasset.canton.time.{Clock, SimClock}
-import com.digitalasset.canton.{BaseTest, HasExecutionContext}
+import com.digitalasset.canton.{BaseTest, CloseableTest, HasExecutionContext}
 import org.scalatest.wordspec.AsyncWordSpec
 
 import java.util.concurrent.atomic.AtomicReference
@@ -24,7 +24,8 @@ import java.util.concurrent.atomic.AtomicReference
 class OneCallAtATimeSourcesAccessorTest
     extends AsyncWordSpec
     with BaseTest
-    with HasExecutionContext {
+    with HasExecutionContext
+    with CloseableTest {
 
   "Querying time sources" when {
 
@@ -257,5 +258,11 @@ class OneCallAtATimeSourcesAccessorTest
         Option.empty[QueryTimeSourcesRunningTask]
       ),
   ) =
-    new OneCallAtATimeSourcesAccessor(localClock, readings, loggerFactory, runningTaskRef)
+    new OneCallAtATimeSourcesAccessor(
+      localClock,
+      readings,
+      loggerFactory,
+      closeContext,
+      runningTaskRef,
+    )
 }

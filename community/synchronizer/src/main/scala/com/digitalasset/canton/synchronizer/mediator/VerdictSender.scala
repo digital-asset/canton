@@ -10,11 +10,7 @@ import cats.syntax.functor.*
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, PositiveInt}
 import com.digitalasset.canton.crypto.signer.SyncCryptoSigner.SigningTimestampOverrides
-import com.digitalasset.canton.crypto.{
-  SyncCryptoError,
-  SynchronizerCryptoClient,
-  SynchronizerSnapshotSyncCryptoApi,
-}
+import com.digitalasset.canton.crypto.{SynchronizerCryptoClient, SynchronizerSnapshotSyncCryptoApi}
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.error.MediatorError
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
@@ -49,6 +45,8 @@ import scala.concurrent.ExecutionContext
   * (one per root hash).
   */
 private[mediator] trait VerdictSender {
+
+  /** Logs and skips results with no active informee participants to receive them. */
   def sendResult(
       requestId: RequestId,
       request: MediatorConfirmationRequest,
@@ -154,7 +152,7 @@ private[mediator] class DefaultVerdictSender(
         signingTimestamp,
         decisionTime,
       )
-      _ <- EitherT.right[SyncCryptoError](
+      _ <- EitherT.right[String](
         sendResultBatch(
           requestId,
           batch,
@@ -255,9 +253,14 @@ private[mediator] class DefaultVerdictSender(
         delay.isZero || !parameters.enableDelay ||
         // if the request is about to expire, respond immediately to avoid the transaction failing
         // all this depends on the local clock being reasonably in sync with the sequencer's clock.
-        sequencerSend.clock.now
-          .plus(delay)
-          .isAfter(decisionTime.minus(parameters.immediateBeforeDeadline.asJava))
+        // a send time beyond, or a deadline before, the timestamp range means "respond immediately"
+        ((
+          sequencerSend.clock.now.safeAdd(delay),
+          decisionTime.safeSubtract(parameters.immediateBeforeDeadline.asJava),
+        ) match {
+          case (Right(sendAt), Right(sendBy)) => sendAt.isAfter(sendBy)
+          case _ => true
+        })
       ) {
         doSend()
       } else {
@@ -290,7 +293,7 @@ private[mediator] class DefaultVerdictSender(
       decisionTime: CantonTimestamp,
   )(implicit
       traceContext: TraceContext
-  ): EitherT[FutureUnlessShutdown, SyncCryptoError, Batch[DefaultOpenEnvelope]] =
+  ): EitherT[FutureUnlessShutdown, String, Batch[DefaultOpenEnvelope]] =
     for {
       snapshot <- EitherT.right(crypto.awaitSnapshot(requestId.unwrap))
       informeesMap <- EitherT
@@ -300,6 +303,13 @@ private[mediator] class DefaultVerdictSender(
             snapshot.ipsSnapshot,
           )
         )
+      recipientSeq = informeesMap.keys.toSeq.map(MemberRecipient.apply)
+      recipients <- EitherT.fromOption[FutureUnlessShutdown](
+        NonEmpty
+          .from(recipientSeq.map((r: Recipient) => NonEmpty(Set, r).toSet))
+          .map(Recipients.recipientGroups),
+        "No active participants for informees",
+      )
       envelopes <- {
         val result = ConfirmationResultMessage.create(
           crypto.psid,
@@ -309,17 +319,6 @@ private[mediator] class DefaultVerdictSender(
           verdict,
           protocolVersion,
         )
-        val recipientSeq = informeesMap.keys.toSeq.map(MemberRecipient.apply)
-        val recipients =
-          NonEmpty
-            .from(recipientSeq.map((r: Recipient) => NonEmpty(Set, r).toSet))
-            .map(Recipients.recipientGroups)
-            .getOrElse(
-              // Should never happen as the topology (same snapshot) is checked in
-              // `ConfirmationRequestAndResponseProcessor.validateRequest`
-              ErrorUtil.invalidState("No active participants for informees")
-            )
-
         SignedProtocolMessage
           .signAndCreate(
             result,
@@ -332,6 +331,7 @@ private[mediator] class DefaultVerdictSender(
             ),
             protocolVersion,
           )
+          .leftMap(_.toString)
           .map(signedResult => List(OpenEnvelope(signedResult, recipients)(protocolVersion)))
       }
 

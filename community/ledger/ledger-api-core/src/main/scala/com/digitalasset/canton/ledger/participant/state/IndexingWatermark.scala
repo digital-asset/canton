@@ -5,8 +5,11 @@ package com.digitalasset.canton.ledger.participant.state
 
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, NonNegativeLong}
 import com.digitalasset.canton.data.CantonTimestamp
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting, PrettyUtil}
-import com.digitalasset.canton.util.ShowUtil
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.google.common.annotations.VisibleForTesting
 
 /** Indexing watermark relative to a canton participant staging area for feeding the indexer events
@@ -25,17 +28,18 @@ final case class IndexingWatermark(
     timestamp: CantonTimestamp,
     counter: NonNegativeLong,
     acsCommitmentTiebreaker: NonNegativeInt,
-) extends PrettyPrinting {
+) extends PrettyPrintingFromCompanion {
+  override def prettyCompanion: PrettyPrintingCompanion[IndexingWatermark] = IndexingWatermark
+}
 
-  override protected def pretty: Pretty[IndexingWatermark] =
+object IndexingWatermark extends PrettyPrintingCompanion[IndexingWatermark] {
+  override protected val pretty: Pretty[IndexingWatermark] =
     prettyOfClass(
       param("timestamp", _.timestamp),
       param("counter", _.counter),
       param("tiebreaker", _.acsCommitmentTiebreaker),
     )
-}
 
-object IndexingWatermark extends PrettyUtil with ShowUtil {
   implicit val orderingIndexingWatermark: Ordering[IndexingWatermark] =
     Ordering.by[IndexingWatermark, (CantonTimestamp, NonNegativeLong, NonNegativeInt)](watermark =>
       (watermark.timestamp, watermark.counter, watermark.acsCommitmentTiebreaker)

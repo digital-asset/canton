@@ -32,36 +32,4 @@ object EventQueryServiceRequestValidator {
     } yield {
       event.GetEventsByContractIdRequest(contractId, eventFormat)
     }
-
-  // TODO(i16065): Re-enable getEventsByContractKey tests
-//  def validateEventsByContractKey(
-//      req: GetEventsByContractKeyRequest
-//  )(implicit
-//      errorLoggingContext: ErrorLoggingContext
-//  ): Result[event.GetEventsByContractKeyRequest] = {
-//
-//    for {
-//      apiContractKey <- requirePresence(req.contractKey, "contract_key")
-//      contractKey <- ValueValidator.validateValue(apiContractKey)
-//      apiTemplateId <- requirePresence(req.templateId, "template_id")
-//      templateId <- validateIdentifier(apiTemplateId)
-//      _ <- requireNonEmpty(req.requestingParties, "requesting_parties")
-//      requestingParties <- partyValidator.requireKnownParties(req.requestingParties)
-//      endExclusiveSeqId <- optionalEventSequentialId(
-//        req.continuationToken,
-//        "continuation_token",
-//        "Invalid token", // Don't mention event sequential id as opaque
-//      )
-//    } yield {
-//
-//      event.GetEventsByContractKeyRequest(
-//        contractKey = contractKey,
-//        templateId = templateId,
-//        requestingParties = requestingParties,
-//        endExclusiveSeqId = endExclusiveSeqId,
-//      )
-//    }
-//
-//  }
-
 }

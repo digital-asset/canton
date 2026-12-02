@@ -16,6 +16,7 @@ import com.daml.test.evidence.scalatest.ScalaTestSupport.Implicits.*
 import com.digitalasset.base.error.ErrorsAssertions
 import com.digitalasset.canton.auth.{AccessLevel, CantonAdminToken}
 import com.digitalasset.canton.config.CantonRequireTypes.NonEmptyString
+import com.digitalasset.canton.config.Confidential.Implicits.*
 import com.digitalasset.canton.config.{AuthServiceConfig, CantonConfig}
 import com.digitalasset.canton.crypto.provider.symbolic.SymbolicPureCrypto
 import com.digitalasset.canton.discard.Implicits.DiscardOps
@@ -209,7 +210,7 @@ class JsonApiAuthIT
           ),
           filtersForAnyParty = None,
           verbose = false,
-          filtersByContractId = Seq.empty,
+          filtersByContractId = None,
         )
       ),
       streamContinuationToken = None,
@@ -413,6 +414,12 @@ class JsonApiAuthIT
   )
 
   serviceCallName should {
+    "allow unauthenticated access to /v2/version" in httpTestFixture { fixture =>
+      fixture.getRequestString(Uri.Path("/v2/version"), Nil).map { case (status, _) =>
+        status should be(StatusCodes.OK)
+      }
+    }
+
     "allow access to an endpoint requiring admin rights with fall-back authorization" taggedAs securityAsset
       .setHappyCase(
         "Ledger API client can make a call with a canton admin token"

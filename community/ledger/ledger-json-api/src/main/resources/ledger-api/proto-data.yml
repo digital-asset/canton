@@ -4570,8 +4570,8 @@ fileComments:
 
               Optional
             filter: |-
-              If not set, the result is restricted to the parties the caller can read as (all parties if the
-              caller can read as any party), hosted on any synchronizer on the local participant.
+              If not set, the default filter is used, which returns all parties hosted on any synchronizer on
+              the local participant.
 
               Optional
             page_token: |-
@@ -4621,8 +4621,8 @@ fileComments:
 
               Optional
             filter: |-
-              If not set, the result is restricted to the parties the caller can read as (all parties if the
-              caller can read as any party), hosted on any synchronizer on the local participant.
+              If not set, the default filter is used, which returns all parties hosted on any synchronizer on
+              the local participant.
 
               Optional
             stream_continuation_token: |-

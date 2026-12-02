@@ -9,13 +9,19 @@ import com.digitalasset.canton.ProtoDeserializationError.{
   ValueConversionError,
 }
 import com.digitalasset.canton.config.CantonRequireTypes.{String3, String300}
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.serialization.ProtoConverter
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.topology.MediatorGroup.MediatorGroupIndex
 import com.digitalasset.canton.topology.{Member, UniqueIdentifier}
 
-sealed trait Recipient extends Product with Serializable with PrettyPrinting {
+sealed trait Recipient extends Product with Serializable with PrettyPrintingFromCompanion {
+
+  override def prettyCompanion: PrettyPrintingCompanion[Recipient] = Recipient
 
   def toProtoPrimitive: String = toLengthLimitedString.unwrap
 
@@ -30,7 +36,23 @@ sealed trait Recipient extends Product with Serializable with PrettyPrinting {
   */
 sealed trait MemberRecipientOrBroadcast extends Recipient
 
-object Recipient {
+object Recipient extends PrettyPrintingCompanion[Recipient] {
+
+  private val prettyMemberRecipient: Pretty[MemberRecipient] =
+    prettyOfClass(unnamedParam(_.member))
+
+  private val prettyMediatorGroupRecipient: Pretty[MediatorGroupRecipient] =
+    prettyOfClass(param("group", _.group))
+
+  override protected val pretty: Pretty[Recipient] = {
+    case recipient: MemberRecipient => prettyMemberRecipient.treeOf(recipient)
+    case recipient: MediatorGroupRecipient => prettyMediatorGroupRecipient.treeOf(recipient)
+    case SequencersOfSynchronizer =>
+      prettyOfObject[SequencersOfSynchronizer.type].treeOf(SequencersOfSynchronizer)
+    case AllMembersOfSynchronizer =>
+      prettyOfString[AllMembersOfSynchronizer.type](_.suffix).treeOf(AllMembersOfSynchronizer)
+  }
+
   def fromProtoPrimitive(
       recipient: String,
       fieldName: String,
@@ -124,18 +146,10 @@ object TopologyBroadcastAddress {
 
 final case class MemberRecipient(member: Member) extends MemberRecipientOrBroadcast {
 
-  override protected def pretty: Pretty[MemberRecipient] =
-    prettyOfClass(
-      unnamedParam(_.member)
-    )
-
   override def toLengthLimitedString: String300 = member.toLengthLimitedString
 }
 
 final case object SequencersOfSynchronizer extends GroupRecipient {
-
-  override protected def pretty: Pretty[SequencersOfSynchronizer.type] =
-    prettyOfObject[SequencersOfSynchronizer.type]
 
   override def code: GroupRecipientCode = SequencersOfSynchronizer.Code
 
@@ -147,9 +161,6 @@ final case object SequencersOfSynchronizer extends GroupRecipient {
 }
 
 final case class MediatorGroupRecipient(group: MediatorGroupIndex) extends GroupRecipient {
-
-  override protected def pretty: Pretty[MediatorGroupRecipient] =
-    prettyOfClass(param("group", _.group))
 
   override def code: GroupRecipientCode = MediatorGroupRecipient.Code
 
@@ -174,9 +185,6 @@ object MediatorGroupRecipient {
 
 /** All known members of the synchronizer. */
 final case object AllMembersOfSynchronizer extends GroupRecipient with MemberRecipientOrBroadcast {
-
-  override protected def pretty: Pretty[AllMembersOfSynchronizer.type] =
-    prettyOfString(_ => suffix)
 
   override def code: GroupRecipientCode = Code
 

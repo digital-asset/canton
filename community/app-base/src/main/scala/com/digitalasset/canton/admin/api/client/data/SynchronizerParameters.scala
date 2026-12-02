@@ -294,11 +294,15 @@ object StaticSynchronizerParameters extends PrettyPrintingCompanion[StaticSynchr
         requiredSignatureFormatsP,
         SynchronizerCrypto.SignatureFormat.fromProtoEnum,
       )
-      topologyChangeDelay <- ProtoConverter.parseRequired(
-        config.NonNegativeFiniteDuration.fromProtoPrimitive("topology_change_delay")(_),
-        "topology_change_delay",
-        topologyChangeDelayP,
-      )
+      topologyChangeDelay <- ProtoConverter
+        .required("topology_change_delay", topologyChangeDelayP)
+        .flatMap(
+          config.NonNegativeFiniteDuration.fromProtoPrimitive(
+            ProtocolVersionValidation.AlwaysValidation,
+            "topology_change_delay",
+            _,
+          )
+        )
       // Data in the console is not really validated, so we allow for deleted
       protocolVersion <- ProtocolVersion.fromProtoPrimitive(protocolVersionP, allowDeleted = true)
       serial <- ProtoConverter.parseNonNegativeInt("serial", serialP)
@@ -396,11 +400,15 @@ object StaticSynchronizerParameters extends PrettyPrintingCompanion[StaticSynchr
         requiredSignatureFormatsP,
         SynchronizerCrypto.SignatureFormat.fromProtoEnum,
       )
-      topologyChangeDelay <- ProtoConverter.parseRequired(
-        config.NonNegativeFiniteDuration.fromProtoPrimitive("topology_change_delay")(_),
-        "topology_change_delay",
-        topologyChangeDelayP,
-      )
+      topologyChangeDelay <- ProtoConverter
+        .required("topology_change_delay", topologyChangeDelayP)
+        .flatMap(
+          config.NonNegativeFiniteDuration.fromProtoPrimitive(
+            ProtocolVersionValidation.AlwaysValidation,
+            "topology_change_delay",
+            _,
+          )
+        )
       // Data in the console is not really validated, so we allow for deleted
       protocolVersion <- ProtocolVersion.fromProtoPrimitive(protocolVersionP, allowDeleted = true)
       serial <- ProtoConverter.parseNonNegativeInt("serial", serialP)
@@ -498,11 +506,15 @@ object StaticSynchronizerParameters extends PrettyPrintingCompanion[StaticSynchr
         requiredSignatureFormatsP,
         SynchronizerCrypto.SignatureFormat.fromProtoEnum,
       )
-      topologyChangeDelay <- ProtoConverter.parseRequired(
-        config.NonNegativeFiniteDuration.fromProtoPrimitive("topology_change_delay")(_),
-        "topology_change_delay",
-        topologyChangeDelayP,
-      )
+      topologyChangeDelay <- ProtoConverter
+        .required("topology_change_delay", topologyChangeDelayP)
+        .flatMap(
+          config.NonNegativeFiniteDuration.fromProtoPrimitive(
+            ProtocolVersionValidation.AlwaysValidation,
+            "topology_change_delay",
+            _,
+          )
+        )
       // Data in the console is not really validated, so we allow for deleted
       protocolVersion <- ProtocolVersion.fromProtoPrimitive(protocolVersionP, allowDeleted = true)
       serial <- ProtoConverter.parseNonNegativeInt("serial", serialP)

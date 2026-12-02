@@ -26,6 +26,7 @@ import com.digitalasset.canton.participant.admin.ResourceLimits
 import com.digitalasset.canton.version.ProtocolVersion
 import com.digitalasset.daml.lf.language.LanguageVersion
 import monocle.macros.syntax.lens.*
+import org.scalatest.Ignore
 import org.slf4j.event
 
 import scala.annotation.nowarn
@@ -66,6 +67,7 @@ trait LedgerApiConformanceBase extends CommunityIntegrationTest with IsolatedEnv
   protected def connectedSynchronizersCount: Int
   // ensure ledger api conformance tests have less noisy neighbours
   protected override def numPermits: PositiveInt = PositiveInt.tryCreate(2)
+
   /*
     When running the ProtocolContinuityConformance test, the protocol version can be different
     from the `testedProtocolVersion`.
@@ -148,6 +150,7 @@ class LedgerApiConformanceMultiSynchronizerTest
   registerPlugin(
     new UseBftSequencer(
       loggerFactory,
+      minRequestsInBatch = 1,
       sequencerGroups = MultiSynchronizer(
         Seq(
           Set(InstanceName.tryCreate("sequencer1")),
@@ -178,6 +181,8 @@ object LedgerApiConformanceBase {
     "VettingIT:PVListVettedPackagesMultiSynchronizer",
     "VettingIT:PVListVettedPackagesPagination",
     "StateServiceMultiSyncIT",
+    "UpdateServiceStreamsIT:TXStreamFilterByContractIdReassignmentsProjections",
+    "UpdateServiceStreamsIT:TXStreamFilterByContractIdReassignmentsAndTransactions",
   )
   private val disabledTests = Seq(
     // Exclude tests which are run separately below
@@ -204,9 +209,6 @@ object LedgerApiConformanceBase {
     "UserManagementServiceIT:RaceConditionCreateUsers", // See LedgerApiConformanceSuppressedLogs
     // Following value normalisation (https://github.com/digital-asset/daml/pull/19912), this throws a different, equally correct, error
     "CommandServiceIT:CSRefuseBadParameter",
-    // TODO(#16065)
-    "ExceptionRaceConditionIT:RWRollbackCreateVsNonTransientCreate",
-    "ExceptionRaceConditionIT:RWArchiveVsRollbackFailedLookupByKey",
     "ExceptionsIT:ExRollbackDuplicateKeyArchived",
     "ExceptionsIT:ExRollbackDuplicateKeyCreated",
     "ExceptionsIT:ExRollbackExerciseCreateLookup",
@@ -218,11 +220,6 @@ object LedgerApiConformanceBase {
     "ContractKeysIT:CKFetchOrLookup",
     "ContractKeysIT:CKMaintainerScoped",
     "ContractKeysIT:CKNoFetchUndisclosed",
-    // tests with unique contract key assumption fail as does RWArchiveVsFailedLookupByKey (finding a lookup failure after contract creation)
-    "RaceConditionIT:RWArchiveVsFailedLookupByKey",
-    "RaceConditionIT:WWArchiveVsNonTransientCreate",
-    "RaceConditionIT:WWDoubleNonTransientCreate",
-    "RaceConditionIT:RWTransientCreateVsNonTransientCreate",
   )
 
   private val excludedTests = Seq(
@@ -251,7 +248,7 @@ abstract class LedgerApiShardedConformanceBase(shard: Int)
   assert(shard < numShards)
 
   registerPlugin(new UsePostgres(loggerFactory))
-  registerPlugin(new UseBftSequencer(loggerFactory))
+  registerPlugin(new UseBftSequencer(loggerFactory, minRequestsInBatch = 1))
 
   "Ledger Api Test Tool" can {
     s"pass semantic tests block $shard" in { implicit env =>
@@ -330,7 +327,7 @@ trait LedgerApiConformanceSuppressedLogs extends SingleVersionLedgerApiConforman
 
 class LedgerApiConformanceSuppressedLogsPostgres extends LedgerApiConformanceSuppressedLogs {
   registerPlugin(new UsePostgres(loggerFactory))
-  registerPlugin(new UseBftSequencer(loggerFactory))
+  registerPlugin(new UseBftSequencer(loggerFactory, minRequestsInBatch = 1))
 }
 
 trait LedgerApiParticipantPruningConformanceTest extends SingleVersionLedgerApiConformanceBase {
@@ -379,7 +376,7 @@ trait LedgerApiParticipantPruningConformanceTest extends SingleVersionLedgerApiC
 class LedgerApiParticipantPruningConformanceTestPostgres
     extends LedgerApiParticipantPruningConformanceTest {
   registerPlugin(new UsePostgres(loggerFactory))
-  registerPlugin(new UseBftSequencer(loggerFactory))
+  registerPlugin(new UseBftSequencer(loggerFactory, minRequestsInBatch = 1))
 }
 
 trait LedgerApiOffsetCheckpointsConformanceTest extends SingleVersionLedgerApiConformanceBase {
@@ -415,13 +412,14 @@ trait LedgerApiOffsetCheckpointsConformanceTest extends SingleVersionLedgerApiCo
 class LedgerApiOffsetCheckpointsConformanceTestPostgres
     extends LedgerApiOffsetCheckpointsConformanceTest {
   registerPlugin(new UsePostgres(loggerFactory))
-  registerPlugin(new UseBftSequencer(loggerFactory))
+  registerPlugin(new UseBftSequencer(loggerFactory, minRequestsInBatch = 1))
 }
 
-// simple class which can be used to test a single test in the Ledger API conformance suite
+// simple class which can be used to test a single test in the Ledger API conformance suite (remove the @Ignore for that)
+@Ignore
 class LedgerApiSingleTest extends SingleVersionLedgerApiConformanceBase {
   registerPlugin(new UsePostgres(loggerFactory))
-  registerPlugin(new UseBftSequencer(loggerFactory))
+  registerPlugin(new UseBftSequencer(loggerFactory, minRequestsInBatch = 1))
 
   override def connectedSynchronizersCount = 1
 

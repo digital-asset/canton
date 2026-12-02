@@ -4,6 +4,7 @@
 package com.digitalasset.canton.integration.tests
 
 import com.daml.ledger.javaapi.data.Command
+import com.digitalasset.canton.BaseTest.UnsupportedExternalPartyTest.MultiRootNodeSubmission
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.console.InstanceReference
 import com.digitalasset.canton.crypto.CryptoPureApi
@@ -113,107 +114,123 @@ final class TransactionTreeDepthIntegrationTest
       .asScala
       .toSeq
 
-  s"nested transactions at depth limit are allowed" in { implicit env =>
-    import env.*
-    val commands = buildCommandWithCount(depth10Count)
-    participant1.ledger_api.javaapi.commands.submit(actAs = Seq(mallory), commands = commands)
+  s"nested transactions at depth limit are allowed" onlyRunWithLocalParty (MultiRootNodeSubmission) in {
+    implicit env =>
+      import env.*
+      val commands = buildCommandWithCount(depth10Count)
+      participant1.ledger_api.javaapi.commands.submit(actAs = Seq(mallory), commands = commands)
   }
 
-  s"deeply nested transactions are rejected at submission time" in { implicit env =>
-    import env.*
+  s"deeply nested transactions are rejected at submission time" onlyRunWithLocalParty (MultiRootNodeSubmission) in {
+    implicit env =>
+      import env.*
 
-    val commands = buildCommandWithCount(depth11Count)
+      val commands = buildCommandWithCount(depth11Count)
 
-    // A non-malicious participant cannot submit a deeply nested transaction
-    assertThrowsAndLogsCommandFailures(
-      participant1.ledger_api.javaapi.commands.submit(
-        actAs = Seq(mallory),
-        commands = commands,
-      ),
-      log => {
-        log.errorMessage should include(
-          s"The parse depth of the transaction view exceeded $maxTreeDepth"
-        )
-      },
-    )
+      // A non-malicious participant cannot submit a deeply nested transaction
+      assertThrowsAndLogsCommandFailures(
+        participant1.ledger_api.javaapi.commands.submit(
+          actAs = Seq(mallory),
+          commands = commands,
+        ),
+        log => {
+          log.errorMessage should include(
+            s"The parse depth of the transaction view exceeded $maxTreeDepth"
+          )
+        },
+      )
   }
 
   /** Here we test that the mediator detects and rejects deeply nested transactions */
-  s"maliciously published deeply nested transactions are rejected by the mediator" in { _ =>
-    val commands = buildCommandWithCount(depth11Count)
+  s"maliciously published deeply nested transactions are rejected by the mediator" onlyRunWithLocalParty (MultiRootNodeSubmission) in {
+    _ =>
+      val commands = buildCommandWithCount(depth11Count)
 
-    // A malicious participant can submit a deeply nested transaction, but it will be rejected by the other participants
-    loggerFactory.assertEventuallyLogsSeq(SuppressionRule.LevelAndAbove(Level.WARN))(
-      maliciousNode
-        .submitJavaApiCommand(
-          actAs = Seq(mallory),
-          commands = commands,
-        )
-        .futureValueUS
-        .value,
-      LogEntry.assertLogSeq(
-        Seq(
-          // Both mallory/p1 and alice/p2 detect deeply nested structures and reject
-          // bob/p3 does not detect a deeply nested structure so processes the request
-          (
-            log => {
-              log.loggerName should include regex ("com.digitalasset.canton.participant.protocol.TransactionProcessor:.*participant=participant1")
-              log.warningMessage should include(
-                "The nesting of the protobuf message exceeds the limit of 10"
-              )
-            },
-            "L1",
+      // A malicious participant can submit a deeply nested transaction, but it will be rejected by the other participants
+      loggerFactory.assertEventuallyLogsSeq(SuppressionRule.LevelAndAbove(Level.WARN))(
+        maliciousNode
+          .submitJavaApiCommand(
+            actAs = Seq(mallory),
+            commands = commands,
+          )
+          .futureValueUS
+          .value,
+        LogEntry.assertLogSeq(
+          mustContainWithClue = Seq(
+            // Both mallory/p1 and alice/p2 detect deeply nested structures and reject
+            // bob/p3 does not detect a deeply nested structure so processes the request
+            (
+              log => {
+                log.loggerName should include regex ("com.digitalasset.canton.participant.protocol.TransactionProcessor:.*participant=participant1")
+                log.warningMessage should include(
+                  "The nesting of the protobuf message exceeds the limit of 10"
+                )
+              },
+              "L1",
+            ),
+            (
+              log => {
+                log.loggerName should include regex ("com.digitalasset.canton.participant.protocol.TransactionProcessor:.*participant=participant2")
+                log.warningMessage should include(
+                  "The nesting of the protobuf message exceeds the limit of 10"
+                )
+              },
+              "L2",
+            ),
+            (
+              log => {
+                log.mdc.get("participant") shouldBe Some("participant1")
+                log.warningMessage should include regex ("LOCAL_VERDICT_MALFORMED_PAYLOAD.*The nesting of the protobuf message exceeds the limit of 10.*")
+              },
+              "L3",
+            ),
+            (
+              log => {
+                log.mdc.get("participant") shouldBe Some("participant2")
+                log.warningMessage should include regex ("LOCAL_VERDICT_MALFORMED_PAYLOAD.*The nesting of the protobuf message exceeds the limit of 10.*")
+              },
+              "L4",
+            ),
+            // The mediator receives a deeply nested informee message and discards
+            (
+              log => {
+                log.mdc.get("mediator") shouldBe Some("mediator1")
+                log.warningMessage should include regex ("Received an envelope at.*that cannot be opened. Discarding envelope.*Reason: NestingTooDeep\\(10\\)")
+              },
+              "L5",
+            ),
+            // It also discards the confirmation messages from mallory/p1 and alice/p2
+            // bob/p3 does not send a response because he observes a well formed request and is not a confirmer
+            (
+              log => {
+                log.mdc.get("mediator") shouldBe Some("mediator1")
+                log.warningMessage should include regex ("Received a confirmation response at.*by PAR::participant1::.*with an unknown request id RequestId.*Discarding response")
+              },
+              "L6",
+            ),
+            (
+              log => {
+                log.mdc.get("mediator") shouldBe Some("mediator1")
+                log.warningMessage should include regex ("Received a confirmation response at.*by PAR::participant2::.*with an unknown request id RequestId.*Discarding response")
+              },
+              "L7",
+            ),
           ),
-          (
+          // These are additionally created for PV=dev
+          mayContain = Seq(
             log => {
-              log.loggerName should include regex ("com.digitalasset.canton.participant.protocol.TransactionProcessor:.*participant=participant2")
-              log.warningMessage should include(
-                "The nesting of the protobuf message exceeds the limit of 10"
+              log.loggerName should include(
+                "com.digitalasset.canton.participant.protocol.TransactionProcessor:TransactionTreeDepthIntegrationTest/participant=participant1/psid=synchronizer1"
               )
+              log.warningMessage should include regex ("InvalidSubviewReferenceError.*is invalid because a subview is invalid")
             },
-            "L2",
-          ),
-          (
             log => {
               log.mdc.get("participant") shouldBe Some("participant1")
-              log.warningMessage should include regex ("LOCAL_VERDICT_MALFORMED_PAYLOAD.*The nesting of the protobuf message exceeds the limit of 10.*")
+              log.warningMessage should include regex ("Received a request with id RequestId.*where the view at List\\(R\\) is missing")
             },
-            "L3",
           ),
-          (
-            log => {
-              log.mdc.get("participant") shouldBe Some("participant2")
-              log.warningMessage should include regex ("LOCAL_VERDICT_MALFORMED_PAYLOAD.*The nesting of the protobuf message exceeds the limit of 10.*")
-            },
-            "L4",
-          ),
-          // The mediator receives a deeply nested informee message and discards
-          (
-            log => {
-              log.mdc.get("mediator") shouldBe Some("mediator1")
-              log.warningMessage should include regex ("Received an envelope at.*that cannot be opened. Discarding envelope.*Reason: NestingTooDeep\\(10\\)")
-            },
-            "L5",
-          ),
-          // It also discards the confirmation messages from mallory/p1 and alice/p2
-          // bob/p3 does not send a response because he observes a well formed request and is not a confirmer
-          (
-            log => {
-              log.mdc.get("mediator") shouldBe Some("mediator1")
-              log.warningMessage should include regex ("Received a confirmation response at.*by PAR::participant1::.*with an unknown request id RequestId.*Discarding response")
-            },
-            "L6",
-          ),
-          (
-            log => {
-              log.mdc.get("mediator") shouldBe Some("mediator1")
-              log.warningMessage should include regex ("Received a confirmation response at.*by PAR::participant2::.*with an unknown request id RequestId.*Discarding response")
-            },
-            "L7",
-          ),
-        )
-      ),
-    )
+        ),
+      )
 
   }
 

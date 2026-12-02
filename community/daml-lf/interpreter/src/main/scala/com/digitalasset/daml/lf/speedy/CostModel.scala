@@ -13,21 +13,12 @@ abstract class CostModel {
   import CostModel.*
 
   /* Builtins */
-  val AddNumeric: CostFunction2[Numeric, Numeric]
-  val SubNumeric: CostFunction2[Numeric, Numeric]
-  val MulNumeric: CostFunction3[Numeric, Numeric, Numeric]
-  val DivNumeric: CostFunction3[Numeric, Numeric, Numeric]
-  val BRoundNumeric: CostFunction2[Int, Numeric]
-  val BCastNumeric: CostFunction3[Numeric, Numeric, Numeric]
-  val BShiftNumeric: CostFunction2[Int, Numeric]
-  val BAddInt64: CostFunction2[Int64, Int64]
-  val BSubInt64: CostFunction2[Int64, Int64]
-  val BMulInt64: CostFunction2[Int64, Int64]
-  val BDivInt64: CostFunction2[Int64, Int64]
-  val BModInt64: CostFunction2[Int64, Int64]
-  val BExpInt64: CostFunction2[Int64, Int64]
-  val BInt64ToNumeric: CostFunction2[Numeric, Int64]
-  val BNumericToInt64: CostFunction1[Numeric]
+  // Default cost for builtins with Numeric result type (BAddNumeric, BSubNumeric, BMulNumeric, BDivNumeric,
+  // BRoundNumeric, BCastNumeric, BShiftNumeric, BInt64ToNumeric)
+  val BNumericDefault: CostConstant
+  // Default cost for builtins with Int64 result type (BAddInt64, BSubInt64, BMulInt64, BDivInt64, BModInt64,
+  // BExpInt64, BNumericToInt64)
+  val BInt64BInt64Default: CostConstant
   val BFoldl: CostConstant
   val BFoldr: CostConstant
   lazy val BTextMapEmpty = BGenMapEmpty
@@ -186,14 +177,17 @@ object CostModel {
   val CostAware = CostConstant.Null
   type CostAware = CostAware.type
 
-  final case class CostConstant(cost: Cost)
+  final case class CostConstant(cost: Cost) {
+    def apply(): Cost = cost
+  }
 
   object CostConstant {
     val Null = CostConstant(0)
   }
 
-  abstract class CostFunction1[-X] {
+  abstract class CostFunction1[-X] extends (X => Cost) {
     def cost(x: X): Cost
+    final def apply(x: X): Cost = cost(x)
   }
 
   object CostFunction1 {
@@ -207,8 +201,9 @@ object CostModel {
     def CostAware = Null
   }
 
-  abstract class CostFunction2[-X, -Y] {
+  abstract class CostFunction2[-X, -Y] extends ((X, Y) => Cost) {
     def cost(x: X, y: Y): Cost
+    final def apply(x: X, y: Y): Cost = cost(x, y)
   }
 
   object CostFunction2 {
@@ -219,8 +214,9 @@ object CostModel {
     val Null: CostFunction2[Any, Any] = Constant(0)
   }
 
-  abstract class CostFunction3[-X, -Y, -Z] {
-    def cost(x: Y, y: Y, z: Z): Cost
+  abstract class CostFunction3[-X, -Y, -Z] extends ((X, Y, Z) => Cost) {
+    def cost(x: X, y: Y, z: Z): Cost
+    final def apply(x: X, y: Y, z: Z): Cost = cost(x, y, z)
   }
 
   object CostFunction3 {
@@ -234,21 +230,8 @@ object CostModel {
   val Empty = new EmptyModel
 
   class EmptyModel extends CostModel {
-    override val AddNumeric: CostFunction2[Numeric, Numeric] = CostFunction2.Null
-    override val SubNumeric: CostFunction2[Numeric, Numeric] = CostFunction2.Null
-    override val MulNumeric: CostFunction3[Numeric, Numeric, Numeric] = CostFunction3.Null
-    override val DivNumeric: CostFunction3[Numeric, Numeric, Numeric] = CostFunction3.Null
-    override val BRoundNumeric: CostFunction2[Int, Numeric] = CostFunction2.Null
-    override val BCastNumeric: CostFunction3[Numeric, Numeric, Numeric] = CostFunction3.Null
-    override val BShiftNumeric: CostFunction2[Int, Numeric] = CostFunction2.Null
-    override val BAddInt64: CostFunction2[Int64, Int64] = CostFunction2.Null
-    override val BSubInt64: CostFunction2[Int64, Int64] = CostFunction2.Null
-    override val BMulInt64: CostFunction2[Int64, Int64] = CostFunction2.Null
-    override val BDivInt64: CostFunction2[Int64, Int64] = CostFunction2.Null
-    override val BModInt64: CostFunction2[Int64, Int64] = CostFunction2.Null
-    override val BExpInt64: CostFunction2[Int64, Int64] = CostFunction2.Null
-    override val BInt64ToNumeric: CostFunction2[Numeric, Int64] = CostFunction2.Null
-    override val BNumericToInt64: CostFunction1[Numeric] = CostFunction1.Null
+    override val BNumericDefault: CostConstant = CostConstant.Null
+    override val BInt64BInt64Default: CostConstant = CostConstant.Null
     override val BTextMapToList: CostFunction1[STextMap] = CostFunction1.Null
     override val BGenMapInsert: CostFunction3[SValue, SValue, SGenMap] = CostFunction3.Null
     override val BGenMapLookup: CostFunction2[SValue, SGenMap] = CostFunction2.Null
@@ -764,36 +747,10 @@ object CostModel {
     // enterApplicationCost two ArraySeqs with a total size of newArgs.size + fun.actuals.size
     private val enterApplicationCost = LinearPolynomial(AnyRefArraySize.a * 2, AnyRefArraySize.b)
 
-    override val AddNumeric: CostFunction2[Numeric, Numeric] =
-      CostFunction2.Constant(NumericSize + SNumericWrapperSize)
-    override val SubNumeric: CostFunction2[Numeric, Numeric] =
-      CostFunction2.Constant(NumericSize + SNumericWrapperSize)
-    override val MulNumeric: CostFunction3[Numeric, Numeric, Numeric] =
-      CostFunction3.Constant(NumericSize + SNumericWrapperSize)
-    override val DivNumeric: CostFunction3[Numeric, Numeric, Numeric] =
-      CostFunction3.Constant(NumericSize + SNumericWrapperSize)
-    override val BRoundNumeric: CostFunction2[Int, Numeric] =
-      CostFunction2.Constant(NumericSize + SNumericWrapperSize)
-    override val BCastNumeric: CostFunction3[Numeric, Numeric, Numeric] =
-      CostFunction3.Constant(NumericSize + SNumericWrapperSize)
-    override val BShiftNumeric: CostFunction2[Int, Numeric] =
-      CostFunction2.Constant(NumericSize + SNumericWrapperSize)
-    override val BAddInt64: CostFunction2[Int64, Int64] =
-      CostFunction2.Constant(SInt64Size)
-    override val BSubInt64: CostFunction2[Int64, Int64] =
-      CostFunction2.Constant(SInt64Size)
-    override val BMulInt64: CostFunction2[Int64, Int64] =
-      CostFunction2.Constant(SInt64Size)
-    override val BDivInt64: CostFunction2[Int64, Int64] =
-      CostFunction2.Constant(SInt64Size)
-    override val BModInt64: CostFunction2[Int64, Int64] =
-      CostFunction2.Constant(SInt64Size)
-    override val BExpInt64: CostFunction2[Int64, Int64] =
-      CostFunction2.Constant(NumericSize + SNumericWrapperSize)
-    override val BInt64ToNumeric: CostFunction2[Numeric, Int64] =
-      CostFunction2.Constant(NumericSize + SNumericWrapperSize)
-    override val BNumericToInt64: CostFunction1[Numeric] =
-      CostFunction1.Constant(NumericSize + SNumericWrapperSize)
+    override val BNumericDefault: CostConstant =
+      CostConstant(NumericSize + SNumericWrapperSize)
+    override val BInt64BInt64Default: CostConstant =
+      CostConstant(SInt64Size)
     override val BGenMapInsert: CostFunction3[SValue, SValue, SGenMap] = CostFunction3.Null
     override val BGenMapLookup: CostFunction2[SValue, SGenMap] = CostFunction2.Null
     override val BGenMapDelete: CostFunction2[SValue, SGenMap] = CostFunction2.Null

@@ -369,7 +369,7 @@ object PingService {
       if (archived.nonEmpty) {
         FutureUtil.doNotAwait(
           clock
-            .scheduleAfter(
+            .scheduleAfterCancelledOnShutdown(
               action = _ => {
                 // slowly remove contracts from acs such that we would detect duplicate responses
                 archived.foreach(contract => acs.remove(contract.contractId.contractId).discard)
@@ -639,10 +639,10 @@ object PingService {
         )
 
         val (_, cancelHandle) =
-          clock.scheduleAfterCancellable(
+          clock.scheduleAtCancellableCancelledOnShutdown(
             action = request.pingTimedout,
             taskName = s"${getClass.getName}: ping timeout",
-            delta = timeout.duration,
+            timestamp = clock.now.add(timeout.duration),
           )
 
         requests.putIfAbsent(id, (request, cancelHandle)) match {

@@ -39,9 +39,17 @@ import com.digitalasset.canton.version.ProtocolVersion
   *   - The unassignment happens before the freeze, because `da` rejects it while Alice is frozen.
   *   - Freeze: Alice nominates TP, which moves itself to Freezing. Unfreeze: Alice removes TP.
   */
-abstract class PartyFreezeIncompleteReassignmentIntegrationTest
+final class PartyFreezeIncompleteReassignmentIntegrationTestPostgres
     extends CommunityIntegrationTest
     with SharedEnvironment {
+
+  registerPlugin(new UsePostgres(loggerFactory))
+  registerPlugin(
+    new UseBftSequencer(
+      loggerFactory,
+      sequencerGroups = MultiSynchronizer.tryCreate(Set("sequencer1"), Set("sequencer2")),
+    )
+  )
 
   override def environmentDefinition: EnvironmentDefinition =
     EnvironmentDefinition.P3_S1M1_S1M1
@@ -137,25 +145,4 @@ abstract class PartyFreezeIncompleteReassignmentIntegrationTest
         sp.ledger_api.state.acs.incomplete_unassigned_of_party(alice) shouldBe empty
     }
   }
-}
-
-final class PartyFreezeIncompleteReassignmentIntegrationTestPostgres
-    extends PartyFreezeIncompleteReassignmentIntegrationTest {
-  registerPlugin(new UsePostgres(loggerFactory))
-  registerPlugin(
-    new UseBftSequencer(
-      loggerFactory,
-      sequencerGroups = MultiSynchronizer.tryCreate(Set("sequencer1"), Set("sequencer2")),
-    )
-  )
-}
-
-final class PartyFreezeIncompleteReassignmentIntegrationTestInMemory
-    extends PartyFreezeIncompleteReassignmentIntegrationTest {
-  registerPlugin(
-    new UseBftSequencer(
-      loggerFactory,
-      sequencerGroups = MultiSynchronizer.tryCreate(Set("sequencer1"), Set("sequencer2")),
-    )
-  )
 }

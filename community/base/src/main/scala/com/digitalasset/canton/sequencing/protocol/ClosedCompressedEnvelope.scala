@@ -5,7 +5,7 @@ package com.digitalasset.canton.sequencing.protocol
 
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.crypto.{HashOps, Signature}
-import com.digitalasset.canton.logging.pretty.Pretty
+import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrintingCompanion}
 import com.digitalasset.canton.protocol.messages.DefaultOpenEnvelope
 import com.digitalasset.canton.protocol.{SynchronizerLimits, v31}
 import com.digitalasset.canton.serialization.ProtoConverter
@@ -25,7 +25,7 @@ final case class ClosedCompressedEnvelope(
     deferredDecompression: DeferredDecompression,
     // The negotiated validation from the batch this envelope was parsed out of.
     pvv: ProtocolVersionValidation,
-    // Bound on the "signatures" field of the decompressed envelope for protocol >= newBoundsOnPV37
+    // Bound on the "signatures" field of the decompressed envelope for protocol >= v37
     maxSignaturesPerEnvelope: PositiveInt,
 ) extends ClosedEnvelope {
   // Internal cache in case we need to uncompress more than once.
@@ -57,7 +57,7 @@ final case class ClosedCompressedEnvelope(
         protoEnvelope.signatures,
         "signatures",
         pvv,
-        ValidationParam(ProtocolVersion.newBoundsOnPV37 -> maxSignaturesPerEnvelope),
+        ValidationParam(ProtocolVersion.v37 -> maxSignaturesPerEnvelope),
       )((element, _) => Signature.fromProtoV30(pvv, element))
   } yield ClosedUncompressedEnvelope.create(
     protoEnvelope.content,
@@ -72,9 +72,8 @@ final case class ClosedCompressedEnvelope(
   ): Option[ClosedCompressedEnvelope] =
     recipients.forMember(member, groupAddresses).map(withRecipients)
 
-  override protected def pretty: Pretty[ClosedCompressedEnvelope] = prettyOfClass(
-    param("recipients", _.recipients)
-  )
+  override def prettyCompanion: PrettyPrintingCompanion[ClosedCompressedEnvelope] =
+    ClosedCompressedEnvelope
 
   @VisibleForTesting
   override def withRecipients(newRecipients: Recipients): ClosedCompressedEnvelope =
@@ -95,7 +94,11 @@ final case class ClosedCompressedEnvelope(
     )
 }
 
-object ClosedCompressedEnvelope {
+object ClosedCompressedEnvelope extends PrettyPrintingCompanion[ClosedCompressedEnvelope] {
+  override protected val pretty: Pretty[ClosedCompressedEnvelope] = prettyOfClass(
+    param("recipients", _.recipients)
+  )
+
   @VisibleForTesting
   val recipientsLens: Lens[ClosedCompressedEnvelope, Recipients] =
     Lens[ClosedCompressedEnvelope, Recipients](_.recipients)(newRecipients =>

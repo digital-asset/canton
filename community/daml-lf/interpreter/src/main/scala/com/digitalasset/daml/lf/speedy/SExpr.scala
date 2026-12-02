@@ -212,7 +212,7 @@ private[lf] object SExpr {
     override def execute[Q](machine: Machine[Q]): Control[Q] = {
       assert(args.length == builtin.arity)
       val actuals = args.map(_.lookupValue(machine))
-      builtin.compute(actuals) match {
+      builtin.compute(actuals, machine) match {
         case Some(value) =>
           machine.pushEnv(value)
           Control.Expression(body)

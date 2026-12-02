@@ -5,7 +5,7 @@ package com.digitalasset.canton.participant.protocol.reassignment
 
 import cats.data.EitherT
 import com.digitalasset.canton.*
-import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, NonNegativeLong}
+import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, NonNegativeLong, PositiveInt}
 import com.digitalasset.canton.crypto.provider.symbolic.SymbolicPureCrypto
 import com.digitalasset.canton.crypto.{
   Signature,
@@ -36,10 +36,17 @@ import com.digitalasset.canton.participant.protocol.reassignment.ReassignmentVal
   NonReassigningParticipantsDeclared,
   PackageIdUnknownOrUnvetted,
   StakeholdersMismatch,
+  StoredContractMismatch,
   SubmitterMustBeStakeholder,
 }
 import com.digitalasset.canton.participant.protocol.submission.SeedGenerator
 import com.digitalasset.canton.participant.protocol.submission.TransactionTreeFactory.PackageUnknownTo
+import com.digitalasset.canton.participant.protocol.validation.{
+  LegacyContractV11StoreCheck,
+  LegacyContractV11StoreCheckTest,
+}
+import com.digitalasset.canton.participant.store.memory.InMemoryContractStore
+import com.digitalasset.canton.participant.sync.SyncServiceError.SyncServiceAlarm
 import com.digitalasset.canton.protocol.*
 import com.digitalasset.canton.sequencing.protocol.{MediatorGroupRecipient, Recipients}
 import com.digitalasset.canton.topology.*
@@ -248,6 +255,24 @@ class UnassignmentValidationTest
         reason should include(invalidContractReason)
       }
     }
+
+    "create a common validation failure if a V11 contract differs from the stored copy" onlyRunWithOrGreaterThan
+      ProtocolVersion.legacyContractV11ReassignmentStoreCheck in {
+        val (contractId, result) = loggerFactory.assertLogs(
+          validateV11ContractDifferingFromStore(),
+          _.shouldBeCantonError(SyncServiceAlarm, _ should startWith("Contract data mismatch")),
+        )
+        result.commonValidationResult.storeCheckResult.value shouldBe
+          StoredContractMismatch(ReassignmentRef(contractId), contractId)
+        result.isSuccessful.futureValueUS shouldBe false
+      }
+
+    "not compare V11 contracts with the stored copy before the protocol version of the check" onlyRunLessThan
+      ProtocolVersion.legacyContractV11ReassignmentStoreCheck in {
+        // No alarm is expected.
+        val (_, result) = loggerFactory.assertLogs(validateV11ContractDifferingFromStore())
+        result.commonValidationResult.contractAuthenticationResultF.futureValueUS.value shouldBe ()
+      }
 
     val unvettedPackageId = LfPackageId.assertFromString("unvetted-package-id")
 
@@ -534,6 +559,8 @@ class UnassignmentValidationTest
       validatingParticipant: ParticipantId = confirmingParticipant,
       cryptoSnapshot: SynchronizerSnapshotSyncCryptoApi = cryptoSnapshot,
       isFreshOwnTimelyRequest: Boolean = true,
+      legacyContractV11StoreCheck: LegacyContractV11StoreCheck =
+        LegacyContractV11StoreCheck.Disabled,
   ): EitherT[FutureUnlessShutdown, ReassignmentProcessorError, UnassignmentValidationResult] = {
     val recipients = Recipients.cc(
       reassigningParticipants.toSeq.head,
@@ -571,6 +598,7 @@ class UnassignmentValidationTest
     val unassignmentValidation = new UnassignmentValidation(
       participantId = validatingParticipant,
       contractValidator = contractValidator,
+      legacyContractV11StoreCheck = legacyContractV11StoreCheck,
       getTopologyAtTs = getTopologyAtTs,
       reassignmentMetrics = ParticipantTestMetrics.synchronizer.reassignments,
     )
@@ -579,6 +607,27 @@ class UnassignmentValidationTest
       parsedRequest = parsed,
       activenessF = FutureUnlessShutdown.pure(mkActivenessResult()),
     )
+  }
+
+  /** Validates the unassignment of a V11 contract that differs from the copy in the contract store.
+    *
+    * @return
+    *   the id of the contract and the validation result
+    */
+  private def validateV11ContractDifferingFromStore()
+      : (LfContractId, UnassignmentValidationResult) = {
+    val (stored, tampered) = LegacyContractV11StoreCheckTest.contractWithSwappedMaps(
+      signatories = baseMetadata.signatories,
+      stakeholders = baseMetadata.stakeholders,
+    )
+    val store = new InMemoryContractStore(timeouts, loggerFactory)
+    store.storeContract(stored).futureValueUS
+
+    val result = performValidation(
+      contract = tampered,
+      legacyContractV11StoreCheck = LegacyContractV11StoreCheck.Enabled(store, PositiveInt.one),
+    ).futureValueUS.value
+    stored.contractId -> result
   }
 
   private def performValidation(
@@ -593,6 +642,8 @@ class UnassignmentValidationTest
       sourceValidationPackageId: Option[LfPackageId] = None,
       targetValidationPackageId: Option[LfPackageId] = None,
       isFreshOwnTimelyRequest: Boolean = true,
+      legacyContractV11StoreCheck: LegacyContractV11StoreCheck =
+        LegacyContractV11StoreCheck.Disabled,
   ): EitherT[FutureUnlessShutdown, ReassignmentProcessorError, UnassignmentValidationResult] = {
     val unassignmentRequest =
       ReassignmentDataHelpers
@@ -631,6 +682,7 @@ class UnassignmentValidationTest
       validatingParticipant,
       cryptoSnapshot,
       isFreshOwnTimelyRequest,
+      legacyContractV11StoreCheck,
     )
   }
 }

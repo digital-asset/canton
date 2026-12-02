@@ -5,9 +5,20 @@ package com.digitalasset.canton.health
 
 import com.digitalasset.base.error.RpcError
 import com.digitalasset.canton.admin.health.v30 as proto
-import com.digitalasset.canton.health.ComponentHealthState.{Degraded, Failed, Fatal, Ok}
+import com.digitalasset.canton.health.ComponentHealthState.{
+  Degraded,
+  Failed,
+  Fatal,
+  HasUnhealthyState,
+  Ok,
+}
 import com.digitalasset.canton.logging.ErrorLoggingContext
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting, PrettyUtil}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+  PrettyUtil,
+}
 import com.digitalasset.canton.util.ShowUtil
 import io.circe.Encoder
 import io.circe.generic.semiauto.deriveEncoder
@@ -17,7 +28,7 @@ import org.slf4j.event.Level
   * component. However ComponentHealth (below) does not enforce the use of this class and a custom
   * State class can be used instead
   */
-sealed trait ComponentHealthState extends ToComponentHealthState with PrettyPrinting {
+sealed trait ComponentHealthState extends ToComponentHealthState with PrettyPrintingFromCompanion {
   def isOk: Boolean = this match {
     case ComponentHealthState.Ok(_) => true
     case _ => false
@@ -41,8 +52,8 @@ sealed trait ComponentHealthState extends ToComponentHealthState with PrettyPrin
   }
   def logLevel: Level
   override def toComponentHealthState: ComponentHealthState = this
-  override protected def pretty: Pretty[ComponentHealthState] =
-    ComponentHealthState.prettyComponentHealthState
+  override def prettyCompanion: PrettyPrintingCompanion[ComponentHealthState] =
+    ComponentHealthStatePrettyPrinting
 
   def toComponentStatusV0: proto.ComponentStatus.Status = this match {
     case Ok(description) =>
@@ -54,6 +65,17 @@ sealed trait ComponentHealthState extends ToComponentHealthState with PrettyPrin
       proto.ComponentStatus.Status.Failed(failed.toComponentStatusDataV0)
     case Fatal(fatal) =>
       proto.ComponentStatus.Status.Fatal(fatal.toComponentStatusDataV0)
+  }
+}
+
+private object ComponentHealthStatePrettyPrinting
+    extends PrettyPrintingCompanion[ComponentHealthState] {
+  override protected val pretty: Pretty[ComponentHealthState] = {
+    case ok: Ok =>
+      prettyOfClass[Ok](unnamedParamIfDefined(_.description.map(_.unquoted))).treeOf(ok)
+    case notInitialized if notInitialized == ComponentHealthState.NotInitializedState =>
+      prettyOfString[ComponentHealthState](_ => "Not Initialized").treeOf(notInitialized)
+    case unhealthy: HasUnhealthyState => HasUnhealthyState.prettyHasUnhealthyState.treeOf(unhealthy)
   }
 }
 
@@ -69,14 +91,6 @@ object ComponentHealthState extends ShowUtil {
 
   implicit val componentHealthStateEncoder: Encoder[ComponentHealthState] =
     deriveEncoder[ComponentHealthState]
-
-  implicit val prettyComponentHealthState: Pretty[ComponentHealthState] = {
-    case ok: Ok =>
-      prettyOfClass[Ok](unnamedParamIfDefined(_.description.map(_.unquoted))).treeOf(ok)
-    case notInitialized if notInitialized == NotInitializedState =>
-      prettyOfString[ComponentHealthState](_ => "Not Initialized").treeOf(notInitialized)
-    case unhealthy: HasUnhealthyState => HasUnhealthyState.prettyHasUnhealthyState.treeOf(unhealthy)
-  }
 
   def reduceToWorstStateOrOk(states: Iterable[ComponentHealthState]): ComponentHealthState =
     states

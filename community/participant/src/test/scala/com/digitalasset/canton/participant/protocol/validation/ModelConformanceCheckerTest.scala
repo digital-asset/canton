@@ -194,10 +194,10 @@ class ModelConformanceCheckerTest
       transactionTreeFactory = transactionTreeFactory,
       contractValidator = contractValidator,
       packageResolver = testEngine.packageResolver,
-      contractLookup = mock[ContractLookup],
       parallelism = PositiveInt.tryCreate(100),
       protocolVersion = testedProtocolVersion,
-      validateLegacyContractsV11 = true,
+      legacyContractV11StoreCheck =
+        LegacyContractV11StoreCheck.Enabled(mock[ContractLookup], PositiveInt.tryCreate(100)),
       hashOps = symbolicCrypto.pureCrypto,
       loggerFactory = loggerFactory,
     )
@@ -341,7 +341,7 @@ class ModelConformanceCheckerTest
 
     }
 
-    "fail if an un-vetted package is used" in {
+    "fail if an un-vetted package is used (no submission topology snapshot)" in {
       val example = exampleFactory.exerciseCycle()
       val topologySnapshot = buildTopologySnapshot(
         topology =
@@ -349,9 +349,58 @@ class ModelConformanceCheckerTest
       )
       inside(checkExample(underTest, example, topologySnapshot, Seq(_))) {
         case ModelConformanceRejection(err) =>
-          inside(err.errors.head) { case ModelConformanceChecker.UnvettedPackages(actual) =>
-            actual shouldBe Map(participantId -> example.requiredVettedPackages)
+          inside(err.errors.head) {
+            case ModelConformanceChecker.UnvettedPackages(actual, dueToTopologyChange) =>
+              actual shouldBe Map(participantId -> example.requiredVettedPackages)
+              dueToTopologyChange shouldBe false
           }
+      }
+    }
+
+    "fail if an un-vetted package is used (also un-vetted at submission)" in {
+      val example = exampleFactory.exerciseCycle()
+      val topologySnapshot = buildTopologySnapshot(
+        topology =
+          Map(example.actAs.toLf -> Map(participantId -> ParticipantPermission.Confirmation))
+      )
+      inside(
+        checkExample(
+          underTest,
+          example,
+          topologySnapshot,
+          Seq(_),
+          submissionTopologySnapshotO = Some(topologySnapshot),
+        )
+      ) { case ModelConformanceRejection(err) =>
+        inside(err.errors.head) {
+          case ModelConformanceChecker.UnvettedPackages(actual, dueToTopologyChange) =>
+            actual shouldBe Map(participantId -> example.requiredVettedPackages)
+            dueToTopologyChange shouldBe false
+        }
+      }
+    }
+
+    "fail with dueToTopologyChange = true if package was vetted at submission but un-vetted at sequencing" in {
+      val example = exampleFactory.exerciseCycle()
+      val sequencingSnapshot = buildTopologySnapshot(
+        topology =
+          Map(example.actAs.toLf -> Map(participantId -> ParticipantPermission.Confirmation))
+      )
+      val submissionSnapshot = buildTopologySnapshotFor(example)
+      inside(
+        checkExample(
+          underTest,
+          example,
+          sequencingSnapshot,
+          Seq(_),
+          submissionTopologySnapshotO = Some(submissionSnapshot),
+        )
+      ) { case ModelConformanceRejection(err) =>
+        inside(err.errors.head) {
+          case ModelConformanceChecker.UnvettedPackages(actual, dueToTopologyChange) =>
+            actual shouldBe Map(participantId -> example.requiredVettedPackages)
+            dueToTopologyChange shouldBe true
+        }
       }
     }
 
@@ -749,8 +798,9 @@ class ModelConformanceCheckerTest
       inside {
         checkExample(underTest, example, topologySnapshot, MainViewTree)
       } { case ModelConformanceRejection(err) =>
-        inside(err.errors.head) { case UnvettedPackages(unvetted) =>
+        inside(err.errors.head) { case UnvettedPackages(unvetted, dueToTopologyChange) =>
           unvetted.keySet should contain(partyParticipants(exampleFactory.bob.toLf))
+          dueToTopologyChange shouldBe false
         }
       }
     }
@@ -816,6 +866,7 @@ class ModelConformanceCheckerTest
       example: Example,
       topologySnapshot: TopologySnapshot,
       mutation: FullTransactionViewTree => Seq[FullTransactionViewTree],
+      submissionTopologySnapshotO: Option[TopologySnapshot] = None,
   ): CheckOutcome = {
 
     val wfTransaction: WellFormedTransaction[WellFormedTransaction.WithoutSuffixes] =
@@ -872,7 +923,9 @@ class ModelConformanceCheckerTest
           InvalidMutation(reason)
 
         case Right(_) =>
-          Try(checkTrees(underTest, manipulatedTrees, topologySnapshot)) match {
+          Try(
+            checkTrees(underTest, manipulatedTrees, topologySnapshot, submissionTopologySnapshotO)
+          ) match {
             case Success(Right(result)) =>
               TransactionTreeValid(result, manipulatedTrees)
 
@@ -904,6 +957,7 @@ class ModelConformanceCheckerTest
       underTest: ModelConformanceChecker,
       fullTransactionViewTrees: Seq[FullTransactionViewTree],
       topologySnapshot: TopologySnapshot,
+      submissionTopologySnapshotO: Option[TopologySnapshot] = None,
   ): Either[ErrorWithSubTransaction[ViewAbsoluteLedgerEffect], Result] = {
 
     val commonData =
@@ -940,6 +994,7 @@ class ModelConformanceCheckerTest
           reInterpretedTopLevelViews = reInterpretedTopLevelViews,
           getEngineAbortStatus = getEngineAbortStatus,
           hostedOnboardingPartiesO = None,
+          submissionTopologySnapshotO = submissionTopologySnapshotO,
         )
     )
   }

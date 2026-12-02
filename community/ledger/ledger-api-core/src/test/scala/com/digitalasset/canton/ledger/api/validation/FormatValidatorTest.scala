@@ -20,6 +20,7 @@ import com.daml.ledger.api.v2.transaction_filter.{
 import com.daml.ledger.api.v2.value.Identifier
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.ledger.api.sizeconfig.v2.{
+  ContractIdFilterSizeConfig,
   EventFormatSizeConfig,
   FiltersSizeConfig,
   ParticipantAuthorizationTopologyFormatSizeConfig,
@@ -67,7 +68,7 @@ class FormatValidatorTest
       filtersByParty: Map[String, Filters],
       filtersForAnyParty: Option[Filters],
   ): EventFormat =
-    EventFormat(filtersByParty, filtersForAnyParty, verbose = false, Seq.empty)
+    EventFormat(filtersByParty, filtersForAnyParty, verbose = false, None)
 
   private def transactionFormat(eventFormat: EventFormat): TransactionFormat =
     TransactionFormat(Some(eventFormat), TransactionShape.TRANSACTION_SHAPE_ACS_DELTA)
@@ -88,18 +89,22 @@ class FormatValidatorTest
     val maxFiltersByParty = 2
     val maxCumulativeFilters = 3
     val maxParticipantAuthorizationParties = 2
-    val maxContractIdFilters = 4
+    val maxContractIds = 4
+    val maxInterfaceViews = 3
     val limits = sizeLimitsConfig.copy(
       publicLapiSizeConfig = sizeLimitsConfig.publicLapiSizeConfig.copy(
         eventFormat = EventFormatSizeConfig(
-          filtersByPartySizeLimit = PositiveInt.tryCreate(maxFiltersByParty),
-          filtersByContractIdSizeLimit = PositiveInt.tryCreate(maxContractIdFilters),
+          filtersByPartySizeLimit = PositiveInt.tryCreate(maxFiltersByParty)
         ),
         filters = FiltersSizeConfig(
           cumulativeSizeLimit = PositiveInt.tryCreate(maxCumulativeFilters)
         ),
         participantAuthorizationTopologyFormat = ParticipantAuthorizationTopologyFormatSizeConfig(
           partiesSizeLimit = PositiveInt.tryCreate(maxParticipantAuthorizationParties)
+        ),
+        contractIdFilter = ContractIdFilterSizeConfig(
+          contractIdSizeLimit = PositiveInt.tryCreate(maxContractIds),
+          includeInterfaceViewsSizeLimit = PositiveInt.tryCreate(maxInterfaceViews),
         ),
       )
     )
@@ -129,12 +134,29 @@ class FormatValidatorTest
       )(NoLogging, limits)
     }
 
-    cardinalityLimit("filters_by_contract_id", maxContractIdFilters) { numberOfContractIdFilters =>
+    def contractIds(n: Int): Seq[String] =
+      Seq.tabulate(n)(id => ContractId.V1(Hash.hashPrivateKey(id.toString)).coid)
+
+    cardinalityLimit("contract_id", maxContractIds) { numberOfContractIds =>
       validate(
-        EventFormat.defaultInstance.addFiltersByContractId(
-          Seq.tabulate(numberOfContractIdFilters)(id =>
-            ContractIdFilter(ContractId.V1(Hash.hashPrivateKey(id.toString)).coid, false, Seq())
-          )*
+        EventFormat.defaultInstance.withFiltersByContractId(
+          ContractIdFilter(
+            contractIds(numberOfContractIds),
+            includeCreatedEventBlob = false,
+            includeInterfaceViews = Seq(),
+          )
+        )
+      )
+    }
+
+    cardinalityLimit("include_interface_views", maxInterfaceViews) { numberOfInterfaceViews =>
+      validate(
+        EventFormat.defaultInstance.withFiltersByContractId(
+          ContractIdFilter(
+            contractIds(1),
+            includeCreatedEventBlob = false,
+            includeInterfaceViews = Seq.fill(numberOfInterfaceViews)(templateId),
+          )
         )
       )
     }
@@ -204,7 +226,7 @@ class FormatValidatorTest
     val allowContractIdFilters = AllowContractIdFilters(None)
 
     val contractIdEventFormat: EventFormat =
-      EventFormat.defaultInstance.withFiltersByContractId(protoContractIdFilters)
+      EventFormat.defaultInstance.copy(filtersByContractId = protoContractIdFilter)
     val partyEventFormat: EventFormat =
       eventFormat(Map(party -> Filters(Seq(templateFilter))), filtersForAnyParty = None)
     val anyPartyEventFormat: EventFormat =
@@ -226,7 +248,7 @@ class FormatValidatorTest
       FormatValidator.validate(updateFormat, allowContractIdFilters)(NoLogging, sizeLimitsConfig)
 
     "accept an event format with only contract id filters" in {
-      validateEventFormat(contractIdEventFormat).value.filtersByContractId should have size 1
+      validateEventFormat(contractIdEventFormat).value.filterByContractId should not be empty
     }
 
     "reject an event format mixing contract id filters with party filters" in {
@@ -271,7 +293,7 @@ class FormatValidatorTest
     "accept contract id filters with the ACS_DELTA transaction shape" in {
       validateTransactionFormat(
         TransactionFormat(Some(contractIdEventFormat), TransactionShape.TRANSACTION_SHAPE_ACS_DELTA)
-      ).value.eventFormat.filtersByContractId should have size 1
+      ).value.eventFormat.filterByContractId should not be empty
     }
 
     "reject contract id filters with the LEDGER_EFFECTS transaction shape" in {

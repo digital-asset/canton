@@ -534,7 +534,6 @@ class PackageOpsImpl(
       )
       _ <- synchronizeVetting
         .sync(newVettedPackagesState.toSet, topologyManager.psid)
-        .mapK(FutureUnlessShutdown.outcomeK)
     } yield signedTx.transaction.serial
 }
 

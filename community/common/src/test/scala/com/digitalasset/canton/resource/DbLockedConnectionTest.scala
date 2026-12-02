@@ -8,7 +8,7 @@ import com.digitalasset.canton.logging.SuppressionRule
 import com.digitalasset.canton.store.db.*
 import com.digitalasset.canton.time.{Clock, PositiveFiniteDuration, SimClock}
 import com.digitalasset.canton.tracing.TraceContext
-import com.digitalasset.canton.{BaseTest, CloseableTest, HasExecutorService}
+import com.digitalasset.canton.{BaseTest, CloseableTest, HasExecutorService, RequiresPostgresSuite}
 import org.scalatest.FutureOutcome
 import org.scalatest.wordspec.FixtureAsyncWordSpec
 import org.slf4j.event.Level
@@ -296,7 +296,7 @@ trait DbLockedConnectionTest
 
 }
 
-class DbLockedConnectionTestPostgres extends DbLockedConnectionTest {
+class DbLockedConnectionTestPostgres extends DbLockedConnectionTest with RequiresPostgresSuite {
 
   override protected lazy val setup: PostgresDbStorageSetup =
     DbStorageSetup.postgres(loggerFactory)(executorService)

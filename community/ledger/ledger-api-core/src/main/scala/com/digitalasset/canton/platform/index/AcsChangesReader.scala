@@ -25,8 +25,8 @@ import com.digitalasset.canton.platform.store.dao.events.OffsetRange
 import com.digitalasset.canton.platform.store.dao.events.OrderingUtils.offsetOrdering
 import com.digitalasset.canton.platform.store.dao.{
   DbDispatcher,
-  EventProjectionProperties,
   LedgerDaoUpdateReader,
+  TemplatePartyEventProjectionProperties,
 }
 import com.digitalasset.canton.platform.{
   InternalEventFormat,
@@ -126,12 +126,12 @@ object AcsChangesReader {
 
   private val wildcardInternalUpdateFormat: InternalUpdateFormat = {
     val wildcardEventFormat = InternalEventFormat(
-      templatePartiesFilter = TemplatePartiesFilter(
+      eventFilter = TemplatePartiesFilter(
         relation = Map.empty,
         // None means all parties known to the participant, i.e. a party-wildcard.
         templateWildcardParties = None,
       ),
-      eventProjectionProperties = EventProjectionProperties(
+      eventProjectionProperties = TemplatePartyEventProjectionProperties(
         verbose = false,
         witnessTemplateProjections = Map.empty,
       )(interfaceViewPackageUpgrade =

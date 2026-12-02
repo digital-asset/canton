@@ -139,6 +139,29 @@ class CommandDeduplicatorTest extends AsyncWordSpec with BaseTest {
       }
     }.failOnShutdown
 
+    "complain about time underflow instead of throwing for a huge duration" in {
+      val fix = mk()
+      // Too large to subtract from a java.time.Instant
+      val hugeDuration =
+        DeduplicationPeriod.DeduplicationDuration
+          .create(java.time.Duration.ofSeconds(Long.MaxValue))
+          .value
+      for {
+        error <- fix.dedup
+          .checkDuplication(changeId1Hash, hugeDuration)
+          .leftOrFail("time underflow")
+      } yield {
+        val expectedError =
+          DeduplicationPeriod.DeduplicationDuration
+            .create(
+              java.time.Duration.between(CantonTimestamp.MinValue.toInstant, clock.now.toInstant)
+            )
+            .map(duration => DeduplicationPeriodTooEarly(hugeDuration, duration))
+
+        Right(error) shouldBe expectedError
+      }
+    }.failOnShutdown
+
     "persist publication" in {
       val fix = mk()
       val offset1 = 3L

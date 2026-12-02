@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.store
 
+import cats.Eq
 import cats.data.{EitherT, OptionT}
 import cats.syntax.either.*
 import com.digitalasset.canton.config.CantonRequireTypes.NonEmptyString
@@ -257,6 +258,9 @@ final case class PendingOperation[Op <: HasProtocolVersionedWrapper[Op], SId <: 
 }
 
 object PendingOperation {
+
+  implicit def eqPendingOperation[Op <: HasProtocolVersionedWrapper[Op], SId <: Synchronizer]
+      : Eq[PendingOperation[Op, SId]] = Eq.fromUniversalEquals
 
   private[store] def create[Op <: HasProtocolVersionedWrapper[Op], SId <: Synchronizer](
       name: String,

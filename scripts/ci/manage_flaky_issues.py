@@ -36,6 +36,7 @@ from flaky_common import (
     create_issue_table_row,
     with_evidence_link,
     get_ci_commit_hash,
+    get_ci_branch,
     get_ci_job_name,
     flaky_test_project,
     release_line_field,
@@ -47,9 +48,11 @@ from flaky_common import (
     CONSECUTIVE_FAILURES_THRESHOLD,
     CONSECUTIVE_FAILURES_THRESHOLD_UNSTABLE,
     STREAK_COUNT_LIMIT,
+    FLAKY_TEST_LABEL,
     NIGHTLY_CONSECUTIVE_FAILURES,
     NIGHTLY_BROKEN_LABEL,
-    NIGHTLY_CRON_HOUR_UTC,
+    CIRCLE_NIGHTLY_CRON_UTC,
+    GHA_NIGHTLY_CRON_UTC,
     NIGHTLY_REPORT_DELAY,
     read_failing_tests,
     read_failing_test_causes,
@@ -64,6 +67,7 @@ from flaky_common import (
     is_dry_run,
     artifact_dir,
     is_github_actions_ci,
+    is_circle_ci,
     get_ci_build_url,
     get_ci_node_index,
     get_ci_parallel_run_url,
@@ -277,6 +281,8 @@ def gh_issue_create_cmd(title: str, body: str):
             "-",
             "--milestone",
             milestone,
+            "--label",
+            FLAKY_TEST_LABEL,
         ],
         stdin=body,
     )
@@ -363,6 +369,7 @@ def evidence_artifacts(package_dirs: list[str]) -> list:
             f"{dirs} in it: the investigation {packages} of this failure (README, manifest,"
             " the suite's log, a log per failing test, JUnit reports, problem lines)",
             FLAKE_PKG_RETENTION_DAYS,
+            package_dirs,
         ),
         (
             env("SHARD_BUNDLE_ARTIFACT_NAME"),
@@ -370,6 +377,7 @@ def evidence_artifacts(package_dirs: list[str]) -> list:
             env("SHARD_BUNDLE_ARTIFACT_URL"),
             "the shard bundle: all logs, JUnit reports, debug files",
             SHARD_BUNDLE_RETENTION_DAYS,
+            [],
         ),
     ]
     return [
@@ -379,8 +387,9 @@ def evidence_artifacts(package_dirs: list[str]) -> list:
             "url": url or None,
             "description": what,
             "retention_days": days,
+            "package_dirs": dirs_in_it,
         }
-        for name, artifact_id, url, what, days in candidates
+        for name, artifact_id, url, what, days, dirs_in_it in candidates
         if name
     ]
 
@@ -581,7 +590,7 @@ def _first_failure_dates(body: str) -> dict[str, Optional[str]]:
 # Nightly runs are days apart and land on non-adjacent commits, so the per-commit
 # adjacency check (are_consecutive_commits) never fires for them. Instead we ask:
 # did this test fail on each of the last N nightly runs? The nightly runs are
-# enumerated from `main` history at the nightly cron times (no CircleCI API token
+# enumerated from the current branch history at the nightly cron times (no CircleCI API token
 # exists in the repo); the current run is always counted as the most recent one.
 
 # Matches a failure-history table row, capturing (job, 40-char commit).
@@ -598,15 +607,22 @@ _NIGHTLY_ROW_DATE_RE = re.compile(
 _nightly_commits_cache: Optional[tuple] = None
 
 
-def _git_commit_before(when: datetime.datetime) -> Optional[str]:
+# On a shallow clone, fetch this many days of branch history. The streak check needs the commit
+# before each of the last 3 nightly slots. Weekday-only slots can span 5 calendar days, so 14 leaves margin.
+NIGHTLY_HISTORY_DAYS = 14
+
+
+def _git_commit_before(when: datetime.datetime, branch_name: str) -> Optional[str]:
     # `when` is a naive UTC datetime; the trailing Z makes git interpret it as
     # UTC instead of the runner's local timezone (which would skew the cutoff).
     iso = when.strftime("%Y-%m-%dT%H:%M:%SZ")
     result = subprocess.run(
-        ["git", "rev-list", "-1", f"--before={iso}", "origin/main"],
+        ["git", "rev-list", "-1", f"--before={iso}", f"refs/remotes/origin/{branch_name}"],
         capture_output=True,
         text=True,
     )
+    if result.returncode != 0:
+        print(f"Could not resolve nightly commit for {branch_name}: {result.stderr.strip()}")
     sha = result.stdout.strip()
     return sha if result.returncode == 0 and len(sha) == 40 else None
 
@@ -618,12 +634,18 @@ def _utcnow() -> datetime.datetime:
 
 def _previous_nightly_datetimes(count: int, before: datetime.datetime) -> list:
     """The `count` most recent nightly cron times strictly before `before` (Mon-Fri, UTC)."""
+    target_branch = os.environ.get("GITHUB_BASE_REF") or get_ci_branch()
+    cron = (
+        CIRCLE_NIGHTLY_CRON_UTC
+        if is_circle_ci() or target_branch == "release-line-3.7"
+        else GHA_NIGHTLY_CRON_UTC
+    )
     out: list = []
     day = before.date()
     guard = 0
     while len(out) < count and guard < 30:
         guard += 1
-        dt = datetime.datetime(day.year, day.month, day.day, NIGHTLY_CRON_HOUR_UTC, 0, 0)
+        dt = datetime.datetime.combine(day, cron)
         if dt < before and dt.weekday() < 5:  # Mon-Fri
             out.append(dt)
         day -= datetime.timedelta(days=1)
@@ -632,7 +654,7 @@ def _previous_nightly_datetimes(count: int, before: datetime.datetime) -> list:
 
 def recent_nightly_commits() -> tuple:
     """Commits of the last NIGHTLY_CONSECUTIVE_FAILURES nightly runs: the current run plus
-    the previous ones, derived from `main` history at the nightly cron times. Cached per
+    the previous ones, derived from the current branch history at the nightly cron times. Cached per
     process."""
     global _nightly_commits_cache
     if _nightly_commits_cache is not None:
@@ -643,15 +665,29 @@ def recent_nightly_commits() -> tuple:
         _nightly_commits_cache = tuple()
         return _nightly_commits_cache
 
-    fetch = subprocess.run(
-        ["git", "fetch", "--quiet", "origin", "main"], capture_output=True, text=True
-    )
-    if fetch.returncode != 0:
-        # Stale origin/main would mis-enumerate the nightly commits; log and carry on.
-        print(
-            f"recent_nightly_commits: 'git fetch origin main' failed, using local origin/main: {fetch.stderr.strip()}"
-        )
+    branch_name = get_ci_branch()
+    if not branch_name:
+        print("recent_nightly_commits: CI branch is missing; cannot resolve nightly history")
+        _nightly_commits_cache = tuple()
+        return _nightly_commits_cache
+
     now = _utcnow()
+    fetch_cmd = ["git", "fetch", "--quiet"]
+    shallow = subprocess.run(
+        ["git", "rev-parse", "--is-shallow-repository"], capture_output=True, text=True
+    )
+    if shallow.stdout.strip() == "true":
+        # A depth-1 checkout has no prior nightly commits. Cover the slots, with margin for weekends.
+        since = (now - datetime.timedelta(days=NIGHTLY_HISTORY_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        fetch_cmd.append(f"--shallow-since={since}")
+    refspec = f"+refs/heads/{branch_name}:refs/remotes/origin/{branch_name}"
+    fetch = subprocess.run([*fetch_cmd, "origin", refspec], capture_output=True, text=True)
+    if fetch.returncode != 0:
+        print(
+            f"recent_nightly_commits: fetch for branch {branch_name!r} failed: {fetch.stderr.strip()}"
+        )
+        _nightly_commits_cache = tuple()
+        return _nightly_commits_cache
     # `now` is after the current run's own nightly cron slot, so the most recent
     # cron time enumerated below resolves to `current` again. We therefore request
     # NIGHTLY_CONSECUTIVE_FAILURES slots (not N-1): the newest collapses onto
@@ -660,7 +696,7 @@ def recent_nightly_commits() -> tuple:
     # made nightly_streak's `len(last) < N` guard fail every time.
     commits = [current]
     for dt in _previous_nightly_datetimes(NIGHTLY_CONSECUTIVE_FAILURES, now):
-        sha = _git_commit_before(dt)
+        sha = _git_commit_before(dt, branch_name)
         if sha:
             commits.append(sha)
 
@@ -1163,6 +1199,7 @@ def self_test():
     test_issue_number_from_url()
     test_package_artifact_only_for_issues_with_a_package()
     test_post_evidence_comment_dedupes_and_never_raises()
+    test_gh_issue_create_cmd_labels_issue_as_flaky_test()
     test_create_issue_posts_evidence()
     test_update_issue_links_evidence_in_new_row()
     test_run_dry_run_writes_comments_without_github()
@@ -1315,6 +1352,11 @@ def test_package_artifact_only_for_issues_with_a_package():
     with_log = comments[format_issue_title("FooTest")]
     without_log = comments[format_issue_title("WARN i.g.SomeLogger")]
     assert "`FooTest/` in it: the investigation package of this failure" in with_log, with_log
+    assert (
+        "```\n/investigate-flaky-test"
+        " https://github.com/DACH-NY/canton/actions/runs/7/artifacts/11 FooTest\n```"
+    ) in with_log, with_log
+    assert "/investigate-flaky-test" not in without_log, without_log
     # Another suite's package in the shard's artifact is no evidence for this issue.
     assert "flake-pkg-test-run-7" not in without_log, without_log
     # The shard bundle, with the whole log, is listed for both.
@@ -1383,6 +1425,16 @@ def test_post_evidence_comment_dedupes_and_never_raises():
         return_value=subprocess.CompletedProcess([], 1, "", "HTTP 500"),
     ):
         assert post_evidence_comment("42", comment) is None  # must not raise
+
+
+def test_gh_issue_create_cmd_labels_issue_as_flaky_test():
+    # The flaky-test label is how issues get routed out of the general GitHub channel.
+    with patch(
+        f"{__name__}.run_gh_with_retries", return_value=subprocess.CompletedProcess([], 0, "", "")
+    ) as run:
+        gh_issue_create_cmd("[main] Flaky FooTest", "body")
+    args = run.call_args[0][0]
+    assert args[args.index("--label") + 1] == FLAKY_TEST_LABEL, args
 
 
 def test_create_issue_posts_evidence():
@@ -1585,6 +1637,7 @@ def test_recent_nightly_commits_counts_current_run_once():
     env = {
         'CIRCLECI': 'true',
         'GITHUB_ACTIONS': 'false',
+        'CIRCLE_BRANCH': 'main',
         'CIRCLE_SHA1': current,
         'CIRCLE_JOB': 'nightly_integration_test',
         'CIRCLE_NODE_INDEX': '0',
@@ -1594,7 +1647,7 @@ def test_recent_nightly_commits_counts_current_run_once():
     # to the current run's commit, each earlier one to a distinct prior commit.
     counter = {'i': 0}
 
-    def fake_before(_dt):
+    def fake_before(_dt, _branch_name):
         i = counter['i']
         counter['i'] += 1
         if i == 0:
@@ -1620,6 +1673,212 @@ def test_recent_nightly_commits_counts_current_run_once():
     assert current in result
     for p in priors:
         assert p in result, f"prior commit {p} missing from {result}"
+
+
+def test_recent_nightly_commits_deepens_shallow_clone():
+    """A depth-1 checkout has no earlier nightly commits, so without a deepening fetch
+    the streak check silently never fires. Only shallow clones get --shallow-since."""
+    global _nightly_commits_cache
+    current = format(0xC, '040x')
+    env = {
+        'CIRCLECI': 'true',
+        'GITHUB_ACTIONS': 'false',
+        'CIRCLE_BRANCH': 'main',
+        'CIRCLE_SHA1': current,
+        'CIRCLE_JOB': 'nightly_integration_test',
+        'CIRCLE_NODE_INDEX': '0',
+        'CIRCLE_BUILD_URL': 'https://circleci.com/gh/DACH-NY/canton/0000',
+    }
+
+    def fetch_args(is_shallow):
+        calls = []
+
+        def fake_run(cmd, **_kwargs):
+            calls.append(cmd)
+            out = ('true' if is_shallow else 'false') if 'rev-parse' in cmd else ''
+            return subprocess.CompletedProcess(cmd, 0, out, '')
+
+        with (
+            patch.dict(os.environ, env, clear=False),
+            patch(f'{__name__}.subprocess.run', side_effect=fake_run),
+            patch(f'{__name__}._git_commit_before', return_value=None),
+        ):
+            recent_nightly_commits()
+        return next(c for c in calls if 'fetch' in c)
+
+    saved_cache = _nightly_commits_cache
+    try:
+        _nightly_commits_cache = None
+        assert any(a.startswith('--shallow-since=') for a in fetch_args(True))
+        _nightly_commits_cache = None
+        assert not any(a.startswith('--shallow-since=') for a in fetch_args(False))
+    finally:
+        _nightly_commits_cache = saved_cache
+
+
+def test_nightly_schedule_uses_ci_and_release_line():
+    before = datetime.datetime(2026, 12, 1, 12)
+    cases = [
+        ({"CIRCLECI": "true", "CIRCLE_BRANCH": "main"}, datetime.datetime(2026, 11, 30, 22)),
+        (
+            {"GITHUB_ACTIONS": "true", "GITHUB_REF_NAME": "main"},
+            datetime.datetime(2026, 12, 1, 5, 30),
+        ),
+        (
+            {"GITHUB_ACTIONS": "true", "GITHUB_REF_NAME": "release-line-3.8"},
+            datetime.datetime(2026, 12, 1, 5, 30),
+        ),
+        (
+            {
+                "GITHUB_ACTIONS": "true",
+                "GITHUB_HEAD_REF": "feature",
+                "GITHUB_BASE_REF": "release-line-3.7",
+            },
+            datetime.datetime(2026, 11, 30, 22),
+        ),
+    ]
+    for env, expected in cases:
+        with patch.dict(os.environ, env, clear=True):
+            assert _previous_nightly_datetimes(1, before) == [expected]
+
+
+def test_recent_nightly_commits_fetches_current_branch():
+    global _nightly_commits_cache
+    current = "c" * 40
+    cases = [
+        ({"GITHUB_ACTIONS": "true", "GITHUB_REF_NAME": "main", "GITHUB_SHA": current}, "main"),
+        (
+            {
+                "GITHUB_ACTIONS": "true",
+                "GITHUB_REF_NAME": "release-line-3.8",
+                "GITHUB_SHA": current,
+            },
+            "release-line-3.8",
+        ),
+        (
+            {"CIRCLECI": "true", "CIRCLE_BRANCH": "release-line-3.8", "CIRCLE_SHA1": current},
+            "release-line-3.8",
+        ),
+    ]
+    saved_cache = _nightly_commits_cache
+    try:
+        for env, branch_name in cases:
+            for shallow in (True, False):
+                calls = []
+
+                def fake_run(cmd, **_kwargs):
+                    calls.append(cmd)
+                    stdout = ("true" if shallow else "false") if "rev-parse" in cmd else ""
+                    return subprocess.CompletedProcess(cmd, 0, stdout, "")
+
+                _nightly_commits_cache = None
+                with (
+                    patch.dict(os.environ, env, clear=True),
+                    patch(f'{__name__}.subprocess.run', side_effect=fake_run),
+                    patch(f'{__name__}._git_commit_before', return_value=None) as lookup,
+                ):
+                    assert recent_nightly_commits() == (current,)
+                fetch = next(cmd for cmd in calls if "fetch" in cmd)
+                assert fetch[-2:] == [
+                    "origin",
+                    f"+refs/heads/{branch_name}:refs/remotes/origin/{branch_name}",
+                ]
+                assert any(arg.startswith("--shallow-since=") for arg in fetch) == shallow
+                assert all(call.args[1] == branch_name for call in lookup.call_args_list)
+    finally:
+        _nightly_commits_cache = saved_cache
+
+
+def test_git_commit_before_uses_requested_branch():
+    commit = "a" * 40
+    with patch(
+        f'{__name__}.subprocess.run',
+        return_value=subprocess.CompletedProcess([], 0, commit, ""),
+    ) as run:
+        assert _git_commit_before(datetime.datetime(2026, 12, 1), "release-line-3.8") == commit
+    assert run.call_args.args[0][-1] == "refs/remotes/origin/release-line-3.8"
+
+
+def test_recent_nightly_commits_with_shallow_git_checkout(tmp_path, monkeypatch):
+    global _nightly_commits_cache
+    source = tmp_path / "source"
+    source.mkdir()
+
+    def git(*args, cwd=source, env=None):
+        return subprocess.run(
+            ["git", *args], cwd=cwd, env=env, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    git("init", "--initial-branch=main")
+    git("config", "user.name", "CI Test")
+    git("config", "user.email", "ci-test@example.invalid")
+
+    def commit(date):
+        env = {**os.environ, "GIT_AUTHOR_DATE": date, "GIT_COMMITTER_DATE": date}
+        git("commit", "--allow-empty", "-m", date, env=env)
+        return git("rev-parse", "HEAD")
+
+    commit("2026-11-25T04:00:00Z")
+    git("switch", "-c", "release-line-3.8")
+    friday = commit("2026-11-27T04:00:00Z")
+    monday = commit("2026-11-30T04:00:00Z")
+    current = commit("2026-12-01T04:00:00Z")
+    git("switch", "main")
+    commit("2026-11-30T03:00:00Z")
+    clone = tmp_path / "checkout"
+    git("clone", "--depth=1", "--branch=main", source.as_uri(), str(clone))
+
+    saved_cache = _nightly_commits_cache
+    _nightly_commits_cache = None
+    try:
+        monkeypatch.chdir(clone)
+        env = {
+            "PATH": os.environ["PATH"],
+            "GITHUB_ACTIONS": "true",
+            "GITHUB_REF_NAME": "release-line-3.8",
+            "GITHUB_SHA": current,
+        }
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch(f'{__name__}._utcnow', return_value=datetime.datetime(2026, 12, 1, 8)),
+        ):
+            assert recent_nightly_commits() == (current, monday, friday)
+    finally:
+        _nightly_commits_cache = saved_cache
+
+
+def test_recent_nightly_commits_missing_branch_or_failed_fetch(capsys):
+    global _nightly_commits_cache
+    current = "c" * 40
+    saved_cache = _nightly_commits_cache
+    try:
+        _nightly_commits_cache = None
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "GITHUB_SHA": current}, clear=True):
+            assert recent_nightly_commits() == ()
+        assert "branch is missing" in capsys.readouterr().out
+
+        _nightly_commits_cache = None
+        env = {
+            "GITHUB_ACTIONS": "true",
+            "GITHUB_SHA": current,
+            "GITHUB_REF_NAME": "release-line-3.8",
+        }
+
+        def fake_run(cmd, **_kwargs):
+            if "fetch" in cmd:
+                return subprocess.CompletedProcess(cmd, 1, "", "fetch failed")
+            return subprocess.CompletedProcess(cmd, 0, "false", "")
+
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch(f'{__name__}.subprocess.run', side_effect=fake_run),
+            patch(f'{__name__}._git_commit_before') as lookup,
+        ):
+            assert recent_nightly_commits() == ()
+            lookup.assert_not_called()
+        assert "fetch failed" in capsys.readouterr().out
+    finally:
+        _nightly_commits_cache = saved_cache
 
 
 def test_update_issue_nightly_streak_labels_and_returns():

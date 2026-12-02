@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.logging
 
+import cats.syntax.eq.*
 import ch.qos.logback.classic.{Level, Logger}
 
 /** Set of utility methods to access logging information of this node */
@@ -23,7 +24,7 @@ object NodeLoggingUtil {
       System.setProperty("LOG_LEVEL_CANTON", level)
 
     val logger = getLogger(loggerName)
-    if (level == "null")
+    if (level === "null")
       logger.setLevel(null)
     else
       logger.setLevel(Level.valueOf(level))

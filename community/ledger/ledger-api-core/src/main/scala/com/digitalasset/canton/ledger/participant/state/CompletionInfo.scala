@@ -6,7 +6,11 @@ package com.digitalasset.canton.ledger.participant.state
 import com.daml.logging.entries.{LoggingValue, ToLoggingValue}
 import com.digitalasset.canton.config.RequireTypes.NonNegativeLong
 import com.digitalasset.canton.data.DeduplicationPeriod
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.daml.lf.data.Ref
 
 /** Information about a completion for a submission.
@@ -45,10 +49,14 @@ final case class CompletionInfo(
     optDeduplicationPeriod: Option[DeduplicationPeriod],
     submissionId: Option[Ref.SubmissionId],
     paidTrafficCost: NonNegativeLong,
-) extends PrettyPrinting {
+) extends PrettyPrintingFromCompanion {
   def changeId: ChangeId = ChangeId(userId, commandId, actAs.toSet)
 
-  override protected def pretty: Pretty[CompletionInfo.this.type] = prettyOfClass(
+  override def prettyCompanion: PrettyPrintingCompanion[CompletionInfo] = CompletionInfo
+}
+
+object CompletionInfo extends PrettyPrintingCompanion[CompletionInfo] {
+  override protected val pretty: Pretty[CompletionInfo] = prettyOfClass(
     param("actAs", _.actAs.mkShow()),
     param("commandId", _.commandId),
     param("userId", _.userId),
@@ -57,9 +65,7 @@ final case class CompletionInfo(
     param("paidTrafficCost", _.paidTrafficCost),
     indicateOmittedFields,
   )
-}
 
-object CompletionInfo {
   implicit val `CompletionInfo to LoggingValue`: ToLoggingValue[CompletionInfo] = {
     case CompletionInfo(
           actAs,

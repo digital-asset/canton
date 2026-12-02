@@ -565,7 +565,7 @@ abstract class UpgradesMatrixIntegration(
                   filtersByParty = Map(setupData.alice -> filters),
                   filtersForAnyParty = None,
                   verbose = false,
-                  filtersByContractId = Seq.empty,
+                  filtersByContractId = None,
                 ),
                 validAtOffset = offset,
                 includeIncompleteReassignments = false,

@@ -225,6 +225,11 @@ final class TypingSpec extends AnyWordSpec with TableDrivenPropertyChecks with M
         // ExpCaseUnit
         E"Λ (σ : ⋆). λ (e₁ : Unit) (e₂: σ) → (( case e₁ of () → e₂ ))" ->
           T"∀ (σ : ⋆). Unit → σ → (( σ ))",
+        // ExpCase on a scrutinee whose type is a synonym
+        E"Λ (σ : ⋆). λ (e : ||Mod:SynList Int64||) (c: σ) → (( case e of Nil → c | Cons x y → c ))" ->
+          T"∀ (σ : ⋆). ||Mod:SynList Int64|| → σ → (( σ ))",
+        E"Λ (σ : ⋆). λ (f : ||Mod:SynFunc Int64 (||Mod:SynList Int64||)||) (x: Int64) (c: σ) → (( case f x of Nil → c | Cons h t → c ))" ->
+          T"∀ (σ : ⋆). ||Mod:SynFunc Int64 (||Mod:SynList Int64||)|| → Int64 → σ → (( σ ))",
         // ExpDefault
         E"Λ (τ : ⋆) (σ : ⋆). λ (e₁ : τ) (e₂: σ) → (( case e₁ of _ → e₂ ))" ->
           T"∀ (τ : ⋆) (σ : ⋆). τ → σ → (( σ ))",
@@ -1788,43 +1793,6 @@ final class TypingSpec extends AnyWordSpec with TableDrivenPropertyChecks with M
         pkgId = defaultPackageId,
         mod = mod,
       )
-    }
-
-    "expand type synonyms correctly" in {
-      val testCases = Table(
-        "expression" ->
-          "expected type",
-        E"(( λ (e : ||Mod:SynInt||) → () )) " ->
-          T"(( Int64 → Unit ))",
-        E"(( λ (e : ||Mod:SynSynInt||) → () )) " ->
-          T"(( Int64 → Unit ))",
-        E"(( λ (e : ||Mod:SynIdentity Int64||) → () )) " ->
-          T"(( Int64 → Unit ))",
-        E"(( λ (e : ||Mod:SynIdentity ||Mod:SynIdentity Int64|| ||) → () )) " ->
-          T"(( Int64 → Unit ))",
-        E"(( λ (e : ||Mod:SynList Date||) → () )) " ->
-          T"(( List Date → Unit ))",
-        E"(( λ (e : ||Mod:SynSelfFunc Text||) → () )) " ->
-          T"(( (Text → Text) → Unit ))",
-        E"(( λ (e : ||Mod:SynFunc Text Date||) → () )) " ->
-          T"(( (Text → Date) → Unit ))",
-        E"(( λ (e : ||Mod:SynPair Text Date||) → () )) " ->
-          T"(( <one:Text, two: Date> → Unit ))",
-        E"(( λ (e : forall (a:*) . a) → () )) " ->
-          T"(( (forall (a:*) . a) → Unit ))",
-        E"(( λ (e : ||Mod:SynIdentity (forall (a:*) . a)||) → () )) " ->
-          T"(( (forall (a:*) . a) → Unit ))",
-        E"(( λ (e : forall (a:*) . ||Mod:SynIdentity a||) → () )) " ->
-          T"(( (forall (a:*) . a) → Unit ))",
-        E"(( λ (e : ||Mod:SynHigh List||) → () )) " ->
-          T"(( List Int64 → Unit ))",
-        E"(( λ (e : ||Mod:SynHigh2 GenMap Party||) → () )) " ->
-          T"(( (GenMap Party Party) → Unit ))",
-      )
-
-      forEvery(testCases) { (exp: Expr, expectedType: Type) =>
-        env.expandTypeSynonyms(env.typeOfTopExpr(exp)) shouldBe expectedType
-      }
     }
 
     // TEST_EVIDENCE: Integrity: ill-formed type synonyms applications are rejected

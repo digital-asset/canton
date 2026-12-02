@@ -58,6 +58,28 @@ message TopologyTransaction {
   com.daml.ledger.api.v2.TraceContext trace_context = 6;
 }
 
+// A topology event is a change to the topology of the ledger. It can be one of the following:
+// - a change to the authorization of a participant for a party (``ParticipantAuthorizationChanged``)
+// - a revocation of the authorization of a participant for a party (``ParticipantAuthorizationRevoked``)
+// - an addition of a new authorization of a participant for a party (``ParticipantAuthorizationAdded``)
+// - an onboarding of a new party with a participant (``ParticipantAuthorizationOnboarding``)
+//
+// The effective hosting on a synchronizer combines several topology mappings:
+//
+// - ``PartyToParticipant``: the permission requested for each hosting participant of the party.
+// - ``ParticipantSynchronizerPermission``: the maximum permission of a participant on the synchronizer, independent
+//   of the party. The effective permission is the lower of the ``PartyToParticipant`` and the
+//   ``ParticipantSynchronizerPermission`` permissions.
+// - ``SynchronizerTrustCertificate``: a participant hosts parties on the synchronizer only while it has this certificate.
+// - The onboarding restriction in the synchronizer parameters: on a restricted synchronizer, only participants with a
+//   ``ParticipantSynchronizerPermission`` can join.
+//
+// Only the ``PartyToParticipant`` changes are reported here, with their unlowered permissions. As a consequence:
+//
+// - The reported permission can be higher than the effective one, when a ``ParticipantSynchronizerPermission`` lowers it.
+// - Creating, changing or removing a ``ParticipantSynchronizerPermission`` produces no event.
+// - When a participant leaves the synchronizer (its ``SynchronizerTrustCertificate`` is removed), only the revocation of
+//   its admin party is reported. Its other ``PartyToParticipant`` entries are not reported as revoked.
 message TopologyEvent {
   // Required
   oneof event {

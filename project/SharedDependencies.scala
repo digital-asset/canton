@@ -38,13 +38,13 @@ object SharedDependencies {
   lazy val logback_classic = "ch.qos.logback" % "logback-classic" % logback_version
   lazy val logback_core = "ch.qos.logback" % "logback-core" % logback_version
   lazy val auth0_java = "com.auth0" % "java-jwt" % "4.2.1"
-  lazy val auth0_jwks = "com.auth0" % "jwks-rsa" % "0.21.2"
+  lazy val auth0_jwks = "com.auth0" % "jwks-rsa" % "0.24.2"
   lazy val jackson_annotations = "com.fasterxml.jackson.core" % "jackson-annotations" % "2.22"
   lazy val fasterjackson_core = "com.fasterxml.jackson.core" % "jackson-core" % jackson_version
   lazy val jackson_databind = "com.fasterxml.jackson.core" % "jackson-databind" % jackson_version
   lazy val google_common_protos = "com.google.api.grpc" % "proto-google-common-protos" % "2.59.2"
   lazy val google_findbugs = "com.google.code.findbugs" % "jsr305" % "3.0.2"
-  lazy val guava = "com.google.guava" % "guava" % "33.3.0-jre"
+  lazy val guava = "com.google.guava" % "guava" % "33.8.0-jre"
   lazy val google_protobuf_java = "com.google.protobuf" % "protobuf-java" % protobuf_version
   lazy val google_protobuf_java_util =
     "com.google.protobuf" % "protobuf-java-util" % protobuf_version
@@ -114,7 +114,7 @@ object SharedDependencies {
   lazy val reactivestreams_tck =
     "org.reactivestreams" % "reactive-streams-tck" % reactivestreams_version
   lazy val scalaz_scalacheck_binding =
-    "org.scalaz" % "scalaz-scalacheck-binding_2.13" % "7.2.33-scalacheck-1.15"
+    "org.scalaz" % "scalaz-scalacheck-binding_2.13" % "7.2.36-scalacheck-1.15"
   lazy val org_slf4j_jul_to_slf4j = "org.slf4j" % "jul-to-slf4j" % "2.0.20"
 
   // Only daml consumes these, via the generated json. Nothing in this build declares or

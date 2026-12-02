@@ -3,9 +3,14 @@
 
 package com.digitalasset.canton.crypto
 
-import com.digitalasset.canton.config.CantonRequireTypes.String68
+import com.digitalasset.canton.config.CantonRequireTypes.{String300, String68}
 import com.digitalasset.canton.config.RequireTypes.ExistingFile
-import com.digitalasset.canton.config.{DefaultProcessingTimeouts, PemFile, PositiveFiniteDuration}
+import com.digitalasset.canton.config.{
+  DefaultProcessingTimeouts,
+  GeneratorsConfig,
+  PemFile,
+  PositiveFiniteDuration,
+}
 import com.digitalasset.canton.crypto.provider.jce.JcePrivateCrypto
 import com.digitalasset.canton.crypto.provider.symbolic.SymbolicCrypto
 import com.digitalasset.canton.data.CantonTimestamp
@@ -18,9 +23,11 @@ import magnolify.scalacheck.auto.*
 import org.scalacheck.*
 
 import scala.annotation.nowarn
+import scala.util.Random
 
 object GeneratorsCrypto {
   import Generators.*
+  import GeneratorsConfig.*
   import com.digitalasset.canton.data.GeneratorsDataTime.*
   import org.scalatest.EitherValues.*
 
@@ -51,18 +58,17 @@ object GeneratorsCrypto {
   )
 
   val validUsageGen: Gen[Set[SigningKeyUsage]] = for {
-    usages <- Gen.someOf(SigningKeyUsage.All)
+    usages <- Gen.atLeastOne(SigningKeyUsage.All)
     if SigningKeyUsage.isUsageValid(NonEmptyUtil.fromUnsafe(usages.toSet))
   } yield usages.toSet
 
-  // TODO(#15813): Change arbitrary signing keys to match real keys
-  implicit val signingPublicKeyArb: Arbitrary[SigningPublicKey] = Arbitrary(for {
-    key <- Arbitrary.arbitrary[ByteString]
+  // Generator for a key that contains the usages passed as parameter
+  def signingKeyWithUsages(withUsages: Set[SigningKeyUsage]): Gen[SigningPublicKey] = for {
     keySpec <- Arbitrary.arbitrary[SigningKeySpec]
-    format = CryptoKeyFormat.Symbolic
     usage <- nonEmptySetGen(Arbitrary(Gen.oneOf(SigningKeyUsage.All.toList)))
+      .map(_ ++ withUsages)
       .suchThat(usagesNE => SigningKeyUsage.isUsageValid(usagesNE))
-  } yield SigningPublicKey.create(format, key, keySpec, usage).value)
+  } yield JcePrivateCrypto.generateSigningKeypair(keySpec, usage).value.publicKey
 
   @nowarn("msg=Raw in object SignatureFormat is deprecated")
   implicit val signatureFormatArb: Arbitrary[SignatureFormat] = genArbitrary
@@ -141,7 +147,7 @@ object GeneratorsCrypto {
     } yield MultiHashSignature.create(
       signature,
       InclusionPath.tryCreate(index, siblings),
-      MultiHashSignature.LeafSalt.tryCreate(salt),
+      MultiHashSignature.LeafSalt.create(salt).value,
     )
   )
 
@@ -163,17 +169,62 @@ object GeneratorsCrypto {
     loggerFactoryNotUsed,
   )
 
-  // TODO(#15813): Change arbitrary encryption keys to match real keys
-  implicit val encryptionPublicKeyArb: Arbitrary[EncryptionPublicKey] = Arbitrary(for {
-    key <- Arbitrary.arbitrary[ByteString]
-    keySpec <- Arbitrary.arbitrary[EncryptionKeySpec]
-    format = CryptoKeyFormat.Symbolic
-  } yield EncryptionPublicKey.create(format, key, keySpec).value)
+  private val encryptionKeyPairPerSpecCount = 5
+
+  // Creating real instance of keys is expensive,
+  // so we create a small number of them and then pick one of them randomly
+  private lazy val encryptionKeyPairs: Map[EncryptionKeySpec, Seq[EncryptionKeyPair]] =
+    Seq(EncryptionKeySpec.EcP256, EncryptionKeySpec.Rsa2048).map { keySpec =>
+      keySpec ->
+        (0 until encryptionKeyPairPerSpecCount).map { _ =>
+          JcePrivateCrypto.generateEncryptionKeypair(keySpec).value
+        }
+    }.toMap
+
+  implicit val encryptionKeyPairArb: Arbitrary[EncryptionKeyPair] = Arbitrary(
+    Arbitrary
+      .arbitrary[EncryptionKeySpec]
+      .map { keySpec =>
+        val randomIndex = Random.nextInt(encryptionKeyPairPerSpecCount)
+        encryptionKeyPairs(keySpec)(randomIndex)
+      }
+  )
+
+  implicit val encryptionPrivateKeyArb: Arbitrary[EncryptionPrivateKey] = Arbitrary(
+    encryptionKeyPairArb.arbitrary.map(_.privateKey)
+  )
+
+  implicit val encryptionPublicKeyArb: Arbitrary[EncryptionPublicKey] = Arbitrary(
+    encryptionKeyPairArb.arbitrary.map(_.publicKey)
+  )
+
+  implicit val signingKeyPairArb: Arbitrary[SigningKeyPair] = Arbitrary(
+    for {
+      keySpec <- Arbitrary.arbitrary[SigningKeySpec]
+      usage <- validUsageGen
+    } yield JcePrivateCrypto
+      .generateSigningKeypair(keySpec, NonEmptyUtil.fromUnsafe(usage))
+      .value
+  )
+
+  implicit val signingPublicKeyArb: Arbitrary[SigningPublicKey] = Arbitrary(
+    signingKeyPairArb.arbitrary.map(_.publicKey)
+  )
+
+  implicit val signingPrivateKeyArb: Arbitrary[SigningPrivateKey] = Arbitrary(
+    signingKeyPairArb.arbitrary.map(_.privateKey)
+  )
+
+  implicit val cryptoKeyPairArb: Arbitrary[CryptoKeyPair[PublicKey, PrivateKey]] =
+    arbitraryForAllSubclasses(classOf[CryptoKeyPair[PublicKey, PrivateKey]])(
+      GeneratorForClass(encryptionKeyPairArb.arbitrary, classOf[EncryptionKeyPair]),
+      GeneratorForClass(signingKeyPairArb.arbitrary, classOf[SigningKeyPair]),
+    )
 
   implicit val publicKeyArb: Arbitrary[PublicKey] =
     arbitraryForAllSubclasses(classOf[PublicKey])(
-      GeneratorForClass(Arbitrary.arbitrary[SigningPublicKey], classOf[SigningPublicKey]),
-      GeneratorForClass(Arbitrary.arbitrary[EncryptionPublicKey], classOf[EncryptionPublicKey]),
+      GeneratorForClass(signingPublicKeyArb.arbitrary, classOf[SigningPublicKey]),
+      GeneratorForClass(encryptionPublicKeyArb.arbitrary, classOf[EncryptionPublicKey]),
     )
 
   // Test key intended for signing an unassignment result message.
@@ -227,4 +278,60 @@ object GeneratorsCrypto {
   implicit val validatedPemFile: Arbitrary[Option[ValidatedPemCertificate]] = Arbitrary(
     Gen.oneOf(None, Some(validatedPemString))
   )
+
+  implicit val secureRandomnessArb: Arbitrary[SecureRandomness] = Arbitrary(
+    Arbitrary
+      .arbitrary[ByteString]
+      .map(byteString => SecureRandomness.fromByteString(16)(byteString.substring(0, 16)).value)
+  )
+
+  implicit val pbkdfSchemeArb: Arbitrary[PbkdfScheme] = genArbitrary
+
+  implicit val passwordBasedEncryptedArb: Arbitrary[PasswordBasedEncrypted] = Arbitrary(
+    for {
+      ciphertext <- Arbitrary.arbitrary[ByteString]
+      symmetricKeyScheme <- Arbitrary.arbitrary[SymmetricKeyScheme]
+      pbkdfScheme <- Arbitrary.arbitrary[PbkdfScheme]
+      secureRandomness <- Arbitrary.arbitrary[SecureRandomness]
+    } yield PasswordBasedEncrypted(
+      ciphertext = ciphertext,
+      symmetricKeyScheme = symmetricKeyScheme,
+      pbkdfScheme = pbkdfScheme,
+      salt = secureRandomness,
+    )
+  )
+
+  implicit val keyName: Arbitrary[KeyName] = Arbitrary(
+    Arbitrary.arbitrary[String300].map(KeyName.apply)
+  )
+
+  implicit val encryptionPublicKeyWithNameArb: Arbitrary[EncryptionPublicKeyWithName] = Arbitrary(
+    for {
+      publicKey <- Arbitrary.arbitrary[EncryptionPublicKey]
+      nameO <- Gen.option(Arbitrary.arbitrary[KeyName])
+    } yield EncryptionPublicKeyWithName(
+      publicKey = publicKey,
+      name = nameO,
+    )
+  )
+
+  implicit val signingPublicKeyWithNameArb: Arbitrary[SigningPublicKeyWithName] = Arbitrary(
+    for {
+      publicKey <- Arbitrary.arbitrary[SigningPublicKey]
+      nameO <- Gen.option(Arbitrary.arbitrary[KeyName])
+    } yield SigningPublicKeyWithName(
+      publicKey = publicKey,
+      name = nameO,
+    )
+  )
+
+  implicit val publicKeyWithNameArb: Arbitrary[PublicKeyWithName] =
+    arbitraryForAllSubclasses(classOf[PublicKeyWithName])(
+      GeneratorForClass(
+        encryptionPublicKeyWithNameArb.arbitrary,
+        classOf[EncryptionPublicKeyWithName],
+      ),
+      GeneratorForClass(signingPublicKeyWithNameArb.arbitrary, classOf[SigningPublicKeyWithName]),
+    )
+
 }

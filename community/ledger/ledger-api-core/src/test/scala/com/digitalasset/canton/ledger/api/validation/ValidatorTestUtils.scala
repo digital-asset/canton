@@ -44,9 +44,9 @@ trait ValidatorTestUtils extends Matchers with Inside with OptionValues with Eit
   protected val updateId = TestUpdateId("42")
   protected val ledgerEnd = Some(Offset.tryFromLong(1000))
   protected val contractId = ContractId.V1.assertFromString("00" * 32 + "0001")
-  protected val protoContractIdFilters = Seq(
+  protected val protoContractIdFilter = Some(
     ProtoContractIdFilter(
-      contractId = contractId.coid,
+      contractId = Seq(contractId.coid),
       includeCreatedEventBlob = false,
       includeInterfaceViews = Seq.empty,
     )

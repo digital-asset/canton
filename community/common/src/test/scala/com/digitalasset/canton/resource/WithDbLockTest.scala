@@ -81,7 +81,11 @@ trait WithDbLockTest extends FixtureAsyncWordSpec with BaseTest with HasExecutio
       // just delay long enough so un-synchronized calls would likely be noticed
       FutureUtil.doNotAwait(
         clock
-          .scheduleAfter(_ => promise.success(()), "WithDbLockTest", ofMillis(50))
+          .scheduleAfterCancelledOnShutdown(
+            _ => promise.success(()),
+            "WithDbLockTest",
+            ofMillis(50),
+          )
           .failOnShutdown("delay"),
         "delay",
       )

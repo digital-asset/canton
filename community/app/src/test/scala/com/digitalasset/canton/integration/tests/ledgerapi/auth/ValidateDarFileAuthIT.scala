@@ -12,17 +12,17 @@ import com.digitalasset.canton.util.BinaryFileUtil
 import scala.concurrent.Future
 
 final class ValidateDarFileAuthIT
-    extends PublicServiceCallAuthTests
+    extends AdminServiceCallAuthTests
     with ApiAreaScopeServiceCallAuthTests {
   registerPlugin(new UseH2(loggerFactory))
   registerPlugin(new UseBftSequencer(loggerFactory))
 
   override def serviceCallName: String = "PackageManagementService#ValidateDarFile"
 
-  override def apiAreaScopeBaseToken = standardToken(randomPartyActUser)
+  override def apiAreaScopeBaseToken = adminToken
   override def apiAreaScopeRestrictions = List(
-    List(ClaimApiArea.ledgerRead.area) -> true,
-    List(ClaimApiArea.partiesAllocate.area) -> false,
+    List(ClaimApiArea.packagesWrite.area) -> true,
+    List(ClaimApiArea.ledgerRead.area) -> false,
   )
 
   lazy private val request = {

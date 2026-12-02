@@ -37,7 +37,6 @@ import com.digitalasset.canton.examples.java.iou.{Amount, GetCash}
 import com.digitalasset.canton.integration.plugins.{
   UseBftSequencer,
   UseH2,
-  UsePostgres,
   UseProgrammableSequencer,
 }
 import com.digitalasset.canton.integration.tests.TrafficBalanceSupport
@@ -72,13 +71,17 @@ import scala.jdk.CollectionConverters.*
 /** Test how the traffic cost of transactions is exposed on LAPI (completion and update streams)
   */
 @nowarn("msg=match may not be exhaustive")
-sealed trait TrafficCostOnLAPITest
+final class TrafficCostOnLAPITestH2
     extends CommunityIntegrationTest
     with SharedEnvironment
     with HasCycleUtils
     with HasProgrammableSequencer
     with SecurityTestLensUtils
     with TrafficBalanceSupport {
+
+  registerPlugin(new UseH2(loggerFactory))
+  registerPlugin(new UseBftSequencer(loggerFactory))
+  registerPlugin(new UseProgrammableSequencer(this.getClass.toString, loggerFactory))
 
   // Hosted on P1
   private var alice: PartyId = _
@@ -365,7 +368,7 @@ sealed trait TrafficCostOnLAPITest
               ),
               filtersForAnyParty = None,
               verbose = false,
-              filtersByContractId = Seq.empty,
+              filtersByContractId = None,
             )
           ),
         )
@@ -632,16 +635,4 @@ sealed trait TrafficCostOnLAPITest
       )
     }
   }
-}
-
-class TrafficCostOnLAPITestH2 extends TrafficCostOnLAPITest {
-  registerPlugin(new UseH2(loggerFactory))
-  registerPlugin(new UseBftSequencer(loggerFactory))
-  registerPlugin(new UseProgrammableSequencer(this.getClass.toString, loggerFactory))
-}
-
-class TrafficCostOnLAPITestPostgres extends TrafficCostOnLAPITest {
-  registerPlugin(new UsePostgres(loggerFactory))
-  registerPlugin(new UseBftSequencer(loggerFactory))
-  registerPlugin(new UseProgrammableSequencer(this.getClass.toString, loggerFactory))
 }

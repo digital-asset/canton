@@ -4,6 +4,7 @@
 package com.digitalasset.canton.topology
 
 import cats.data.EitherT
+import cats.syntax.eq.*
 import com.digitalasset.canton.SynchronizerAlias
 import com.digitalasset.canton.common.sequencer.RegisterTopologyTransactionHandle
 import com.digitalasset.canton.config.TopologyConfig
@@ -89,11 +90,11 @@ trait SynchronizerOutboxDispatchHelper extends NamedLogging {
       transactions: Seq[GenericSignedTopologyTransaction]
   ): FutureUnlessShutdown[Seq[GenericSignedTopologyTransaction]] =
     FutureUnlessShutdown.pure(
-      transactions.filter(x => x.mapping.restrictedToSynchronizer.forall(_ == psid.logical))
+      transactions.filter(x => x.mapping.restrictedToSynchronizer.forall(_ === psid.logical))
     )
 
   protected def isFailedState(response: TopologyTransactionsBroadcast.State): Boolean =
-    response == TopologyTransactionsBroadcast.State.Failed
+    response === TopologyTransactionsBroadcast.State.Failed
 
   def isExpectedState(state: TopologyTransactionsBroadcast.State): Boolean = state match {
     case TopologyTransactionsBroadcast.State.Failed => false
@@ -160,7 +161,7 @@ trait SynchronizerOutboxDispatch extends NamedLogging with FlagCloseable {
           AllExceptionRetryPolicy,
         )
         .map { responses =>
-          if (responses.sizeCompare(transactions) != 0) {
+          if (responses.sizeCompare(transactions) =!= 0) {
             logger.error(
               s"Topology request contained ${transactions.length} txs, but I received responses for ${responses.length}"
             )

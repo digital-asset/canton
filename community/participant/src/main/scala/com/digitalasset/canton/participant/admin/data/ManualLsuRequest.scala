@@ -65,6 +65,8 @@ object ManualLsuRequest {
           "successor_physical_synchronizer_id",
         )
 
+      forceFlags <- request.forceFlags.traverse(LsuForceFlag.fromProtoV30).map(_.toSet)
+
       upgradeTimeO <- request.upgradeTime.traverse(CantonTimestamp.fromProtoTimestamp)
 
       successorConnectionConfiguration <- request.successorConnectionConfiguration match {
@@ -83,6 +85,7 @@ object ManualLsuRequest {
         currentPsid = currentPsid,
         successorPsid = successorPsid,
         successorConnectionConfiguration = successorConnectionConfiguration,
+        forceFlags = forceFlags,
       ).leftMap(InvariantViolation(None, _))
 
     } yield ManualLsuRequest(
@@ -96,6 +99,7 @@ object ManualLsuRequest {
       currentPsid: PhysicalSynchronizerId,
       successorPsid: PhysicalSynchronizerId,
       successorConnectionConfiguration: SuccessorConnectionConfiguration,
+      forceFlags: Set[LsuForceFlag],
   ): Either[String, Unit] = for {
     _ <- Either.cond(
       currentPsid.logical == successorPsid.logical,
@@ -107,6 +111,13 @@ object ManualLsuRequest {
       currentPsid < successorPsid,
       (),
       s"Current physical synchronizer id must be smaller than the successor. Found: $currentPsid and $successorPsid",
+    )
+
+    _ <- LsuForceFlag.checkConsecutiveSerial(
+      currentPsid,
+      successorPsid,
+      forceFlags,
+      isClientCheck = false,
     )
 
     _ <- successorConnectionConfiguration match {

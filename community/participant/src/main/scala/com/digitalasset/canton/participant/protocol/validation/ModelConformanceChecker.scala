@@ -70,7 +70,6 @@ import com.digitalasset.canton.{LfPackageId, LfPartyId, checked}
 import com.digitalasset.daml.lf.data.Ref.{CommandId, PackageId, PackageName}
 import com.digitalasset.daml.lf.data.Relation
 import com.digitalasset.daml.lf.engine.Blinding
-import com.digitalasset.daml.lf.value.GenValue
 import com.digitalasset.nonempty.NonEmpty
 
 import java.util.UUID
@@ -90,10 +89,9 @@ class ModelConformanceChecker(
     participantId: ParticipantId,
     contractValidator: ContractValidator,
     packageResolver: PackageResolver,
-    contractLookup: ContractLookup,
     parallelism: PositiveInt,
     protocolVersion: ProtocolVersion,
-    validateLegacyContractsV11: Boolean,
+    legacyContractV11StoreCheck: LegacyContractV11StoreCheck,
     hashOps: HashOps & HmacOps,
     override protected val loggerFactory: NamedLoggerFactory,
 )(implicit executionContext: ExecutionContext)
@@ -116,6 +114,7 @@ class ModelConformanceChecker(
       getEngineAbortStatus: GetEngineAbortStatus,
       reInterpretedTopLevelViews: LazyAsyncReInterpretationMap,
       hostedOnboardingPartiesO: Option[HostedOnboardingParties],
+      submissionTopologySnapshotO: Option[TopologySnapshot] = None,
   )(implicit
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, ErrorWithSubTransaction[ViewEffect], Result] = {
@@ -164,6 +163,7 @@ class ModelConformanceChecker(
               preparationTime,
               submittingParticipantO,
               topologySnapshot,
+              submissionTopologySnapshotO,
               getEngineAbortStatus,
               reInterpretedTopLevelViews,
               protocolVersion,
@@ -211,9 +211,7 @@ class ModelConformanceChecker(
 
     val resultFE = for {
       conflictingStoredContractErrors <-
-        if (validateLegacyContractsV11)
-          checkContractDataForContractIdV11(rootViewTrees.map(_._1).forgetNE)
-        else FutureUnlessShutdown.pure(Seq.empty)
+        checkContractDataForContractIdV11(rootViewTrees.map(_._1).forgetNE)
 
       errorsAndViewTxs <- findValidSubtransactions(rootViewsWithInfo)
 
@@ -364,6 +362,7 @@ class ModelConformanceChecker(
       preparationTime: CantonTimestamp,
       submitterMetadataO: Option[SubmitterMetadata],
       topologySnapshot: TopologySnapshot,
+      submissionTopologySnapshotO: Option[TopologySnapshot],
       getEngineAbortStatus: GetEngineAbortStatus,
       reInterpretedTopLevelViewsET: LazyAsyncReInterpretationMap,
       protocolVersion: ProtocolVersion,
@@ -406,7 +405,12 @@ class ModelConformanceChecker(
         _,
       ) = lfTxAndMetadata
 
-      _ <- checkTxPackageVetting(topologySnapshot, lfTx, metadata.ledgerTime)
+      _ <- checkTxPackageVetting(
+        topologySnapshot,
+        submissionTopologySnapshotO,
+        lfTx,
+        metadata.ledgerTime,
+      )
 
       wfTx <- EitherT.fromEither[FutureUnlessShutdown](
         WellFormedTransaction
@@ -464,80 +468,58 @@ class ModelConformanceChecker(
   // Checks package vetting for entire (sub) transaction so also checks subview vetting
   private def checkTxPackageVetting(
       snapshot: TopologySnapshot,
+      submissionTopologySnapshotO: Option[TopologySnapshot],
       tx: LfVersionedTransaction,
       ledgerTime: CantonTimestamp,
   )(implicit traceContext: TraceContext): EitherT[FutureUnlessShutdown, Error, Unit] = {
     val requiredPackagesByParty: Map[LfPartyId, Set[LfPackageId]] = Blinding.partyPackages(tx)
-    UsableSynchronizers
-      .checkRequiredPackagesByParty(
-        snapshot,
-        requiredPackagesByParty,
-        ledgerTime,
-      )
-      .leftMap { unknown =>
-        val unvetted = Relation.from(unknown.map(ut => ut.participantId -> ut.packageId))
-        UnvettedPackages(unvetted)
-      }
+    EitherT(
+      UsableSynchronizers
+        .checkRequiredPackagesByParty(
+          snapshot,
+          requiredPackagesByParty,
+          ledgerTime,
+        )
+        .value
+        .flatMap {
+          case Right(()) => FutureUnlessShutdown.pure(Right(()))
+          case Left(unknown) =>
+            val unvetted = Relation.from(unknown.map(ut => ut.participantId -> ut.packageId))
+            submissionTopologySnapshotO match {
+              case Some(submissionSnapshot) =>
+                UsableSynchronizers
+                  .checkRequiredPackagesByParty(
+                    submissionSnapshot,
+                    requiredPackagesByParty,
+                    ledgerTime,
+                  )
+                  .value
+                  .map {
+                    case Left(_) =>
+                      Left(UnvettedPackages(unvetted, dueToTopologyChange = false))
+                    case Right(()) =>
+                      Left(UnvettedPackages(unvetted, dueToTopologyChange = true))
+                  }
+              case None =>
+                FutureUnlessShutdown.pure(
+                  Left(UnvettedPackages(unvetted, dueToTopologyChange = false))
+                )
+            }
+        }
+    )
   }
 
-  /** Background:
-    *   - https://github.com/DACH-NY/canton/issues/32688
-    *   - https://github.com/DACH-NY/canton/issues/32765
-    *   - https://github.com/DACH-NY/canton/issues/32950
-    */
   // TODO(i33170): Remove this workaround together with UpgradeFriendlyUnsafe.
   private def checkContractDataForContractIdV11(
       rootViewTrees: Seq[TransactionViewTree]
-  )(implicit traceContext: TraceContext): FutureUnlessShutdown[Seq[ConflictingStoredContract]] = {
-    // Precompute and deduplicate candidates
-    val candidates = rootViewTrees
-      .flatMap(_.view.inputContracts.toSeq)
-      .filter { case (cid, inputContract) =>
-        CantonContractIdVersion
-          .extractCantonContractIdVersion(cid)
-          // Also include cid, if the contract id version cannot be determined.
-          .forall(_.contractHashingMethod == LfHash.HashingMethod.UpgradeFriendlyUnsafe) &&
-        proneToHashCollision(inputContract.contract.inst.createArg)
-      }
-      .toSet
-
-    // Validate contract data of candidates against the contract store
-    MonadUtil
-      .parTraverseWithLimit(parallelism)(candidates.toSeq) { case (cid, inputContract) =>
-        (for {
-          // No batching needed, as contractLookup uses BatchAggregator internally.
-          storedInst <- contractLookup.lookupFatContract(cid)
-          if storedInst != inputContract.contract.inst
-        } yield {
-          val msg =
-            s"Contract data mismatch: The input contract in the request ($cid) does not match the version in the contract store. Rejecting request."
-          SyncServiceAlarm.Warn(msg).report()
-          ConflictingStoredContract(msg)
-        }).value
-      }
-      .map(_.flatten)
-  }
-
-  private def proneToHashCollision(value: GenValue[?]): Boolean =
-    // Note that TransactionCoder.decodeFatContractInstance enforces a depth limit, therefore naive recursion can be used here.
-    value match {
-      // Vulnerable types, see #32765
-      case GenValue.TextMap(_) => true
-      case GenValue.GenMap(_) => true
-      // Collection types, call recursively
-      case GenValue.Record(_, fields) =>
-        fields.iterator.exists { case (_, v) => proneToHashCollision(v) }
-      case GenValue.Variant(_, _, value) => proneToHashCollision(value)
-      case GenValue.List(values) => values.iterator.exists(proneToHashCollision)
-      case GenValue.Optional(value) => value.exists(proneToHashCollision)
-      // Atomic types, nothing to do
-      case _: GenValue.CidLessAtom => false
-      case GenValue.ContractId(_) => false
-      // Not supported by the vulnerable hash function
-      case GenValue.Blob(_) => false
-      case GenValue.Any(_, _) => false
-      case GenValue.TypeRep(_) => false
-    }
+  )(implicit traceContext: TraceContext): FutureUnlessShutdown[Seq[ConflictingStoredContract]] =
+    legacyContractV11StoreCheck
+      .mismatches(rootViewTrees.flatMap(_.view.inputContracts.values.map(_.contract.inst)))
+      .map(_.map { cid =>
+        val msg = LegacyContractV11StoreCheck.mismatchMessage(cid)
+        SyncServiceAlarm.Warn(msg).report()
+        ConflictingStoredContract(msg)
+      })
 }
 
 object ModelConformanceChecker {
@@ -564,10 +546,9 @@ object ModelConformanceChecker {
       participantId,
       contractValidator,
       packageResolver,
-      contractLookup,
       parallelism,
       protocolVersion,
-      participantNodeParameters.validateLegacyContractsV11,
+      LegacyContractV11StoreCheck(contractLookup, participantNodeParameters),
       hashOps,
       loggerFactory,
     )
@@ -754,7 +735,8 @@ object ModelConformanceChecker {
   }
 
   final case class UnvettedPackages(
-      unvetted: Map[ParticipantId, Set[PackageId]]
+      unvetted: Map[ParticipantId, Set[PackageId]],
+      dueToTopologyChange: Boolean = false,
   ) extends Error {
     override def prettyCompanion: PrettyPrintingCompanion[UnvettedPackages] = UnvettedPackages
   }

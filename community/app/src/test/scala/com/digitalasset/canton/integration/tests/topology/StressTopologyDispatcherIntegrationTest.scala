@@ -15,7 +15,7 @@ import com.digitalasset.canton.console.{
 }
 import com.digitalasset.canton.crypto.{PublicKey, SigningKeyUsage, SigningPublicKey}
 import com.digitalasset.canton.discard.Implicits.DiscardOps
-import com.digitalasset.canton.integration.plugins.UseBftSequencer
+import com.digitalasset.canton.integration.plugins.{UseBftSequencer, UsePostgres}
 import com.digitalasset.canton.integration.{
   CommunityIntegrationTest,
   ConfigTransforms,
@@ -244,5 +244,6 @@ trait StressTopologyDispatcherIntegrationTest
 
 final class StressTopologyDispatcherBftOrderingIntegrationTestPostgres
     extends StressTopologyDispatcherIntegrationTest {
+  registerPlugin(new UsePostgres(loggerFactory))
   registerPlugin(new UseBftSequencer(loggerFactory))
 }

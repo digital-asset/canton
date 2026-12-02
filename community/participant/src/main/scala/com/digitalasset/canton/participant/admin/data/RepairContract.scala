@@ -85,6 +85,7 @@ object RepairContract {
         createdEvent = Some(createdEvent),
         synchronizerId = targetSynchronizerId.toProtoPrimitive,
         reassignmentCounter = repairContract.reassignmentCounter.v,
+        recordTime = None, // not used
       )
     }
 }

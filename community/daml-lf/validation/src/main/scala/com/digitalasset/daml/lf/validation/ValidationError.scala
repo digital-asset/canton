@@ -9,6 +9,8 @@ import com.digitalasset.daml.lf.data.Ref.*
 import com.digitalasset.daml.lf.language.Ast.*
 import com.digitalasset.daml.lf.language.{LanguageVersion, Reference}
 
+import scala.util.control.NonFatal
+
 sealed abstract class Context extends Product with Serializable {
   def pretty: String
 }
@@ -151,9 +153,20 @@ case object URFailureCategory extends UnserializabilityReason {
 
 abstract class ValidationError extends java.lang.RuntimeException with Product with Serializable {
   def context: Context
-  def pretty: String = s"validation error${context.pretty}: $prettyInternal"
+  def pretty: String = s"validation error${context.pretty}: $safePrettyInternal"
   override def getMessage: String = pretty
   protected def prettyInternal: String
+
+  // Reporting an error must not fail, whatever the error carries
+  private def safePrettyInternal: String = {
+    def unrenderable(e: Throwable) =
+      s"$productPrefix (message could not be rendered: ${e.getClass.getName})"
+    try prettyInternal
+    catch {
+      case e: StackOverflowError => unrenderable(e)
+      case NonFatal(e) => unrenderable(e)
+    }
+  }
 }
 
 final case class ENatKindRightOfArrow(context: Context, kind: Kind) extends ValidationError {

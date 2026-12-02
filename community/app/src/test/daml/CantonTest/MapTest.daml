@@ -17,3 +17,13 @@ template UsesMap
       controller party
       do
         return ()
+
+template SharedUsesMap
+  with
+    owner: Party
+    viewer: Party
+    myMap1: Map Int Int
+    myMap2: Map Int Int
+  where
+    signatory owner
+    observer viewer

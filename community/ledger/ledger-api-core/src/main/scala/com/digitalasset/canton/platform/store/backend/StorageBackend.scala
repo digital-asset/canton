@@ -14,7 +14,11 @@ import com.digitalasset.canton.ledger.participant.state.Update.TopologyTransacti
   AuthorizationLevel,
 }
 import com.digitalasset.canton.ledger.participant.state.index.IndexerPartyDetails
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting, PrettyUtil}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.platform.*
 import com.digitalasset.canton.platform.indexer.parallel.PostPublishData
 import com.digitalasset.canton.platform.store.backend.EventStorageBackend.*
@@ -221,16 +225,17 @@ object ParameterStorageBackend {
   final case class AchsState(
       validAt: Long,
       lastPointers: AchsLastPointers,
-  ) extends PrettyPrinting {
+  ) extends PrettyPrintingFromCompanion {
+    override def prettyCompanion: PrettyPrintingCompanion[AchsState] = AchsState
+  }
 
-    override def pretty: Pretty[AchsState] = prettyOfClass(
+  object AchsState extends PrettyPrintingCompanion[AchsState] {
+    override protected val pretty: Pretty[AchsState] = prettyOfClass(
       param("validAt", _.validAt),
       param("lastRemoved", _.lastPointers.lastRemoved),
       param("lastPopulated", _.lastPointers.lastPopulated),
     )
-  }
 
-  object AchsState {
     val empty: AchsState = AchsState(
       validAt = 0,
       lastPointers = AchsLastPointers(lastRemoved = 0, lastPopulated = 0),
@@ -240,9 +245,12 @@ object ParameterStorageBackend {
   final case class AchsLastPointers(
       lastRemoved: Long,
       lastPopulated: Long,
-  ) extends PrettyPrinting {
+  ) extends PrettyPrintingFromCompanion {
+    override def prettyCompanion: PrettyPrintingCompanion[AchsLastPointers] = AchsLastPointers
+  }
 
-    override def pretty: Pretty[AchsLastPointers] = prettyOfClass(
+  object AchsLastPointers extends PrettyPrintingCompanion[AchsLastPointers] {
+    override protected val pretty: Pretty[AchsLastPointers] = prettyOfClass(
       param("lastRemoved", _.lastRemoved),
       param("lastPopulated", _.lastPopulated),
     )
@@ -722,6 +730,7 @@ object EventStorageBackend {
     final def eventSeqId: Long = commonEventProperties.eventSequentialId
     final def workflowId: Option[String] = commonEventProperties.workflowId
     final def synchronizerId: String = commonEventProperties.synchronizerId
+    final def recordTime: Timestamp = commonEventProperties.recordTime
 
     def templateId: FullIdentifier
     def witnessParties: Set[String]
@@ -735,7 +744,6 @@ object EventStorageBackend {
     def commonUpdateProperties: CommonUpdateProperties
     final def commandId: Option[String] = commonUpdateProperties.commandId
     final def updateId: String = commonUpdateProperties.updateId
-    final def recordTime: Timestamp = commonUpdateProperties.recordTime
     final def traceContext: Array[Byte] = commonUpdateProperties.traceContext
     final def trafficCost: Option[Long] = commonUpdateProperties.trafficCost
   }
@@ -796,13 +804,13 @@ object EventStorageBackend {
       nodeId: Int,
       workflowId: Option[String],
       synchronizerId: String,
+      recordTime: Timestamp,
   )
 
   final case class CommonUpdateProperties(
       updateId: String,
       commandId: Option[String],
       traceContext: Array[Byte],
-      recordTime: Timestamp,
       trafficCost: Option[Long],
   )
 
@@ -1081,18 +1089,19 @@ object EventStorageBackend {
   object SequentialIdBatch {
     final case class EventSeqIdRange(startInclusive: Long, endInclusive: Long)
         extends SequentialIdBatch
-        with PrettyPrinting {
+        with PrettyPrintingFromCompanion {
 
       lazy val flipped: EventSeqIdRange = EventSeqIdRange(
         startInclusive = endInclusive,
         endInclusive = startInclusive,
       )
 
-      override protected def pretty: Pretty[EventSeqIdRange] = PrettyUtil.prettyOfString(range =>
+      override def prettyCompanion: PrettyPrintingCompanion[EventSeqIdRange] = EventSeqIdRange
+    }
+    object EventSeqIdRange extends PrettyPrintingCompanion[EventSeqIdRange] {
+      override protected val pretty: Pretty[EventSeqIdRange] = prettyOfString(range =>
         s"event seq id range [${range.startInclusive}, ${range.endInclusive}]"
       )
-    }
-    object EventSeqIdRange {
 
       /** Builds a non-empty range, or `None` when the range is empty (i.e. `startInclusive` is
         * greater than `endInclusive`). Use this to represent emptiness as `None` rather than an
@@ -1181,5 +1190,24 @@ trait IntegrityStorageBackend {
 trait StringInterningStorageBackend {
   def loadStringInterningEntries(fromIdExclusive: Int, untilIdInclusive: Int)(
       connection: Connection
-  ): Iterable[(Int, String)]
+  ): Vector[(Int, String)]
+
+  def loadStringInterningEntriesRange(
+      fromExclusive: String,
+      toInclusive: String,
+  )(connection: Connection): Vector[(Int, String)]
+
+  def lastExternalStringInRange(
+      prefix: String,
+      fromExclusive: String,
+      limit: Int,
+  )(connection: Connection): Option[String]
+
+  def batchLookupInternalIds(rawStrings: Iterable[String])(
+      connection: Connection
+  ): Vector[(Int, String)]
+
+  def batchLookupExternalStrings(ids: Iterable[Int])(
+      connection: Connection
+  ): Vector[(Int, String)]
 }

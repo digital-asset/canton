@@ -4,6 +4,7 @@
 package com.digitalasset.canton.sequencing.authentication.grpc
 
 import com.digitalasset.canton.discard.Implicits.DiscardOps
+import com.digitalasset.canton.lifecycle.CloseContext
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.sequencing.authentication.MemberAuthentication.getToken
 import com.digitalasset.canton.sequencing.authentication.grpc.SequencerClientTokenAuthentication.{
@@ -86,14 +87,14 @@ object SequencerClientTokenAuthentication {
       synchronizerId: PhysicalSynchronizerId,
       member: Member,
       tokenFetcher: TokenFetcher,
-      isClosed: => Boolean,
+      closeContext: CloseContext,
       tokenManagerConfig: AuthenticationTokenManagerConfig,
       clock: Clock,
       loggerFactory: NamedLoggerFactory,
   )(implicit executionContext: ExecutionContext): SequencerClientAuthentication = {
     val tokenManager = new AuthenticationTokenManager(
       tokenFetcher,
-      isClosed,
+      closeContext,
       tokenManagerConfig,
       clock,
       loggerFactory,

@@ -3,7 +3,11 @@
 
 package com.digitalasset.canton.data
 
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.protocol.*
 import com.digitalasset.nonempty.NonEmpty
 
@@ -14,7 +18,10 @@ import scala.annotation.tailrec
   * It contains an `lfNode` as well as all descendant nodes, categorized either as `NewView` or
   * `SameView`.
   */
-sealed trait TransactionViewDecomposition extends Product with Serializable with PrettyPrinting {
+sealed trait TransactionViewDecomposition
+    extends Product
+    with Serializable
+    with PrettyPrintingFromCompanion {
   def lfNode: LfActionNode
   def nodeId: LfNodeId
   def rbScope: RollbackScope
@@ -67,7 +74,11 @@ object TransactionViewDecomposition {
 
     def childViews: Seq[NewView] = tailNodes.collect { case v: NewView => v }
 
-    override protected def pretty: Pretty[NewView] = prettyOfClass(
+    override def prettyCompanion: PrettyPrintingCompanion[NewView] = NewView
+  }
+
+  object NewView extends PrettyPrintingCompanion[NewView] {
+    override protected val pretty: Pretty[NewView] = prettyOfClass(
       param("root node template", _.rootNode.templateId),
       param("view confirmation parameters", _.viewConfirmationParameters),
       param("node ID", _.nodeId),
@@ -85,7 +96,11 @@ object TransactionViewDecomposition {
       override val rbScope: RollbackScope,
   ) extends TransactionViewDecomposition {
 
-    override protected def pretty: Pretty[SameView] = prettyOfClass(
+    override def prettyCompanion: PrettyPrintingCompanion[SameView] = SameView
+  }
+
+  object SameView extends PrettyPrintingCompanion[SameView] {
+    override protected val pretty: Pretty[SameView] = prettyOfClass(
       param("lf node template", _.lfNode.templateId),
       param("node ID", _.nodeId),
       param("in rollback", _.rbScope.inRollback),

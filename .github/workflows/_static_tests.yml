@@ -16,7 +16,7 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
-        with: {fetch-depth: 0}
+        with: {fetch-depth: 1}
 
       - name: Restore SBT caches
         id: restore_sbt_cache
@@ -40,7 +40,7 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
-        with: {fetch-depth: 0}
+        with: {fetch-depth: 1}
       - name: Check SQL table definitions
         uses: ./.github/actions/build/check_sql
 
@@ -50,7 +50,7 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
-        with: {fetch-depth: 0}
+        with: {fetch-depth: 1}
       - name: Check Protobuf Required/Optional requirements
         uses: ./.github/actions/nix/nix_run
         with:
@@ -61,7 +61,8 @@ jobs:
     runs-on: ${{ inputs.runner }}
     # Run the todo checker only on the private repo
     # TODO(i30871): Enable again on all projects
-    if: github.repository == 'DACH-NY/canton'
+    # Skipped in the merge queue: PRs and main already run it, and a TODO whose issue closes mid-queue would eject unrelated PRs
+    if: github.repository == 'DACH-NY/canton' && github.event_name != 'merge_group'
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -75,7 +76,7 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
-        with: {fetch-depth: 0}
+        with: {fetch-depth: 1}
       - name: Lint workflows with actionlint
         uses: ./.github/actions/nix/nix_run
         with:

@@ -113,7 +113,7 @@ class JsonMaxInboundMessageSizeTest
                     filtersByParty = Map.empty,
                     filtersForAnyParty = Some(Filters(Nil)),
                     verbose = false,
-                    filtersByContractId = Nil,
+                    filtersByContractId = None,
                   )
                 ),
                 transactionShape = TRANSACTION_SHAPE_ACS_DELTA,

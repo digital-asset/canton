@@ -14,13 +14,17 @@ import com.digitalasset.daml.lf.language.{LanguageVersion, PackageInterface, Ref
 import com.digitalasset.daml.lf.stablepackages.StablePackagesV2
 import com.digitalasset.daml.lf.validation.Util.*
 
-import scala.annotation.tailrec
+import scala.annotation.{nowarn, tailrec}
 
 // The type checker is correct only for LF2
+// TODO(#37876): move off the deprecated Work to cats.Eval
+@nowarn("cat=deprecation")
 private[validation] object Typing {
 
   // stack-safety achieved via a Work trampoline.
+  @deprecated("Use cats.Eval instead, see #37876", since = "3.8")
   private sealed abstract class Work[A]
+  @deprecated("Use cats.Eval instead, see #37876", since = "3.8")
   private object Work {
     final case class Ret[A](v: A) extends Work[A]
     final case class Delay[A](thunk: () => Work[A]) extends Work[A]
@@ -38,6 +42,12 @@ private[validation] object Typing {
       }
     loop(Nil, works)
   }
+
+  private def traverseWork_[A](xs: List[A])(f: A => Work[Unit]): Work[Unit] =
+    xs match {
+      case Nil => Ret(())
+      case x :: xs => Bind(f(x), (_: Unit) => traverseWork_(xs)(f))
+    }
 
   private def runWork[R](work: Work[R]): R = {
     // calls to runWork must never be nested
@@ -472,7 +482,7 @@ private[validation] object Typing {
     private def checkTopExpr(expr: Expr, typ: Type): Unit = {
       // must *NOT* be used for sub-expressions
       val exprType = typeOfTopExpr(expr)
-      if (!alphaEquiv(exprType, typ))
+      if (!alphaEquivUpToSynonyms(exprType, typ))
         throw ETypeMismatch(ctx, foundType = exprType, expectedType = typ, expr = Some(expr))
     }
 
@@ -650,9 +660,8 @@ private[validation] object Typing {
     private def checkIfaceMethod(method: InterfaceMethod): Unit =
       checkType(method.returnType, KStar)
 
-    private def alphaEquiv(t1: Type, t2: Type) =
-      AlphaEquiv.alphaEquiv(t1, t2) ||
-        AlphaEquiv.alphaEquiv(expandTypeSynonyms(t1), expandTypeSynonyms(t2))
+    private def alphaEquivUpToSynonyms(t1: Type, t2: Type) =
+      AlphaEquiv.alphaEquivUpToSynonyms(t1, t2, lookupSynApp)
 
     private def checkInterfaceInstance(
         interfaceId: TypeConId,
@@ -760,11 +769,17 @@ private[validation] object Typing {
       defDataType.params.reverse.foldLeft[Kind](KStar) { case (acc, (_, k)) => KArrow(k, acc) }
 
     private def kindOfType(typ0: Type): Work[Kind] = typ0 match {
+      // the expansion is not kind-checked: synonym bodies are checked to be of kind * at definition
       case TSynApp(syn, args) =>
-        val ty = expandSynApp(syn, args)
-        nestedCheckType(ty, KStar) {
-          Ret(KStar)
-        }
+        val DTypeSyn(tparams, _) = handleLookup(ctx, pkgInterface.lookupTypeSyn(syn))
+        if (tparams.length != args.length)
+          throw ETypeSynAppWrongArity(ctx, tparams.length, syn, args)
+        Bind(
+          traverseWork_(args.toList zip tparams.values.toList) { case (arg, kind) =>
+            nestedCheckType(arg, kind)(Ret(()))
+          },
+          (_: Unit) => Ret(KStar),
+        )
       case TVar(v) =>
         Ret(lookupTypeVar(v))
       case TNat(_) =>
@@ -805,33 +820,22 @@ private[validation] object Typing {
       }
     }
 
-    // TODO https://github.com/digital-asset/daml/issues/13410 -- make expandTypeSynonyms be stack-safe
-    private[lf] def expandTypeSynonyms(typ0: Type): Type = typ0 match {
-      case TSynApp(syn, args) =>
-        val ty = expandSynApp(syn, args)
-        expandTypeSynonyms(ty)
-      case TVar(_) =>
+    @tailrec
+    private def expandTypeSynonymsWhnf(typ0: Type): Type = typ0 match {
+      case TSynApp(syn, tArgs) =>
+        val DTypeSyn(tparams, replacementTyp) = lookupSynApp(syn, tArgs)
+        expandTypeSynonymsWhnf(
+          TypeSubst.substitute((tparams.keys zip tArgs.iterator).toMap, replacementTyp)
+        )
+      case _ =>
         typ0
-      case TNat(_) =>
-        typ0
-      case TTyCon(_) =>
-        typ0
-      case TBuiltin(_) =>
-        typ0
-      case TApp(tFun, tArg) =>
-        TApp(expandTypeSynonyms(tFun), expandTypeSynonyms(tArg))
-      case TForall((v, k), b) =>
-        TForall((v, k), introTypeVar(v, k).expandTypeSynonyms(b))
-      case TStruct(recordType) =>
-        TStruct(recordType.mapValues(expandTypeSynonyms(_)))
     }
 
-    private def expandSynApp(syn: TypeSynId, tArgs: ImmArray[Type]): Type = {
-      val DTypeSyn(tparams, replacementTyp) = handleLookup(ctx, pkgInterface.lookupTypeSyn(syn))
-      if (tparams.length != tArgs.length)
-        throw ETypeSynAppWrongArity(ctx, tparams.length, syn, tArgs)
-      (tArgs.iterator zip tparams.values).foreach((checkType _).tupled)
-      TypeSubst.substitute((tparams.keys zip tArgs.iterator).toMap, replacementTyp)
+    private def lookupSynApp(syn: TypeSynId, tArgs: ImmArray[Type]): DTypeSyn = {
+      val synDef = handleLookup(ctx, pkgInterface.lookupTypeSyn(syn))
+      if (synDef.params.length != tArgs.length)
+        throw ETypeSynAppWrongArity(ctx, synDef.params.length, syn, tArgs)
+      synDef
     }
 
     private def checkRecCon[T](typ: TypeConApp, recordExpr: ImmArray[(FieldName, Expr)])(
@@ -1078,7 +1082,7 @@ private[validation] object Typing {
 
     private[this] def typeOfCase(scrut: Expr, alts: ImmArray[CaseAlt]): Work[Type] =
       typeOf(scrut) { scrutType =>
-        val (expectedPatterns, introPattern) = scrutType match {
+        val (expectedPatterns, introPattern) = expandTypeSynonymsWhnf(scrutType) match {
           case TTyConApp(scrutTCon, scrutTArgs) =>
             handleLookup(ctx, pkgInterface.lookupDataType(scrutTCon)) match {
               case DDataType(_, dataParams, dataCons) =>
@@ -1116,7 +1120,8 @@ private[validation] object Typing {
         }.toList) {
           case t :: ts =>
             ts.foreach(otherType =>
-              if (!alphaEquiv(t, otherType)) throw ETypeMismatch(ctx, otherType, t, None)
+              if (!alphaEquivUpToSynonyms(t, otherType))
+                throw ETypeMismatch(ctx, otherType, t, None)
             )
             checkPatternExhaustiveness(expectedPatterns, alts, scrutType)
             Ret(t)
@@ -1547,7 +1552,7 @@ private[validation] object Typing {
 
     private def resolveExprType[T](expr: Expr, typ: Type)(k: Type => Work[T]): Work[T] =
       typeOf(expr) { exprType =>
-        if (!alphaEquiv(exprType, typ))
+        if (!alphaEquivUpToSynonyms(exprType, typ))
           expr match {
             case e: ERecProj =>
               throw EFieldTypeMismatch(
@@ -1579,43 +1584,36 @@ private[validation] object Typing {
       }
 
     private def toStruct(t: Type): TStruct =
-      t match {
+      expandTypeSynonymsWhnf(t) match {
         case s: TStruct => s
-        case _ =>
-          expandTypeSynonyms(t) match {
-            case s: TStruct => s
-            case _ => throw EExpectedStructType(ctx, t)
-          }
+        case _ => throw EExpectedStructType(ctx, t)
       }
 
     private def toFunction(t: Type): (Type, Type) =
-      t match {
-        case TApp(TApp(TBuiltin(BTArrow), argType), resType) => (argType, resType)
-        case _ =>
-          expandTypeSynonyms(t) match {
-            case TApp(TApp(TBuiltin(BTArrow), argType), resType) => (argType, resType)
+      expandTypeSynonymsWhnf(t) match {
+        case TApp(t1, resType) =>
+          expandTypeSynonymsWhnf(t1) match {
+            case TApp(t2, argType) =>
+              expandTypeSynonymsWhnf(t2) match {
+                case TBuiltin(BTArrow) =>
+                  (argType, resType)
+                case _ => throw EExpectedFunctionType(ctx, t)
+              }
             case _ => throw EExpectedFunctionType(ctx, t)
           }
+        case _ => throw EExpectedFunctionType(ctx, t)
       }
 
     private def toForall(t: Type): TForall =
-      t match {
+      expandTypeSynonymsWhnf(t) match {
         case f @ TForall(_, _) => f
-        case _ =>
-          expandTypeSynonyms(t) match {
-            case f @ TForall(_, _) => f
-            case _ => throw EExpectedUniversalType(ctx, t)
-          }
+        case _ => throw EExpectedUniversalType(ctx, t)
       }
 
     private def toUpdate(t: Type): Type =
-      t match {
+      expandTypeSynonymsWhnf(t) match {
         case t @ TUpdate(_) => t
-        case _ =>
-          expandTypeSynonyms(t) match {
-            case t @ TUpdate(_) => t
-            case _ => throw EExpectedUpdateType(ctx, t)
-          }
+        case _ => throw EExpectedUpdateType(ctx, t)
       }
   }
 

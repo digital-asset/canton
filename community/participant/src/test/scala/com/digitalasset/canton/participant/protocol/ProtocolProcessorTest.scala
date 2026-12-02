@@ -118,6 +118,7 @@ import org.scalatest.{Assertion, Tag}
 
 import java.time.Duration
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 import scala.collection.concurrent
 import scala.collection.concurrent.TrieMap
 import scala.concurrent.Promise
@@ -194,10 +195,16 @@ class ProtocolProcessorTest
   }
 
   // With a cost, the processor registers and has a correlation to release.
-  private def prepared(send: Send, cost: Option[Long] = Some(1L)): Prepare =
+  private def prepared(
+      send: Send,
+      cost: Option[Long] = Some(1L),
+      multipleCopies: Boolean = false,
+  ): Prepare =
     EitherT.rightT[FutureUnlessShutdown, SendAsyncClientError](
       new SequencerClientSend.PreparedSubmission {
         override def trafficCost: Option[Long] = cost
+
+        override def mayHaveSentMultipleCopies: Boolean = multipleCopies
 
         override def sendAsync(
             callback: SendCallback,
@@ -208,8 +215,12 @@ class ProtocolProcessorTest
       }
     )
 
-  private def sendReturns(result: SendResult, cost: Option[Long] = Some(1L)): Prepare =
-    prepared(callsBack(UnlessShutdown.Outcome(result)), cost)
+  private def sendReturns(
+      result: SendResult,
+      cost: Option[Long] = Some(1L),
+      multipleCopies: Boolean = false,
+  ): Prepare =
+    prepared(callsBack(UnlessShutdown.Outcome(result)), cost, multipleCopies)
 
   private def preparingClient(prepare: Prepare): SequencerClientSend = {
     val client = mock[SequencerClientSend]
@@ -337,7 +348,7 @@ class ProtocolProcessorTest
       if (isReceipt) {
         synchronizerTracker
           .observeSequencing(
-            Map(unsequencedSubmission.messageId -> SequencedSubmission(requestId.unwrap))
+            Map(unsequencedSubmission.messageId -> requestId.unwrap)
           )
           .futureValueUS
       }
@@ -361,7 +372,10 @@ class ProtocolProcessorTest
         .value
         .futureValueUS
         .value
-        .sequencingInfo shouldBe SequencedSubmission(requestId.unwrap)
+        .sequencingInfo shouldBe SequencedSubmission(
+        requestId.unwrap,
+        unsequencedSubmission.sequencingInfo.trackingDataO,
+      )
       inFlightSubmissionStore
         .lookupEarliest(psid.logical)
         .futureValueUS shouldBe Some(requestId.unwrap)
@@ -647,9 +661,10 @@ class ProtocolProcessorTest
       batch: TestRequestBatch = someRequestBatch,
       ts: CantonTimestamp = requestId.unwrap,
       publishUpdate: PublishUpdateViaRecordOrderPublisher[SequencedEventUpdate] = publishNoop,
+      trafficCost: NonNegativeLong = NonNegativeLong.zero,
   ): AsyncResult[UnthrottledAsync] =
     sut
-      .processRequest(ts, rc, requestSc, batch, publishUpdate, NonNegativeLong.zero)
+      .processRequest(ts, rc, requestSc, batch, publishUpdate, trafficCost)
       .onShutdown(fail())
       .futureValue
 
@@ -687,19 +702,21 @@ class ProtocolProcessorTest
     rootHashO = Some(rootHash),
     sequencingInfo = UnsequencedSubmission(
       requestId.unwrap,
-      TransactionSubmissionTrackingData.create(
-        CompletionInfo(
-          List.empty,
-          changeId.userId,
-          changeId.commandId,
-          None,
-          Some(subId),
-          paidTrafficCost = NonNegativeLong.zero,
+      TransactionSubmissionTrackingData
+        .create(
+          CompletionInfo(
+            List.empty,
+            changeId.userId,
+            changeId.commandId,
+            None,
+            Some(subId),
+            paidTrafficCost = NonNegativeLong.zero,
+          ),
+          SubmissionTrackingData.TimeoutCause,
+          psid,
+          transactionHash = None,
+          maxSequencingTime = requestId.unwrap.plusSeconds(10),
         ),
-        SubmissionTrackingData.TimeoutCause,
-        psid,
-        transactionHash = None,
-      ),
     ),
     TraceContext.empty,
   )
@@ -769,10 +786,21 @@ class ProtocolProcessorTest
         releases = true,
       ),
       SubmitCase(
+        "the send times out after several copies",
+        sendReturns(SendResult.Timeout(CantonTimestamp.Epoch), multipleCopies = true),
+        submitFails(SequencerTimeoutError),
+        releases = true,
+      ),
+      SubmitCase(
         "the sequencer refuses the request",
         sendReturns(SendResult.Error(refused)),
         submitFails(ProtocolProcessor.SequencerDeliverError(refused)),
         releases = true,
+      ),
+      SubmitCase(
+        "the sequencer refuses the request after several copies",
+        sendReturns(SendResult.Error(refused), multipleCopies = true),
+        submitFails(ProtocolProcessor.SequencerDeliverError(refused)),
       ),
       SubmitCase(
         "the aggregate submission was already sent",
@@ -1013,6 +1041,114 @@ class ProtocolProcessorTest
       }
     }
 
+    val receiptTrafficCost = NonNegativeLong.tryCreate(7)
+
+    /** Processes this participant's receipt whose views cannot be decrypted. `beforeProcessing`
+      * runs before the request is registered, `whileProcessing` before waiting for the asynchronous
+      * part.
+      */
+    def processOwnUndecryptableReceipt(
+        beforeProcessing: SyncEphemeralState => Unit = _ => (),
+        whileProcessing: SyncEphemeralState => Unit = _ => (),
+    )(
+        check: (SyncPersistentState, SyncEphemeralState, Option[SequencedEventUpdate]) => Assertion
+    ): Unit = {
+      val inFlightSubmissionStore = new InMemoryInFlightSubmissionStore(loggerFactory)
+      val published = new AtomicReference[Option[SequencedEventUpdate]](None)
+      val publish: PublishUpdateViaRecordOrderPublisher[SequencedEventUpdate] = published.set(_)
+
+      testProcessingSteps(overrideInFlightSubmissionStoreO = Some(inFlightSubmissionStore)) {
+        (sut, persistent, ephemeral) =>
+          val synchronizerTracker = ephemeral.inFlightSubmissionSynchronizerTracker
+          synchronizerTracker
+            .register(
+              unsequencedSubmission,
+              DeduplicationDuration.create(Duration.ofSeconds(10)).value,
+            )
+            .valueOrFailShutdown("register submission")
+            .futureValue
+            .isRight shouldBe true
+          synchronizerTracker
+            .observeSequencing(
+              Map(unsequencedSubmission.messageId -> requestId.unwrap)
+            )
+            .futureValueUS
+          beforeProcessing(ephemeral)
+
+          loggerFactory.assertLogs(
+            {
+              val asyncRes = processRequest(
+                sut,
+                requestBatch(Seq(singleView(ByteString.EMPTY)), isReceipt = true),
+                publishUpdate = publish,
+                trafficCost = receiptTrafficCost,
+              )
+              whileProcessing(ephemeral)
+              waitForAsyncResult(asyncRes)
+            },
+            _.warningMessage should include(
+              s"Request $rc: Decryption error: SyncCryptoDecryptError("
+            ),
+          )
+
+          check(persistent, ephemeral, published.get())
+      }
+    }
+
+    "emit a completion for a submitted request whose views cannot be decrypted" in {
+      processOwnUndecryptableReceipt() { (_, _, published) =>
+        inside(published) { case Some(rejection: Update.SequencedCommandRejected) =>
+          rejection.recordTime shouldBe requestId.unwrap
+          rejection.completionInfo.submissionId shouldBe Some(subId)
+          rejection.completionInfo.commandId shouldBe changeId.commandId
+          rejection.completionInfo.paidTrafficCost shouldBe receiptTrafficCost
+          rejection.reasonTemplate.status.message should include(
+            TransactionProcessor.SubmissionErrors.NoProcessableView.id
+          )
+        }
+      }
+    }
+
+    "emit no completion for a submitted request whose views cannot be decrypted if a preplay of it is fresh" in {
+      val earlierRequestId = RequestId(requestId.unwrap.minusSeconds(1))
+      val earlierFreshF = new AtomicReference[Option[FutureUnlessShutdown[Boolean]]](None)
+
+      processOwnUndecryptableReceipt(
+        beforeProcessing = ephemeral => {
+          val freshF = ephemeral.submissionTracker.register(rootHash, earlierRequestId)
+          earlierFreshF.set(Some(freshF))
+        },
+        whileProcessing = ephemeral =>
+          ephemeral.submissionTracker.provideSubmissionData(
+            rootHash,
+            earlierRequestId,
+            SubmissionTrackerData(participant, requestId.unwrap.plusSeconds(10)),
+          ),
+      ) { (_, _, published) =>
+        earlierFreshF.get().value.futureValueUS shouldBe true
+        published shouldBe None
+      }
+    }
+
+    "emit no completion for a replay of a submitted request whose views cannot be decrypted" in {
+      processOwnUndecryptableReceipt() { (persistent, ephemeral, published) =>
+        published should not be empty
+        // The max sequencing time is 10 seconds after the request, so pruning keeps the request
+        persistent.submissionTrackerStore.prune(requestId.unwrap.plusSeconds(5)).futureValueUS
+
+        val replayRequestId = RequestId(requestId.unwrap.plusSeconds(6))
+        val replayFreshF = ephemeral.submissionTracker.register(rootHash, replayRequestId)
+        ephemeral.submissionTracker.provideSubmissionData(
+          rootHash,
+          replayRequestId,
+          SubmissionTrackerData(participant, requestId.unwrap.plusSeconds(10)),
+        )
+        // Not fresh, so no completion: the original request is absent from the in-memory submission
+        // tracker but present in the submission tracker store
+        replayFreshF.futureValueUS shouldBe false
+      }
+    }
+
     "check the declared mediator ID against the root hash message mediator" taggedAs {
       authenticityAttack(
         threat =
@@ -1099,7 +1235,7 @@ class ProtocolProcessorTest
       name in {
         val tracker = mock[InFlightSubmissionSynchronizerTracker]
         when(
-          tracker.observeSequencedRootHash(any[RootHash], any[SequencedSubmission])(anyTraceContext)
+          tracker.observeSequencedRootHash(any[RootHash], any[CantonTimestamp])(anyTraceContext)
         ).thenAnswer(FutureUnlessShutdown.unit)
 
         testProcessingSteps(
@@ -1111,7 +1247,7 @@ class ProtocolProcessorTest
           if (notifies)
             verify(tracker).observeSequencedRootHash(
               isEq(rootHash),
-              isEq(SequencedSubmission(requestId.unwrap)),
+              isEq(requestId.unwrap),
             )(anyTraceContext)
           else verifyZeroInteractions(tracker)
           succeed
@@ -1157,9 +1293,7 @@ class ProtocolProcessorTest
           _ <- ifst
             .observeSequencing(
               Map(
-                unsequencedSubmission.messageId -> SequencedSubmission(
-                  requestId.unwrap.plusSeconds(1)
-                )
+                unsequencedSubmission.messageId -> requestId.unwrap.plusSeconds(1)
               )
             )
             .failOnShutdown
@@ -1175,7 +1309,7 @@ class ProtocolProcessorTest
         sub.sequencingInfo.isSequenced shouldBe true
         sub.sequencingInfo match {
           // The information corresponds to the preplay
-          case SequencedSubmission(ts) => ts shouldBe requestId.unwrap
+          case SequencedSubmission(ts, _) => ts shouldBe requestId.unwrap
           case _ => fail(s"Bad information in in-flight submission tracker:\n$sub")
         }
       }
@@ -1273,13 +1407,6 @@ class ProtocolProcessorTest
         .thenReturn(EitherT.rightT(()))
       sut
         .processResultInternal1(
-          NoOpeningErrors(
-            AggregatedSignedContent(
-              mock[Deliver[Batch[DefaultOpenEnvelope]]],
-              Signature.noSignature,
-              testedProtocolVersion,
-            )
-          ),
           mockSignedProtocolMessage,
           requestId,
           timestamp,

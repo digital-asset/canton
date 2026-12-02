@@ -13,7 +13,11 @@ import com.digitalasset.base.error.{
 }
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.error.CantonErrorGroups.MediatorErrorGroup
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.topology.ParticipantId
 import org.slf4j.event.Level
 
@@ -23,7 +27,7 @@ sealed trait MediatorError
     extends CantonBaseError
     with Product
     with Serializable
-    with PrettyPrinting {
+    with PrettyPrintingFromCompanion {
   def isMalformed: Boolean
 }
 
@@ -49,7 +53,10 @@ object MediatorError extends MediatorErrorGroup {
 
       override def isMalformed: Boolean = false
 
-      override protected def pretty: Pretty[Reject] = prettyOfClass(
+      override def prettyCompanion: PrettyPrintingCompanion[Reject] = Reject
+    }
+    object Reject extends PrettyPrintingCompanion[Reject] {
+      override protected val pretty: Pretty[Reject] = prettyOfClass(
         param("code", _.code.id.unquoted),
         param("cause", _.cause.unquoted),
         param(
@@ -58,8 +65,7 @@ object MediatorError extends MediatorErrorGroup {
           _.unresponsiveParties.nonEmpty,
         ),
       )
-    }
-    object Reject {
+
       private val defaultCause: String =
         "Rejected transaction as the mediator did not receive sufficient confirmations within the expected timeframe."
     }
@@ -87,7 +93,11 @@ object MediatorError extends MediatorErrorGroup {
 
       override def isMalformed: Boolean = false
 
-      override protected def pretty: Pretty[Reject] = prettyOfClass(
+      override def prettyCompanion: PrettyPrintingCompanion[Reject] = Reject
+    }
+
+    object Reject extends PrettyPrintingCompanion[Reject] {
+      override protected val pretty: Pretty[Reject] = prettyOfClass(
         param("code", _.code.id.unquoted),
         param("cause", _.cause.unquoted),
       )
@@ -120,7 +130,11 @@ object MediatorError extends MediatorErrorGroup {
 
       override def isMalformed: Boolean = false
 
-      override protected def pretty: Pretty[Reject] = prettyOfClass(
+      override def prettyCompanion: PrettyPrintingCompanion[Reject] = Reject
+    }
+
+    object Reject extends PrettyPrintingCompanion[Reject] {
+      override protected val pretty: Pretty[Reject] = prettyOfClass(
         param("code", _.code.id.unquoted),
         param("cause", _.cause.unquoted),
       )
@@ -142,7 +156,11 @@ object MediatorError extends MediatorErrorGroup {
 
       override def isMalformed: Boolean = true
 
-      override protected def pretty: Pretty[Reject] = prettyOfClass(
+      override def prettyCompanion: PrettyPrintingCompanion[Reject] = Reject
+    }
+
+    object Reject extends PrettyPrintingCompanion[Reject] {
+      override protected val pretty: Pretty[Reject] = prettyOfClass(
         param("code", _.code.id.unquoted),
         param("cause", _.cause.unquoted),
       )
@@ -162,10 +180,14 @@ object MediatorError extends MediatorErrorGroup {
         override val cause: String,
         participantId: ParticipantId,
     ) extends Alarm(cause)
-        with PrettyPrinting
+        with PrettyPrintingFromCompanion
         with CantonBaseError {
 
-      override protected def pretty: Pretty[Detected] = prettyOfClass(
+      override def prettyCompanion: PrettyPrintingCompanion[Detected] = Detected
+    }
+
+    object Detected extends PrettyPrintingCompanion[Detected] {
+      override protected val pretty: Pretty[Detected] = prettyOfClass(
         param("code", _.code.id.unquoted),
         param("cause", _.cause.unquoted),
         param("participantId", _.participantId),

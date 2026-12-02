@@ -1,0 +1,112 @@
+name: Publish Canton Open Source Code Drop
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: GitHub Actions runner label
+        required: true
+        type: string
+      enforce_date:
+        description: Publish only on Tuesdays.
+        required: false
+        type: boolean
+        default: true
+    secrets:
+      GHA_CANTON_DA:
+        description: GitHub token with write and pull request access to digital-asset/canton.
+        required: false
+      SLACK_WEBHOOK_TEAM_CANTON_INTERNAL:
+        required: false
+
+jobs:
+  publish_canton_open_source_code_drop:
+    name: Publish Canton Open Source Code Drop
+    environment: release
+    if: github.repository == 'DACH-NY/canton'
+    runs-on: ${{ inputs.runner }}
+    permissions:
+      contents: read
+    steps:
+      - name: Check publication day
+        id: publication_day
+        shell: bash
+        env:
+          ENFORCE_DATE: ${{ inputs.enforce_date }}
+        run: |
+          if [[ "$ENFORCE_DATE" == "true" && "$(date +%u)" != "2" ]]; then
+            echo "Code drops are published on Tuesdays; skipping."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout
+        if: steps.publication_day.outputs.publish == 'true'
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Start resource monitoring
+        id: track_start
+        if: steps.publication_day.outputs.publish == 'true'
+        uses: ./.github/actions/build/track_cpu_memory
+
+      - name: Start Postgres container
+        id: postgres
+        if: steps.publication_day.outputs.publish == 'true'
+        uses: ./.github/actions/utils/postgres/start_postgres_container_standard
+        with:
+          shard-index: ''
+
+      - name: Prepare temporary public checkout
+        id: workspace
+        if: steps.publication_day.outputs.publish == 'true'
+        shell: bash
+        run: |
+          workspace="$(mktemp -d "$RUNNER_TEMP/canton-code-drop.XXXXXXXX")"
+          echo "path=$workspace" >> "$GITHUB_OUTPUT"
+
+      - name: Pull request of unit-tested canton-community code drop
+        id: code_drop
+        if: steps.publication_day.outputs.publish == 'true'
+        timeout-minutes: 90
+        uses: ./.github/actions/nix/nix_script_run
+        env:
+          GITHUB_TOKEN: ${{ secrets.GHA_CANTON_DA }}
+          SLACK_WEBHOOK_TEAM_CANTON_INTERNAL: ${{ secrets.SLACK_WEBHOOK_TEAM_CANTON_INTERNAL }}
+          CANTON_PUBLIC_REPO_DIR: ${{ steps.workspace.outputs.path }}/canton-public
+          GIT_CONFIG_GLOBAL: ${{ steps.workspace.outputs.path }}/gitconfig
+        with:
+          output-name: pr_created
+          command: |
+            export NIX_SSL_CERT_FILE="${SSL_CERT_FILE:?SSL_CERT_FILE must be set by shell.nix}"
+            ./release/propose-open-source-code-drop.sh
+
+      - name: Notify Slack
+        if: steps.code_drop.outputs.result == 'true'
+        uses: slackapi/slack-github-action@v1.26.0
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_TEAM_CANTON_INTERNAL }}
+          SLACK_WEBHOOK_TYPE: INCOMING_WEBHOOK
+        with:
+          payload: '{"text":"Open-source PR to be merged at https://github.com/digital-asset/canton/pulls/canton-machine"}'
+
+      - name: Stop resource monitoring
+        if: always() && steps.track_start.outcome == 'success'
+        uses: ./.github/actions/cache/store_track_cpu_and_memory
+        with:
+          monitor_pid: ${{ steps.track_start.outputs.monitor_pid }}
+          store: 'false'
+
+      - name: Clean up temporary public checkout
+        if: always() && steps.workspace.outcome == 'success'
+        shell: bash
+        env:
+          WORKSPACE: ${{ steps.workspace.outputs.path }}
+        run: rm -rf -- "$WORKSPACE"
+
+      - name: Stop Postgres container
+        if: always() && steps.publication_day.outputs.publish == 'true'
+        uses: ./.github/actions/utils/postgres/stop_postgres_container
+        with:
+          container-name: ${{ steps.postgres.outputs.container-name }}

@@ -12,6 +12,7 @@ import org.apache.commons.compress.archivers.tar.*
 
 BuildCommon.sbtSettings
 Release.releaseChecksSettings
+CiTestSelection.settings
 
 addCommandAlias(
   "packageDocsWithExistingRelease",
@@ -75,7 +76,7 @@ lazy val testManyTimesCommand =
     val testQualifier = args.drop(1).mkString(" ")
 
     // Remove the log directory first so that we only have the last logs
-    List.fill(runCount)(s"truncateLogs; testOnly $testQualifier; checkErrors") ::: state
+    List.fill(runCount)(s"truncateLogs; testOnly $testQualifier; checkErrorsIfLogExists") ::: state
   }
 
 lazy val licenseFileMappings =
@@ -419,6 +420,20 @@ checkErrors := {
     sys.error("canton_test.log contains problems.")
   }
 }
+
+// testManyTimes runs only the selected tests, and tests that do not use Canton logging (e.g.
+// daml-lf tests) write no log. check-logs.sh then warns and skips the check, and the sbt output
+// check fails the CI job on that warning. Other jobs keep the warning: there a missing log means
+// that Canton test logging is broken.
+lazy val checkErrorsIfLogExists =
+  taskKey[Unit]("Run checkErrors if log/canton_test.log exists, skip it otherwise")
+checkErrorsIfLogExists := Def.taskDyn {
+  if (file("log/canton_test.log").exists()) Def.task(checkErrors.value)
+  else
+    Def.task(
+      streams.value.log.info("No log/canton_test.log, the tests wrote no Canton log: check skipped")
+    )
+}.value
 
 // Generation/packaging of openapi yaml documentation
 val packageJsonApiDocsArtifacts =

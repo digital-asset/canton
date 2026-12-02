@@ -29,7 +29,7 @@ class AcsPageTokenTest extends AnyWordSpec with SizeLimitTestUtils {
     filtersByParty = Map("party" -> Filters(Nil)),
     filtersForAnyParty = None,
     verbose = false,
-    filtersByContractId = Seq.empty,
+    filtersByContractId = None,
   )
   private val originalActiveAt = 100L
   private val originalRequest =
@@ -218,7 +218,7 @@ class AcsPageTokenTest extends AnyWordSpec with SizeLimitTestUtils {
 
     "calculate the same checksum all the time" in {
       originalRequestChecksum should equal(
-        ByteString.copyFrom(Array[Byte](75, -45, -74, -123))
+        ByteString.copyFrom(Array[Byte](-109, 9, -65, 117))
       )
     }
   }

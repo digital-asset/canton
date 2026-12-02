@@ -3,10 +3,9 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.statetransfer
 
-import com.digitalasset.canton.protocol.BftOrdererLimits
+import com.digitalasset.canton.protocol.BftOrdererLimitsView
 import com.digitalasset.canton.synchronizer.metrics.SequencerMetrics
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.BftSequencerBaseTest.FakeSigner
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.integration.canton.SupportedVersions
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.integration.canton.crypto.CryptoProvider.AuthenticatedMessageType.BftSignedStateTransferMessage
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.IssConsensusModule
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.data.Bootstrap.BootstrapEpochNumber
@@ -27,7 +26,6 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   EpochNumber,
   ViewNumber,
 }
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.SignedMessage
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.availability.OrderingBlock
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.bfttime.CanonicalCommitSet
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.ordering.CommitCertificate
@@ -53,7 +51,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.{
   BftSequencerBaseTest,
   failingCryptoProvider,
 }
-import com.digitalasset.canton.synchronizer.sequencing.sequencer.bftordering.{v30, v31}
+import com.digitalasset.canton.synchronizer.sequencing.sequencer.bftordering.v30
 import com.digitalasset.canton.version.{ProtocolVersion, ProtocolVersionValidation}
 import com.digitalasset.canton.{ProtoDeserializationError, ProtocolVersionChecksAnyWordSpec}
 import org.scalatest.wordspec.AnyWordSpec
@@ -104,8 +102,8 @@ final class StateTransferMessageValidatorTest
     def check(legacy: BlockTransferResponse, parsed: BlockTransferResponse): Unit = {
       parsed should not be legacy
       parsed.from shouldBe myId
-      parsed.commitCertificates.map(_.toProto) shouldBe
-        legacy.commitCertificates.map(_.toProto)
+      parsed.commitCertificates.map(_.toProtoV30) shouldBe
+        legacy.commitCertificates.map(_.toProtoV30)
       parsed.commitCertificates.map(_.prePrepare.message.hash) shouldBe
         legacy.commitCertificates.map(_.prePrepare.message.hash)
       parsed.commitCertificates.foreach { cert =>
@@ -126,21 +124,15 @@ final class StateTransferMessageValidatorTest
 
     val legacy30 = BlockTransferResponse30
       .create(Some(legacyCertificate), myId)(ProtocolVersion.v36)
-    val parsed30 = SignedMessage
-      .fromProto(
+    val parsed30 = IssConsensusModule
+      .parseStateTransferMessage(
         ProtocolVersionValidation.AlwaysValidation,
-        v30.StateTransferMessage,
-        SupportedVersions.ProtoData30,
-      )(
-        IssConsensusModule.parseStateTransferMessage(
-          ProtocolVersionValidation.AlwaysValidation,
-          BftOrdererLimits.default,
-          myId,
-          _,
-        )
-      )(legacy30.fakeSign.toProtoV1)
+        BftOrdererLimitsView.default,
+        myId,
+        legacy30.fakeSign.toProtoV30,
+      )
       .value
-    parsed30.toProtoV1 shouldBe legacy30.fakeSign.toProtoV1
+    parsed30.toProtoV30 shouldBe legacy30.fakeSign.toProtoV30
     parsed30.message match {
       case response: BlockTransferResponse30 => check(legacy30, response)
       case other => fail(s"Expected v30 block transfer response, got $other")
@@ -154,21 +146,15 @@ final class StateTransferMessageValidatorTest
         ),
         myId,
       )(ProtocolVersion.v37)
-    val parsed31 = SignedMessage
-      .fromProto(
+    val parsed31 = IssConsensusModule
+      .parseStateTransferMessage(
         ProtocolVersionValidation.AlwaysValidation,
-        v31.StateTransferMessage,
-        SupportedVersions.ProtoData31,
-      )(
-        IssConsensusModule.parseStateTransferMessage31(
-          ProtocolVersionValidation.AlwaysValidation,
-          BftOrdererLimits.default,
-          myId,
-          _,
-        )
-      )(legacy31.fakeSign.toProtoV1)
+        BftOrdererLimitsView.default,
+        myId,
+        legacy31.fakeSign.toProtoV30,
+      )
       .value
-    parsed31.toProtoV1 shouldBe legacy31.fakeSign.toProtoV1
+    parsed31.toProtoV30 shouldBe legacy31.fakeSign.toProtoV30
     parsed31.message match {
       case response: BlockTransferResponse31 => check(legacy31, response)
       case other => fail(s"Expected v31 block transfer response, got $other")
@@ -346,24 +332,24 @@ final class StateTransferMessageValidatorTest
   "accept only a protocol v31 state transfer message over the wire" onlyRunWithOrGreaterThan ProtocolVersion.v37 in {
     val (wireTaggedV30, wireTaggedV31) = stateTransferRequestWireMessages()
 
-    parseStateTransferMessageV31FromWire(wireTaggedV31).value.message shouldBe a[
+    parseStateTransferMessageFromWire(wireTaggedV31).value.message shouldBe a[
       BlockTransferRequest
     ]
-    inside(parseStateTransferMessageV31FromWire(wireTaggedV30)) {
+    inside(parseStateTransferMessageFromWire(wireTaggedV30)) {
       case Left(ProtoDeserializationError.OtherError(error)) =>
-        error should include("Wire protobuf version 30 does not match the expected version 31")
+        error should include("expected representative protocol version")
     }
   }
 
   "accept only a protocol v30 state transfer message over the wire" onlyRunLessThan ProtocolVersion.v37 in {
     val (wireTaggedV30, wireTaggedV31) = stateTransferRequestWireMessages()
 
-    parseStateTransferMessageV30FromWire(wireTaggedV30).value.message shouldBe a[
+    parseStateTransferMessageFromWire(wireTaggedV30).value.message shouldBe a[
       BlockTransferRequest
     ]
-    inside(parseStateTransferMessageV30FromWire(wireTaggedV31)) {
+    inside(parseStateTransferMessageFromWire(wireTaggedV31)) {
       case Left(ProtoDeserializationError.OtherError(error)) =>
-        error should include("Wire protobuf version 31 does not match the expected version 30")
+        error should include("expected representative protocol version")
     }
   }
 
@@ -372,42 +358,22 @@ final class StateTransferMessageValidatorTest
       BlockTransferRequest
         .create(EpochNumber.First, otherId)(ProtocolVersion.v36)
         .fakeSign
-        .toProtoV1
+        .toProtoV30
     val wireTaggedV31 =
       BlockTransferRequest
         .create(EpochNumber.First, otherId)(ProtocolVersion.v37)
         .fakeSign
-        .toProtoV1
+        .toProtoV30
     (wireTaggedV30, wireTaggedV31)
   }
 
-  private def parseStateTransferMessageV31FromWire(proto: v30.SignedMessage) =
-    SignedMessage.fromProto(
+  private def parseStateTransferMessageFromWire(proto: v30.SignedMessage) =
+    IssConsensusModule.parseStateTransferMessage(
       testedProtocolVersionValidation,
-      v31.StateTransferMessage,
-      SupportedVersions.ProtoData31,
-    )(
-      IssConsensusModule.parseStateTransferMessage31(
-        testedProtocolVersionValidation,
-        BftOrdererLimits.default,
-        otherId,
-        _,
-      )
-    )(proto)
-
-  private def parseStateTransferMessageV30FromWire(proto: v30.SignedMessage) =
-    SignedMessage.fromProto(
-      testedProtocolVersionValidation,
-      v30.StateTransferMessage,
-      SupportedVersions.ProtoData30,
-    )(
-      IssConsensusModule.parseStateTransferMessage(
-        testedProtocolVersionValidation,
-        BftOrdererLimits.default,
-        otherId,
-        _,
-      )
-    )(proto)
+      BftOrdererLimitsView.default,
+      otherId,
+      proto,
+    )
 
   "skip old block transfer responses" in {
     implicit val context: ProgrammableUnitTestContext[Consensus.Message[ProgrammableUnitTestEnv]] =

@@ -30,13 +30,14 @@ package compiler
   * We use "source." and "t." for lightweight discrimination.
   */
 
+import cats.Eval
+import cats.syntax.traverse.*
 import com.digitalasset.daml.lf.speedy.Compiler.CompilationError
 import com.digitalasset.daml.lf.speedy.SExpr as target
 import com.digitalasset.daml.lf.speedy.compiler.SExpr1 as source
 
 import scala.annotation.tailrec
 import scala.collection.immutable.ArraySeq
-import scala.util.control.TailCalls.*
 
 private[compiler] object Anf {
 
@@ -45,7 +46,7 @@ private[compiler] object Anf {
   def flattenToAnf(exp: source.SExpr): target.SExpr = {
     val depth = DepthA(0)
     val env = initEnv
-    flattenExp(depth, env, exp).result
+    flattenExp(depth, env, exp).value
   }
 
   /** `DepthE` tracks the stack-depth of the original expression being traversed */
@@ -70,7 +71,7 @@ private[compiler] object Anf {
     Env(absMap = env.absMap ++ extra, oldDepth = env.oldDepth.incr(n))
   }
 
-  private type Res = TailRec[target.SExpr]
+  private type Res = Eval[target.SExpr]
 
   /** Tx is the type for the stacked transformation functions managed by the ANF transformation,
     * mainly transformExp.
@@ -151,22 +152,6 @@ private[compiler] object Anf {
     loop(body, rhss.reverse)
   }
 
-  /** Monadic map for [[TailRec]]. */
-  private def traverse[A, B](
-      xs: List[A],
-      f: A => TailRec[B],
-  ): TailRec[List[B]] =
-    xs match {
-      case Nil => done(Nil)
-      case x :: xs =>
-        for {
-          x <- f(x)
-          xs <- tailcall {
-            traverse(xs, f)
-          }
-        } yield (x :: xs)
-    }
-
   /** The transformation code is implemented using a what looks like continuation-passing style; the
     * code routinely creates new functions to pass down the stack as it explores the expression
     * tree. This is quite common for translation to ANF. In general, naming nested compound
@@ -181,11 +166,11 @@ private[compiler] object Anf {
     * Using a coding style that looks like CPS is a natural way to express the ANF transformation.
     * The transformation is however not tail recursive: it is only mostly in CPS form, and is
     * actually stack intensive. To address this, all functions of the core loop return trampolines
-    * (scala.util.control.TailCalls).
+    * (cats.Eval).
     */
 
   private[this] def flattenExp(depth: DepthA, env: Env, exp: source.SExpr): Res =
-    transformExp(depth, env, exp)((_, sexpr) => done(sexpr))
+    transformExp(depth, env, exp)((_, sexpr) => Eval.now(sexpr))
 
   private[this] def transformLet1(
       depth: DepthA,
@@ -205,14 +190,14 @@ private[compiler] object Anf {
       depth: DepthA,
       env: Env,
       alts0: List[source.SCaseAlt],
-  ): TailRec[List[SExpr.SCaseAlt]] =
-    traverse(alts0, (alt: source.SCaseAlt) => flattenAlt(depth, env, alt))
+  ): Eval[List[SExpr.SCaseAlt]] =
+    alts0.traverse(flattenAlt(depth, env, _))
 
   private[this] def flattenAlt(
       depth: DepthA,
       env: Env,
       alt: source.SCaseAlt,
-  ): TailRec[SExpr.SCaseAlt] =
+  ): Eval[SExpr.SCaseAlt] =
     alt match {
       case source.SCaseAlt(pat, body) =>
         val n = patternNArgs(pat)
@@ -235,7 +220,7 @@ private[compiler] object Anf {
     */
   private[this] def transformExp(depth: DepthA, env: Env, exp: source.SExpr)(
       transform: Tx[target.SExpr]
-  ): Res = tailcall {
+  ): Res = Eval.defer {
     exp match {
       case atom0: source.SExprAtomic =>
         val atom = makeRelativeA(depth)(makeAbsoluteA(env, atom0))
@@ -269,14 +254,14 @@ private[compiler] object Anf {
 
       case source.SELocation(loc, body) =>
         transformExp(depth, env, body) { (depth, body) =>
-          tailcall {
+          Eval.defer {
             transform(depth, target.SELocation(loc, body))
           }
         }
 
       case source.SELabelClosure(label, exp) =>
         transformExp(depth, env, exp) { (depth, exp) =>
-          tailcall {
+          Eval.defer {
             transform(depth, target.SELabelClosure(label, exp))
           }
         }
@@ -312,9 +297,9 @@ private[compiler] object Anf {
       case Nil => transform(depth, Nil)
       case exp :: exps =>
         atomizeExp(depth, env, exp) { (depth, atom) =>
-          tailcall {
+          Eval.defer {
             atomizeExps(depth, env, exps) { (depth, atoms) =>
-              tailcall {
+              Eval.defer {
                 transform(depth, atom :: atoms)
               }
             }
@@ -330,7 +315,7 @@ private[compiler] object Anf {
       case _ =>
         transformExp(depth, env, exp) { (depth, exp) =>
           val atom = Right(AbsBinding(depth))
-          tailcall {
+          Eval.defer {
             transform(depth.incr(1), atom).map { body =>
               target.SELet1(exp, body)
             }

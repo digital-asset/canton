@@ -83,7 +83,9 @@ object HasVersionedJsonWrapperTest {
     def toProtoV2 = VersionedMessageV2(msg, iValue, dValue)
   }
 
-  object JsonMessage extends HasVersionedJsonMessageCompanion[JsonMessage] {
+  object JsonMessage
+      extends HasVersionedJsonMessageCompanion[JsonMessage]
+      with IgnoreInSerializationTestExhaustivenessCheck {
     def name: String = "Message"
 
     override def supportedProtoVersions: SupportedProtoVersions =

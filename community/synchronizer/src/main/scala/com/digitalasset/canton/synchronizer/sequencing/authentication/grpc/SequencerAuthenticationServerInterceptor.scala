@@ -21,6 +21,7 @@ import com.digitalasset.canton.tracing.TraceContext
 import io.grpc.*
 
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicBoolean
 
 class SequencerAuthenticationServerInterceptor(
     tokenValidator: MemberAuthenticationService,
@@ -70,6 +71,10 @@ object SequencerAuthenticationServerInterceptor {
 
     private val memberId = authenticationCredentials.member
 
+    // The call handler may close the call before it throws, e.g. a service that completes the
+    // response stream because it is shutting down. gRPC does not allow closing a call twice.
+    private val closeTrackingServerCall = new CloseTrackingServerCall(serverCall)
+
     try {
       val listenerE =
         authenticate(tokenValidator, authenticationCredentials).map { token =>
@@ -79,7 +84,12 @@ object SequencerAuthenticationServerInterceptor {
               Some(token),
             )
             .withValue(IdentityContextHelper.storedMemberContextKey, Some(token.member))
-          Contexts.interceptCall(contextWithAuthorizedMember, serverCall, headers, next)
+          Contexts.interceptCall(
+            contextWithAuthorizedMember,
+            closeTrackingServerCall,
+            headers,
+            next,
+          )
         }
 
       listenerE match {
@@ -112,14 +122,31 @@ object SequencerAuthenticationServerInterceptor {
     }
 
     private def failWithInternalError(): Unit =
-      setNextListener(
-        failVerification(
-          s"Verification failed for participant $memberId with an internal error",
-          serverCall,
-          headers,
-          Some(TokenVerificationException(memberId).code),
+      if (closeTrackingServerCall.isClosed) {
+        logger.debug("Not failing the call, as it has already been closed")
+        setNextListener(new ServerCall.Listener[ReqT]() {})
+      } else
+        setNextListener(
+          failVerification(
+            s"Verification failed for participant $memberId with an internal error",
+            closeTrackingServerCall,
+            headers,
+            Some(TokenVerificationException(memberId).code),
+          )
         )
-      )
+  }
+
+  /** Remembers whether `close` has been called. */
+  private final class CloseTrackingServerCall[ReqT, RespT](delegate: ServerCall[ReqT, RespT])
+      extends ForwardingServerCall.SimpleForwardingServerCall[ReqT, RespT](delegate) {
+    private val closed = new AtomicBoolean(false)
+
+    def isClosed: Boolean = closed.get()
+
+    override def close(status: Status, trailers: Metadata): Unit = {
+      closed.set(true)
+      super.close(status, trailers)
+    }
   }
 
   private def failVerification[ReqT, RespT](

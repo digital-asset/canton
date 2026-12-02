@@ -4,7 +4,7 @@
 package com.digitalasset.canton.concurrent
 
 import com.digitalasset.canton.concurrent.DirectExecutionContext.directExecutionContext
-import com.digitalasset.canton.config.NonNegativeDuration
+import com.digitalasset.canton.config
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
@@ -36,15 +36,17 @@ import scala.util.{Failure, Success}
   *   HasFutureSupervision for a mixin
   */
 trait FutureSupervisor {
+  protected def defaultWarningInterval: config.NonNegativeDuration
+
   def supervised[T](
       description: => String,
-      warnAfter: Duration = 10.seconds,
+      warnAfter: Duration = defaultWarningInterval.duration,
       logLevel: Level = Level.WARN,
   )(fut: Future[T])(implicit errorLoggingContext: ErrorLoggingContext): Future[T]
 
   def supervisedUS[T](
       description: => String,
-      warnAfter: Duration = 10.seconds,
+      warnAfter: Duration = defaultWarningInterval.duration,
       logLevel: Level = Level.WARN,
   )(fut: FutureUnlessShutdown[T])(implicit
       errorLoggingContext: ErrorLoggingContext
@@ -56,6 +58,9 @@ trait FutureSupervisor {
 object FutureSupervisor {
 
   object Noop extends FutureSupervisor {
+    override protected def defaultWarningInterval: config.NonNegativeDuration =
+      config.NonNegativeDuration.Zero
+
     override def supervised[T](
         description: => String,
         warnAfter: Duration,
@@ -66,8 +71,9 @@ object FutureSupervisor {
   }
 
   class Impl(
-      defaultWarningInterval: NonNegativeDuration,
+      override protected val defaultWarningInterval: config.NonNegativeDuration,
       override protected val loggerFactory: NamedLoggerFactory,
+      protected val maxLogLevel: Level = Level.ERROR,
   )(implicit
       scheduler: ScheduledExecutorService
   ) extends FutureSupervisor
@@ -114,10 +120,17 @@ object FutureSupervisor {
         level: Level,
         elc: ErrorLoggingContext,
         exception: Option[Throwable] = None,
-    ): Unit =
+    ): Unit = {
+      val cappedLevel = capLevel(level)
       exception
-        .map(LoggerUtil.logThrowableAtLevel(level, message, _)(elc))
-        .getOrElse(LoggerUtil.logAtLevel(level, message)(elc))
+        .map(LoggerUtil.logThrowableAtLevel(cappedLevel, message, _)(elc))
+        .getOrElse(LoggerUtil.logAtLevel(cappedLevel, message)(elc))
+    }
+
+    private def capLevel(level: Level): Level = {
+      implicit val levelOrdering: Ordering[Level] = Ordering.by(_.toInt)
+      Ordering[Level].min(maxLogLevel, level)
+    }
 
     private def checkSlow(): Unit = {
       val now = System.nanoTime()
@@ -191,6 +204,7 @@ object FutureSupervisor {
 
             // Finally print the summaries; one for each log level.
             summarizedAlerts.foreach { case (level, summariesForLevel) =>
+              val cappedLevel = capLevel(level)
               val sb = new StringBuilder()
               sb.append(
                 s"Supervised futures for the following trace IDs have not completed with alert log level $level:\n"
@@ -208,7 +222,7 @@ object FutureSupervisor {
                 sb.append(")").append("\n").discard[StringBuilder]
               }
               implicit val traceContext: TraceContext = TraceContext.empty
-              LoggerUtil.logAtLevel(level, sb.toString())
+              LoggerUtil.logAtLevel(cappedLevel, sb.toString())
             }
           }
           .valueOr { ex =>
@@ -259,7 +273,7 @@ object FutureSupervisor {
 
     def supervised[T](
         description: => String,
-        warnAfter: Duration = defaultWarningInterval.duration,
+        warnAfter: Duration,
         logLevel: Level = Level.WARN,
     )(fut: Future[T])(implicit
         errorLoggingContext: ErrorLoggingContext

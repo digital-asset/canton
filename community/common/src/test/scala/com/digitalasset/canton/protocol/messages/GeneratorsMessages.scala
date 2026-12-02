@@ -304,7 +304,8 @@ final class GeneratorsMessages(
     } yield InformeeMessage(fullInformeeTree, submittingParticipantSignature, protocolVersion)
   )
 
-  implicit val asymmetricEncrypted: Arbitrary[AsymmetricEncrypted[SecureRandomness]] = Arbitrary(
+  implicit val asymmetricEncryptedWithSecureRandomnessArb
+      : Arbitrary[AsymmetricEncrypted[SecureRandomness]] = Arbitrary(
     for {
       encrypted <- byteStringArb.arbitrary
       encryptionAlgorithmSpec <- encryptionAlgorithmSpecArb.arbitrary

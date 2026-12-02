@@ -776,6 +776,11 @@ class IssSegmentModule[E <: Env[E]](
           case _ => sendMessage()
         }
 
+      case EarlyFetchPrePrepare(prePrepare) =>
+        parent.asyncSend(
+          Consensus.ConsensusMessage.EarlyFetchPrePrepare(prePrepare.message)
+        )
+
       case RequestMissingPrePrepare(blockMetadata, nodesThatHavePrePrepare) =>
         // A weak quorum of prepares has been reached for this block, but no pre-prepare has been received yet.
         // Request the pre-prepare from 2 of the nodes that have it via a retransmission request.

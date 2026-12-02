@@ -41,6 +41,10 @@ WORKFLOW = Path(__file__).parents[2] / ".github/workflows/canton_nightly.yml"
 # validation of the input itself, and `notify`, which reports on whatever ran.
 ALWAYS_RUN = {"pick_runner", "validate_jobs", "compile", "package_community", "notify"}
 
+# Jobs that run only when selected through `jobs` (the scheduler dispatches them on their
+# own cadence), never in a full nightly.
+SELECTED_ONLY = {"nightly_cn_topology_cilr_snapshot_test_only"}
+
 FULL_RUN = "inputs.jobs==''"
 SELECTOR = "contains(format(',{{0}},',inputs.jobs),',{job},')"
 TOLERATES_SKIPPED_NEEDS = "!cancelled()"
@@ -63,7 +67,14 @@ def _unselectable(jobs):
         key
         for key, job in jobs.items()
         if key not in ALWAYS_RUN
-        and not (FULL_RUN in _condition(job) and SELECTOR.format(job=key) in _condition(job))
+        and not (
+            SELECTOR.format(job=key) in _condition(job)
+            and (
+                (FULL_RUN not in _condition(job))
+                if key in SELECTED_ONLY
+                else (FULL_RUN in _condition(job))
+            )
+        )
     )
 
 

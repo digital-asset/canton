@@ -28,7 +28,7 @@ class RequiredClaimsSpec extends AsyncFlatSpec with BaseTest with Matchers {
     ),
     filtersForAnyParty = Some(Filters(Nil)),
     verbose = true,
-    filtersByContractId = Seq.empty,
+    filtersByContractId = None,
   )
 
   private val eventFormat123 = EventFormat(
@@ -39,7 +39,7 @@ class RequiredClaimsSpec extends AsyncFlatSpec with BaseTest with Matchers {
     ),
     filtersForAnyParty = Some(Filters(Nil)),
     verbose = true,
-    filtersByContractId = Seq.empty,
+    filtersByContractId = None,
   )
 
   behavior of "submissionClaims"
@@ -200,7 +200,7 @@ class RequiredClaimsSpec extends AsyncFlatSpec with BaseTest with Matchers {
         filtersByParty = Map.empty,
         filtersForAnyParty = Some(Filters(Nil)),
         verbose = false,
-        filtersByContractId = Seq.empty,
+        filtersByContractId = None,
       )
     ) should contain theSameElementsAs RequiredClaims[String](
       RequiredClaim.ReadAsAnyParty()
@@ -213,7 +213,7 @@ class RequiredClaimsSpec extends AsyncFlatSpec with BaseTest with Matchers {
         filtersByParty = Map.empty,
         filtersForAnyParty = None,
         verbose = true,
-        filtersByContractId = Seq.empty,
+        filtersByContractId = None,
       )
     ) shouldBe Nil
   }
@@ -518,7 +518,7 @@ class RequiredClaimsSpec extends AsyncFlatSpec with BaseTest with Matchers {
                 ),
                 filtersForAnyParty = Some(Filters(Nil)),
                 verbose = true,
-                filtersByContractId = Seq.empty,
+                filtersByContractId = None,
               )
             ),
             transactionShape = TRANSACTION_SHAPE_ACS_DELTA,

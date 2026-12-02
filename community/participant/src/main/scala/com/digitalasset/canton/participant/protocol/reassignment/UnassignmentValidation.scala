@@ -8,6 +8,7 @@ import cats.syntax.functor.*
 import com.digitalasset.canton.data.*
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
+import com.digitalasset.canton.logging.ErrorLoggingContext
 import com.digitalasset.canton.participant.metrics.ReassignmentMetrics
 import com.digitalasset.canton.participant.protocol.ProcessingSteps
 import com.digitalasset.canton.participant.protocol.conflictdetection.ActivenessResult
@@ -19,7 +20,10 @@ import com.digitalasset.canton.participant.protocol.reassignment.UnassignmentVal
   ValidationErrorOr,
 }
 import com.digitalasset.canton.participant.protocol.reassignment.UnassignmentValidationResult.ReassigningParticipantValidationResult
-import com.digitalasset.canton.participant.protocol.validation.AuthenticationValidator
+import com.digitalasset.canton.participant.protocol.validation.{
+  AuthenticationValidator,
+  LegacyContractV11StoreCheck,
+}
 import com.digitalasset.canton.topology.ParticipantId
 import com.digitalasset.canton.topology.client.TopologySnapshot
 import com.digitalasset.canton.tracing.TraceContext
@@ -32,9 +36,14 @@ import scala.concurrent.ExecutionContext
 private[reassignment] class UnassignmentValidation(
     participantId: ParticipantId,
     contractValidator: ContractValidator,
+    legacyContractV11StoreCheck: LegacyContractV11StoreCheck,
     getTopologyAtTs: GetTopologyAtTimestamp,
     reassignmentMetrics: ReassignmentMetrics,
-)(implicit val ec: ExecutionContext, traceContext: TraceContext) {
+)(implicit
+    val ec: ExecutionContext,
+    traceContext: TraceContext,
+    errorLoggingContext: ErrorLoggingContext,
+) {
 
   def perform(
       parsedRequest: ParsedReassignmentRequest[FullUnassignmentTree],
@@ -48,6 +57,7 @@ private[reassignment] class UnassignmentValidation(
         participantId,
         activenessF,
         contractValidator,
+        legacyContractV11StoreCheck,
       )
         .performValidation(
           parsedRequest
@@ -106,9 +116,11 @@ private[reassignment] object UnassignmentValidation {
       val participantId: ParticipantId,
       val activenessF: FutureUnlessShutdown[ActivenessResult],
       val contractValidator: ContractValidator,
+      legacyContractV11StoreCheck: LegacyContractV11StoreCheck,
   )(implicit
       ec: ExecutionContext,
       traceContext: TraceContext,
+      errorLoggingContext: ErrorLoggingContext,
   ) {
     private def checkSubmitterCheckResult(
         parsedRequest: ParsedReassignmentRequest[FullUnassignmentTree]
@@ -143,6 +155,13 @@ private[reassignment] object UnassignmentValidation {
           ReassignmentValidation.checkStakeholders(parsedRequest.fullViewTree)
         )
       } yield ()
+      storeCheckResult <- validationErrorFromUnitEither(
+        ReassignmentValidation.checkContractsAgainstStore(
+          legacyContractV11StoreCheck,
+          parsedRequest.fullViewTree,
+          parsedRequest.fullViewTree.sourceSynchronizer.unwrap.protocolVersion,
+        )
+      )
       packageVettingErrors <- checkSourcePackagesVetted(
         parsedRequest.fullViewTree,
         Source(parsedRequest.snapshot.ipsSnapshot),
@@ -171,6 +190,7 @@ private[reassignment] object UnassignmentValidation {
       submitterCheckResult,
       multiSynchronizerCheckResult,
       replayCheckResult,
+      storeCheckResult,
     )
 
     // check the package of the template is vetted

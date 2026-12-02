@@ -18,6 +18,8 @@ import com.digitalasset.canton.serialization.ProtoConverter
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.time
 import com.digitalasset.canton.time.PositiveFiniteDuration
+import com.digitalasset.canton.validation.ProtoUnvalidatedDuration
+import com.digitalasset.canton.version.ProtocolVersionValidation
 
 import java.util.concurrent.TimeUnit
 
@@ -109,25 +111,28 @@ object TrafficControlParameters extends PrettyPrintingCompanion[TrafficControlPa
   val DefaultFreeConfirmationResponses: Boolean = false
 
   def fromProtoV30(
-      proto: protoV30.TrafficControlParameters
+      pvv: ProtocolVersionValidation,
+      proto: protoV30.TrafficControlParameters,
   ): ParsingResult[TrafficControlParameters] =
     for {
       maxBaseTrafficAmount <- ProtoConverter.parseNonNegativeLong(
         "max_base_traffic_amount",
         proto.maxBaseTrafficAmount,
       )
-      maxBaseTrafficAccumulationDuration <- ProtoConverter.parseRequired(
-        PositiveFiniteDuration.fromProtoPrimitive("max_base_traffic_accumulation_duration"),
-        "max_base_traffic_accumulation_duration",
-        proto.maxBaseTrafficAccumulationDuration,
-      )
-      setBalanceRequestSubmissionWindowSize <- ProtoConverter.parseRequired(
-        time.PositiveFiniteDuration.fromProtoPrimitive(
-          "set_balance_request_submission_window_size"
-        ),
-        "set_balance_request_submission_window_size",
-        proto.setBalanceRequestSubmissionWindowSize,
-      )
+      fieldName = "max_base_traffic_accumulation_duration"
+      maxBaseTrafficAccumulationDuration <- ProtoConverter
+        .parseRequired[PositiveFiniteDuration, ProtoUnvalidatedDuration](
+          PositiveFiniteDuration.fromProtoPrimitive(pvv, fieldName, _),
+          fieldName,
+          proto.maxBaseTrafficAccumulationDuration,
+        )
+      fieldName = "set_balance_request_submission_window_size"
+      setBalanceRequestSubmissionWindowSize <- ProtoConverter
+        .parseRequired[time.PositiveFiniteDuration, ProtoUnvalidatedDuration](
+          time.PositiveFiniteDuration.fromProtoPrimitive(pvv, fieldName, _),
+          fieldName,
+          proto.setBalanceRequestSubmissionWindowSize,
+        )
       scalingFactor <- ProtoConverter.parsePositiveInt(
         "read_vs_write_scaling_factor",
         proto.readVsWriteScalingFactor,

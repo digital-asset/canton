@@ -16,6 +16,8 @@ import com.digitalasset.canton.time.admin.v30
 import com.digitalasset.canton.topology.{PhysicalSynchronizerId, Synchronizer}
 import com.digitalasset.canton.tracing.{TraceContext, TraceContextGrpc}
 import com.digitalasset.canton.util.EitherTUtil
+import com.digitalasset.canton.validation.ProtoUnvalidated.syntax.*
+import com.digitalasset.canton.version.ProtocolVersionValidation
 import io.grpc.Status
 
 import scala.concurrent.{ExecutionContext, Future}
@@ -46,10 +48,10 @@ private[time] class GrpcSynchronizerTimeService(
 
         freshnessBound <- EitherT.fromEither[Future](
           ProtoConverter
-            .parseRequired(
-              NonNegativeFiniteDuration.fromProtoPrimitive("freshnessBound"),
-              "freshnessBound",
-              requestP.freshnessBound,
+            .required("freshnessBound", requestP.freshnessBound)
+            .flatMap(
+              NonNegativeFiniteDuration
+                .fromProtoPrimitive(ProtocolVersionValidation.AlwaysValidation, "freshnessBound", _)
             )
             .leftMap(err => Status.INVALID_ARGUMENT.withDescription(err.toString))
         )
@@ -82,10 +84,10 @@ private[time] class GrpcSynchronizerTimeService(
 
         timestamp <- EitherT.fromEither[Future](
           ProtoConverter
-            .parseRequired(
-              CantonTimestamp.fromProtoTimestamp,
-              "timestamp",
-              requestP.timestamp,
+            .required("timestamp", requestP.timestamp)
+            .flatMap(
+              CantonTimestamp
+                .fromProtoTimestamp(ProtocolVersionValidation.AlwaysValidation, "timestamp", _)
             )
             .leftMap(err => Status.INVALID_ARGUMENT.withDescription(err.toString))
         )
@@ -111,7 +113,7 @@ private[time] class GrpcSynchronizerTimeService(
 
 final case class FetchTimeResponse(timestamp: CantonTimestamp) {
   def toProtoV30: v30.FetchTimeResponse =
-    v30.FetchTimeResponse(timestamp.toProtoTimestamp.some)
+    v30.FetchTimeResponse(timestamp.toProtoTimestamp.toProtoUnvalidated.some)
 }
 
 object FetchTimeResponse {
@@ -119,11 +121,12 @@ object FetchTimeResponse {
       requestP: v30.FetchTimeResponse
   ): ParsingResult[FetchTimeResponse] =
     for {
-      timestamp <- ProtoConverter.parseRequired(
-        CantonTimestamp.fromProtoTimestamp,
-        "timestamp",
-        requestP.timestamp,
-      )
+      timestamp <- ProtoConverter
+        .required("timestamp", requestP.timestamp)
+        .flatMap(
+          CantonTimestamp
+            .fromProtoTimestamp(ProtocolVersionValidation.AlwaysValidation, "timestamp", _)
+        )
     } yield FetchTimeResponse(timestamp)
 }
 

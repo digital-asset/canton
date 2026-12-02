@@ -12,7 +12,8 @@ recompute() {
   local dir="$1" ext="$2"
   (
     cd "$dir"
-    find . -type f,l -name "*.$ext" | xargs sha256sum |
+    # Dev (V999) and repeatable (R__) migrations are not frozen, so they get no checksum.
+    find . -type f,l -name "*.$ext" -not -path '*/dev/*' -not -name 'R__*' | xargs sha256sum |
       awk '{print "echo " $1 " > " $2}' | sed "s/\.$ext\$/\.sha256/" | sh
   )
 }

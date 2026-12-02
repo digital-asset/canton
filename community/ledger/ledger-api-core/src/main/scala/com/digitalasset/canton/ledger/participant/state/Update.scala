@@ -10,12 +10,12 @@ import com.digitalasset.canton.config.RequireTypes.NonNegativeLong
 import com.digitalasset.canton.crypto.Hash
 import com.digitalasset.canton.data.{CantonTimestamp, DeduplicationPeriod}
 import com.digitalasset.canton.ledger.participant.state.Update.CommandRejected.RejectionReasonTemplate
-import com.digitalasset.canton.ledger.participant.state.Update.EmptyAcsPublicationRequired.{
-  param,
-  prettyOfClass,
-}
 import com.digitalasset.canton.ledger.participant.state.Update.TransactionAccepted.RepresentativePackageId
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting, PrettyUtil}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.participant.store.PersistedContractInstance
 import com.digitalasset.canton.platform.indexer.TransactionTraversalUtils
 import com.digitalasset.canton.platform.store.backend.PersistentParticipantEventUpdateCategory
@@ -27,7 +27,6 @@ import com.digitalasset.canton.topology.transaction.{
   SynchronizerParametersState as TopologySynchronizerParametersState,
 }
 import com.digitalasset.canton.tracing.{HasTraceContext, TraceContext}
-import com.digitalasset.canton.util.ShowUtil
 import com.digitalasset.daml.lf.data.Time.Timestamp
 import com.digitalasset.daml.lf.data.{Bytes, Ref}
 import com.digitalasset.daml.lf.engine.Blinding
@@ -70,7 +69,11 @@ import scala.concurrent.Promise
   * earlier's [[Update.TransactionAccepted]]. A [[Update.CommandRejected]] completion does not
   * trigger deduplication and implementations SHOULD process such resubmissions normally.
   */
-sealed trait Update extends Product with Serializable with PrettyPrinting with HasTraceContext
+sealed trait Update
+    extends Product
+    with Serializable
+    with PrettyPrintingFromCompanion
+    with HasTraceContext
 
 /** Update which defines a recordTime, synchronizerId and SynchronizerIndex.
   */
@@ -129,11 +132,12 @@ object Update {
     // Topology transactions emitted to the update stream at effective time
     override def recordTime: CantonTimestamp = effectiveTime
 
-    override def pretty: Pretty[TopologyTransactionEffective] =
-      TopologyTransactionEffective.pretty
+    override def prettyCompanion: PrettyPrintingCompanion[TopologyTransactionEffective] =
+      TopologyTransactionEffective
   }
 
-  object TopologyTransactionEffective extends PrettyUtil {
+  object TopologyTransactionEffective
+      extends PrettyPrintingCompanion[TopologyTransactionEffective] {
 
     sealed trait AuthorizationLevel extends Product with Serializable
     object AuthorizationLevel {
@@ -191,7 +195,7 @@ object Update {
       }
     }
 
-    val pretty: Pretty[TopologyTransactionEffective] =
+    override protected val pretty: Pretty[TopologyTransactionEffective] =
       prettyOfClass(
         param("effectiveTime", _.effectiveTime),
         param("synchronizerId", _.synchronizerId),
@@ -332,51 +336,14 @@ object Update {
     override def isAcsDelta(contractId: Value.ContractId): Boolean =
       acsChangeFactory.contractActivenessChanged(contractId)
 
-    override protected def pretty: Pretty[TransactionAccepted] =
-      SequencedTransactionAccepted.pretty
+    override def prettyCompanion: PrettyPrintingCompanion[TransactionAccepted] =
+      SequencedTransactionAccepted
   }
 
-  object SequencedTransactionAccepted extends PrettyUtil {
-    val pretty: Pretty[TransactionAccepted] =
+  object SequencedTransactionAccepted extends PrettyPrintingCompanion[TransactionAccepted] {
+    override protected val pretty: Pretty[TransactionAccepted] =
       prettyOfClass(
         param("recordTime", _.recordTime),
-        param("updateId", _.updateId.tryAsLedgerTransactionId),
-        param("transactionMeta", _.transactionMeta),
-        paramIfDefined("completion", _.completionInfoO),
-        param("nodes", _.transactionInfo.noOfNodes),
-        param("roots", _.transactionInfo.noOfRootNodes),
-        indicateOmittedFields,
-      )
-  }
-
-  // TODO(#37949) remove
-  final case class RepairTransactionAccepted(
-      transactionMeta: TransactionMeta,
-      transactionInfo: TransactionAccepted.TransactionInfo,
-      updateId: UpdateId,
-      synchronizerId: SynchronizerId,
-      repairCounter: RepairCounter,
-      recordTime: CantonTimestamp,
-      contractInfos: Map[Value.ContractId, ContractInfo],
-      traceContext: TraceContext,
-  ) extends TransactionAccepted
-      with RepairUpdate {
-
-    override def transactionHash: Option[Hash] = None
-    override def completionInfoO: Option[CompletionInfo] = None
-
-    // Repair transactions have only contracts which affect the ACS.
-    override def isAcsDelta(contractId: Value.ContractId): Boolean = true
-
-    override protected def pretty: Pretty[RepairTransactionAccepted] =
-      RepairTransactionAccepted.pretty
-  }
-
-  object RepairTransactionAccepted extends PrettyUtil {
-    val pretty: Pretty[RepairTransactionAccepted] =
-      prettyOfClass(
-        param("recordTime", _.recordTime),
-        param("repairCounter", _.repairCounter),
         param("updateId", _.updateId.tryAsLedgerTransactionId),
         param("transactionMeta", _.transactionMeta),
         paramIfDefined("completion", _.completionInfoO),
@@ -433,12 +400,13 @@ object Update {
       with SequencedEventUpdate
       with AcsChangeSequencedUpdate {
 
-    override protected def pretty: Pretty[SequencedReassignmentAccepted] =
-      SequencedReassignmentAccepted.pretty
+    override def prettyCompanion: PrettyPrintingCompanion[SequencedReassignmentAccepted] =
+      SequencedReassignmentAccepted
   }
 
-  object SequencedReassignmentAccepted extends PrettyUtil with ShowUtil {
-    val pretty: Pretty[SequencedReassignmentAccepted] =
+  object SequencedReassignmentAccepted
+      extends PrettyPrintingCompanion[SequencedReassignmentAccepted] {
+    override protected val pretty: Pretty[SequencedReassignmentAccepted] =
       prettyOfClass(
         param("recordTime", _.recordTime),
         param("updateId", _.updateId.tryAsLedgerTransactionId),
@@ -450,7 +418,6 @@ object Update {
       )
   }
 
-  // TODO(#37949) remove
   final case class RepairReassignmentAccepted(
       workflowId: Option[Ref.WorkflowId],
       updateId: UpdateId,
@@ -464,51 +431,15 @@ object Update {
       with RepairUpdate {
     override def optCompletionInfo: Option[CompletionInfo] = None
 
-    override protected def pretty: Pretty[RepairReassignmentAccepted] =
-      RepairReassignmentAccepted.pretty
+    override def prettyCompanion: PrettyPrintingCompanion[RepairReassignmentAccepted] =
+      RepairReassignmentAccepted
   }
 
-  object RepairReassignmentAccepted extends PrettyUtil with ShowUtil {
-    val pretty: Pretty[RepairReassignmentAccepted] =
+  object RepairReassignmentAccepted extends PrettyPrintingCompanion[RepairReassignmentAccepted] {
+    override protected val pretty: Pretty[RepairReassignmentAccepted] =
       prettyOfClass(
         param("recordTime", _.recordTime),
         param("repairCounter", _.repairCounter),
-        param("updateId", _.updateId.tryAsLedgerTransactionId),
-        paramIfDefined("completion", _.optCompletionInfo),
-        param("source", _.reassignmentInfo.sourceSynchronizer),
-        param("target", _.reassignmentInfo.targetSynchronizer),
-        param("kind", _.kind.unquoted),
-        indicateOmittedFields,
-      )
-  }
-
-  // TODO(#37949) remove
-  final case class OnPRReassignmentAccepted(
-      workflowId: Option[Ref.WorkflowId],
-      updateId: UpdateId,
-      reassignmentInfo: ReassignmentInfo,
-      reassignment: Reassignment.Batch,
-      recordTime: CantonTimestamp,
-      watermark: IndexingWatermark,
-      override val synchronizerId: SynchronizerId,
-      acsChangeFactory: AcsChangeFactory,
-      traceContext: TraceContext,
-  ) extends ReassignmentAccepted
-      with AcsChangeSequencedUpdate {
-    override def optCompletionInfo: Option[CompletionInfo] = None
-
-    override def synchronizerIndex: SynchronizerIndex =
-      SynchronizerIndex.forFloatingUpdate(recordTime)
-
-    override protected def pretty: Pretty[OnPRReassignmentAccepted] =
-      OnPRReassignmentAccepted.pretty
-  }
-
-  object OnPRReassignmentAccepted extends PrettyUtil with ShowUtil {
-    val pretty: Pretty[OnPRReassignmentAccepted] =
-      prettyOfClass(
-        param("recordTime", _.recordTime),
-        param("watermark", _.watermark),
         param("updateId", _.updateId.tryAsLedgerTransactionId),
         paramIfDefined("completion", _.optCompletionInfo),
         param("source", _.reassignmentInfo.sourceSynchronizer),
@@ -564,15 +495,16 @@ object Update {
       repairCounter: RepairCounter,
   ) extends ParticipantEventUpdate
       with RepairUpdate {
-    override protected def pretty: Pretty[RepairParticipantEventUpdate] =
-      RepairParticipantEventUpdate.pretty
+    override def prettyCompanion: PrettyPrintingCompanion[RepairParticipantEventUpdate] =
+      RepairParticipantEventUpdate
 
     override def withEvents(events: Seq[ParticipantEvent]): ParticipantEventUpdate =
       copy(events = events)
   }
 
-  object RepairParticipantEventUpdate extends PrettyUtil with ShowUtil {
-    val pretty: Pretty[RepairParticipantEventUpdate] =
+  object RepairParticipantEventUpdate
+      extends PrettyPrintingCompanion[RepairParticipantEventUpdate] {
+    override protected val pretty: Pretty[RepairParticipantEventUpdate] =
       prettyOfClass(
         param("recordTime", _.recordTime),
         param("repairCounter", _.repairCounter),
@@ -597,13 +529,15 @@ object Update {
   ) extends ParticipantEventUpdate
       with AcsChangeSequencedUpdate
       with FloatingUpdate {
-    override protected def pretty: Pretty[OnlinePartyReplicationParticipantEventUpdate] =
-      OnlinePartyReplicationParticipantEventUpdate.pretty
+    override def prettyCompanion
+        : PrettyPrintingCompanion[OnlinePartyReplicationParticipantEventUpdate] =
+      OnlinePartyReplicationParticipantEventUpdate
     override def withEvents(events: Seq[ParticipantEvent]) = copy(events = events)
   }
 
-  object OnlinePartyReplicationParticipantEventUpdate extends PrettyUtil with ShowUtil {
-    val pretty: Pretty[OnlinePartyReplicationParticipantEventUpdate] =
+  object OnlinePartyReplicationParticipantEventUpdate
+      extends PrettyPrintingCompanion[OnlinePartyReplicationParticipantEventUpdate] {
+    override protected val pretty: Pretty[OnlinePartyReplicationParticipantEventUpdate] =
       prettyOfClass(
         param("recordTime", _.recordTime),
         param("watermark", _.watermark),
@@ -638,8 +572,8 @@ object Update {
       */
     final def definiteAnswer: Boolean = reasonTemplate.definiteAnswer
 
-    override protected def pretty: Pretty[CommandRejected] =
-      CommandRejected.pretty
+    override def prettyCompanion: PrettyPrintingCompanion[CommandRejected] =
+      CommandRejected
 
     def isTransaction: Boolean
   }
@@ -667,7 +601,7 @@ object Update {
   ) extends CommandRejected
       with FloatingUpdate
 
-  object CommandRejected extends PrettyUtil with ShowUtil {
+  object CommandRejected extends PrettyPrintingCompanion[CommandRejected] {
 
     implicit val `CommandRejected to LoggingValue`: ToLoggingValue[CommandRejected] = {
       case commandRejected: CommandRejected =>
@@ -682,7 +616,7 @@ object Update {
         )
     }
 
-    val pretty: Pretty[CommandRejected] =
+    override protected val pretty: Pretty[CommandRejected] =
       prettyOfClass(
         param("recordTime", _.recordTime),
         param("completion", _.completionInfo),
@@ -736,14 +670,11 @@ object Update {
       recordTime: CantonTimestamp,
       traceContext: TraceContext,
   ) extends SequencedUpdate {
-    override protected def pretty: Pretty[SequencerIndexMoved] =
-      prettyOfClass(
-        param("synchronizerId", _.synchronizerId.uid),
-        param("sequencerTimestamp", _.recordTime),
-      )
+    override def prettyCompanion: PrettyPrintingCompanion[SequencerIndexMoved] =
+      SequencerIndexMoved
   }
 
-  object SequencerIndexMoved extends PrettyUtil {
+  object SequencerIndexMoved extends PrettyPrintingCompanion[SequencerIndexMoved] {
     implicit val `SequencerIndexMoved to LoggingValue`: ToLoggingValue[SequencerIndexMoved] =
       seqIndexMoved =>
         LoggingValue.Nested.fromEntries(
@@ -751,7 +682,7 @@ object Update {
           "sequencerTimestamp" -> seqIndexMoved.recordTime.toInstant,
         )
 
-    val pretty: Pretty[SequencerIndexMoved] =
+    override protected val pretty: Pretty[SequencerIndexMoved] =
       prettyOfClass(
         param("synchronizerId", _.synchronizerId.uid),
         param("sequencerTimestamp", _.recordTime),
@@ -763,11 +694,11 @@ object Update {
       recordTime: CantonTimestamp,
       traceContext: TraceContext,
   ) extends FloatingUpdate {
-    override protected def pretty: Pretty[LsuTimeReached] =
-      LsuTimeReached.pretty
+    override def prettyCompanion: PrettyPrintingCompanion[LsuTimeReached] =
+      LsuTimeReached
   }
 
-  object LsuTimeReached extends PrettyUtil {
+  object LsuTimeReached extends PrettyPrintingCompanion[LsuTimeReached] {
     implicit val `LsuTimeReached to LoggingValue`: ToLoggingValue[LsuTimeReached] =
       lsuTimeReached =>
         LoggingValue.Nested.fromEntries(
@@ -775,7 +706,7 @@ object Update {
           "sequencerTimestamp" -> lsuTimeReached.recordTime.toInstant,
         )
 
-    val pretty: Pretty[LsuTimeReached] =
+    override protected val pretty: Pretty[LsuTimeReached] =
       prettyOfClass(
         param("synchronizerId", _.synchronizerId.uid),
         param("sequencerTimestamp", _.recordTime),
@@ -787,11 +718,11 @@ object Update {
       recordTime: CantonTimestamp,
       traceContext: TraceContext,
   ) extends FloatingUpdate {
-    override protected def pretty: Pretty[EmptyAcsPublicationRequired] =
-      EmptyAcsPublicationRequired.pretty
+    override def prettyCompanion: PrettyPrintingCompanion[EmptyAcsPublicationRequired] =
+      EmptyAcsPublicationRequired
   }
 
-  object EmptyAcsPublicationRequired extends PrettyUtil {
+  object EmptyAcsPublicationRequired extends PrettyPrintingCompanion[EmptyAcsPublicationRequired] {
     implicit val `EmptyAcsPublicationRequired to LoggingValue`
         : ToLoggingValue[EmptyAcsPublicationRequired] =
       emptyAcsPublicationRequired =>
@@ -800,7 +731,7 @@ object Update {
           "sequencerTimestamp" -> emptyAcsPublicationRequired.recordTime.toInstant,
         )
 
-    val pretty: Pretty[EmptyAcsPublicationRequired] =
+    override protected val pretty: Pretty[EmptyAcsPublicationRequired] =
       prettyOfClass(
         param("synchronizerId", _.synchronizerId.uid),
         param("sequencerTimestamp", _.recordTime),
@@ -810,7 +741,11 @@ object Update {
   final case class CommitRepair()(implicit override val traceContext: TraceContext) extends Update {
     val persisted: Promise[Unit] = Promise()
 
-    override protected def pretty: Pretty[CommitRepair] = prettyOfClass()
+    override def prettyCompanion: PrettyPrintingCompanion[CommitRepair] = CommitRepair
+  }
+
+  object CommitRepair extends PrettyPrintingCompanion[CommitRepair] {
+    override protected val pretty: Pretty[CommitRepair] = prettyOfClass()
   }
 
   final case class ReceivedAcsCommitment(
@@ -821,10 +756,11 @@ object Update {
       traceContext: TraceContext,
   ) extends SequencedEventUpdate {
 
-    override protected def pretty: Pretty[ReceivedAcsCommitment] = ReceivedAcsCommitment.pretty
+    override def prettyCompanion: PrettyPrintingCompanion[ReceivedAcsCommitment] =
+      ReceivedAcsCommitment
   }
 
-  object ReceivedAcsCommitment {
+  object ReceivedAcsCommitment extends PrettyPrintingCompanion[ReceivedAcsCommitment] {
     implicit val `ReceivedAcsCommitment to LoggingValue`: ToLoggingValue[ReceivedAcsCommitment] =
       receivedAcsCommitment =>
         LoggingValue.Nested.fromEntries(
@@ -832,7 +768,7 @@ object Update {
           "sequencerTimestamp" -> receivedAcsCommitment.recordTime.toInstant,
         )
 
-    val pretty: Pretty[ReceivedAcsCommitment] =
+    override protected val pretty: Pretty[ReceivedAcsCommitment] =
       prettyOfClass(
         param("synchronizerId", _.synchronizerId.uid),
         param("sequencerTimestamp", _.recordTime),

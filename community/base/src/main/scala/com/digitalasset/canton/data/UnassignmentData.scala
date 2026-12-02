@@ -16,6 +16,7 @@ import com.digitalasset.canton.validation.ProtoUnvalidated.syntax.*
 import com.digitalasset.canton.validation.{
   ProtoUnvalidatedSeq,
   ProtoUnvalidatedString,
+  ProtoUnvalidatedTimestamp,
   ProtoValidation,
 }
 import com.digitalasset.canton.version.*
@@ -75,8 +76,8 @@ final case class UnassignmentData(
       reassigningParticipants.map(_.uid.toProtoPrimitive.toProtoUnvalidated).toSeq,
     sourcePhysicalSynchronizerId = sourcePsid.unwrap.toProtoPrimitive,
     targetPhysicalSynchronizerId = targetPsid.unwrap.toProtoPrimitive,
-    targetTimestamp = targetTimestamp.unwrap.toProtoTimestamp.some,
-    unassignmentTs = unassignmentTs.toProtoTimestamp.some,
+    targetTimestamp = targetTimestamp.unwrap.toProtoTimestamp.toProtoUnvalidated.some,
+    unassignmentTs = unassignmentTs.toProtoTimestamp.toProtoUnvalidated.some,
   )
 
   def toProtoV31: v31.UnassignmentData = v31.UnassignmentData(
@@ -86,8 +87,8 @@ final case class UnassignmentData(
       reassigningParticipants.map(_.uid.toProtoPrimitive.toProtoUnvalidated).toSeq,
     sourcePhysicalSynchronizerId = sourcePsid.unwrap.toProtoPrimitive,
     targetPhysicalSynchronizerId = targetPsid.unwrap.toProtoPrimitive,
-    targetTimestamp = targetTimestamp.unwrap.toProtoTimestamp.some,
-    unassignmentTs = unassignmentTs.toProtoTimestamp.some,
+    targetTimestamp = targetTimestamp.unwrap.toProtoTimestamp.toProtoUnvalidated.some,
+    unassignmentTs = unassignmentTs.toProtoTimestamp.toProtoUnvalidated.some,
   )
 }
 
@@ -137,8 +138,8 @@ object UnassignmentData
       reassigningParticipantUidsP: ProtoUnvalidatedSeq[ProtoUnvalidatedString],
       sourcePhysicalSynchronizerIdP: ProtoUnvalidatedString,
       targetPhysicalSynchronizerIdP: ProtoUnvalidatedString,
-      targetTimestampP: Option[com.google.protobuf.timestamp.Timestamp],
-      unassignmentTsP: Option[com.google.protobuf.timestamp.Timestamp],
+      targetTimestampP: Option[ProtoUnvalidatedTimestamp],
+      unassignmentTsP: Option[ProtoUnvalidatedTimestamp],
       parseContract: P => ParsingResult[ContractReassignment],
       representativeProtocolVersion: RepresentativeProtocolVersion[UnassignmentData.type],
   ): ParsingResult[UnassignmentData] = for {
@@ -188,18 +189,13 @@ object UnassignmentData
       .map(Target(_))
 
     targetTimestamp <- ProtoConverter
-      .parseRequired(
-        CantonTimestamp.fromProtoTimestamp,
-        "target_timestamp",
-        targetTimestampP,
-      )
+      .required("target_timestamp", targetTimestampP)
+      .flatMap(CantonTimestamp.fromProtoTimestamp(pvv, "target_timestamp", _))
       .map(Target(_))
 
-    unassignmentTs <- ProtoConverter.parseRequired(
-      CantonTimestamp.fromProtoTimestamp,
-      "unassignment_ts",
-      unassignmentTsP,
-    )
+    unassignmentTs <- ProtoConverter
+      .required("unassignment_ts", unassignmentTsP)
+      .flatMap(CantonTimestamp.fromProtoTimestamp(pvv, "unassignment_ts", _))
   } yield new UnassignmentData(
     submitterMetadata = submitterMetadata,
     contractsBatch = contracts,

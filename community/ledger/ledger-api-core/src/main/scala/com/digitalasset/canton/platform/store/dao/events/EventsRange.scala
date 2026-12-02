@@ -4,7 +4,11 @@
 package com.digitalasset.canton.platform.store.dao.events
 
 import com.digitalasset.canton.data.Offset
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting, PrettyUtil}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.platform.store.backend.EventStorageBackend.SequentialIdBatch.EventSeqIdRange
 
 final case class EventsRange(
@@ -12,7 +16,8 @@ final case class EventsRange(
     eventSeqIdRange: EventSeqIdRange,
 )
 
-final case class OffsetRange(startInclusive: Offset, endInclusive: Offset) extends PrettyPrinting {
+final case class OffsetRange(startInclusive: Offset, endInclusive: Offset)
+    extends PrettyPrintingFromCompanion {
   // TODO(#35882) Uncomment this assertion once all usages conform to it
   // assert(startInclusive <= endInclusive)
 
@@ -44,7 +49,11 @@ final case class OffsetRange(startInclusive: Offset, endInclusive: Offset) exten
       .map(_.endInclusive.increment)
       .map(newStart => this.copy(startInclusive = newStart))
 
-  override protected def pretty: Pretty[OffsetRange] = PrettyUtil.prettyOfString(range =>
+  override def prettyCompanion: PrettyPrintingCompanion[OffsetRange] = OffsetRange
+}
+
+object OffsetRange extends PrettyPrintingCompanion[OffsetRange] {
+  override protected val pretty: Pretty[OffsetRange] = prettyOfString(range =>
     s"offset range [${range.startInclusive.unwrap}, ${range.endInclusive.unwrap}]"
   )
 }

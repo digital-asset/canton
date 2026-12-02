@@ -4,7 +4,6 @@
 package com.digitalasset.canton.participant.synchronizer
 
 import cats.data.EitherT
-import cats.instances.future.*
 import cats.syntax.either.*
 import cats.syntax.foldable.*
 import cats.syntax.traverse.*
@@ -68,7 +67,7 @@ import io.opentelemetry.api.trace.Tracer
 import org.apache.pekko.stream.Materializer
 
 import java.util.concurrent.atomic.AtomicReference
-import scala.concurrent.{ExecutionContext, ExecutionContextExecutor, Future}
+import scala.concurrent.{ExecutionContext, ExecutionContextExecutor}
 import scala.util.Success
 import scala.util.chaining.scalaUtilChainingOps
 
@@ -107,9 +106,7 @@ trait SynchronizerRegistryHelpers extends FlagCloseable with NamedLogging with H
     import sequencerAggregatedInfo.psid
 
     val synchronizerHandleET = for {
-      _ <- EitherT
-        .fromEither[Future](verifySynchronizerId(config, psid))
-        .mapK(FutureUnlessShutdown.outcomeK)
+      _ <- EitherT.fromEither[FutureUnlessShutdown](verifySynchronizerId(config, psid))
 
       // fetch or create persistent state for the synchronizer
       persistentState <- syncPersistentStateManager

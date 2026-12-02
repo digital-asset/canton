@@ -4,7 +4,6 @@
 package com.digitalasset.canton.admin.api.client.commands
 
 import cats.syntax.either.*
-import cats.syntax.option.*
 import com.digitalasset.canton.admin.api.client.commands.GrpcAdminCommand.{
   CustomClientTimeout,
   TimeoutType,
@@ -35,7 +34,7 @@ object SynchronizerTimeCommands {
     def toProtoV30: v30.FetchTimeRequest =
       v30.FetchTimeRequest(
         synchronizerO.map(_.toProtoV30),
-        freshnessBound.toProtoPrimitive.some,
+        Some(freshnessBound.toProtoPrimitive),
       )
   }
 
@@ -71,7 +70,10 @@ object SynchronizerTimeCommands {
       timestamp: CantonTimestamp,
   ) {
     def toProtoV30: v30.AwaitTimeRequest =
-      v30.AwaitTimeRequest(synchronizerO.map(_.toProtoV30), timestamp.toProtoTimestamp.some)
+      v30.AwaitTimeRequest(
+        synchronizerO.map(_.toProtoV30),
+        Some(timestamp.toProtoTimestamp),
+      )
   }
 
   final case class AwaitTime(
