@@ -674,8 +674,7 @@ private[dao] object UpdateReader {
           participantEventProperties.commonEventProperties.synchronizerId
         )
       ),
-      unassignmentTs =
-        CantonTimestamp(participantEventProperties.commonUpdateProperties.recordTime),
+      unassignmentTs = CantonTimestamp(participantEventProperties.commonEventProperties.recordTime),
       contractIdCounters = Map(),
     ).toProtoPrimitive
 

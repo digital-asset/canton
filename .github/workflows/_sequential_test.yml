@@ -137,5 +137,4 @@ jobs:
     with:
       caller_job: sequential_test
       shard_job_result: ${{ needs.sequential_test.result }}
-      runner: ${{ inputs.runner }}
       protocol_version: ${{ inputs.protocol_version }}

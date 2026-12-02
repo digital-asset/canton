@@ -51,9 +51,11 @@ import com.digitalasset.canton.{BaseTest, SynchronizerAlias}
 import org.apache.pekko.stream.scaladsl.Sink
 import org.scalatest.Assertion
 
+import scala.annotation.nowarn
 import scala.jdk.CollectionConverters.*
 import scala.util.{Success, Try}
 
+@nowarn("msg=Marked as deprecated in proto file")
 final class ParticipantMigrateSynchronizerIntegrationTest
     extends CommunityIntegrationTest
     with SharedEnvironment

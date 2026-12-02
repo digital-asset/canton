@@ -455,6 +455,10 @@ it, and its replacement. -->
 - The Ledger API `EventQueryService` (`GetEventsByContractId`, and the JSON endpoint `POST /v2/events/events-by-contract-id`)
   is deprecated and being superseded by `GetUpdates` request in Update service.
 
+### Reassignment counters
+Reassignment counters are now deprecated: they should not be used and will be deleted from the APIs in a future version of Canton.
+They are left-overs of an earlier iteration of the multi-synchronizer project as a means to answer some questions about the lifecycle of the contract. Those questions can now be answered more reliably using other attributes.
+
 ## Minor Improvements
 - The representative package id set by `repair.rollback_unassignment` will be the source validation package used in the unassign.
 
@@ -479,6 +483,7 @@ it, and its replacement. -->
   requested. Page tokens issued by another participant are rejected.
 - JSON API endpoints now consistently return HTTP 401 (Unauthorized) rather than 403 (Forbidden) when a valid JWT token is not present.
 - The repair service operations are now stored as dedicated event types in the indexer DB. This change has no impact neither on the repair service API nor the Ledger API update/ACS serving.
+- `record_time` field is added to `StateService.getActiveContracts` and `StateService.GetActiveContractsPage` results to enable new current-assignation-calculation based on record times.
 
 ### Multi-Sync
 - When contracts are automatically reassigned to allow command execution on a target synchronizer:
@@ -501,8 +506,20 @@ it, and its replacement. -->
 - The console now reads the user id for Ledger API commands from remote-participant tokens minted for a custom
   `target-audience` or `target-scope` as well. Previously such tokens made the console fall back to the
   `CantonConsole` user id.
-- LSU: The commands for manual and late LSU now check that the serial of the new physical synchronizer id is exactly the
+- Console command `participand.ledger_api.state.offsetForRecordTime` is deprecated and should be replaced by `offset_for_record_time`.
+
+### LSU
+
+- The commands for manual and late LSU now check that the serial of the new physical synchronizer id is exactly the
   serial of the old synchronizer id plus one and fails otherwise. A force flag can override the check.
+- If a participant misses a logical synchronizer upgrade and tries to connect to the successor's sequencers, it
+  now rejects the connection with `SYNCHRONIZER_UPGRADE_MISSED` instead of creating successor state with the wrong
+  predecessor. Upgrade the binary if needed and point the connection back at the predecessor's sequencers. Use
+  `repair.perform_late_lsu` only if the predecessor was decommissioned.
+
+  If the participant already created successor state this way on an earlier version, `repair.perform_late_lsu`
+  returns `LSU_LEFTOVER_SUCCESSOR_STATE`. Restore the participant from a backup taken before it connected to the
+  successor, then upgrade it as above.
 
 ### Synchronizer operators
 - Initializing sequencers with the onboarding state of the current synchronizer or the LSU predecessor state now requires less JVM memory, because the
@@ -596,6 +613,9 @@ fix is deployed on MainNet:
 - Java bindings: `User.Right` now reads `CanActAsAnyParty`, which used to throw. `CommandsSubmission.toProto` now
   includes the prefetch contract keys, which it used to drop. `UpdateSubmission.withSynchronizerId` now sets the
   synchronizer id, which it used to ignore.
+- Fixed a regression where authentication was introduced on the JSON Ledger API `/v2/version` endpoint, which
+  should be public.
+- When enriching contract keys use the target package id, not the creating package.
 
 ### CantonBFT
 

@@ -1714,8 +1714,15 @@ trait BaseLedgerApiAdministration extends NoTracing with StreamingCommandHelper 
           )
         }
 
+      @deprecated("Use offset_for_record_time instead", since = "3.8.0")
       @Help.Summary("Find offset for a synchronizer record time")
       def offsetForRecordTime(
+          synchronizerId: SynchronizerId,
+          recordTime: CantonTimestamp,
+      ): Offset = offset_for_record_time(synchronizerId, recordTime)
+
+      @Help.Summary("Find offset for a synchronizer record time")
+      def offset_for_record_time(
           synchronizerId: SynchronizerId,
           recordTime: CantonTimestamp,
       ): Offset =

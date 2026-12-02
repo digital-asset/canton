@@ -26,7 +26,7 @@ import org.apache.pekko.stream.scaladsl.{Keep, Sink}
 import org.apache.pekko.stream.{KillSwitches, Materializer}
 
 import java.util.concurrent.atomic.AtomicBoolean
-import scala.annotation.tailrec
+import scala.annotation.{nowarn, tailrec}
 import scala.collection.mutable
 import scala.concurrent.{ExecutionContext, Future, blocking}
 import scala.util.chaining.scalaUtilChainingOps
@@ -99,6 +99,7 @@ private[party] final class AcsReplicationAcsReader(
   // Completed flag set only once/if the ACS reader stream has completed successfully.
   private val hasAcsReaderCompletedSuccessfully = new AtomicBoolean(false)
 
+  @nowarn("msg=Marked as deprecated in proto file")
   private val (killSwitch, doneF) =
     LapiAcsHelper
       .ledgerApiAcsSource(

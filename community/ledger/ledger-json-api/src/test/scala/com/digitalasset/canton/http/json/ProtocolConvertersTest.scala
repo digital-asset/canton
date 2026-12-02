@@ -12,8 +12,9 @@ import com.digitalasset.canton.http.json.v2.{
   ProtocolConverter,
   ProtocolConverters,
 }
+import com.digitalasset.canton.ledger.api.util.TimestampConversion
 import com.digitalasset.canton.tracing.TraceContext
-import com.digitalasset.canton.{BaseTest, HasExecutionContext}
+import com.digitalasset.canton.{BaseTest, HasExecutionContext, LfTimestamp}
 import com.google.protobuf.ByteString
 import com.google.rpc.Code
 import magnolify.scalacheck.semiauto.ArbitraryDerivation
@@ -72,6 +73,21 @@ object Arbitraries {
   import com.digitalasset.canton.http.json.v2.ProtocolConvertersMocks.*
   import StdGenerators.*
   import magnolify.scalacheck.auto.*
+
+  com.google.protobuf.timestamp.Timestamp
+
+  implicit val arbRecordTime: Arbitrary[Option[com.google.protobuf.timestamp.Timestamp]] =
+    Arbitrary(
+      Gen
+        .chooseNum(1, 1000)
+        .map(delta =>
+          Some(
+            TimestampConversion.fromLf(
+              LfTimestamp.now().addMicros(delta.toLong)
+            )
+          )
+        )
+    )
 
   def smallSeqArbitrary[T](implicit arbT: Arbitrary[T]): Arbitrary[Seq[T]] =
     Arbitrary(Gen.choose(0, 5).flatMap(n => Gen.listOfN(n, arbT.arbitrary)))

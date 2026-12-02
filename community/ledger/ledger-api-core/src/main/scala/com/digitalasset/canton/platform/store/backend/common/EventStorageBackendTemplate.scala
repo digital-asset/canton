@@ -245,6 +245,7 @@ object EventStorageBackendTemplate {
         nodeId,
         workflowId,
         synchronizerId(stringInterning).map(_.toProtoPrimitive),
+        recordTime,
       ).mapN(CommonEventProperties.apply)
 
     def commonUpdatePropertiesParser(
@@ -255,7 +256,6 @@ object EventStorageBackendTemplate {
         updateIdDef,
         commandId(stringInterning, allQueryingPartiesO),
         traceContext,
-        recordTime,
         trafficCost(stringInterning, allQueryingPartiesO),
       ).mapN(CommonUpdateProperties.apply)
 

@@ -26,6 +26,9 @@ import com.digitalasset.canton.participant.util.JavaCodegenUtil.ContractIdSyntax
 import com.digitalasset.canton.protocol.ReassignmentId
 import com.digitalasset.canton.version.ProtocolVersion
 
+import scala.annotation.nowarn
+
+@nowarn("msg=Marked as deprecated in proto file")
 sealed trait RollbackUnassignmentIntegrationTest
     extends CommunityIntegrationTest
     with SharedEnvironment

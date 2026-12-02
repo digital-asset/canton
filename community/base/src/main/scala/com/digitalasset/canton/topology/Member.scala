@@ -197,7 +197,7 @@ object Synchronizer {
       case Kind.PhysicalId(psidP) =>
         OpaquePhysicalSynchronizerId
           .fromProtoPrimitive(psidP, "physical_id")
-          .flatMap(_.parseAsPhysical.leftMap(err => ValueConversionError("physical_id", err)))
+          .flatMap(_.parseAsPhysical().leftMap(err => ValueConversionError("physical_id", err)))
     }
 
   /** Parses a string protobuf field to either a logical or physical synchronizer ID. Fails if the
@@ -217,7 +217,7 @@ object Synchronizer {
       .orElse(
         OpaquePhysicalSynchronizerId
           .fromProtoPrimitive(value, fieldName)
-          .flatMap(_.parseAsPhysical.leftMap(err => ValueConversionError(fieldName, err)))
+          .flatMap(_.parseAsPhysical().leftMap(err => ValueConversionError(fieldName, err)))
       )
 
   implicit val getResultSynchronizer: GetResult[Synchronizer] = GetResult { r =>
@@ -299,19 +299,10 @@ final case class OpaquePhysicalSynchronizerId(
 
   def toProtoPrimitive: String = toLengthLimitedString.unwrap
 
-  def parseAsPhysical: Either[String, PhysicalSynchronizerId] =
+  def parseAsPhysical(allowDeletedPv: Boolean = true): Either[String, PhysicalSynchronizerId] =
     ProtocolVersion
-      .create(protocolVersionString, allowDeleted = true)
+      .create(protocolVersionString, allowDeleted = allowDeletedPv)
       .map(protocolVersion => PhysicalSynchronizerId(logical, serial, protocolVersion))
-
-  def tryAsPhysical: PhysicalSynchronizerId =
-    ProtocolVersion
-      .fromProtoPrimitive(protocolVersionNumber, allowDeleted = true)
-      .fold(
-        err =>
-          throw new IllegalArgumentException(s"Cannot convert to physical synchronizer id: $err"),
-        protocolVersion => PhysicalSynchronizerId(logical, serial, protocolVersion),
-      )
 
   override def prettyCompanion: PrettyPrintingCompanion[OpaquePhysicalSynchronizerId] =
     OpaquePhysicalSynchronizerId
@@ -435,25 +426,40 @@ object PhysicalSynchronizerId extends PrettyPrintingCompanion[PhysicalSynchroniz
   def fromProtoPrimitive(proto: String, field: String): ParsingResult[PhysicalSynchronizerId] =
     OpaquePhysicalSynchronizerId
       .fromString(proto)
-      .flatMap(_.parseAsPhysical)
+      .flatMap(_.parseAsPhysical())
       .leftMap(ValueConversionError(field, _))
 
   def fromString(raw: String): Either[String, PhysicalSynchronizerId] =
-    OpaquePhysicalSynchronizerId.fromString(raw).flatMap(_.parseAsPhysical)
+    OpaquePhysicalSynchronizerId.fromString(raw).flatMap(_.parseAsPhysical())
 
   def tryFromString(raw: String): PhysicalSynchronizerId =
     OpaquePhysicalSynchronizerId
       .fromString(raw)
-      .flatMap(_.parseAsPhysical)
+      .flatMap(_.parseAsPhysical())
       .valueOr(err => throw new IllegalArgumentException(err))
 
   implicit val getResultSynchronizerId: GetResult[PhysicalSynchronizerId] = GetResult { r =>
-    OpaquePhysicalSynchronizerId.tryFromString(r.nextString()).tryAsPhysical
+    OpaquePhysicalSynchronizerId
+      .tryFromString(r.nextString())
+      .parseAsPhysical(allowDeletedPv = true)
+      .valueOr(err =>
+        throw new DbDeserializationException(s"Cannot convert to physical synchronizer id: $err")
+      )
   }
 
   implicit val getResultSynchronizerIdO: GetResult[Option[PhysicalSynchronizerId]] =
     GetResult { r =>
-      r.nextStringOption().map(OpaquePhysicalSynchronizerId.tryFromString(_).tryAsPhysical)
+      r.nextStringOption()
+        .map(
+          OpaquePhysicalSynchronizerId
+            .tryFromString(_)
+            .parseAsPhysical(allowDeletedPv = true)
+            .valueOr(err =>
+              throw new DbDeserializationException(
+                s"Cannot convert to physical synchronizer id: $err"
+              )
+            )
+        )
     }
 
   implicit val setParameterSynchronizerId: SetParameter[PhysicalSynchronizerId] =

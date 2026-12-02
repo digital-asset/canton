@@ -5772,6 +5772,7 @@ components:
       - createdEvent
       - synchronizerId
       - reassignmentCounter
+      - recordTime
       properties:
         createdEvent:
           $ref: '#/components/schemas/CreatedEvent'
@@ -5791,16 +5792,17 @@ components:
           type: string
         reassignmentCounter:
           description: |-
-            The reassignment counter of this event.
-
-            Reassignment counters strictly increase with each unassign command for the same contract. Creation
-            of the contract corresponds to a reassignment_counter equal to zero.
-            This field will be the reassignment_counter of the latest observable activation event on this synchronizer,
-            which is before the active_at_offset.
+            Deprecated: reassignment_counter should not be used and will be removed in a future version.
 
             Required
           type: integer
           format: int64
+        recordTime:
+          description: |-
+            The record time refers to the synchronizer which synchronized the transaction or reassignment leading to this activation.
+
+            Required
+          type: string
     JsArchived:
       title: JsArchived
       type: object
@@ -5861,10 +5863,7 @@ components:
           type: string
         reassignmentCounter:
           description: |-
-            The reassignment counter associated with this assignment on the target synchronizer.
-
-            Reassignment counters strictly increase with each unassign command for the same contract.
-            Creation of the contract corresponds to reassignment_counter equal to zero.
+            Deprecated: reassignment_counter should not be used and will be removed in a future version.
 
             Required
           type: integer
@@ -6514,16 +6513,32 @@ components:
       type: object
       required:
       - assignedEvent
+      - synchronizerId
+      - recordTime
       properties:
         assignedEvent:
           $ref: '#/components/schemas/JsAssignedEvent'
           description: Required
+        synchronizerId:
+          description: |-
+            A valid synchronizer id referring to the synchronzier which synchronized the assigned_event.
+
+            Required
+          type: string
+        recordTime:
+          description: |-
+            The record time refers to the synchronizer which synchronized the assigned_event.
+
+            Required
+          type: string
     JsIncompleteUnassigned:
       title: JsIncompleteUnassigned
       type: object
       required:
       - createdEvent
       - unassignedEvent
+      - synchronizerId
+      - recordTime
       properties:
         createdEvent:
           $ref: '#/components/schemas/CreatedEvent'
@@ -6539,6 +6554,18 @@ components:
         unassignedEvent:
           $ref: '#/components/schemas/UnassignedEvent'
           description: Required
+        synchronizerId:
+          description: |-
+            A valid synchronizer id referring to the synchronzier which synchronized the unassigned_event.
+
+            Required
+          type: string
+        recordTime:
+          description: |-
+            The record time refers to the synchronizer which synchronized the unassigned_event.
+
+            Required
+          type: string
     JsInterfaceView:
       title: JsInterfaceView
       description: View of a create event matched by an interface filter.
@@ -8731,10 +8758,7 @@ components:
           type: string
         reassignmentCounter:
           description: |-
-            The reassignment counter associated with this unassignment on the source synchronizer.
-
-            Reassignment counters strictly increase with each unassign command for the same contract.
-            Creation of the contract corresponds to reassignment_counter equal to zero.
+            Deprecated: reassignment_counter should not be used and will be removed in a future version.
 
             Required
           type: integer

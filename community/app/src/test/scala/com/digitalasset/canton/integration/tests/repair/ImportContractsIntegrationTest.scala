@@ -24,6 +24,9 @@ import com.digitalasset.canton.topology.transaction.ParticipantPermission
 import com.digitalasset.canton.{ReassignmentCounter, RepairCounter}
 import monocle.Monocle.toAppliedFocusOps
 
+import scala.annotation.nowarn
+
+@nowarn("msg=Marked as deprecated in proto file")
 trait ImportContractsIntegrationTestBase
     extends CommunityIntegrationTest
     with SharedEnvironment

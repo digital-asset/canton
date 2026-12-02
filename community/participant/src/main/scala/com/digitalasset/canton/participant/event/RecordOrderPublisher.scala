@@ -356,7 +356,7 @@ class RecordOrderPublisher private (
   def setSuccessor(successor: Option[SynchronizerSuccessor]): Unit = {
     synchronizerSuccessor.set(successor)
     successor.foreach { successor =>
-      successor.psid.parseAsPhysical match {
+      successor.psid.parseAsPhysical(allowDeletedPv = false) match {
         case Left(err) =>
           logger.warn(OpaquePhysicalSynchronizerId.unparseablePSIdMessage(successor, err))(
             TraceContext.empty

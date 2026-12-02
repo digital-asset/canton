@@ -1,0 +1,26 @@
+name: Post Benchmark Metrics
+description: Post benchmark metrics to Datadog
+
+runs:
+  using: composite
+  steps:
+    # TODO(#38666): Resolve the missing benchmark metrics or remove this obsolete reporting path.
+    - name: Read benchmark metrics from test report
+      if: always()
+      shell: bash
+      run: |
+        if cat benchmark_*.dat > benchmark.dat 2> /dev/null ; then
+          benchmark="$(cat benchmark.dat | tr '\n' ' ')"
+        else
+          benchmark=""
+        fi
+
+        echo "BENCHMARK=$benchmark"
+        echo "BENCHMARK=$benchmark" >> "$GITHUB_ENV"
+
+    - name: Post benchmark metrics to Datadog
+      if: always()
+      uses: ./.github/actions/cache/post_to_datadog
+      with:
+        data: ${{ env.BENCHMARK }}
+        label: Post benchmark metrics to Datadog

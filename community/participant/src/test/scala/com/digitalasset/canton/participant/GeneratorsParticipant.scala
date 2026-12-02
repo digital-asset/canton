@@ -186,7 +186,12 @@ final class GeneratorsParticipant(
         reassignmentCounter <- Arbitrary.arbitrary[ReassignmentCounter]
         // TODO(#26599): Add generator for LapiActiveContract
         lapiActiveContract <- Gen.const(
-          LapiActiveContract(None, synchronizerId.toProtoPrimitive, reassignmentCounter.unwrap)
+          LapiActiveContract(
+            None,
+            synchronizerId.toProtoPrimitive,
+            reassignmentCounter.unwrap,
+            None,
+          )
         )
       } yield ActiveContract.create(lapiActiveContract)(version)
     )

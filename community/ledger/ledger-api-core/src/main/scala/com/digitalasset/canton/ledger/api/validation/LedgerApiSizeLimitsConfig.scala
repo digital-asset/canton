@@ -148,6 +148,9 @@ final case class LedgerApiSizeLimitsConfig(
   * @param topologyTransactionBytesSizeLimit
   *   shared limit of the serialized topology transaction limit of
   *   `AllocateExternalPartyRequest.SignedTransaction` and `AuthorizePartyUpdateRequest`
+  * @param eventFormatFilterSizeLimit
+  *   shared limit for all types of filters that can be defined inside EventFormat,
+  *   `filters_by_party` and `filters_by_contract_id.contract_id`
   */
 final case class SharedSizeConfig(
     completionsRequestPartiesSizeLimit: PositiveInt = PositiveInt.tryCreate(1_000),
@@ -171,6 +174,7 @@ final case class SharedSizeConfig(
     updateMaskBytesSizeLimit: PositiveInt = PositiveInt.tryCreate(1024),
     signaturesSizeLimit: PositiveInt = PositiveInt.tryCreate(1_000),
     topologyTransactionBytesSizeLimit: PositiveInt = PositiveInt.tryCreate(1024 * 1024),
+    eventFormatFilterSizeLimit: PositiveInt = PositiveInt.tryCreate(10_000),
 )
 
 object LedgerApiSizeLimitsConfig {
@@ -207,9 +211,9 @@ object LedgerApiSizeLimitsConfig {
           shared.submissionPackageIdSelectionPreferenceSizeLimit,
         prefetchContractKeysSizeLimit = shared.submissionPrefetchContractKeysSizeLimit,
       ),
-      contractIdFilter = ContractIdFilterSizeConfig( // TODO (#38374) set the default limit
-        contractIdSizeLimit = PositiveInt.MaxValue,
-        includeInterfaceViewsSizeLimit = PositiveInt.MaxValue,
+      contractIdFilter = ContractIdFilterSizeConfig(
+        contractIdSizeLimit = shared.eventFormatFilterSizeLimit,
+        includeInterfaceViewsSizeLimit = PositiveInt.tryCreate(10_000),
       ),
       createAndExerciseCommand = CreateAndExerciseCommandSizeConfig(
         createArgumentsSizeLimit = shared.argumentsBytesSizeLimit,
@@ -251,7 +255,7 @@ object LedgerApiSizeLimitsConfig {
         synchronizerIdSizeLimit = shared.synchronizerIdsSizeLimit
       ),
       eventFormat = EventFormatSizeConfig(
-        filtersByPartySizeLimit = PositiveInt.tryCreate(10_000)
+        filtersByPartySizeLimit = shared.eventFormatFilterSizeLimit
       ),
       filters = FiltersSizeConfig(cumulativeSizeLimit = PositiveInt.tryCreate(100)),
       participantAuthorizationTopologyFormat = ParticipantAuthorizationTopologyFormatSizeConfig(

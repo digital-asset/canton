@@ -87,14 +87,14 @@ trait AdminWorkflowConfigTest
   }
 
   val ReUploadSuppressionRule: SuppressionRule =
-    SuppressionRule.forLogger[CantonSyncService] && SuppressionRule.Level(Level.DEBUG)
+    SuppressionRule.forLogger[CantonSyncService] && SuppressionRule.Level(Level.INFO)
 
   "Dar is not re-uploaded if participant is restarted" in { implicit env =>
     import env.*
 
     def logEntryOfInterest(logEntry: LogEntry): Boolean =
-      logEntry.level == Level.DEBUG && logEntry.message
-        .contains("Admin workflow packages are already present. Skipping loading.")
+      logEntry.level == Level.INFO && logEntry.message
+        .contains("Admin workflow packages are already vetted. Skipping vetting.")
     def logEntriesOfInterest(logEntries: Seq[LogEntry]): Seq[LogEntry] =
       logEntries.filter(logEntryOfInterest)
 
@@ -115,7 +115,7 @@ trait AdminWorkflowConfigTest
 
 //class AdminWorkflowConfigTestDefault extends AdminWorkflowConfigTest
 
-class AdminWorkflowConfigTestPostgres extends AdminWorkflowConfigTest {
+final class AdminWorkflowConfigTestPostgres extends AdminWorkflowConfigTest {
   registerPlugin(new UsePostgres(loggerFactory))
   registerPlugin(new UseBftSequencer(loggerFactory))
   registerPlugin(new UseProgrammableSequencer(this.getClass.toString, loggerFactory))
