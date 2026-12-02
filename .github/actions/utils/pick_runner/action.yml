@@ -1,7 +1,7 @@
 name: Pick runner
 description: >
   Selects the appropriate GitHub Actions runner label based on the repository.
-  Returns "dach-ny-canton" for DACH-NY/canton, "digital-asset-canton" for
+  Returns "dach-ny-canton" for DACH-NY/canton, "3.30usd-48cpu-180gb-beta" for
   digital-asset/canton, and "ubuntu-latest" for any other repository.
 
 outputs:
@@ -22,7 +22,7 @@ runs:
         if [[ "$REPOSITORY" == "DACH-NY/canton" ]]; then
           echo "runner=dach-ny-canton" >> "$GITHUB_OUTPUT"
         elif [[ "$REPOSITORY" == "digital-asset/canton" ]]; then
-          echo "runner=3.30usd-48cpu-180gb-beta">> "$GITHUB_OUTPUT"
+          echo "runner=3.30usd-48cpu-180gb-beta" >> "$GITHUB_OUTPUT"
         else
           echo "runner=ubuntu-latest" >> "$GITHUB_OUTPUT"
         fi
