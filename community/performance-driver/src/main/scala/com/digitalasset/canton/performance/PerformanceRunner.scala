@@ -396,11 +396,12 @@ class PerformanceRunner(
   )
   private val drivers = ListBuffer[BaseDriver]()
   private val active_ = new AtomicBoolean(true)
+  private val closing = new AtomicBoolean(false)
 
   def getRecentlyCreatedTransactionRecordTimes: Seq[CantonTimestamp] =
     drivers.flatMap(_.getRecentlyCreatedTransactionRecordTimes).toSeq
 
-  override def active: Boolean = active_.get()
+  override def active: Boolean = !closing.get() && active_.get()
 
   override def disable(): Unit =
     if (active_.getAndSet(false)) {
@@ -592,8 +593,6 @@ class PerformanceRunner(
       case None =>
         EitherT.rightT(())
     }
-
-  private val closing = new AtomicBoolean(false)
 
   override def close(): Unit =
     if (closing.compareAndSet(false, true)) {

@@ -5,11 +5,26 @@ package com.digitalasset.canton.version
 
 import cats.Id
 import com.digitalasset.canton.BaseTest
-import com.digitalasset.canton.crypto.{MultiHashSignature, SymmetricKey, TestHash}
+import com.digitalasset.canton.crypto.{
+  AsymmetricEncrypted,
+  CryptoKeyPair,
+  EncryptionPrivateKey,
+  EncryptionPublicKey,
+  MultiHashSignature,
+  PasswordBasedEncrypted,
+  PublicKeyWithName,
+  Signature,
+  SigningPrivateKey,
+  SigningPublicKey,
+  SymmetricKey,
+  TestHash,
+}
 import com.digitalasset.canton.data.*
 import com.digitalasset.canton.participant.GeneratorsParticipant
+import com.digitalasset.canton.participant.admin.data.ActiveContract
 import com.digitalasset.canton.participant.admin.party.PartyReplicationStatus
 import com.digitalasset.canton.participant.admin.party.acsreplication.AcsReplicationStatus
+import com.digitalasset.canton.participant.commitment.{AcsDigestTrace, ReceivedAcsCommitments}
 import com.digitalasset.canton.participant.protocol.party.acsreplication.{
   AcsReplicationSourceParticipantMessage,
   AcsReplicationTargetParticipantMessage,
@@ -19,9 +34,20 @@ import com.digitalasset.canton.participant.protocol.party.{
   OnboardingClearanceOperation,
 }
 import com.digitalasset.canton.participant.protocol.submission.SubmissionTrackingData
+import com.digitalasset.canton.participant.pruning.{
+  CommitmentContractMetadata,
+  CommitmentInspectContract,
+  ContractArchived,
+  ContractAssigned,
+  ContractCreated,
+  ContractStateOnSynchronizer,
+  ContractUnassigned,
+  ContractUnknown,
+}
 import com.digitalasset.canton.participant.synchronizer.{
   PendingLsuOperation,
   PendingOnboardingTransactions,
+  SynchronizerConnectionConfig,
 }
 import com.digitalasset.canton.protocol.*
 import com.digitalasset.canton.protocol.messages.*
@@ -37,8 +63,10 @@ import com.digitalasset.canton.sequencing.protocol.channel.{
   SequencerChannelMetadata,
   SequencerChannelSessionKey,
   SequencerChannelSessionKeyAck,
+  SequencerChannelSessionKeyContent,
 }
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
+import com.digitalasset.canton.serialization.ProtocolVersionedMemoizedEvidence
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.GeneratorsBftOrdering
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.output.leaders.BlacklistLeaderSelectionPolicyState
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.OrderingRequestBatch
@@ -46,6 +74,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   data as bft,
   modules as bftmodules,
 }
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.DeserializingOnlyCompanion
 import com.digitalasset.canton.synchronizer.sequencer.store.VersionedStatus
 import com.digitalasset.canton.synchronizer.sequencer.traffic.LsuTrafficState
 import com.digitalasset.canton.synchronizer.sequencer.{
@@ -54,17 +83,25 @@ import com.digitalasset.canton.synchronizer.sequencer.{
   SequencerSnapshot,
 }
 import com.digitalasset.canton.synchronizer.sequencing.integrations.state.DbSequencerStateManagerStore.AggregatedSignaturesOfSender
+import com.digitalasset.canton.topology.store.{
+  StoredTopologyTransaction,
+  StoredTopologyTransactions,
+}
 import com.digitalasset.canton.topology.transaction.{
   SignedTopologyTransaction,
   SignedTopologyTransactions,
   TopologyTransaction,
 }
+import com.digitalasset.canton.tracing.SerializableTraceContext
 import com.digitalasset.canton.util.ReassignmentTag.{Source, Target}
 import com.digitalasset.daml.lf.data.Bytes
 import com.google.protobuf.ByteString
 import org.scalacheck.Arbitrary
+import org.scalatest.Assertion
 import org.scalatest.wordspec.AnyWordSpec
 import org.scalatestplus.scalacheck.ScalaCheckPropertyChecks
+
+import scala.reflect.ClassTag
 
 /** Because we do exhaustiveness check via class listing, this test needs to be in the project which
   * has as many dependencies as possible.
@@ -88,8 +125,12 @@ final class SerializationDeserializationTest
       )
     val participantGenerators =
       new GeneratorsParticipant(
+        generators.data,
+        generators.protocol,
         generators.topology,
         generators.transaction,
+        generators.generatorsSequencing,
+        generators.generatorsMessages,
         generators.lf,
         version,
       )
@@ -108,6 +149,7 @@ final class SerializationDeserializationTest
     import participantGenerators.*
     import sequencerGenerators.*
     import bftOrderingGenerators.*
+    import com.digitalasset.canton.Generators.*
 
     def commitWithOriginator(
         message: bftmodules.ConsensusSegment.ConsensusMessage.Commit,
@@ -294,7 +336,11 @@ final class SerializationDeserializationTest
         test(LsuTrafficState, version)
         test(SynchronizerPredecessor, version)
 
-        testContext(ViewParticipantData, (TestHash, version), version)
+        testContext(
+          ViewParticipantData,
+          ViewParticipantDataDeserializationContext(TestHash, version, testedTransactionLimits),
+          version,
+        )
         // the generated recipient trees can be quite big, even they are already limited
         testContext(
           Batch,
@@ -324,20 +370,23 @@ final class SerializationDeserializationTest
         test(GetTrafficStateForMemberResponse, version)
         test(TopologyStateForInitRequest, version)
         test(SubscriptionRequest, version)
-        if (version.isDev) {
+        if (version >= ProtocolVersion.sequencerChannel) {
           test(ConnectToSequencerChannelRequest, version)
           test(ConnectToSequencerChannelResponse, version)
           test(SequencerChannelMetadata, version)
           test(SequencerChannelConnectedToAllEndpoints, version)
           test(SequencerChannelSessionKey, version)
+          test(SequencerChannelSessionKeyContent, version)
           test(SequencerChannelSessionKeyAck, version)
 
-          test(PartyReplicationStatus, version)
           test(AcsReplicationStatus, version)
           test(AcsReplicationSourceParticipantMessage.AcsDigest, version)
           testContext(AcsReplicationSourceParticipantMessage, version, version)
           test(AcsReplicationTargetParticipantMessage, version)
         }
+        if (version.isDev) test(PartyReplicationStatus, version)
+
+        test(ActiveContract, version)
 
         // Generated sequenced events get quite big because each batched envelope has recipient trees
         // of quadratic size breadth * depth, so this test takes longer than other tests.
@@ -431,24 +480,24 @@ final class SerializationDeserializationTest
         // CantonBFT messages
         val availabilityContext =
           bftmodules.Availability.RemoteDissemination
-            .AvailabilityDeserializationContext(actualSender, BftOrdererLimits.default)
+            .AvailabilityDeserializationContext(actualSender, BftOrdererLimitsView.default)
         val consensusSegmentContext =
           bftmodules.ConsensusSegment.ConsensusMessage
             .ConsensusSegmentDeserializationContext(
               actualSender,
               Some(actualSender),
-              BftOrdererLimits.default,
+              BftOrdererLimitsView.default,
             )
         val consensusContext =
           bftmodules.Consensus.StateTransferMessage
-            .ConsensusDeserializationContext(actualSender, BftOrdererLimits.default)
+            .ConsensusDeserializationContext(actualSender, BftOrdererLimitsView.default)
         test(bft.topology.SequencingParameters, version)
         test(BlacklistLeaderSelectionPolicyState, version)
-        testContext(OrderingRequestBatch, BftOrdererLimits.default, version)
+        testContext(OrderingRequestBatch, BftOrdererLimitsView.default, version)
         testContext(
           bftmodules.ConsensusStatus.EpochStatus,
           bftmodules.ConsensusStatus
-            .ConsensusStatusDeserializationContext(actualSender, BftOrdererLimits.default),
+            .ConsensusStatusDeserializationContext(actualSender, BftOrdererLimitsView.default),
           version,
         )
 
@@ -520,6 +569,37 @@ final class SerializationDeserializationTest
           arb = Arbitrary(newViewArb.arbitrary.map(newViewWithOriginator(_, actualSender))),
           getByteStringValue = getByteStringId,
         )
+
+        // Hardcoded inner message for SignedMessage test because the inner message is not important here
+        val signedCommit = bftmodules.ConsensusSegment.ConsensusMessage.Commit.create(
+          bft.ordering.iss.BlockMetadata(
+            bft.BftOrderingIdentifiers.EpochNumber(1L),
+            bft.BftOrderingIdentifiers.BlockNumber(2L),
+          ),
+          bft.BftOrderingIdentifiers.ViewNumber(3L),
+          TestHash.digest("signed-commit"),
+          CantonTimestamp.Epoch,
+          actualSender,
+          Some(actualSender),
+        )(version)
+        testContext(
+          bft.SignedMessage,
+          bft.SignedMessageContentParser.fromCompanion(
+            bftmodules.ConsensusSegment.ConsensusMessage.Commit
+          )(claimedFrom => (claimedFrom, Some(actualSender))),
+          version,
+        )(
+          arb = Arbitrary(
+            Arbitrary
+              .arbitrary[Signature]
+              .map(signature =>
+                bft.SignedMessage.create[
+                  ProtocolVersionedMemoizedEvidence & bft.MessageFrom
+                ](signedCommit, signature)(version)
+              )
+          ),
+          getByteStringValue = getByteStringId,
+        )
         if (version < ProtocolVersion.v37) {
           testContext(
             bftmodules.Consensus.StateTransferMessage.BlockTransferResponse30,
@@ -533,6 +613,131 @@ final class SerializationDeserializationTest
             version,
           )
         }
+
+        // Deserialization-only CantonBFT trait companions: every concrete subclass must
+        // serialize via its own companion and deserialize via the trait companion.
+        // Serializing via the trait companion must throw an exception.
+        locally {
+          import bftmodules.Availability.RemoteDissemination.AvailabilityDeserializationContext
+          import bftmodules.Availability.{
+            RemoteDissemination,
+            RemoteOutputFetch,
+            RemoteProtocolMessage,
+          }
+          import bftmodules.Consensus.StateTransferMessage
+          import bftmodules.Consensus.StateTransferMessage.{
+            ConsensusDeserializationContext,
+            StateTransferNetworkMessage,
+          }
+          import bftmodules.ConsensusSegment.ConsensusMessage
+          import bftmodules.ConsensusSegment.ConsensusMessage.{
+            ConsensusSegmentDeserializationContext,
+            PbftNetworkMessage,
+          }
+
+          def testPbftNetworkMessage[
+              S <: PbftNetworkMessage & HasProtocolVersionedWrapper[S]: ClassTag
+          ](arb: Arbitrary[S]): Assertion = {
+            implicit val arbImplicit: Arbitrary[S] = arb
+            testDeserializationOnly[
+              Id,
+              PbftNetworkMessage,
+              S,
+              ConsensusSegmentDeserializationContext,
+            ](
+              PbftNetworkMessage,
+              consensusSegmentContext,
+              version,
+            )
+          }
+
+          def testRemoteProtocolMessage[
+              S <: RemoteProtocolMessage & HasProtocolVersionedWrapper[S]: ClassTag: Arbitrary
+          ]: Assertion =
+            testDeserializationOnly[
+              Id,
+              RemoteProtocolMessage,
+              S,
+              AvailabilityDeserializationContext,
+            ](
+              RemoteProtocolMessage,
+              availabilityContext,
+              version,
+            )
+
+          def testStateTransferNetworkMessage[
+              S <: StateTransferNetworkMessage & HasProtocolVersionedWrapper[S]: ClassTag: Arbitrary
+          ]: Assertion =
+            testDeserializationOnly[
+              Id,
+              StateTransferNetworkMessage,
+              S,
+              ConsensusDeserializationContext,
+            ](StateTransferNetworkMessage, consensusContext, version)
+
+          testPbftNetworkMessage[ConsensusMessage.PrePrepare](
+            Arbitrary(prePrepareArb.arbitrary.map(prePrepareWithOriginator(_, actualSender)))
+          )
+          testPbftNetworkMessage[ConsensusMessage.Prepare](
+            Arbitrary(prepareArb.arbitrary.map(prepareWithOriginator(_, actualSender)))
+          )
+          testPbftNetworkMessage[ConsensusMessage.Commit](
+            Arbitrary(
+              commitArb(Some(actualSender)).arbitrary.map(commitWithOriginator(_, actualSender))
+            )
+          )
+          testPbftNetworkMessage[ConsensusMessage.ViewChange](
+            Arbitrary(viewChangeArb.arbitrary.map(viewChangeWithOriginator(_, actualSender)))
+          )
+          testPbftNetworkMessage[ConsensusMessage.NewView](
+            Arbitrary(newViewArb.arbitrary.map(newViewWithOriginator(_, actualSender)))
+          )
+
+          testRemoteProtocolMessage[RemoteDissemination.RemoteBatch]
+          testRemoteProtocolMessage[RemoteDissemination.RemoteBatchAcknowledged]
+          testRemoteProtocolMessage[RemoteOutputFetch.FetchRemoteBatchData]
+          testRemoteProtocolMessage[RemoteOutputFetch.RemoteBatchDataFetched]
+
+          testStateTransferNetworkMessage[StateTransferMessage.BlockTransferRequest]
+          if (version < ProtocolVersion.v37)
+            testStateTransferNetworkMessage[StateTransferMessage.BlockTransferResponse30]
+          else
+            testStateTransferNetworkMessage[StateTransferMessage.BlockTransferResponse31]
+        }
+
+        // ------------------------------------------------------------------
+        // Messages extending HasVersionedWrapper and HasVersionedJsonWrapper (i.e., without rpv)
+        testVersionedJson(AcsDigestTrace, version)
+
+        testVersioned(SynchronizerConnectionConfig, version)
+        testVersioned(
+          StoredTopologyTransaction,
+          version,
+        )
+        testVersioned(StoredTopologyTransactions, version)
+        testVersioned(SerializableTraceContext, version)
+
+        testVersioned(ContractCreated, version)
+        testVersioned(ContractUnknown, version)
+        testVersioned(ContractAssigned, version)
+        testVersioned(ContractUnassigned, version)
+        testVersioned(ContractArchived, version)
+        testVersioned(CommitmentContractMetadata, version)
+
+        testVersioned(ContractStateOnSynchronizer, version)
+        testVersioned(CommitmentInspectContract, version)
+        testVersioned(StoredParties, version)
+        testVersioned(ReceivedAcsCommitments, version)
+
+        testVersioned(EncryptionPublicKey, version)
+        testVersioned(PasswordBasedEncrypted, version)
+        testVersioned(Signature, version)
+        testVersionedE(SigningPublicKey, version)
+        testVersionedE(PublicKeyWithName, version)
+        testVersioned(AsymmetricEncrypted, version)(asymmetricEncryptedArb)
+        testVersioned(EncryptionPrivateKey, version)
+        testVersionedE(SigningPrivateKey, version)
+        testVersionedE(CryptoKeyPair, version)
       }
 
     }
@@ -581,7 +786,8 @@ final class SerializationDeserializationTest
   }
 
   "be exhaustive" in {
-    val unfilteredRequiredTests = findBaseVersioningCompanionSubClasses()
+    val unfilteredRequiredTests =
+      findBaseVersioningCompanionSubClasses() ++ findHasVersionedMessageCompanionCommonSubclasses()
 
     val ignoreAnnotation = classOf[IgnoreInSerializationTestExhaustivenessCheck]
     val requiredTests =
@@ -592,9 +798,6 @@ final class SerializationDeserializationTest
       // compressed. The wire format is already covered by the SequencedEvent round-trip above, and
       // CompressedSequencedEventTest checks that the two versioning tables stay in sync.
       "com.digitalasset.canton.sequencing.protocol.CompressedSequencedEvent$",
-
-      // TODO(#26599) Remove this exception
-      "com.digitalasset.canton.participant.admin.data.ActiveContract$",
 
       // TODO(#26726) Remove this exception
       "com.digitalasset.canton.data.MerkleSeq$MerkleSeqElement$",
@@ -616,6 +819,29 @@ final class SerializationDeserializationTest
       unnecessaryExceptions shouldBe empty
     }
 
+    // Deserialization-only companions must be tested for all concrete subclasses of their trait
+    val deserializationOnlyCompanions =
+      SerializationDeserializationTestHelpers
+        .findSubClassesOf(classOf[DeserializingOnlyCompanion])
+        .map(_.getName)
+        .toSet
+    clue("Deserialization-only companions should all be tested via testDeserializationOnly") {
+      deserializationOnlyCompanions shouldBe testedDeserializationOnlyTraitCompanions.keySet
+    }
+    forEvery(testedDeserializationOnlyTraitCompanions) {
+      case (companion, (traitClass, testedSubclasses)) =>
+        val missingSubclasses =
+          SerializationDeserializationTestHelpers
+            .findSubClassesOf(traitClass)
+            .map(_.getName)
+            .toSet
+            .diff(testedSubclasses)
+        clue(
+          s"Missing subclass tests for $companion should be empty but found: $missingSubclasses"
+        )(
+          missingSubclasses shouldBe empty
+        )
+    }
   }
 
   // Test that it is not possible to create ViewParticipantData containing contracts

@@ -11,7 +11,6 @@ import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.examples.java.iou.Iou
 import com.digitalasset.canton.integration.plugins.{
   UseBftSequencer,
-  UseH2,
   UsePostgres,
   UseProgrammableSequencer,
 }
@@ -48,7 +47,7 @@ import scala.jdk.CollectionConverters.*
   *     mediator1, and participant3
   *   - 1 mediator/sequencer each
   */
-sealed trait OnlinePartyReplicationDecentralizedPartyTest
+final class OnlinePartyReplicationDecentralizedPartyTestPostgres
     extends CommunityIntegrationTest
     with OnlinePartyReplicationTestHelpers
     with HasProgrammableSequencer
@@ -56,6 +55,7 @@ sealed trait OnlinePartyReplicationDecentralizedPartyTest
 
   registerPlugin(new UseBftSequencer(loggerFactory))
   registerPlugin(new UseProgrammableSequencer(this.getClass.toString, loggerFactory))
+  registerPlugin(new UsePostgres(loggerFactory))
 
   private var alice: PartyId = _
   private var bob: PartyId = _
@@ -260,14 +260,4 @@ sealed trait OnlinePartyReplicationDecentralizedPartyTest
       coinsAtTargetParticipant.size shouldBe numContractsInCreateBatch
     }
   }
-}
-
-class OnlinePartyReplicationDecentralizedPartyTestH2
-    extends OnlinePartyReplicationDecentralizedPartyTest {
-  registerPlugin(new UseH2(loggerFactory))
-}
-
-class OnlinePartyReplicationDecentralizedPartyTestPostgres
-    extends OnlinePartyReplicationDecentralizedPartyTest {
-  registerPlugin(new UsePostgres(loggerFactory))
 }

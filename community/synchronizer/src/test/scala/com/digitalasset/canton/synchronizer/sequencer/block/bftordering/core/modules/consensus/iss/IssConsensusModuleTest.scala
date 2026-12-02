@@ -1144,7 +1144,7 @@ class IssConsensusModuleTest
         Table[ProtocolMessage](
           "message",
           PbftUnverifiedNetworkMessage(
-            SignedMessage(
+            SignedMessage.create(
               PrePrepare.create( // Just to trigger the catch-up check
                 blockMetadata4Nodes(1),
                 ViewNumber.First,
@@ -1154,7 +1154,7 @@ class IssConsensusModuleTest
                 actualSender = Some(allIds(1)),
               ),
               Signature.noSignature,
-            )
+            )(synchronizerProtocolVersion)
           ),
           RetransmissionsMessage.VerifiedNetworkMessage(
             RetransmissionsMessage.RetransmissionRequest(
@@ -1213,7 +1213,7 @@ class IssConsensusModuleTest
       "not start catch-up" when {
         "we get future messages that are retransmitted" in {
           val futureMessageToTriggerDetector = PbftUnverifiedNetworkMessage(
-            SignedMessage(
+            SignedMessage.create(
               PrePrepare.create( // Just to trigger the catch-up check
                 BlockMetadata.mk(EpochNumber(7L), BlockNumber(100L)),
                 ViewNumber.First,
@@ -1223,7 +1223,7 @@ class IssConsensusModuleTest
                 actualSender = Some(allIds(2)), // actual sender is different
               ),
               Signature.noSignature,
-            )
+            )(synchronizerProtocolVersion)
           )
 
           val catchupDetectorMock = mock[CatchupDetector]
@@ -1249,7 +1249,7 @@ class IssConsensusModuleTest
         "the detector says so but we are advancing epoch" in {
           val epochOfFutureMessage = EpochNumber(7L)
           val futureMessageToTriggerDetector = PbftUnverifiedNetworkMessage(
-            SignedMessage(
+            SignedMessage.create(
               PrePrepare.create( // Just to trigger the catch-up check
                 BlockMetadata.mk(epochOfFutureMessage, BlockNumber(100L)),
                 ViewNumber.First,
@@ -1259,7 +1259,7 @@ class IssConsensusModuleTest
                 actualSender = Some(allIds(1)),
               ),
               Signature.noSignature,
-            )
+            )(synchronizerProtocolVersion)
           )
           val currentEpochState = EpochStore.Epoch(
             EpochInfo(
@@ -1326,7 +1326,7 @@ class IssConsensusModuleTest
         "the detector says so but we are storing a new epoch" in {
           val epochOfFutureMessage = EpochNumber(7L)
           val futureMessageToTriggerDetector = PbftUnverifiedNetworkMessage(
-            SignedMessage(
+            SignedMessage.create(
               PrePrepare.create( // Just to trigger the catch-up check
                 BlockMetadata.mk(epochOfFutureMessage, BlockNumber(100L)),
                 ViewNumber.First,
@@ -1336,7 +1336,7 @@ class IssConsensusModuleTest
                 actualSender = Some(allIds(1)),
               ),
               Signature.noSignature,
-            )
+            )(synchronizerProtocolVersion)
           )
           val currentEpochState = EpochStore.Epoch(
             Bootstrap.bootstrapEpochInfo(TopologyActivationTime(aTimestamp)),

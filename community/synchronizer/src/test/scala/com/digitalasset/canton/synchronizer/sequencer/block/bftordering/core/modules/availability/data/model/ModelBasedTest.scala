@@ -31,6 +31,7 @@ trait ModelBasedTest extends AnyWordSpec with BftSequencerBaseTest { this: DbTes
       SequencerCachingConfigs(),
       SequencerMetrics.noop(getClass.getSimpleName).bftOrdering,
       storage,
+      testedProtocolVersion,
       timeouts,
       loggerFactory,
     )(

@@ -4,7 +4,11 @@
 package com.digitalasset.canton.platform.indexer.parallel
 
 import com.daml.logging.entries.LoggingEntries
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.logging.{LoggingContextWithTrace, TracedLogger}
 import com.digitalasset.canton.metrics.AchsProcessingMetrics
 import com.digitalasset.canton.platform.indexer.IndexerConfig.AchsConfig
@@ -120,7 +124,8 @@ object AchsMaintenancePipe {
   }
 
   /** Represents the accumulated work to be done, measured in event sequential id deltas. */
-  final case class AchsWorkDistance(populate: Long, remove: Long) extends PrettyPrinting {
+  final case class AchsWorkDistance(populate: Long, remove: Long)
+      extends PrettyPrintingFromCompanion {
     def +(other: AchsWorkDistance): AchsWorkDistance =
       AchsWorkDistance(populate = populate + other.populate, remove = remove + other.remove)
 
@@ -136,7 +141,11 @@ object AchsMaintenancePipe {
         remove = if (remove >= threshold) threshold else 0L,
       )
 
-    override protected def pretty: Pretty[AchsWorkDistance] = prettyOfClass(
+    override def prettyCompanion: PrettyPrintingCompanion[AchsWorkDistance] = AchsWorkDistance
+  }
+
+  object AchsWorkDistance extends PrettyPrintingCompanion[AchsWorkDistance] {
+    override protected val pretty: Pretty[AchsWorkDistance] = prettyOfClass(
       param("populate", _.populate),
       param("remove", _.remove),
     )

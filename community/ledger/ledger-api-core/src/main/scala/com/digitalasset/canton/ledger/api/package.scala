@@ -19,9 +19,14 @@ import com.digitalasset.canton.ProtoDeserializationError.{
   UnrecognizedEnum,
   ValueConversionError,
 }
+import com.digitalasset.canton.config.CantonRequireTypes.String1000
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.data.{CantonTimestamp, DeduplicationPeriod}
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.protocol.LfFatContractInst
 import com.digitalasset.canton.serialization.ProtoConverter
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
@@ -132,11 +137,12 @@ package api {
       filtersByParty: immutable.Map[Ref.Party, CumulativeFilter],
       filtersForAnyParty: Option[CumulativeFilter],
       verbose: Boolean,
-      filtersByContractId: Seq[ContractIdFilter],
+      filterByContractId: Option[ContractIdFilter],
   )
 
   final case class ContractIdFilter(
-      contractId: Lf.ContractId,
+      readAsParty: Option[Seq[Ref.Party]],
+      contractIds: Set[Lf.ContractId],
       includeCreatedEventBlob: Boolean,
       includeInterfaceViews: Seq[Ref.NameTypeConRef],
   )
@@ -191,9 +197,12 @@ package api {
       prefetchKeys: Seq[ApiContractKey],
       tapsMaxPasses: Option[PositiveInt],
       accountId: Option[AccountId],
-  ) extends PrettyPrinting {
+  ) extends PrettyPrintingFromCompanion {
+    override def prettyCompanion: PrettyPrintingCompanion[Commands] = Commands
+  }
 
-    override protected def pretty: Pretty[Commands] = {
+  object Commands extends PrettyPrintingCompanion[Commands] {
+    override protected val pretty: Pretty[Commands] = {
       import com.digitalasset.canton.logging.pretty.PrettyInstances.*
       prettyOfClass(
         param("commandId", _.commandId.unwrap),
@@ -204,7 +213,10 @@ package api {
         param("submittedAt", _.submittedAt),
         param("ledgerEffectiveTime", _.commands.ledgerEffectiveTime),
         param("deduplicationPeriod", _.deduplicationPeriod),
-        paramIfDefined("workflowId", _.workflowId.map(_.unwrap).filter(_ != commandId.unwrap)),
+        paramIfDefined(
+          "workflowId",
+          c => c.workflowId.map(_.unwrap).filter(_ != c.commandId.unwrap),
+        ),
         paramIfDefined("synchronizerId", _.synchronizerId),
         paramIfNonEmpty("prefetchKeys", _.prefetchKeys.map(_.toString.unquoted)),
         paramIfDefined("tapsMaxPasses", _.tapsMaxPasses.map(_.value)),
@@ -212,9 +224,6 @@ package api {
         indicateOmittedFields,
       )
     }
-  }
-
-  object Commands {
 
     import Logging.*
 
@@ -239,8 +248,12 @@ package api {
   final case class DisclosedContract(
       fatContractInstance: LfFatContractInst,
       synchronizerIdO: Option[SynchronizerId],
-  ) extends PrettyPrinting {
-    override protected def pretty: Pretty[DisclosedContract] = {
+  ) extends PrettyPrintingFromCompanion {
+    override def prettyCompanion: PrettyPrintingCompanion[DisclosedContract] = DisclosedContract
+  }
+
+  object DisclosedContract extends PrettyPrintingCompanion[DisclosedContract] {
+    override protected val pretty: Pretty[DisclosedContract] = {
       import com.digitalasset.canton.logging.pretty.PrettyInstances.*
       prettyOfClass(
         param("contractId", _.fatContractInstance.contractId),
@@ -256,13 +269,14 @@ package api {
       pkgId: LfPackageId,
       version: LfPackageVersion,
       packageName: LfPackageName,
-  ) extends PrettyPrinting {
-
-    override protected def pretty: Pretty[PackageReference] =
-      prettyOfString(_ => show"pkg:$packageName:$version/$pkgId")
+  ) extends PrettyPrintingFromCompanion {
+    override def prettyCompanion: PrettyPrintingCompanion[PackageReference] = PackageReference
   }
 
-  object PackageReference {
+  object PackageReference extends PrettyPrintingCompanion[PackageReference] {
+    override protected val pretty: Pretty[PackageReference] =
+      prettyOfString(ref => show"pkg:${ref.packageName}:${ref.version}/${ref.pkgId}")
+
     implicit val packageReferenceOrdering: Ordering[PackageReference] =
       (x: PackageReference, y: PackageReference) =>
         if (x.packageName != y.packageName) {
@@ -410,12 +424,15 @@ package api {
         field = "page_token",
       )
 
-    def decode(raw: String): ParsingResult[PageToken] =
-      if (raw.isEmpty) {
+    def decode(rawUnvalidated: String): ParsingResult[PageToken] =
+      if (rawUnvalidated.isEmpty) {
         Right(InitialPageToken)
       } else {
-        val bytes = raw.getBytes(StandardCharsets.UTF_8)
         for {
+          raw <- String1000
+            .create(rawUnvalidated)
+            .leftMap(_ => invalidPageToken(s"Longer than ${String1000.maxLength} characters"))
+          bytes = raw.unwrap.getBytes(StandardCharsets.UTF_8)
           decodedBytes <- Try[Array[Byte]](Base64.getUrlDecoder.decode(bytes)).toEither.left
             .map(_ => invalidPageToken("Failed base64 decoding"))
 
@@ -479,12 +496,12 @@ package api {
 
   final case class PackageMetadataFilter(
       packageIds: Seq[Ref.PackageId],
-      packageNamePrefixes: Seq[String],
+      packageNamePrefixes: Seq[Option[Ref.PackageName]],
   ) {
     def toProtoLAPI: package_service.PackageMetadataFilter =
       package_service.PackageMetadataFilter(
         packageIds.map(_.toString),
-        packageNamePrefixes,
+        packageNamePrefixes.map(_.fold("")(identity)),
       )
 
     def toPredicate(metadata: PackageMetadata): Ref.PackageId => Boolean = {
@@ -492,7 +509,7 @@ package api {
       lazy val allPackageIds = packageIds.toSet
       lazy val allNames = (for {
         name <- metadata.packageNameMap.keys
-        if packageNamePrefixes.exists(name.toString.startsWith(_))
+        if packageNamePrefixes.exists(_.forall(name.toString.startsWith))
       } yield name).toSet
 
       { (targetPkgId: Ref.PackageId) =>
@@ -510,11 +527,21 @@ package api {
     def fromProto(
         filter: package_service.PackageMetadataFilter
     ): ParsingResult[PackageMetadataFilter] =
-      filter.packageIds
-        .traverse(
+      for {
+        packageIds <- filter.packageIds.traverse(
           Ref.PackageId.fromString(_).leftMap(ValueConversionError("package_ids", _))
         )
-        .map(PackageMetadataFilter(_, filter.packageNamePrefixes))
+        packageNamePrefixes <- filter.packageNamePrefixes.traverse(prefix =>
+          Option
+            .when(prefix.nonEmpty)(prefix)
+            .traverse(
+              Ref.PackageName
+                .fromString(_)
+                .leftMap(ValueConversionError("package_name_prefixes", _))
+            )
+        )
+      } yield PackageMetadataFilter(packageIds, packageNamePrefixes)
+
   }
 
   final case class TopologyStateFilter(
@@ -715,7 +742,7 @@ package api {
   }
 
   /** Generic reference to one or more vetted packages. */
-  sealed trait VettedPackagesRef extends PrettyPrinting {
+  sealed trait VettedPackagesRef extends PrettyPrintingFromCompanion {
     def toProtoLAPI: package_management_service.VettedPackagesRef
     def findMatchingPackages(
         metadata: PackageMetadata
@@ -738,7 +765,11 @@ package api {
           Right(NonEmpty(Set, id))
         }
 
-      override protected def pretty: Pretty[Id] =
+      override def prettyCompanion: PrettyPrintingCompanion[Id] = Id
+    }
+
+    object Id extends PrettyPrintingCompanion[Id] {
+      override protected val pretty: Pretty[Id] =
         prettyOfString(id => s"package-id: ${id.id.singleQuoted}")
     }
 
@@ -779,7 +810,11 @@ package api {
             }
         }
 
-      override protected def pretty: Pretty[NameAndVersion] = prettyOfClass(
+      override def prettyCompanion: PrettyPrintingCompanion[NameAndVersion] = NameAndVersion
+    }
+
+    object NameAndVersion extends PrettyPrintingCompanion[NameAndVersion] {
+      override protected val pretty: Pretty[NameAndVersion] = prettyOfClass(
         param("name", _.name),
         param("version", _.version),
       )
@@ -812,7 +847,11 @@ package api {
             }
         }
 
-      override protected def pretty: Pretty[All] =
+      override def prettyCompanion: PrettyPrintingCompanion[All] = All
+    }
+
+    object All extends PrettyPrintingCompanion[All] {
+      override protected val pretty: Pretty[All] =
         prettyOfClass(
           param("id", _.id),
           param("name", _.name),
@@ -837,7 +876,11 @@ package api {
           case Some(packageResolution) => Right(packageResolution.allPackageIdsForName)
         }
 
-      override protected def pretty: Pretty[Name] =
+      override def prettyCompanion: PrettyPrintingCompanion[Name] = Name
+    }
+
+    object Name extends PrettyPrintingCompanion[Name] {
+      override protected val pretty: Pretty[Name] =
         prettyOfString(name => s"package-name: ${name.name.singleQuoted}")
     }
 

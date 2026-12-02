@@ -5,8 +5,9 @@ package com.digitalasset.canton.participant.protocol
 
 import com.digitalasset.canton.concurrent.FutureSupervisor
 import com.digitalasset.canton.data.CantonTimestamp
-import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
+import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
+import com.digitalasset.canton.lifecycle.{FutureUnlessShutdown, UnlessShutdown}
 import com.digitalasset.canton.participant.protocol.EngineController.EngineAbortStatus
 import com.digitalasset.canton.participant.protocol.Phase37Synchronizer.RequestOutcome
 import com.digitalasset.canton.participant.protocol.ProcessingSteps.{RequestType, Wrapped}
@@ -392,4 +393,46 @@ class Phase37SynchronizerTest extends AnyWordSpec with BaseTest with HasExecutio
       )
   }
 
+  "abort pending awaitConfirmed on shutdown and clean the memory" in {
+    val p37s = mk()
+
+    p37s.registerRequest(requestType)(requestId1).discard
+    val f = p37s.awaitConfirmed(requestType)(requestId1)
+
+    f.unwrap.isCompleted shouldBe false
+
+    p37s.close()
+
+    // close() aborts both the request promise and the awaitConfirmed promise. Depending on scheduling, the
+    // waiter is either aborted directly or released through the aborted request promise.
+    f.unwrap.futureValue should (be(UnlessShutdown.AbortedDueToShutdown) or be(
+      UnlessShutdown.Outcome(RequestOutcome.AlreadyServedOrTimeout)
+    ))
+    eventually()(p37s.memoryIsCleaned(requestType)(requestId1) shouldBe true)
+  }
+
+  "release a pending awaitConfirmed when phase 3 is aborted due to shutdown" in {
+    val p37s = mk()
+
+    val handle = p37s.registerRequest(requestType)(requestId1)
+    val f = p37s.awaitConfirmed(requestType)(requestId1)
+
+    f.unwrap.isCompleted shouldBe false
+
+    handle.shutdown()
+
+    f.failOnShutdown.futureValue shouldBe RequestOutcome.AlreadyServedOrTimeout
+    eventually()(p37s.memoryIsCleaned(requestType)(requestId1) shouldBe true)
+  }
+
+  "clean the memory of registered but never awaited requests on shutdown" in {
+    val p37s = mk()
+
+    p37s.registerRequest(requestType)(requestId1).discard
+    p37s.memoryIsCleaned(requestType)(requestId1) shouldBe false
+
+    p37s.close()
+
+    eventually()(p37s.memoryIsCleaned(requestType)(requestId1) shouldBe true)
+  }
 }

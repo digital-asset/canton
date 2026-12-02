@@ -5,9 +5,10 @@ package com.digitalasset.canton.version
 
 import com.digitalasset.canton.protocol.LfInterpretationConfig
 import org.scalatest.matchers.should.Matchers
+import org.scalatest.prop.TableDrivenPropertyChecks
 import org.scalatest.wordspec.AnyWordSpec
 
-class InterpretationConfigTest extends AnyWordSpec with Matchers {
+class InterpretationConfigTest extends AnyWordSpec with Matchers with TableDrivenPropertyChecks {
 
   "InterpretationConfig.forProtocolVersion" should {
 
@@ -29,10 +30,17 @@ class InterpretationConfigTest extends AnyWordSpec with Matchers {
     // The interpretation config of a stable protocol version must never change.
     // If this test fails, do not update it: add a new constant for a new protocol version instead.
     "not change for stable protocol versions" in {
-      InterpretationConfig
-        .forProtocolVersion(ProtocolVersion.v36)
-        .allowedLanguageVersions
-        .map(_.pretty) shouldBe List("2.1", "2.2", "2.3", "2.4")
+      val cases = Table(
+        ("protocol version", "allowed language versions", "error on key hash mismatch"),
+        (ProtocolVersion.v36, List("2.1", "2.2", "2.3", "2.4"), false),
+        (ProtocolVersion.v37, List("2.1", "2.2", "2.3", "2.4"), true),
+        (ProtocolVersion.v38, List("2.1", "2.2", "2.3", "2.4"), true),
+      )
+      forAll(cases) { (pv, allowedVersions, errorOnMismatch) =>
+        val config = InterpretationConfig.forProtocolVersion(pv)
+        config.allowedLanguageVersions.map(_.pretty) shouldBe allowedVersions
+        config.errorOnContractKeyHashMismatch shouldBe errorOnMismatch
+      }
     }
   }
 }

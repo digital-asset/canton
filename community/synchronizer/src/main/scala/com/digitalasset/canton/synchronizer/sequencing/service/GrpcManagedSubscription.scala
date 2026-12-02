@@ -91,8 +91,7 @@ private[service] class GrpcManagedSubscription[T](
 
   protected val loggerFactory: NamedLoggerFactory =
     baseLoggerFactory.append("member", show"$member")
-  private val subscriptionRef =
-    new AtomicReference[Option[SequencerSubscription[SequencedEventError]]](None)
+  private val subscriptionStateRef = new AtomicReference[UnderlyingSubscriptionState](NotCreated)
 
   private val closeSignalRef = new AtomicReference[Option[ObserverCloseSignal]](None)
 
@@ -170,10 +169,22 @@ private[service] class GrpcManagedSubscription[T](
               ErrorSignal(Status.FAILED_PRECONDITION.withDescription(err.toString).asException())
             )
           case Success(UnlessShutdown.Outcome(Right(subscription))) =>
-            subscriptionRef.set(Some(subscription))
-            logger.debug(
-              "Underlying subscription has been successfully created (may still be starting)"
-            )
+            subscriptionStateRef.getAndUpdate {
+              case NotCreated => Created(subscription)
+              case other => other
+            } match {
+              case NotCreated =>
+                logger.debug(
+                  "Underlying subscription has been successfully created (may still be starting)"
+                )
+              case Created(_) | Closed =>
+                // Closed: onClosed has already run and could not see this subscription, so close it
+                // here. Created cannot happen as initialize is called once; closing is safe anyway.
+                logger.debug(
+                  "Managed subscription was closed during creation, closing the underlying subscription"
+                )
+                subscription.close()
+            }
           case Success(UnlessShutdown.AbortedDueToShutdown) =>
             logger.debug(
               "Received shutdown signal"
@@ -206,9 +217,13 @@ private[service] class GrpcManagedSubscription[T](
           case CompleteSignal => grpcObserverHandle.onCompleted()
           case ErrorSignal(cause) => grpcObserverHandle.onError(cause)
         }
-        subscriptionRef
-          .get()
-          .fold(logger.debug("Closing but underlying subscription has not been created"))(_.close())
+        // Publishing Closed makes a subscription created from now on close itself in initialize
+        subscriptionStateRef.getAndSet(Closed) match {
+          case Created(subscription) => subscription.close()
+          case NotCreated =>
+            logger.debug("Closing but underlying subscription has not been created")
+          case Closed => ()
+        }
       } finally notifyClosed()
   }
 
@@ -222,4 +237,14 @@ private object GrpcManagedSubscription {
   private sealed trait ObserverCloseSignal extends Product with Serializable
   private case object CompleteSignal extends ObserverCloseSignal
   private final case class ErrorSignal(cause: Throwable) extends ObserverCloseSignal
+
+  /** State of the underlying sequencer subscription. Once [[Closed]], it never changes again, so
+    * that a subscription created after the managed subscription was closed is closed rather than
+    * stored.
+    */
+  private sealed trait UnderlyingSubscriptionState extends Product with Serializable
+  private case object NotCreated extends UnderlyingSubscriptionState
+  private final case class Created(subscription: SequencerSubscription[SequencedEventError])
+      extends UnderlyingSubscriptionState
+  private case object Closed extends UnderlyingSubscriptionState
 }

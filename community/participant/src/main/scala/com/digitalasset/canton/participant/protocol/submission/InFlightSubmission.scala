@@ -79,7 +79,7 @@ final case class InFlightSubmission[+SequencingInfo <: SubmissionSequencingInfo]
   private[participant] def associatedTimestamp: CantonTimestamp =
     (sequencingInfo: @unchecked) match {
       case UnsequencedSubmission(timeout, _) => timeout
-      case SequencedSubmission(sequencingTime) => sequencingTime
+      case SequencedSubmission(sequencingTime, _) => sequencingTime
     }
 
   override def prettyCompanion
@@ -136,6 +136,8 @@ sealed trait SubmissionSequencingInfo
 
   def asUnsequenced: Option[UnsequencedSubmission]
   def asSequenced: Option[SequencedSubmission]
+
+  def trackingDataO: Option[SubmissionTrackingData]
 }
 
 object SubmissionSequencingInfo {
@@ -149,8 +151,8 @@ object SubmissionSequencingInfo {
     (timeoutO, sequencingTimeO, trackingDataO) match {
       case (Some(timeout), None, Some(trackingData)) =>
         UnsequencedSubmission(timeout, trackingData)
-      case (None, Some(sequencingTime), None) =>
-        SequencedSubmission(sequencingTime)
+      case (None, Some(sequencingTime), trackingDataO) =>
+        SequencedSubmission(sequencingTime, trackingDataO)
       case _ =>
         throw new DbSerializationException(
           s"Invalid submission sequencing info: timeout=$timeoutO, sequencing time=$sequencingTimeO, tracking data=$trackingDataO"
@@ -177,6 +179,7 @@ final case class UnsequencedSubmission(
 
   override def asUnsequenced: Some[UnsequencedSubmission] = Some(this)
   override def asSequenced: None.type = None
+  override def trackingDataO: Some[SubmissionTrackingData] = Some(trackingData)
 
   override def prettyCompanion: PrettyPrintingCompanion[UnsequencedSubmission] =
     UnsequencedSubmission
@@ -202,9 +205,14 @@ object UnsequencedSubmission extends PrettyPrintingCompanion[UnsequencedSubmissi
   * @param sequencingTime
   *   The sequencer timestamp assigned to the
   *   [[com.digitalasset.canton.sequencing.protocol.SubmissionRequest]]
+  * @param trackingDataO
+  *   The tracking data kept from the [[UnsequencedSubmission]], to produce a rejection event if the
+  *   sequenced request yields no update. `None` if the sequencing was observed before the tracking
+  *   data was kept.
   */
 final case class SequencedSubmission(
-    sequencingTime: CantonTimestamp
+    sequencingTime: CantonTimestamp,
+    override val trackingDataO: Option[SubmissionTrackingData],
 ) extends SubmissionSequencingInfo {
 
   override def asUnsequenced: None.type = None
@@ -214,12 +222,16 @@ final case class SequencedSubmission(
 }
 
 object SequencedSubmission extends PrettyPrintingCompanion[SequencedSubmission] {
-  implicit val getResultSequencedSubmission: GetResult[SequencedSubmission] = GetResult { r =>
+  implicit def getResultSequencedSubmission(implicit
+      getResultByteArrayO: GetResult[Option[Array[Byte]]]
+  ): GetResult[SequencedSubmission] = GetResult { r =>
     val timestamp = r.<<[CantonTimestamp]
-    SequencedSubmission(timestamp)
+    val trackingDataO = r.<<[Option[SubmissionTrackingData]]
+    SequencedSubmission(timestamp, trackingDataO)
   }
 
   override protected val pretty: Pretty[SequencedSubmission] = prettyOfClass(
-    param("sequencing time", _.sequencingTime)
+    param("sequencing time", _.sequencingTime),
+    paramIfDefined("tracking data", _.trackingDataO),
   )
 }

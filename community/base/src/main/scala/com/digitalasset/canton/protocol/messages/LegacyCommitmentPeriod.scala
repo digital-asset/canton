@@ -20,6 +20,8 @@ final case class LegacyCommitmentPeriod(
     fromExclusive: CantonTimestampSecond,
     periodLength: PositiveSeconds,
 ) extends PrettyPrintingFromCompanion {
+  // Cannot overflow as long as `periodLength` is derived from two valid timestamps, as all current
+  // callers do (`PositiveSeconds.between(fromExclusive, toInclusive)`). Use `create` otherwise.
   val toInclusive: CantonTimestampSecond = fromExclusive + periodLength
 
   def overlaps(other: LegacyCommitmentPeriod): Boolean =
@@ -53,7 +55,7 @@ object LegacyCommitmentPeriod extends PrettyPrintingCompanion[LegacyCommitmentPe
       (),
       s"The commitment period must start at a commitment tick or at MinValue, but it starts on $from, and the tick interval is $interval",
     )
-    toInclusive = from + periodLength
+    toInclusive <- from.safeAdd(periodLength)
     _ <- Either.cond(
       toInclusive.getEpochSecond % interval.unwrap.getSeconds == 0,
       (),

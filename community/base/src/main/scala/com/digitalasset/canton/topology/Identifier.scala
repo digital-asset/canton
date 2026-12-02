@@ -3,8 +3,8 @@
 
 package com.digitalasset.canton.topology
 
-import cats.Order
 import cats.implicits.*
+import cats.{Eq, Order}
 import com.digitalasset.canton.ProtoDeserializationError.ValueConversionError
 import com.digitalasset.canton.config.CantonRequireTypes.{String185, String255, String68}
 import com.digitalasset.canton.crypto.{Fingerprint, HasFingerprint}
@@ -88,6 +88,8 @@ final case class UniqueIdentifier private (identifier: String185, namespace: Nam
 }
 
 object UniqueIdentifier extends PrettyPrintingCompanion[UniqueIdentifier] {
+
+  implicit val eqUniqueIdentifier: Eq[UniqueIdentifier] = Eq.fromUniversalEquals
 
   override protected val pretty: Pretty[UniqueIdentifier] =
     prettyOfString(uid => uid.identifier.str.show + UniqueIdentifier.delimiter + uid.namespace.show)

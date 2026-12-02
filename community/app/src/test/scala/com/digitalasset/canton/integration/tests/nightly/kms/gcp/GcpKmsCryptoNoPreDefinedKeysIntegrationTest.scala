@@ -12,7 +12,7 @@ import com.digitalasset.canton.integration.tests.security.kms.gcp.GcpKmsCryptoIn
   * own keys (i.e. auto-init == true)
   */
 @RequiresExternalKms
-class GcpKmsCryptoNoPreDefinedKeysReferenceIntegrationTest
+class GcpKmsCryptoNoPreDefinedKeysIntegrationTest
     extends CryptoIntegrationTest(
       GcpKmsCryptoIntegrationTestBase.defaultGcpKmsCryptoConfig
     )

@@ -280,10 +280,9 @@ class ExampleTransactionConformanceTest
         submittingParticipant,
         ContractValidator.AllowAll,
         packageResolver,
-        mock[ContractLookup],
         PositiveInt.tryCreate(100),
         testedProtocolVersion,
-        validateLegacyContractsV11 = true,
+        LegacyContractV11StoreCheck.Enabled(mock[ContractLookup], PositiveInt.tryCreate(100)),
         pureCrypto,
         loggerFactory,
       )

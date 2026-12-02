@@ -10,7 +10,6 @@ import com.digitalasset.canton.crypto.store.{CryptoPublicStore, CryptoPublicStor
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
-import com.digitalasset.canton.logging.pretty.Pretty
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.ErrorUtil
@@ -28,7 +27,7 @@ class InMemoryCryptoPublicStore(override protected val loggerFactory: NamedLogge
   private val storedEncryptionKeyMap: TrieMap[Fingerprint, EncryptionPublicKeyWithName] =
     TrieMap.empty
 
-  private def errorKeyDuplicate[K <: PublicKeyWithName: Pretty](
+  private def errorKeyDuplicate[K <: PublicKeyWithName](
       keyId: Fingerprint,
       oldKey: K,
       newKey: K,

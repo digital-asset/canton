@@ -34,19 +34,22 @@ object HostedPartiesContinuationToken {
     Hash
       .build(HashPurpose.HostedPartiesToken, HashAlgorithm.Sha256)
       .addOptional(request.hostedAtOffset, _.addLong)
-      .addOptional(request.filter, hashFilter)
+      .pipe(hashFilter(_)(request.filter))
       .addInt(TokenVersion)
       .addString(participantId)
       .finish()
       .pipe(PageTokenUtils.toChecksum)
       .pipe(Checksum(_))
 
-  /** Repeated filters are hashed as sets, so their order and duplicates do not matter. */
-  private[state] def hashFilter[T <: HashBuilder](builder: T)(filter: HostedPartiesFilter): T =
+  private[state] def hashFilter[T <: HashBuilder](
+      builder: T
+  )(filter: Option[HostedPartiesFilter]): T = {
+    val effective = filter.getOrElse(HostedPartiesFilter.defaultInstance)
     builder
-      .addStringSet(filter.partyFilter.toSet)
-      .addBool(filter.allParticipants)
-      .addStringSet(filter.synchronizerIdFilter.toSet)
+      .addStringSet(effective.partyFilter.toSet)
+      .addBool(effective.allParticipants)
+      .addStringSet(effective.synchronizerIdFilter.toSet)
+  }
 
   def decodeAndValidate(
       expectedChecksum: Checksum,

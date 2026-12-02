@@ -64,7 +64,7 @@ abstract class ParticipantEventsIndexComponentTest(cacheSize: Int = 0)
         ),
         filtersForAnyParty = None,
         verbose = false,
-        filtersByContractId = Seq.empty,
+        filtersByContractId = None,
       )
 
     val transactionFormat = ProtoTransactionFormat(

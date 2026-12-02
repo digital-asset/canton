@@ -7,7 +7,7 @@ import cats.syntax.functor.*
 import com.digitalasset.canton.ProtoDeserializationError
 import com.digitalasset.canton.crypto.{Hash, HashAlgorithm, HashPurpose}
 import com.digitalasset.canton.data.CantonTimestamp
-import com.digitalasset.canton.protocol.BftOrdererLimits
+import com.digitalasset.canton.protocol.BftOrdererLimitsView
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.serialization.{ProtoConverter, ProtocolVersionedMemoizedEvidence}
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.integration.canton.SupportedVersions
@@ -33,7 +33,9 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.{
   MessageFrom,
   SignedMessage,
+  SignedMessageContentParser,
 }
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.DeserializingOnlyCompanion
 import com.digitalasset.canton.synchronizer.sequencing.sequencer.bftordering.v30
 import com.digitalasset.canton.validation.{ProtoValidation, ValidationParam}
 import com.digitalasset.canton.version.{
@@ -51,7 +53,7 @@ import com.google.protobuf.ByteString
 
 import java.time.Instant
 
-import ConsensusSegment.ConsensusMessage.PbftNetworkMessage.headerFromProto
+import ConsensusSegment.ConsensusMessage.PbftNetworkMessage.headerFromProtoV30
 
 object ConsensusSegment {
 
@@ -142,7 +144,7 @@ object ConsensusSegment {
         with Serializable {
       def blockMetadata: BlockMetadata
       def viewNumber: ViewNumber
-      def toProto: v30.ConsensusMessage
+      def toProtoV30: v30.ConsensusMessage
 
       /** The actual sender differs from the underlying message's original sender in cases a node
         * retransmitted another node's old messages. It is supposed to be used for properly
@@ -173,19 +175,63 @@ object ConsensusSegment {
     }
     sealed trait PbftViewChangeMessage extends PbftNetworkMessage
 
-    object PbftNetworkMessage {
+    /** Deserialization-only versioning companion for [[PbftNetworkMessage]] trait: it dispatches to
+      * the concrete message companions based on the message case.
+      */
+    object PbftNetworkMessage
+        extends VersioningCompanionContextMemoization[
+          PbftNetworkMessage,
+          ConsensusSegmentDeserializationContext,
+        ]
+        with DeserializingOnlyCompanion {
+      override def name: String = "PbftNetworkMessage"
+
+      override val versioningTable: VersioningTable = VersioningTable(
+        SupportedVersions.ProtoData30 ->
+          VersionedProtoCodec(ProtocolVersion.v36)(v30.ConsensusMessage)(
+            supportedProtoVersionMemoizedPVV(_)(fromProtoConsensusMessageV30),
+            serializationNotSupported(SupportedVersions.ProtoData30),
+          )
+      )
+
+      def fromProtoConsensusMessageV30(
+          pvv: ProtocolVersionValidation,
+          context: ConsensusSegmentDeserializationContext,
+          message: v30.ConsensusMessage,
+      )(originalByteString: OriginalByteString): ParsingResult[PbftNetworkMessage] = {
+        val claimedOriginatorAndActualSender = (context.claimedOriginator, context.actualSender)
+        message.message match {
+          case v30.ConsensusMessage.Message.PrePrepare(_) =>
+            PrePrepare.fromProtoConsensusMessageV30(pvv, context, message)(originalByteString)
+          case v30.ConsensusMessage.Message.Prepare(_) =>
+            Prepare.fromProtoConsensusMessageV30(claimedOriginatorAndActualSender, message)(
+              originalByteString
+            )
+          case v30.ConsensusMessage.Message.Commit(_) =>
+            Commit.fromProtoConsensusMessageV30(claimedOriginatorAndActualSender, message)(
+              originalByteString
+            )
+          case v30.ConsensusMessage.Message.ViewChange(_) =>
+            ViewChange.fromProtoConsensusMessageV30(pvv, context, message)(originalByteString)
+          case v30.ConsensusMessage.Message.NewView(_) =>
+            NewView.fromProtoConsensusMessageV30(pvv, context, message)(originalByteString)
+          case v30.ConsensusMessage.Message.Empty =>
+            Left(ProtoDeserializationError.FieldNotSet("message"))
+        }
+      }
+
       final case class Header(
           blockMetadata: BlockMetadata,
           viewNumber: ViewNumber,
           from: BftNodeId,
       )
-      def headerFromProto(
+      def headerFromProtoV30(
           message: v30.ConsensusMessage
       ): ParsingResult[Header] =
         for {
           protoBlockMetadata <- ProtoConverter
             .required("blockMetadata", message.blockMetadata)
-          blockMetadata <- BlockMetadata.fromProto(protoBlockMetadata)
+          blockMetadata <- BlockMetadata.fromProtoV30(protoBlockMetadata)
           viewNumber = ViewNumber(message.viewNumber)
           from = BftNodeId(message.from)
         } yield Header(blockMetadata, viewNumber, from)
@@ -222,15 +268,15 @@ object ConsensusSegment {
         builder.finish()
       }
 
-      override def toProto: v30.ConsensusMessage =
+      override def toProtoV30: v30.ConsensusMessage =
         v30.ConsensusMessage(
-          Some(blockMetadata.toProto),
+          Some(blockMetadata.toProtoV30),
           viewNumber,
           from,
           v30.ConsensusMessage.Message.PrePrepare(
             v30.PrePrepare(
-              Some(block.toProto),
-              Some(canonicalCommitSet.toProto),
+              Some(block.toProtoV30),
+              Some(canonicalCommitSet.toProtoV30),
             )
           ),
         )
@@ -248,7 +294,7 @@ object ConsensusSegment {
     final case class ConsensusSegmentDeserializationContext(
         claimedOriginator: BftNodeId,
         actualSender: Option[BftNodeId],
-        limits: BftOrdererLimits,
+        limits: BftOrdererLimitsView,
     )
 
     object PrePrepare
@@ -275,7 +321,7 @@ object ConsensusSegment {
           None,
         )
 
-      def fromProtoConsensusMessage(
+      def fromProtoConsensusMessageV30(
           pvv: ProtocolVersionValidation,
           context: ConsensusSegmentDeserializationContext,
           value: v30.ConsensusMessage,
@@ -283,12 +329,12 @@ object ConsensusSegment {
         val ConsensusSegmentDeserializationContext(claimedOriginator, actualSender, limits) =
           context
         for {
-          header <- headerFromProto(value)
+          header <- headerFromProtoV30(value)
           _ <- validateClaimedOriginatorIsMessageOriginator(claimedOriginator, header, actualSender)
           protoPrePrepare <- value.message.prePrepare.toRight(
             ProtoDeserializationError.OtherError("Not a PrePrepare message")
           )
-          prePrepare <- ConsensusSegment.ConsensusMessage.PrePrepare.fromProto(
+          prePrepare <- ConsensusSegment.ConsensusMessage.PrePrepare.fromProtoV30(
             pvv,
             limits,
             header.blockMetadata,
@@ -300,9 +346,9 @@ object ConsensusSegment {
         } yield prePrepare
       }
 
-      private def fromProto(
+      private def fromProtoV30(
           pvv: ProtocolVersionValidation,
-          limits: BftOrdererLimits,
+          limits: BftOrdererLimitsView,
           blockMetadata: BlockMetadata,
           viewNumber: ViewNumber,
           prePrepare: v30.PrePrepare,
@@ -314,7 +360,7 @@ object ConsensusSegment {
         for {
           protoCanonicalCommitSet <- ProtoConverter
             .required("bftTimeCanonicalCommitSet", prePrepare.bftTimeCanonicalCommitSet)
-          canonicalCommitSet <- CanonicalCommitSet.fromProto(
+          canonicalCommitSet <- CanonicalCommitSet.fromProtoV30(
             pvv,
             limits,
             protoCanonicalCommitSet,
@@ -325,8 +371,8 @@ object ConsensusSegment {
                 block.proofs,
                 "proofs",
                 pvv,
-                ValidationParam(ProtocolVersion.nextValidationBoundPV -> limits.maxProofs),
-              )((proof, _) => ProofOfAvailability.fromProto(pvv, limits, proof))
+                ValidationParam(ProtocolVersion.v38 -> limits.maxProofs),
+              )((proof, _) => ProofOfAvailability.fromProtoV30(pvv, limits, proof))
             case None =>
               Left(ProtoDeserializationError.OtherError("Pre-prepare with no ordering block"))
           }
@@ -342,9 +388,9 @@ object ConsensusSegment {
 
       override val versioningTable: VersioningTable = VersioningTable(
         SupportedVersions.ProtoData30 ->
-          VersionedProtoCodec(SupportedVersions.CantonProtocol36)(v30.ConsensusMessage)(
-            supportedProtoVersionMemoizedPVV(_)(fromProtoConsensusMessage),
-            _.toProto,
+          VersionedProtoCodec(ProtocolVersion.v36)(v30.ConsensusMessage)(
+            supportedProtoVersionMemoizedPVV(_)(fromProtoConsensusMessageV30),
+            _.toProtoV30,
           )
       )
     }
@@ -360,9 +406,9 @@ object ConsensusSegment {
         override val deserializedFrom: Option[ByteString],
     ) extends PbftNormalCaseMessage
         with HasProtocolVersionedWrapper[Prepare] {
-      override def toProto: v30.ConsensusMessage =
+      override def toProtoV30: v30.ConsensusMessage =
         v30.ConsensusMessage(
-          Some(blockMetadata.toProto),
+          Some(blockMetadata.toProtoV30),
           viewNumber,
           from,
           v30.ConsensusMessage.Message.Prepare(
@@ -383,6 +429,14 @@ object ConsensusSegment {
       override def name: String = "Prepare"
       implicit val ordering: Ordering[Prepare] = Ordering.by(prepare => prepare.from)
 
+      /** Parser for signed prepares nested in other messages: the actual sender is set in the outer
+        * message and is unused for nested messages, so it is set to `None`.
+        */
+      val nestedSignedMessageParser: SignedMessageContentParser[Prepare] =
+        SignedMessageContentParser.fromCompanion(Prepare)(claimedOriginator =>
+          (claimedOriginator, None)
+        )
+
       def create(
           blockMetadata: BlockMetadata,
           viewNumber: ViewNumber,
@@ -395,18 +449,18 @@ object ConsensusSegment {
           None,
         )
 
-      def fromProtoConsensusMessage(
+      def fromProtoConsensusMessageV30(
           claimedOriginatorAndActualSender: (BftNodeId, Option[BftNodeId]),
           value: v30.ConsensusMessage,
       )(originalByteString: OriginalByteString): ParsingResult[Prepare] = {
         val (claimedOriginator, actualSender) = claimedOriginatorAndActualSender
         for {
-          header <- headerFromProto(value)
+          header <- headerFromProtoV30(value)
           _ <- validateClaimedOriginatorIsMessageOriginator(claimedOriginator, header, actualSender)
           protoPrepare <- value.message.prepare.toRight(
             ProtoDeserializationError.OtherError("Not a Prepare message")
           )
-          prepare <- Prepare.fromProto(
+          prepare <- Prepare.fromProtoV30(
             header.blockMetadata,
             header.viewNumber,
             protoPrepare,
@@ -416,7 +470,7 @@ object ConsensusSegment {
         } yield prepare
       }
 
-      private def fromProto(
+      private def fromProtoV30(
           blockMetadata: BlockMetadata,
           viewNumber: ViewNumber,
           prepare: v30.Prepare,
@@ -438,9 +492,9 @@ object ConsensusSegment {
 
       override val versioningTable: VersioningTable = VersioningTable(
         SupportedVersions.ProtoData30 ->
-          VersionedProtoCodec(SupportedVersions.CantonProtocol36)(v30.ConsensusMessage)(
-            supportedProtoVersionMemoized(_)(Prepare.fromProtoConsensusMessage),
-            _.toProto,
+          VersionedProtoCodec(ProtocolVersion.v36)(v30.ConsensusMessage)(
+            supportedProtoVersionMemoized(_)(Prepare.fromProtoConsensusMessageV30),
+            _.toProtoV30,
           )
       )
     }
@@ -457,9 +511,9 @@ object ConsensusSegment {
         override val deserializedFrom: Option[ByteString],
     ) extends PbftNormalCaseMessage
         with HasProtocolVersionedWrapper[Commit] {
-      override def toProto: v30.ConsensusMessage =
+      override def toProtoV30: v30.ConsensusMessage =
         v30.ConsensusMessage(
-          Some(blockMetadata.toProto),
+          Some(blockMetadata.toProtoV30),
           viewNumber,
           from,
           v30.ConsensusMessage.Message.Commit(
@@ -479,6 +533,14 @@ object ConsensusSegment {
       implicit val ordering: Ordering[Commit] =
         Ordering.by(commit => (commit.from, commit.localTimestamp))
 
+      /** Parser for signed commits nested in other messages: the actual sender is set in the outer
+        * message and is unused for nested messages, so it is set to `None`.
+        */
+      val innerSignedMessageParser: SignedMessageContentParser[Commit] =
+        SignedMessageContentParser.fromCompanion(Commit)(claimedOriginator =>
+          (claimedOriginator, None)
+        )
+
       def create(
           blockMetadata: BlockMetadata,
           viewNumber: ViewNumber,
@@ -492,18 +554,18 @@ object ConsensusSegment {
           None,
         )
 
-      def fromProtoConsensusMessage(
+      def fromProtoConsensusMessageV30(
           claimedOriginatorAndActualSender: (BftNodeId, Option[BftNodeId]),
           value: v30.ConsensusMessage,
       )(originalByteString: OriginalByteString): ParsingResult[Commit] = {
         val (claimedOriginator, actualSender) = claimedOriginatorAndActualSender
         for {
-          header <- headerFromProto(value)
+          header <- headerFromProtoV30(value)
           _ <- validateClaimedOriginatorIsMessageOriginator(claimedOriginator, header, actualSender)
           protoCommit <- value.message.commit.toRight(
             ProtoDeserializationError.OtherError("Not a Commit message")
           )
-          commit <- Commit.fromProto(
+          commit <- Commit.fromProtoV30(
             header.blockMetadata,
             header.viewNumber,
             protoCommit,
@@ -513,7 +575,7 @@ object ConsensusSegment {
         } yield commit
       }
 
-      private def fromProto(
+      private def fromProtoV30(
           blockMetadata: BlockMetadata,
           viewNumber: ViewNumber,
           commit: v30.Commit,
@@ -535,9 +597,9 @@ object ConsensusSegment {
 
       override val versioningTable: VersioningTable = VersioningTable(
         SupportedVersions.ProtoData30 ->
-          VersionedProtoCodec(SupportedVersions.CantonProtocol36)(v30.ConsensusMessage)(
-            supportedProtoVersionMemoized(_)(Commit.fromProtoConsensusMessage),
-            _.toProto,
+          VersionedProtoCodec(ProtocolVersion.v36)(v30.ConsensusMessage)(
+            supportedProtoVersionMemoized(_)(Commit.fromProtoConsensusMessageV30),
+            _.toProtoV30,
           )
       )
     }
@@ -570,9 +632,9 @@ object ConsensusSegment {
         override val deserializedFrom: Option[ByteString],
     ) extends PbftViewChangeMessage
         with HasProtocolVersionedWrapper[ViewChange] {
-      override def toProto: v30.ConsensusMessage =
+      override def toProtoV30: v30.ConsensusMessage =
         v30.ConsensusMessage(
-          Some(blockMetadata.toProto),
+          Some(blockMetadata.toProtoV30),
           viewNumber,
           from,
           v30.ConsensusMessage.Message.ViewChange(
@@ -580,9 +642,9 @@ object ConsensusSegment {
               consensusCerts.map(certificate =>
                 v30.ConsensusCertificate(certificate match {
                   case pc: PrepareCertificate =>
-                    v30.ConsensusCertificate.Certificate.PrepareCertificate(pc.toProto)
+                    v30.ConsensusCertificate.Certificate.PrepareCertificate(pc.toProtoV30)
                   case cc: CommitCertificate =>
-                    v30.ConsensusCertificate.Certificate.CommitCertificate(cc.toProto)
+                    v30.ConsensusCertificate.Certificate.CommitCertificate(cc.toProtoV30)
                 })
               )
             )
@@ -613,7 +675,7 @@ object ConsensusSegment {
           None,
         )
 
-      def fromProtoConsensusMessage(
+      def fromProtoConsensusMessageV30(
           pvv: ProtocolVersionValidation,
           context: ConsensusSegmentDeserializationContext,
           value: v30.ConsensusMessage,
@@ -621,12 +683,12 @@ object ConsensusSegment {
         val ConsensusSegmentDeserializationContext(claimedOriginator, actualSender, limits) =
           context
         for {
-          header <- headerFromProto(value)
+          header <- headerFromProtoV30(value)
           _ <- validateClaimedOriginatorIsMessageOriginator(claimedOriginator, header, actualSender)
           protoViewChange <- value.message.viewChange.toRight(
             ProtoDeserializationError.OtherError("Not a ViewChange message")
           )
-          viewChange <- ViewChange.fromProto(
+          viewChange <- ViewChange.fromProtoV30(
             pvv,
             limits,
             header.blockMetadata,
@@ -638,9 +700,9 @@ object ConsensusSegment {
         } yield viewChange
       }
 
-      private def fromProto(
+      private def fromProtoV30(
           pvv: ProtocolVersionValidation,
-          limits: BftOrdererLimits,
+          limits: BftOrdererLimitsView,
           blockMetadata: BlockMetadata,
           viewNumber: ViewNumber,
           viewChange: v30.ViewChange,
@@ -652,8 +714,8 @@ object ConsensusSegment {
             viewChange.consensusCerts,
             "consensus_certs",
             pvv,
-            ValidationParam(ProtocolVersion.nextValidationBoundPV -> limits.maxConsensusCerts),
-          )((cert, _) => ConsensusCertificate.fromProto(pvv, limits, cert))
+            ValidationParam(ProtocolVersion.v38 -> limits.maxConsensusCerts),
+          )((cert, _) => ConsensusCertificate.fromProtoV30(pvv, limits, cert))
           rpv <- protocolVersionRepresentativeFor(ProtoVersion(30))
         } yield ConsensusSegment.ConsensusMessage.ViewChange(
           blockMetadata,
@@ -665,9 +727,9 @@ object ConsensusSegment {
 
       override val versioningTable: VersioningTable = VersioningTable(
         SupportedVersions.ProtoData30 ->
-          VersionedProtoCodec(SupportedVersions.CantonProtocol36)(v30.ConsensusMessage)(
-            supportedProtoVersionMemoizedPVV(_)(fromProtoConsensusMessage),
-            _.toProto,
+          VersionedProtoCodec(ProtocolVersion.v36)(v30.ConsensusMessage)(
+            supportedProtoVersionMemoizedPVV(_)(fromProtoConsensusMessageV30),
+            _.toProtoV30,
           )
       )
     }
@@ -695,15 +757,15 @@ object ConsensusSegment {
 
       lazy val stored = NewViewStored(blockMetadata, viewNumber)
 
-      override def toProto: v30.ConsensusMessage =
+      override def toProtoV30: v30.ConsensusMessage =
         v30.ConsensusMessage(
-          Some(blockMetadata.toProto),
+          Some(blockMetadata.toProtoV30),
           viewNumber,
           from,
           v30.ConsensusMessage.Message.NewView(
             v30.NewView(
-              sortedViewChanges.map(_.toProtoV1),
-              prePrepares.map(_.toProtoV1),
+              sortedViewChanges.map(_.toProtoV30),
+              prePrepares.map(_.toProtoV30),
             )
           ),
         )
@@ -743,7 +805,7 @@ object ConsensusSegment {
         )
       implicit val ordering: Ordering[ViewChange] = Ordering.by(viewChange => viewChange.from)
 
-      def fromProtoConsensusMessage(
+      def fromProtoConsensusMessageV30(
           pvv: ProtocolVersionValidation,
           context: ConsensusSegmentDeserializationContext,
           value: v30.ConsensusMessage,
@@ -751,12 +813,12 @@ object ConsensusSegment {
         val ConsensusSegmentDeserializationContext(claimedOriginator, actualSender, limits) =
           context
         for {
-          header <- headerFromProto(value)
+          header <- headerFromProtoV30(value)
           _ <- validateClaimedOriginatorIsMessageOriginator(claimedOriginator, header, actualSender)
           protoNewView <- value.message.newView.toRight(
             ProtoDeserializationError.OtherError(s"Not a $name message")
           )
-          newView <- NewView.fromProto(
+          newView <- NewView.fromProtoV30(
             pvv,
             limits,
             header.blockMetadata,
@@ -768,54 +830,38 @@ object ConsensusSegment {
         } yield newView
       }
 
-      private def fromProto(
+      private def fromProtoV30(
           pvv: ProtocolVersionValidation,
-          limits: BftOrdererLimits,
+          limits: BftOrdererLimitsView,
           blockMetadata: BlockMetadata,
           viewNumber: ViewNumber,
           newView: v30.NewView,
           from: BftNodeId,
           actualSender: Option[BftNodeId],
-      )(originalByteString: OriginalByteString): ParsingResult[NewView] =
+      )(originalByteString: OriginalByteString): ParsingResult[NewView] = {
+        // Sender of the nested messages is set to `None` as the sender is set
+        // in the wrapper message and is unused for nested messages.
+        val viewChangeParser =
+          SignedMessageContentParser.fromCompanion(ViewChange)(nestedClaimedOriginator =>
+            ConsensusSegmentDeserializationContext(nestedClaimedOriginator, None, limits)
+          )
+        val prePrepareParser =
+          SignedMessageContentParser.fromCompanion(PrePrepare)(nestedClaimedOriginator =>
+            ConsensusSegmentDeserializationContext(nestedClaimedOriginator, None, limits)
+          )
         for {
-          // We set the actual sender of nested messages to `None`
-          //  as the sender is set in the outer message and is unused for nested messages.
           viewChanges <- ProtoValidation.validateLengthThen(
             newView.viewChanges,
             "view_changes",
             pvv,
-            ValidationParam(ProtocolVersion.nextValidationBoundPV -> limits.maxViewChanges),
-          )((viewChange, _) =>
-            SignedMessage.fromProtoWithNodeId(
-              pvv,
-              v30.ConsensusMessage,
-              SupportedVersions.ProtoData30,
-            )(nestedClaimedOriginator =>
-              ViewChange.fromProtoConsensusMessage(
-                pvv,
-                ConsensusSegmentDeserializationContext(nestedClaimedOriginator, None, limits),
-                _,
-              )
-            )(viewChange)
-          )
+            ValidationParam(ProtocolVersion.v38 -> limits.maxViewChanges),
+          )((viewChange, _) => SignedMessage.fromProtoV30(pvv, viewChangeParser)(viewChange))
           prePrepares <- ProtoValidation.validateLengthThen(
             newView.prePrepares,
             "pre_prepares",
             pvv,
-            ValidationParam(ProtocolVersion.nextValidationBoundPV -> limits.maxPrePrepares),
-          )((prePrepare, _) =>
-            SignedMessage.fromProtoWithNodeId(
-              pvv,
-              v30.ConsensusMessage,
-              SupportedVersions.ProtoData30,
-            )(nestedClaimedOriginator =>
-              PrePrepare.fromProtoConsensusMessage(
-                pvv,
-                ConsensusSegmentDeserializationContext(nestedClaimedOriginator, None, limits),
-                _,
-              )
-            )(prePrepare)
-          )
+            ValidationParam(ProtocolVersion.v38 -> limits.maxPrePrepares),
+          )((prePrepare, _) => SignedMessage.fromProtoV30(pvv, prePrepareParser)(prePrepare))
           rpv <- protocolVersionRepresentativeFor(ProtoVersion(30))
         } yield ConsensusSegment.ConsensusMessage.NewView(
           blockMetadata,
@@ -825,12 +871,13 @@ object ConsensusSegment {
           from,
           actualSender,
         )(rpv, Some(originalByteString))
+      }
 
       override val versioningTable: VersioningTable = VersioningTable(
         SupportedVersions.ProtoData30 ->
-          VersionedProtoCodec(SupportedVersions.CantonProtocol36)(v30.ConsensusMessage)(
-            supportedProtoVersionMemoizedPVV(_)(fromProtoConsensusMessage),
-            _.toProto,
+          VersionedProtoCodec(ProtocolVersion.v36)(v30.ConsensusMessage)(
+            supportedProtoVersionMemoizedPVV(_)(fromProtoConsensusMessageV30),
+            _.toProtoV30,
           )
       )
 

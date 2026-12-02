@@ -162,18 +162,19 @@ class InFlightAggregationHandler(
               ),
             )
           )
-        maxSequencingTimeUpperBound = sequencingTimestamp.toInstant.plus(
-          synchronizerParameters.parameters.sequencerAggregateSubmissionTimeout.duration
-        )
+        // an upper bound beyond the timestamp range allows every max sequencing time
+        maxSequencingTimeUpperBoundO = sequencingTimestamp
+          .safeAdd(synchronizerParameters.parameters.sequencerAggregateSubmissionTimeout.duration)
+          .toOption
         _ <- EitherTUtil.condUnitET[FutureUnlessShutdown](
-          submissionRequest.maxSequencingTime.toInstant.isBefore(maxSequencingTimeUpperBound),
+          maxSequencingTimeUpperBoundO.forall(submissionRequest.maxSequencingTime < _),
           SubmissionOutcome.Reject.logAndCreate(
             submissionRequest,
             sequencingTimestamp,
             SequencerErrors.MaxSequencingTimeTooFar(
               submissionRequest.messageId,
               submissionRequest.maxSequencingTime,
-              maxSequencingTimeUpperBound,
+              maxSequencingTimeUpperBoundO.getOrElse(CantonTimestamp.MaxValue).toInstant,
             ),
           ): SubmissionOutcome,
         )

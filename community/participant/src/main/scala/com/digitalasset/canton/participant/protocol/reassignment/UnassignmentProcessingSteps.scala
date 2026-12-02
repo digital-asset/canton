@@ -41,6 +41,7 @@ import com.digitalasset.canton.participant.protocol.submission.{
   EncryptedViewMessageFactory,
   SeedGenerator,
 }
+import com.digitalasset.canton.participant.protocol.validation.LegacyContractV11StoreCheck
 import com.digitalasset.canton.participant.protocol.{EngineController, ProcessingSteps}
 import com.digitalasset.canton.participant.store.*
 import com.digitalasset.canton.participant.store.ActiveContractStore.{
@@ -92,6 +93,7 @@ private[reassignment] class UnassignmentProcessingSteps(
     seedGenerator: SeedGenerator,
     staticSynchronizerParameters: Source[StaticSynchronizerParameters],
     override protected val contractValidator: ContractValidator,
+    legacyContractV11StoreCheck: LegacyContractV11StoreCheck,
     clock: Clock,
     val protocolVersion: Source[ProtocolVersion],
     reassignmentMetrics: ReassignmentMetrics,
@@ -550,6 +552,7 @@ private[reassignment] class UnassignmentProcessingSteps(
       engineController: EngineController,
       decisionTimeTickRequest: SynchronizerTimeTracker.TickRequest,
       publishUpdate: PublishUpdateViaRecordOrderPublisher[SequencedEventUpdate],
+      submissionTopologySnapshotO: Option[TopologySnapshot],
   )(implicit
       traceContext: TraceContext
   ): EitherT[
@@ -573,6 +576,7 @@ private[reassignment] class UnassignmentProcessingSteps(
     val unassignmentValidation = new UnassignmentValidation(
       participantId,
       contractValidator,
+      legacyContractV11StoreCheck,
       reassignmentCoordination,
       reassignmentMetrics,
     )
@@ -638,7 +642,7 @@ private[reassignment] class UnassignmentProcessingSteps(
   }
 
   override def getCommitSetAndContractsToBeStoredAndEventFactory(
-      event: WithOpeningErrors[AggregatedSignedContent[Deliver[Batch[DefaultOpenEnvelope]]]],
+      resultTs: CantonTimestamp,
       verdict: Verdict,
       pendingRequestData: PendingUnassignment,
       pendingSubmissionDataO: Option[PendingSubmissionData],
@@ -704,7 +708,6 @@ private[reassignment] class UnassignmentProcessingSteps(
       // Additional validation requested during security audit as DIA-003-013.
       // Activeness of the mediator already gets checked in Phase 3,
       // this additional validation covers the case that the mediator gets deactivated between Phase 3 and Phase 7.
-      resultTs = event.event.content.timestamp
       topologySnapshotAtTs <- EitherT(
         sourceCrypto.ips.awaitSnapshot(resultTs).map(snapshot => Either.right(Source(snapshot)))
       )

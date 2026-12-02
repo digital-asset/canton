@@ -18,12 +18,17 @@ import com.digitalasset.canton.synchronizer.sequencer.BlockSequencerConfig.{
 import com.digitalasset.canton.synchronizer.sequencer.block.SchedulerTestUtil.mockScheduler
 import com.digitalasset.canton.time.SimClock
 import com.digitalasset.canton.tracing.Traced
+import com.digitalasset.canton.version.HasTestCloseContext
 import org.scalatest.wordspec.AsyncWordSpec
 
 import scala.concurrent.duration.*
 import scala.jdk.DurationConverters.*
 
-class BlockSequencerCircuitBreakerTest extends AsyncWordSpec with BaseTest with MetricsUtils {
+class BlockSequencerCircuitBreakerTest
+    extends AsyncWordSpec
+    with BaseTest
+    with MetricsUtils
+    with HasTestCloseContext {
   private def sequencerMetrics = {
     val histogramInventory = new HistogramInventory()
     val sequencerHistograms = new SequencerHistograms(MetricName.Daml)(histogramInventory)

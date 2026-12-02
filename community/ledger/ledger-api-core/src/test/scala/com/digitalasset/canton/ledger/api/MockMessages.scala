@@ -63,7 +63,7 @@ object MockMessages {
       filtersByParty = Map(party -> Filters(cumulative = Nil)),
       filtersForAnyParty = None,
       verbose = true,
-      filtersByContractId = Seq.empty,
+      filtersByContractId = None,
     )
 
   private val transactionFormat = TransactionFormat(

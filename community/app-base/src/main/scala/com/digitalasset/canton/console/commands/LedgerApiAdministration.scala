@@ -126,7 +126,13 @@ import com.digitalasset.canton.topology.{
   SynchronizerId,
 }
 import com.digitalasset.canton.tracing.NoTracing
-import com.digitalasset.canton.user.{IdentityProviderConfig, IdentityProviderId}
+import com.digitalasset.canton.user.{
+  Audience,
+  IdentityProviderConfig,
+  IdentityProviderId,
+  Issuer,
+  JwksUrlLengthLimited,
+}
 import com.digitalasset.canton.util.FutureUtil
 import com.digitalasset.canton.version.ProtocolVersion
 import com.digitalasset.canton.{LfPackageId, LfPackageName, LfPartyId, config}
@@ -177,7 +183,7 @@ trait BaseLedgerApiAdministration extends NoTracing with StreamingCommandHelper 
           )
         ),
         verbose = true,
-        filtersByContractId = Seq.empty,
+        filtersByContractId = None,
       )
     )
 
@@ -305,7 +311,7 @@ trait BaseLedgerApiAdministration extends NoTracing with StreamingCommandHelper 
                 .toMap,
               filtersForAnyParty = None,
               verbose = verbose,
-              filtersByContractId = Seq.empty,
+              filtersByContractId = None,
             )
           ),
           transactionShape = transactionShape,
@@ -402,7 +408,7 @@ trait BaseLedgerApiAdministration extends NoTracing with StreamingCommandHelper 
                   filtersByParty = Map.empty,
                   filtersForAnyParty = Some(filters),
                   verbose = verbose,
-                  filtersByContractId = Seq.empty,
+                  filtersByContractId = None,
                 )
               )
             else
@@ -411,7 +417,7 @@ trait BaseLedgerApiAdministration extends NoTracing with StreamingCommandHelper 
                   filtersByParty = partyIds.map(_.toLf -> filters).toMap,
                   filtersForAnyParty = None,
                   verbose = verbose,
-                  filtersByContractId = Seq.empty,
+                  filtersByContractId = None,
                 )
               ),
           includeTransactions = None,
@@ -690,7 +696,7 @@ trait BaseLedgerApiAdministration extends NoTracing with StreamingCommandHelper 
           filtersByParty = parties.map(_.toLf -> Filters(Nil)).toMap,
           filtersForAnyParty = Option.when(parties.isEmpty)(Filters(Nil)),
           verbose = false,
-          filtersByContractId = Seq.empty,
+          filtersByContractId = None,
         )
         val updateFormat = UpdateFormat(
           includeTransactions = Some(
@@ -1708,8 +1714,15 @@ trait BaseLedgerApiAdministration extends NoTracing with StreamingCommandHelper 
           )
         }
 
+      @deprecated("Use offset_for_record_time instead", since = "3.8.0")
       @Help.Summary("Find offset for a synchronizer record time")
       def offsetForRecordTime(
+          synchronizerId: SynchronizerId,
+          recordTime: CantonTimestamp,
+      ): Offset = offset_for_record_time(synchronizerId, recordTime)
+
+      @Help.Summary("Find offset for a synchronizer record time")
+      def offset_for_record_time(
           synchronizerId: SynchronizerId,
           recordTime: CantonTimestamp,
       ): Offset =
@@ -2767,9 +2780,9 @@ trait BaseLedgerApiAdministration extends NoTracing with StreamingCommandHelper 
               IdentityProviderConfig(
                 IdentityProviderId.Id(Ref.LedgerString.assertFromString(identityProviderId)),
                 isDeactivated,
-                JwksUrl(jwksUrl),
-                issuer,
-                audience,
+                JwksUrlLengthLimited.tryCreate(jwksUrl),
+                Issuer.tryCreate(issuer),
+                audience.map(Audience.tryCreate),
               ),
               updateMask,
             )
@@ -4108,7 +4121,7 @@ trait LedgerApiAdministration extends BaseLedgerApiAdministration {
         .toMap,
       filtersForAnyParty = None,
       verbose = false,
-      filtersByContractId = Seq.empty,
+      filtersByContractId = None,
     )
     UpdateFormat(
       includeTransactions =

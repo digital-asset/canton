@@ -6,6 +6,7 @@ package com.digitalasset.canton.environment
 import better.files.File
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.foldable.*
 import cats.syntax.functorFilter.*
 import cats.syntax.traverse.*
@@ -70,7 +71,7 @@ import com.digitalasset.canton.networking.grpc.{
   CantonMutableHandlerRegistry,
   CantonServerBuilder,
 }
-import com.digitalasset.canton.protocol.TopologyLimits
+import com.digitalasset.canton.protocol.TopologyLimitsView
 import com.digitalasset.canton.replica.ReplicaManager
 import com.digitalasset.canton.resource.DbStorage.RetryConfig
 import com.digitalasset.canton.resource.{DbMigrations, Storage, StorageFactory}
@@ -684,7 +685,7 @@ abstract class CantonNodeBootstrapImpl[
         new CantonAdminTokenDispenser(
           tokenDuration = adminTokenConfig.adminTokenDuration.asJava,
           randomOps = crypto.pureCrypto,
-          fixedToken = adminTokenConfig.fixedAdminToken,
+          fixedToken = adminTokenConfig.fixedAdminToken.map(_.unwrap),
         )
       createAdminServerRegistry(adminTokenDispenser).map { adminServerRegistry =>
         adminServerRegistry.addServiceU(bindNodeStatusService())
@@ -918,7 +919,7 @@ abstract class CantonNodeBootstrapImpl[
         ) match {
           case (Some(cfg), Some(cert)) =>
             EitherT.cond[FutureUnlessShutdown](
-              cfg == cert.unwrap,
+              cfg === cert.unwrap,
               cert,
               s"Provided namespace '$cfg' does not match the certificate ${cert.unwrap} '",
             )
@@ -968,7 +969,7 @@ abstract class CantonNodeBootstrapImpl[
                 SignedTopologyTransaction
                   .fromByteString(
                     ProtocolVersionValidation.AlwaysValidation,
-                    TopologyTransactionDeserializationContext(TopologyLimits.default),
+                    TopologyTransactionDeserializationContext(TopologyLimitsView.default),
                     bytes,
                   )
                   .leftMap(_.message)
@@ -1183,7 +1184,7 @@ abstract class CantonNodeBootstrapImpl[
         // Note that we only do this for participants, as the authorized store has been
         // removed from sequencer and mediator nodes.
         _ <-
-          if (member(nodeId).code == ParticipantId.Code) {
+          if (member(nodeId).code === ParticipantId.Code) {
             topologyManager
               .add(transactions, forceChanges = ForceFlags.none, expectFullAuthorization = true)
               .leftMap(_.cause)
@@ -1198,7 +1199,7 @@ abstract class CantonNodeBootstrapImpl[
         traceContext: TraceContext
     ): FutureUnlessShutdown[Option[Unit]] = {
       val myMember = member(nodeId)
-      if (myMember.code == ParticipantId.Code) {
+      if (myMember.code === ParticipantId.Code) {
         authorizedStore
           .findPositiveTransactions(
             CantonTimestamp.MaxValue,
@@ -1216,7 +1217,7 @@ abstract class CantonNodeBootstrapImpl[
                 case OwnerToKeyMapping(`myMember`, keys) =>
                   // stage is clear if we have a general signing key and possibly also an encryption key
                   // this tx can not exist without appropriate certificates, so don't need to check for them
-                  keys.exists(_.isSigning) && (myMember.code != ParticipantId.Code || keys
+                  keys.exists(_.isSigning) && (myMember.code =!= ParticipantId.Code || keys
                     .exists(x => !x.isSigning))
                 case _ => false
               }
@@ -1249,7 +1250,7 @@ abstract class CantonNodeBootstrapImpl[
 
     override protected def autoCompleteStage()
         : EitherT[FutureUnlessShutdown, String, Option[Unit]] =
-      if (member(nodeId).code == ParticipantId.Code) {
+      if (member(nodeId).code === ParticipantId.Code) {
         generateOnboardingTransactions
           .generate(
             topologyStore = authorizedStore,

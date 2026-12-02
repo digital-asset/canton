@@ -41,12 +41,14 @@ trait InFlightSubmissionStoreTest extends AsyncWordSpec with BaseTest {
   private lazy val traceContext1 = TraceContext.withNewTraceContext("test")(Predef.identity)
   private lazy val completionInfo = DefaultParticipantStateValues.completionInfo(List.empty)
   private lazy val trackingData1 =
-    TransactionSubmissionTrackingData.create(
-      completionInfo,
-      SubmissionTrackingData.TimeoutCause,
-      SynchronizerId.tryFromString("da::default").toPhysical,
-      transactionHash = Some(TestHash.digest("in-flight-tx-hash")),
-    )
+    TransactionSubmissionTrackingData
+      .create(
+        completionInfo,
+        SubmissionTrackingData.TimeoutCause,
+        SynchronizerId.tryFromString("da::default").toPhysical,
+        transactionHash = Some(TestHash.digest("in-flight-tx-hash")),
+        maxSequencingTime = CantonTimestamp.Epoch,
+      )
   private lazy val trackingData3 = TransactionSubmissionTrackingData.create(
     completionInfo,
     SubmissionTrackingData.CauseWithTemplate(
@@ -56,6 +58,7 @@ trait InFlightSubmissionStoreTest extends AsyncWordSpec with BaseTest {
     ),
     SynchronizerId.tryFromString("da::default").toPhysical,
     transactionHash = Some(TestHash.digest("in-flight-tx-hash-3")),
+    maxSequencingTime = CantonTimestamp.Epoch.plusSeconds(30),
   )
   private lazy val submission1 = InFlightSubmission(
     changeId1,
@@ -88,9 +91,16 @@ trait InFlightSubmissionStoreTest extends AsyncWordSpec with BaseTest {
     TraceContext.empty,
   )
   private lazy val sequencedSubmission1 =
-    SequencedSubmission(CantonTimestamp.Epoch.plusSeconds(1))
+    SequencedSubmission(CantonTimestamp.Epoch.plusSeconds(1), None)
   private lazy val sequencedSubmission2 =
-    SequencedSubmission(CantonTimestamp.Epoch.plusSeconds(11))
+    SequencedSubmission(CantonTimestamp.Epoch.plusSeconds(11), None)
+
+  /** The sequencing info stored for the submission once its sequencing is observed */
+  private def sequencedInfo(
+      submission: InFlightSubmission[UnsequencedSubmission],
+      sequenced: SequencedSubmission,
+  ): SequencedSubmission =
+    sequenced.copy(trackingDataO = submission.sequencingInfo.trackingDataO)
 
   def inFlightSubmissionStore(mk: () => InFlightSubmissionStore): Unit = {
 
@@ -236,7 +246,7 @@ trait InFlightSubmissionStoreTest extends AsyncWordSpec with BaseTest {
           () <- store
             .observeSequencing(
               synchronizerId1,
-              Map(submission1.messageId -> sequencedSubmission1),
+              Map(submission1.messageId -> sequencedSubmission1.sequencingTime),
             )
             .failOnShutdown
 
@@ -264,7 +274,7 @@ trait InFlightSubmissionStoreTest extends AsyncWordSpec with BaseTest {
           lookupSeqBefore shouldBe empty
           lookupUnseqAfter shouldBe empty
           lookupSeqAfter.loneElement shouldBe submission1.copy(sequencingInfo =
-            sequencedSubmission1
+            sequencedInfo(submission1, sequencedSubmission1)
           )
         }
       }
@@ -311,6 +321,45 @@ trait InFlightSubmissionStoreTest extends AsyncWordSpec with BaseTest {
     }
 
     "observeSequencing" should {
+      "keep the tracking data of the sequenced submissions" in {
+        val store = mk()
+        for {
+          () <- store.register(submission1).valueOrFailShutdown("register submission1")
+          unsequenced <- store
+            .lookupSequencedTrackingData(synchronizerId1, sequencedSubmission1.sequencingTime)
+            .failOnShutdown
+          () <- store
+            .observeSequencing(
+              synchronizerId1,
+              Map(submission1.messageId -> sequencedSubmission1.sequencingTime),
+            )
+            .failOnShutdown
+          sequenced <- store
+            .lookupSequencedTrackingData(synchronizerId1, sequencedSubmission1.sequencingTime)
+            .failOnShutdown
+          otherSynchronizer <- store
+            .lookupSequencedTrackingData(synchronizerId2, sequencedSubmission1.sequencingTime)
+            .failOnShutdown
+          lookup <- valueOrFailUS(store.lookup(submission1.changeIdHash))(
+            "lookup submission1"
+          ).failOnShutdown
+          () <- store
+            .delete(Seq(InFlightBySequencingInfo(synchronizerId1, sequencedSubmission1)))
+            .failOnShutdown
+          deleted <- store
+            .lookupSequencedTrackingData(synchronizerId1, sequencedSubmission1.sequencingTime)
+            .failOnShutdown
+        } yield {
+          unsequenced shouldBe None
+          sequenced shouldBe Some(trackingData1)
+          otherSynchronizer shouldBe None
+          lookup shouldBe submission1.copy(sequencingInfo =
+            sequencedInfo(submission1, sequencedSubmission1)
+          )
+          deleted shouldBe None
+        }
+      }
+
       "update the given message IDs" in {
         val store = mk()
         for {
@@ -327,10 +376,10 @@ trait InFlightSubmissionStoreTest extends AsyncWordSpec with BaseTest {
             .observeSequencing(
               synchronizerId1,
               Map(
-                submission1.messageId -> sequencedSubmission1,
-                submission2.messageId -> sequencedSubmission2,
-                submission3.messageId -> sequencedSubmission2,
-                MessageId.fromUuid(messageId4) -> sequencedSubmission1,
+                submission1.messageId -> sequencedSubmission1.sequencingTime,
+                submission2.messageId -> sequencedSubmission2.sequencingTime,
+                submission3.messageId -> sequencedSubmission2.sequencingTime,
+                MessageId.fromUuid(messageId4) -> sequencedSubmission1.sequencingTime,
               ),
             )
             .failOnShutdown
@@ -384,8 +433,12 @@ trait InFlightSubmissionStoreTest extends AsyncWordSpec with BaseTest {
         } yield {
           lookupUpto1.toSet shouldBe Set(submission1, submission2)
           lookupUpto2 shouldBe Seq.empty
-          sequenced1 shouldBe submission1.copy(sequencingInfo = sequencedSubmission1)
-          sequenced2 shouldBe submission2.copy(sequencingInfo = sequencedSubmission2)
+          sequenced1 shouldBe submission1.copy(sequencingInfo =
+            sequencedInfo(submission1, sequencedSubmission1)
+          )
+          sequenced2 shouldBe submission2.copy(sequencingInfo =
+            sequencedInfo(submission2, sequencedSubmission2)
+          )
           unsequenced3 shouldBe submission3
           earliest1 shouldBe Some(sequencedSubmission1.sequencingTime)
           earliest2 shouldBe Some(submission3.associatedTimestamp)
@@ -404,13 +457,13 @@ trait InFlightSubmissionStoreTest extends AsyncWordSpec with BaseTest {
           () <- store
             .observeSequencing(
               synchronizerId1,
-              Map(submission1.messageId -> sequencedSubmission1),
+              Map(submission1.messageId -> sequencedSubmission1.sequencingTime),
             )
             .failOnShutdown
           () <- store
             .observeSequencing(
               synchronizerId1,
-              Map(submission1.messageId -> sequencedSubmission2),
+              Map(submission1.messageId -> sequencedSubmission2.sequencingTime),
             )
             .failOnShutdown
           sequenced1 <- valueOrFailUS(store.lookup(submission1.changeIdHash))(
@@ -418,7 +471,9 @@ trait InFlightSubmissionStoreTest extends AsyncWordSpec with BaseTest {
           ).failOnShutdown
           earliest <- store.lookupEarliest(synchronizerId1).failOnShutdown
         } yield {
-          sequenced1 shouldBe submission1.copy(sequencingInfo = sequencedSubmission1)
+          sequenced1 shouldBe submission1.copy(sequencingInfo =
+            sequencedInfo(submission1, sequencedSubmission1)
+          )
           earliest shouldBe Some(sequencedSubmission1.sequencingTime)
         }
       }
@@ -438,7 +493,7 @@ trait InFlightSubmissionStoreTest extends AsyncWordSpec with BaseTest {
           () <- store
             .observeSequencing(
               synchronizerId1,
-              Map(submission1.messageId -> sequencedSubmission1),
+              Map(submission1.messageId -> sequencedSubmission1.sequencingTime),
             )
             .failOnShutdown
           () <- store.register(submission2a).valueOrFailShutdown("register submission2a")
@@ -446,7 +501,7 @@ trait InFlightSubmissionStoreTest extends AsyncWordSpec with BaseTest {
           () <- store
             .observeSequencing(
               synchronizerId1,
-              Map(submission1.messageId -> sequencedSubmission2),
+              Map(submission1.messageId -> sequencedSubmission2.sequencingTime),
             )
             .failOnShutdown
           sequenced1 <- valueOrFailUS(store.lookup(submission1.changeIdHash))(
@@ -471,9 +526,15 @@ trait InFlightSubmissionStoreTest extends AsyncWordSpec with BaseTest {
             )
             .failOnShutdown
         } yield {
-          sequenced1 shouldBe submission1.copy(sequencingInfo = sequencedSubmission1)
-          sequenced2a shouldBe submission2a.copy(sequencingInfo = sequencedSubmission2)
-          sequenced3a shouldBe submission3a.copy(sequencingInfo = sequencedSubmission2)
+          sequenced1 shouldBe submission1.copy(sequencingInfo =
+            sequencedInfo(submission1, sequencedSubmission1)
+          )
+          sequenced2a shouldBe submission2a.copy(sequencingInfo =
+            sequencedInfo(submission2a, sequencedSubmission2)
+          )
+          sequenced3a shouldBe submission3a.copy(sequencingInfo =
+            sequencedInfo(submission3a, sequencedSubmission2)
+          )
 
           lookupMsgId1 should (be(Some(sequenced1)) or be(Some(sequenced2a)) or be(
             Some(sequenced3a)
@@ -484,6 +545,52 @@ trait InFlightSubmissionStoreTest extends AsyncWordSpec with BaseTest {
     }
 
     "observeSequencedRootHash" should {
+      "keep the tracking data of a sequenced submission at the time of its preplay" in {
+        val store = mk()
+        val rootHash = RootHash(TestHash.digest(1))
+        // Simulates a preplay of submission1 sequenced before its receipt
+        val receipt = sequencedSubmission2
+        val preplay = sequencedSubmission1
+        for {
+          () <- store.register(submission1).valueOrFailShutdown("register submission1")
+          () <- store.updateRegistration(submission1, rootHash).failOnShutdown
+          () <- store
+            .observeSequencing(
+              synchronizerId1,
+              Map(submission1.messageId -> receipt.sequencingTime),
+            )
+            .failOnShutdown
+          before <- store
+            .lookupSequencedTrackingData(synchronizerId1, receipt.sequencingTime)
+            .failOnShutdown
+          () <- store.observeSequencedRootHash(rootHash, preplay.sequencingTime).failOnShutdown
+          atPreplay <- store
+            .lookupSequencedTrackingData(synchronizerId1, preplay.sequencingTime)
+            .failOnShutdown
+          atReceipt <- store
+            .lookupSequencedTrackingData(synchronizerId1, receipt.sequencingTime)
+            .failOnShutdown
+        } yield {
+          before shouldBe Some(trackingData1)
+          atPreplay shouldBe Some(trackingData1)
+          atReceipt shouldBe None
+        }
+      }
+
+      "keep the tracking data of an unsequenced submission at the time of its preplay" in {
+        val store = mk()
+        val rootHash = RootHash(TestHash.digest(1))
+        val preplay = sequencedSubmission1
+        for {
+          () <- store.register(submission1).valueOrFailShutdown("register submission1")
+          () <- store.updateRegistration(submission1, rootHash).failOnShutdown
+          () <- store.observeSequencedRootHash(rootHash, preplay.sequencingTime).failOnShutdown
+          atPreplay <- store
+            .lookupSequencedTrackingData(synchronizerId1, preplay.sequencingTime)
+            .failOnShutdown
+        } yield atPreplay shouldBe Some(trackingData1)
+      }
+
       "update the submission with the given root hash" in {
         val store = mk()
         val rootHash1 = RootHash(TestHash.digest(1))
@@ -520,7 +627,7 @@ trait InFlightSubmissionStoreTest extends AsyncWordSpec with BaseTest {
           () <- store
             .observeSequencedRootHash(
               rootHash1,
-              sequencedSubmission1,
+              sequencedSubmission1.sequencingTime,
             )
             .failOnShutdown
 
@@ -530,7 +637,7 @@ trait InFlightSubmissionStoreTest extends AsyncWordSpec with BaseTest {
           () <- store
             .observeSequencedRootHash(
               rootHash2,
-              sequencedSubmission2,
+              sequencedSubmission2.sequencingTime,
             )
             .failOnShutdown
 
@@ -538,9 +645,11 @@ trait InFlightSubmissionStoreTest extends AsyncWordSpec with BaseTest {
           (lookupUnsequenced3, lookupSequenced3) = lookups3
         } yield {
           val unsequenced1 = submission1.copy(rootHashO = Some(rootHash1))
-          val sequenced1 = unsequenced1.copy(sequencingInfo = sequencedSubmission1)
+          val sequenced1 =
+            unsequenced1.copy(sequencingInfo = sequencedInfo(unsequenced1, sequencedSubmission1))
           val unsequenced2 = submission2.copy(rootHashO = Some(rootHash2))
-          val sequenced2 = unsequenced2.copy(sequencingInfo = sequencedSubmission2)
+          val sequenced2 =
+            unsequenced2.copy(sequencingInfo = sequencedInfo(unsequenced2, sequencedSubmission2))
 
           lookupSequenced1 shouldBe empty
           lookupUnsequenced1.toSet shouldBe Set(unsequenced1, unsequenced2)
@@ -569,13 +678,13 @@ trait InFlightSubmissionStoreTest extends AsyncWordSpec with BaseTest {
           () <- store
             .observeSequencedRootHash(
               rootHash,
-              sequencedSubmission1,
+              sequencedSubmission1.sequencingTime,
             )
             .failOnShutdown
           () <- store
             .observeSequencedRootHash(
               rootHash,
-              sequencedSubmission2,
+              sequencedSubmission2.sequencingTime,
             )
             .failOnShutdown
 
@@ -585,7 +694,7 @@ trait InFlightSubmissionStoreTest extends AsyncWordSpec with BaseTest {
           earliest <- store.lookupEarliest(synchronizerId1).failOnShutdown
         } yield {
           sequenced1 shouldBe submission1.copy(
-            sequencingInfo = sequencedSubmission1,
+            sequencingInfo = sequencedInfo(submission1, sequencedSubmission1),
             rootHashO = Some(rootHash),
           )
           earliest shouldBe Some(sequencedSubmission1.sequencingTime)
@@ -608,13 +717,13 @@ trait InFlightSubmissionStoreTest extends AsyncWordSpec with BaseTest {
           () <- store
             .observeSequencedRootHash(
               rootHash,
-              sequencedSubmission2,
+              sequencedSubmission2.sequencingTime,
             )
             .failOnShutdown
           () <- store
             .observeSequencedRootHash(
               rootHash,
-              sequencedSubmission1,
+              sequencedSubmission1.sequencingTime,
             )
             .failOnShutdown
 
@@ -624,7 +733,7 @@ trait InFlightSubmissionStoreTest extends AsyncWordSpec with BaseTest {
           earliest <- store.lookupEarliest(synchronizerId1).failOnShutdown
         } yield {
           sequenced1 shouldBe submission1.copy(
-            sequencingInfo = sequencedSubmission1,
+            sequencingInfo = sequencedInfo(submission1, sequencedSubmission1),
             rootHashO = Some(rootHash),
           )
           earliest shouldBe Some(sequencedSubmission1.sequencingTime)
@@ -656,7 +765,7 @@ trait InFlightSubmissionStoreTest extends AsyncWordSpec with BaseTest {
           () <- store
             .observeSequencedRootHash(
               rootHash,
-              sequencedSubmission1,
+              sequencedSubmission1.sequencingTime,
             )
             .failOnShutdown
 
@@ -668,11 +777,11 @@ trait InFlightSubmissionStoreTest extends AsyncWordSpec with BaseTest {
           ).failOnShutdown
         } yield {
           sequenced1 shouldBe submission1.copy(
-            sequencingInfo = sequencedSubmission1,
+            sequencingInfo = sequencedInfo(submission1, sequencedSubmission1),
             rootHashO = Some(rootHash),
           )
           sequenced2 shouldBe submission2.copy(
-            sequencingInfo = sequencedSubmission1,
+            sequencingInfo = sequencedInfo(submission2, sequencedSubmission1),
             rootHashO = Some(rootHash),
           )
         }
@@ -689,7 +798,7 @@ trait InFlightSubmissionStoreTest extends AsyncWordSpec with BaseTest {
           () <- store
             .observeSequencing(
               synchronizerId2,
-              Map(submission3.messageId -> sequencedSubmission1),
+              Map(submission3.messageId -> sequencedSubmission1.sequencingTime),
             )
             .failOnShutdown
           () <- store
@@ -761,15 +870,15 @@ trait InFlightSubmissionStoreTest extends AsyncWordSpec with BaseTest {
           () <- store
             .observeSequencing(
               synchronizerId2,
-              Map(submission3.messageId -> sequencedSubmission1),
+              Map(submission3.messageId -> sequencedSubmission1.sequencingTime),
             )
             .failOnShutdown
           () <- store
             .observeSequencing(
               synchronizerId1,
               Map(
-                submission1.messageId -> sequencedSubmission1,
-                submission2.messageId -> sequencedSubmission2,
+                submission1.messageId -> sequencedSubmission1.sequencingTime,
+                submission2.messageId -> sequencedSubmission2.sequencingTime,
               ),
             )
             .failOnShutdown
@@ -788,7 +897,7 @@ trait InFlightSubmissionStoreTest extends AsyncWordSpec with BaseTest {
           () <- store
             .observeSequencing(
               synchronizerId1,
-              Map(submission1.messageId -> sequencedSubmission1),
+              Map(submission1.messageId -> sequencedSubmission1.sequencingTime),
             )
             .failOnShutdown
           lookup1a <- valueOrFailUS(store.lookup(submission1.changeIdHash))(
@@ -810,9 +919,15 @@ trait InFlightSubmissionStoreTest extends AsyncWordSpec with BaseTest {
           lookup3b <- store.lookup(submission3.changeIdHash).value.failOnShutdown
         } yield {
           lookup1 shouldBe None
-          lookup2 shouldBe submission2.copy(sequencingInfo = sequencedSubmission2)
-          lookup3 shouldBe submission3.copy(sequencingInfo = sequencedSubmission1)
-          lookup1a shouldBe submission1.copy(sequencingInfo = sequencedSubmission1)
+          lookup2 shouldBe submission2.copy(sequencingInfo =
+            sequencedInfo(submission2, sequencedSubmission2)
+          )
+          lookup3 shouldBe submission3.copy(sequencingInfo =
+            sequencedInfo(submission3, sequencedSubmission1)
+          )
+          lookup1a shouldBe submission1.copy(sequencingInfo =
+            sequencedInfo(submission1, sequencedSubmission1)
+          )
           lookup1b shouldBe None
           lookup2b shouldBe None
           lookup3b shouldBe None
@@ -828,13 +943,13 @@ trait InFlightSubmissionStoreTest extends AsyncWordSpec with BaseTest {
           () <- store
             .observeSequencing(
               synchronizerId2,
-              Map(submission3.messageId -> sequencedSubmission1),
+              Map(submission3.messageId -> sequencedSubmission1.sequencingTime),
             )
             .failOnShutdown
           () <- store
             .observeSequencing(
               synchronizerId1,
-              Map(submission1.messageId -> sequencedSubmission1),
+              Map(submission1.messageId -> sequencedSubmission1.sequencingTime),
             )
             .failOnShutdown
           () <- store
@@ -948,7 +1063,7 @@ trait InFlightSubmissionStoreTest extends AsyncWordSpec with BaseTest {
           () <- store
             .observeSequencing(
               submission1.submissionSynchronizerId,
-              Map(submission1.messageId -> sequencedSubmission1),
+              Map(submission1.messageId -> sequencedSubmission1.sequencingTime),
             )
             .failOnShutdown
           () <- loggerFactory.assertLogs(
@@ -961,12 +1076,14 @@ trait InFlightSubmissionStoreTest extends AsyncWordSpec with BaseTest {
               )
               .failOnShutdown,
             _.warningMessage should include(
-              show"Submission (change ID hash ${submission1.changeIdHash}, message Id ${submission1.messageId}) on ${submission1.submissionSynchronizerId} has already been sequenced. $sequencedSubmission1"
+              show"Submission (change ID hash ${submission1.changeIdHash}, message Id ${submission1.messageId}) on ${submission1.submissionSynchronizerId} has already been sequenced. ${sequencedInfo(submission1, sequencedSubmission1)}"
             ),
           )
           lookup <- valueOrFailUS(store.lookup(submission1.changeIdHash))("lookup").failOnShutdown
         } yield {
-          lookup shouldBe submission1.copy(sequencingInfo = sequencedSubmission1)
+          lookup shouldBe submission1.copy(sequencingInfo =
+            sequencedInfo(submission1, sequencedSubmission1)
+          )
         }
       }
     }

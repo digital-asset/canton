@@ -7,7 +7,12 @@ import cats.syntax.parallel.*
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
-import com.digitalasset.canton.lifecycle.{FutureUnlessShutdown, PromiseUnlessShutdown}
+import com.digitalasset.canton.lifecycle.{
+  CloseContext,
+  FutureUnlessShutdown,
+  PromiseUnlessShutdown,
+  UnlessShutdown,
+}
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.sequencing.client.time.fetcher.OneCallAtATimeSourcesAccessor.QueryTimeSourcesRunningTask
 import com.digitalasset.canton.sequencing.client.time.fetcher.TimeSourcesAccessor.TimeSources
@@ -43,6 +48,7 @@ private[client] class OneCallAtATimeSourcesAccessor(
     localClock: Clock,
     override val timeReadings: SequencingTimeReadings,
     override protected val loggerFactory: NamedLoggerFactory,
+    ownerCloseContext: CloseContext,
     runningTaskRef: AtomicReference[Option[QueryTimeSourcesRunningTask]] = // Only for testing
       new AtomicReference(None),
 )(implicit
@@ -87,24 +93,39 @@ private[client] class OneCallAtATimeSourcesAccessor(
             PromiseUnlessShutdown.unsupervised[Map[SequencerId, Option[CantonTimestamp]]]()
           val shouldSetPromise = new AtomicBoolean(false)
           val sequencerIdsToStart = timeSources.keySet.diff(runningSequencerIds)
+
           def setFirst(r: Map[SequencerId, Option[CantonTimestamp]]): Unit =
             if (shouldSetPromise.compareAndSet(false, true))
               prevCompletionOrTimeoutPromise.outcome_(r)
-          FutureUnlessShutdownUtil.doNotAwaitUnlessShutdown(
-            fut.map(r => setFirst(r)),
-            "waiting for ongoing time source query failed",
-          )
+
+          def abortFirst(): Unit =
+            if (shouldSetPromise.compareAndSet(false, true)) {
+              prevCompletionOrTimeoutPromise.shutdown_()
+            }
+
           // It's OK not to return the result from the running computation if we time out,
-          //  because we won't retry in that case
+          // because we won't retry in that case
+          val (timeoutF, timeoutClockHandle) = localClock
+            .scheduleAtCancellableCancelledOnShutdown(
+              action = _ => setFirst(Map.empty),
+              taskName = s"${getClass.getName}: clear sequencer timestamp map",
+              timestamp = localClock.now.plus(timeout.duration),
+            )(ec, ownerCloseContext)
+
           FutureUnlessShutdownUtil.doNotAwaitUnlessShutdown(
-            localClock
-              .scheduleAfter(
-                action = _ => setFirst(Map.empty),
-                taskName = s"${getClass.getName}: clear sequencer timestamp map",
-                delta = timeout.duration,
-              ),
+            timeoutF.tapOnShutdown(abortFirst()),
             "waiting for timeout to elapse failed",
           )
+
+          FutureUnlessShutdownUtil.doNotAwaitUnlessShutdown(
+            fut.map { r =>
+              setFirst(r)
+              // We got the result and now can cancel the timeout action
+              timeoutClockHandle.cancel(UnlessShutdown.unit)
+            },
+            "waiting for ongoing time source query failed",
+          )
+
           val timeSourcesToBeStarted =
             sequencerIdsToStart.view
               .flatMap(sequencerId => timeSources.get(sequencerId).map(sequencerId -> _))
@@ -132,7 +153,13 @@ private[client] class OneCallAtATimeSourcesAccessor(
             }
       }
 
-    FutureUnlessShutdownUtil.doNotAwaitUnlessShutdown(queryF, "Querying time sources failed")
+    FutureUnlessShutdownUtil.doNotAwaitUnlessShutdown(
+      // Prevent the caller from hanging if the queryF has completed with AbortedDueToShutdown...
+      queryF.tapOnShutdown(completionPromise.shutdown_()),
+      "Querying time sources failed",
+      // ...or when the queryF fails.
+      onFailure = t => completionPromise.tryFailure(t).discard,
+    )
 
     completionPromise.futureUS
   }

@@ -241,7 +241,6 @@ final class LfValueTranslation(
             eventProjectionProperties,
             rawExercisedEvent.witnessParties,
             rawExercisedEvent.templateId,
-            rawExercisedEvent.contractId,
           )
         else Nil,
       acsDelta = rawExercisedEvent.acsDeltaForWitnesses,
@@ -316,7 +315,6 @@ final class LfValueTranslation(
       eventProjectionProperties.render(
         witnesses,
         representativeTemplateId.toNameTypeConRef,
-        fatContractInstance.contractId,
       )
     val verbose = eventProjectionProperties.verbose
     def asyncContractArguments =
@@ -390,9 +388,8 @@ final class LfValueTranslation(
       eventProjectionProperties: EventProjectionProperties,
       witnessParties: Set[String],
       templateId: FullIdentifier,
-      contractId: ContractId,
   ): Seq[value.Identifier] = eventProjectionProperties
-    .render(witnessParties, templateId.toNameTypeConRef, contractId)
+    .render(witnessParties, templateId.toNameTypeConRef)
     .interfaces
     .view
     .map(_.toIdentifier)

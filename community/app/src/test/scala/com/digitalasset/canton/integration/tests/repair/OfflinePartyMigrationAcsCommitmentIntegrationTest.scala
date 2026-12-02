@@ -84,7 +84,7 @@ sealed trait OfflinePartyMigrationAcsCommitmentIntegrationTest
         val promise = Promise[Unit]()
         FutureUtil.doNotAwait(
           env.environment.clock
-            .scheduleAfter(
+            .scheduleAfterCancelledOnShutdown(
               action = _ => promise.success(()),
               taskName = "awaiting mismatches",
               delta = acsCommitmentInterval.unwrap,

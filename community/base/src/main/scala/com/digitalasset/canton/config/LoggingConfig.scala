@@ -24,6 +24,8 @@ import com.digitalasset.canton.config
   *   sequencer (based on the sequencing timestamp).
   * @param logSlowFutures
   *   Whether we should active log slow futures (where instructed)
+  * @param capSlowFuturesLoggingAtInfo
+  *   Whether to cap the log level of slow futures at INFO instead of ERROR
   * @param jvmGc
   *   Controls the JVM Gc logging
   * @param queryCost
@@ -35,6 +37,7 @@ final case class LoggingConfig(
     logConfigOnStartup: Boolean = true,
     logConfigWithDefaults: Boolean = false,
     logSlowFutures: Boolean = false,
+    capSlowFuturesLoggingAtInfo: Boolean = false,
     delayLoggingThreshold: config.NonNegativeFiniteDuration =
       LoggingConfig.defaultDelayLoggingThreshold,
     jvmGc: GCLoggingConfig = GCLoggingConfig(),

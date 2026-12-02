@@ -4,17 +4,15 @@
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.availability
 
 import com.daml.metrics.api.MetricsContext
-import com.digitalasset.canton.ProtoDeserializationError
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.logging.NamedLoggerFactory
-import com.digitalasset.canton.protocol.BftOrdererLimits
+import com.digitalasset.canton.protocol.BftOrdererLimitsView
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.synchronizer.metrics.BftOrderingMetrics
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.bindings.canton.crypto.FingerprintKeyId
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.BftBlockOrdererConfig
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.integration.canton.SupportedVersions
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.integration.canton.crypto.CryptoProvider
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.integration.canton.crypto.CryptoProvider.AuthenticatedMessageType
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.availability.data.AvailabilityStore
@@ -49,6 +47,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   OrderingRequest,
   OrderingRequestBatch,
   SignedMessage,
+  SignedMessageContentParser,
 }
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.Availability.RemoteDissemination.AvailabilityDeserializationContext
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.Availability.{
@@ -74,7 +73,6 @@ import com.digitalasset.canton.time.Clock
 import com.digitalasset.canton.tracing.{TraceContext, Traced}
 import com.digitalasset.canton.version.{ProtocolVersion, ProtocolVersionValidation}
 import com.google.common.annotations.VisibleForTesting
-import com.google.protobuf.ByteString
 import io.opentelemetry.api.trace.Tracer
 
 import java.time.{Duration, Instant}
@@ -389,7 +387,14 @@ final class AvailabilityModule[E <: Env[E]](
   ): Unit =
     pipeToSelf(
       activeCryptoProvider.signHash(
-        AvailabilityAck.hashFor(batchId, epochNumber, activeMembership.myId, metrics),
+        AvailabilityAck.hashFor(
+          batchId,
+          epochNumber,
+          activeMembership.myId,
+          metrics,
+          activeCryptoProvider.psid,
+          synchronizerProtocolVersion,
+        ),
         "availability-sign-remote-batchId",
       )
     )(handleFailure(s"Failed to sign $batchId") { signature =>
@@ -407,7 +412,14 @@ final class AvailabilityModule[E <: Env[E]](
         batches.map { case (batchId, batch) =>
           activeCryptoProvider.signHash(
             AvailabilityAck
-              .hashFor(batchId.value, batch.epochNumber, activeMembership.myId, metrics),
+              .hashFor(
+                batchId.value,
+                batch.epochNumber,
+                activeMembership.myId,
+                metrics,
+                activeCryptoProvider.psid,
+                synchronizerProtocolVersion,
+              ),
             "availability-sign-local-batchId",
           )
         },
@@ -1085,7 +1097,14 @@ final class AvailabilityModule[E <: Env[E]](
               pipeToSelf(
                 activeCryptoProvider
                   .verifySignature(
-                    AvailabilityAck.hashFor(batchId, epochNumber, from, metrics),
+                    AvailabilityAck.hashFor(
+                      batchId,
+                      epochNumber,
+                      from,
+                      metrics,
+                      activeCryptoProvider.psid,
+                      synchronizerProtocolVersion,
+                    ),
                     from,
                     signature,
                     "availability-signature-verify-ack",
@@ -1987,39 +2006,6 @@ final class AvailabilityModule[E <: Env[E]](
 
 object AvailabilityModule {
 
-  private def parseAvailabilityNetworkMessage(
-      pvv: ProtocolVersionValidation,
-      limits: BftOrdererLimits,
-      claimedOriginator: BftNodeId,
-      message: v30.AvailabilityMessage,
-      originalMessage: ByteString,
-  ): ParsingResult[Availability.RemoteProtocolMessage] =
-    message.message match {
-      case v30.AvailabilityMessage.Message.Empty =>
-        Left(ProtoDeserializationError.OtherError("Empty Received"))
-      case v30.AvailabilityMessage.Message.Ping(_) =>
-        Left(ProtoDeserializationError.OtherError("Ping Received"))
-      case v30.AvailabilityMessage.Message.StoreRequest(value) =>
-        val context = AvailabilityDeserializationContext(claimedOriginator, limits)
-        Availability.RemoteDissemination.RemoteBatch.fromProtoV30(pvv, context, value)(
-          originalMessage
-        )
-      case v30.AvailabilityMessage.Message.StoreResponse(value) =>
-        Availability.RemoteDissemination.RemoteBatchAcknowledged
-          .fromProtoV30(pvv, claimedOriginator, value)(
-            originalMessage
-          )
-      case v30.AvailabilityMessage.Message.BatchRequest(value) =>
-        Availability.RemoteOutputFetch.FetchRemoteBatchData.fromProtoV30(claimedOriginator, value)(
-          originalMessage
-        )
-      case v30.AvailabilityMessage.Message.BatchResponse(value) =>
-        val context = AvailabilityDeserializationContext(claimedOriginator, limits)
-        Availability.RemoteOutputFetch.RemoteBatchDataFetched.fromProtoV30(pvv, context, value)(
-          originalMessage
-        )
-    }
-
   private[bftordering] def hasDisseminationQuorum(
       orderingTopology: OrderingTopology,
       votes: Int,
@@ -2031,21 +2017,15 @@ object AvailabilityModule {
 
   def parseNetworkMessage(
       pvv: ProtocolVersionValidation,
-      limits: BftOrdererLimits,
+      limits: BftOrdererLimitsView,
       protoSignedMessage: v30.SignedMessage,
   ): ParsingResult[Availability.UnverifiedProtocolMessage] =
     SignedMessage
-      .fromProtoWithNodeId(pvv, v30.AvailabilityMessage, SupportedVersions.ProtoData30)(
-        claimedOriginator =>
-          proto =>
-            originalByteString =>
-              parseAvailabilityNetworkMessage(
-                pvv,
-                limits,
-                claimedOriginator,
-                proto,
-                originalByteString,
-              )
+      .fromProtoV30(
+        pvv,
+        SignedMessageContentParser.fromCompanion(RemoteProtocolMessage)(claimedOriginator =>
+          AvailabilityDeserializationContext(claimedOriginator, limits)
+        ),
       )(protoSignedMessage)
       .map(Availability.UnverifiedProtocolMessage.apply)
 

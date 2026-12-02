@@ -4,7 +4,11 @@
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.simulation
 
 import com.digitalasset.canton.logging.NamedLoggerFactory
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.ModuleName
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.BftOrderingIdentifiers.{
   BftNodeId,
@@ -102,7 +106,7 @@ object FutureSimulator {
       howFastToRun: FutureAllocator.HowFastToRun,
       var parent: Option[RunningFuture[?]],
       var continuation: Option[Continuation[T, ?]],
-  ) extends PrettyPrinting {
+  ) extends PrettyPrintingFromCompanion {
     def addParent(newParent: RunningFuture[?]): Unit = {
       assert(parent.isEmpty)
       parent = Some(newParent)
@@ -113,7 +117,11 @@ object FutureSimulator {
       continuation = Some(newContinuation)
     }
 
-    override protected def pretty: Pretty[RunningFuture.this.type] =
+    override def prettyCompanion: PrettyPrintingCompanion[RunningFuture[?]] = RunningFuture
+  }
+
+  object RunningFuture extends PrettyPrintingCompanion[RunningFuture[?]] {
+    override protected val pretty: Pretty[RunningFuture[?]] =
       prettyOfClass(
         param("id", _.futureId),
         param("future", _.future.debugName.doubleQuoted),

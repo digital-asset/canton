@@ -115,8 +115,8 @@ message ContractIdFilter {
   // are created later won't be visible even with tailing streams.
   // Must be a valid LedgerString (as described in ``value.proto``).
   //
-  // Required
-  string contract_id = 1;
+  // Required: must be non-empty
+  repeated string contract_id = 1;
 
   // Whether to include a ``created_event_blob`` in the returned ``CreatedEvent``.
   // Use this to access the contract event payload in your API client
@@ -169,8 +169,8 @@ message EventFormat {
   // This filter can be used only with some endpoints. If the endpoint
   // documentation does not explicitly mention supporting it, it must not be set in such request.
   //
-  // Optional: can be empty
-  repeated ContractIdFilter filters_by_contract_id = 4;
+  // Optional
+  ContractIdFilter filters_by_contract_id = 4;
 }
 
 // Event shape for Transactions.

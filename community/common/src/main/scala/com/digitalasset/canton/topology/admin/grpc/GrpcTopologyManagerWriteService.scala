@@ -6,6 +6,7 @@ package com.digitalasset.canton.topology.admin.grpc
 import cats.data.EitherT
 import cats.syntax.bifunctor.*
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.parallel.*
 import cats.syntax.traverse.*
 import com.digitalasset.base.error.RpcError
@@ -15,7 +16,7 @@ import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.networking.grpc.CantonGrpcUtil
-import com.digitalasset.canton.protocol.TopologyLimits
+import com.digitalasset.canton.protocol.TopologyLimitsView
 import com.digitalasset.canton.serialization.ProtoConverter
 import com.digitalasset.canton.topology.*
 import com.digitalasset.canton.topology.admin.grpc.TopologyStoreId as AdminTopologyStoreId
@@ -34,11 +35,10 @@ import com.digitalasset.canton.topology.transaction.SignedTopologyTransaction.Ge
 import com.digitalasset.canton.topology.transaction.TopologyTransaction.TxHash
 import com.digitalasset.canton.tracing.{TraceContext, TraceContextGrpc}
 import com.digitalasset.canton.util.{EitherTUtil, ErrorUtil, GrpcStreamingUtils}
-import com.digitalasset.canton.validation.ProtoValidation
+import com.digitalasset.canton.validation.{ProtoUnvalidatedDuration, ProtoValidation}
 import com.digitalasset.canton.version.{ProtocolVersion, ProtocolVersionValidation, ReleaseVersion}
 import com.digitalasset.canton.{ProtoDeserializationError, config}
 import com.google.protobuf.ByteString
-import com.google.protobuf.duration.Duration
 import io.grpc.stub.StreamObserver
 import org.apache.pekko.stream.Materializer
 import org.apache.pekko.stream.scaladsl.Sink
@@ -150,7 +150,7 @@ class GrpcTopologyManagerWriteService(
         val validatedMappingE = for {
           // we treat serial=0 as "serial was not set". negative values should be rejected by parsePositiveInt
           serial <- Option
-            .when(serial != 0)(serial)
+            .when(serial =!= 0)(serial)
             .traverse(ProtoConverter.parsePositiveInt("serial", _))
           op <- ProtoConverter.parseEnum(TopologyChangeOp.fromProtoV30, "operation", op)
           signingKeys <- ProtoValidation.validateThen(
@@ -171,13 +171,13 @@ class GrpcTopologyManagerWriteService(
             case v30.AuthorizeRequest.Proposal.Mapping.V30(value) =>
               TopologyMapping.fromProtoV30(
                 ProtocolVersionValidation.AlwaysValidation,
-                TopologyLimits.default,
+                TopologyLimitsView.default,
                 value,
               )
             case v30.AuthorizeRequest.Proposal.Mapping.V31(value) =>
               TopologyMapping.fromProtoV31(
                 ProtocolVersionValidation.AlwaysValidation,
-                TopologyLimits.default,
+                TopologyLimitsView.default,
                 value,
               )
             case v30.AuthorizeRequest.Proposal.Mapping.Empty =>
@@ -200,7 +200,11 @@ class GrpcTopologyManagerWriteService(
             .fromEither[FutureUnlessShutdown](
               waitToBecomeEffective
                 .traverse(
-                  config.NonNegativeFiniteDuration.fromProtoPrimitive("wait_to_become_effective")
+                  config.NonNegativeFiniteDuration.fromProtoPrimitive(
+                    ProtocolVersionValidation.AlwaysValidation,
+                    "wait_to_become_effective",
+                    _,
+                  )
                 )
                 .leftMap(ProtoDeserializationFailure.Wrap(_))
             )
@@ -264,7 +268,7 @@ class GrpcTopologyManagerWriteService(
       )((tx, _) =>
         SignedTopologyTransaction.fromProtoV30(
           ProtocolVersionValidation.AlwaysValidation,
-          TopologyTransactionDeserializationContext(TopologyLimits.default),
+          TopologyTransactionDeserializationContext(TopologyLimitsView.default),
           tx,
         )
       )
@@ -334,7 +338,7 @@ class GrpcTopologyManagerWriteService(
           )((tx, _) =>
             SignedTopologyTransaction.fromProtoV30(
               protocolVersionValidation,
-              TopologyTransactionDeserializationContext(TopologyLimits.default),
+              TopologyTransactionDeserializationContext(TopologyLimitsView.default),
               tx,
             )
           )
@@ -347,7 +351,11 @@ class GrpcTopologyManagerWriteService(
         .fromEither[FutureUnlessShutdown](
           request.waitToBecomeEffective
             .traverse(
-              config.NonNegativeFiniteDuration.fromProtoPrimitive("wait_to_become_effective")
+              config.NonNegativeFiniteDuration.fromProtoPrimitive(
+                ProtocolVersionValidation.AlwaysValidation,
+                "wait_to_become_effective",
+                _,
+              )
             )
             .leftMap(ProtoDeserializationFailure.Wrap(_))
         )
@@ -364,7 +372,7 @@ class GrpcTopologyManagerWriteService(
       .streamFromClient[
         ImportTopologySnapshotRequest,
         ImportTopologySnapshotResponse,
-        (Option[v30.StoreId], Option[Duration]),
+        (Option[v30.StoreId], Option[ProtoUnvalidatedDuration]),
       ](
         _.topologySnapshot,
         req => (req.store, req.waitToBecomeEffective),
@@ -377,7 +385,7 @@ class GrpcTopologyManagerWriteService(
 
   private def doImportTopologySnapshot(
       topologySnapshot: ByteString,
-      waitToBecomeEffectiveP: Option[Duration],
+      waitToBecomeEffectiveP: Option[ProtoUnvalidatedDuration],
       store: Option[v30.StoreId],
   )(implicit traceContext: TraceContext): Future[ImportTopologySnapshotResponse] = {
     val res: EitherT[FutureUnlessShutdown, RpcError, ImportTopologySnapshotResponse] = for {
@@ -391,7 +399,11 @@ class GrpcTopologyManagerWriteService(
         .fromEither[FutureUnlessShutdown](
           waitToBecomeEffectiveP
             .traverse(
-              config.NonNegativeFiniteDuration.fromProtoPrimitive("wait_to_become_effective")
+              config.NonNegativeFiniteDuration.fromProtoPrimitive(
+                ProtocolVersionValidation.AlwaysValidation,
+                "wait_to_become_effective",
+                _,
+              )
             )
             .leftMap(ProtoDeserializationFailure.Wrap(_))
         )
@@ -408,7 +420,7 @@ class GrpcTopologyManagerWriteService(
       .streamChunkedFromClient[
         ImportTopologySnapshotV2Request,
         ImportTopologySnapshotV2Response,
-        (Option[Duration], Option[v30.StoreId]),
+        (Option[ProtoUnvalidatedDuration], Option[v30.StoreId]),
         StoredTopologyTransaction[TopologyChangeOp, TopologyMapping],
       ](
         responseObserver = responseObserver,
@@ -433,7 +445,7 @@ class GrpcTopologyManagerWriteService(
 
   private def doImportTopologySnapshotV2(
       storedTxs: Seq[GenericStoredTopologyTransaction],
-      waitToBecomeEffectiveP: Option[Duration],
+      waitToBecomeEffectiveP: Option[ProtoUnvalidatedDuration],
       store: Option[v30.StoreId],
   )(implicit traceContext: TraceContext): Future[ImportTopologySnapshotV2Response] = {
     val res: EitherT[FutureUnlessShutdown, RpcError, ImportTopologySnapshotV2Response] =
@@ -442,7 +454,11 @@ class GrpcTopologyManagerWriteService(
           .fromEither[FutureUnlessShutdown](
             waitToBecomeEffectiveP
               .traverse(
-                config.NonNegativeFiniteDuration.fromProtoPrimitive("wait_to_become_effective")
+                config.NonNegativeFiniteDuration.fromProtoPrimitive(
+                  ProtocolVersionValidation.AlwaysValidation,
+                  "wait_to_become_effective",
+                  _,
+                )
               )
               .leftMap(ProtoDeserializationFailure.Wrap(_))
           )
@@ -512,7 +528,7 @@ class GrpcTopologyManagerWriteService(
       manager <- EitherT
         .fromEither[FutureUnlessShutdown](
           managers
-            .find(_.storeId == targetStoreInternal)
+            .find(_.storeId === targetStoreInternal)
             .toRight(TopologyManagerError.TopologyStoreUnknown.Failure(targetStoreInternal))
             .flatMap(_.toEither)
         )
@@ -540,20 +556,20 @@ class GrpcTopologyManagerWriteService(
         val v30.GenerateTransactionsRequest.Proposal(opP, serialP, mappingPO, store) = proposal
         val validatedMappingE = for {
           serial <- Option
-            .when(serialP != 0)(serialP)
+            .when(serialP =!= 0)(serialP)
             .traverse(ProtoConverter.parsePositiveInt("serial", _))
           op <- ProtoConverter.parseEnum(TopologyChangeOp.fromProtoV30, "operation", opP)
           mapping <- mappingPO match {
             case v30.GenerateTransactionsRequest.Proposal.Mapping.V30(value) =>
               TopologyMapping.fromProtoV30(
                 ProtocolVersionValidation.AlwaysValidation,
-                TopologyLimits.default,
+                TopologyLimitsView.default,
                 value,
               )
             case v30.GenerateTransactionsRequest.Proposal.Mapping.V31(value) =>
               TopologyMapping.fromProtoV31(
                 ProtocolVersionValidation.AlwaysValidation,
-                TopologyLimits.default,
+                TopologyLimitsView.default,
                 value,
               )
             case v30.GenerateTransactionsRequest.Proposal.Mapping.Empty =>

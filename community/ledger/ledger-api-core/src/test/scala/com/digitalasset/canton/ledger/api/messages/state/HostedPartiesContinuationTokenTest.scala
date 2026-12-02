@@ -235,9 +235,25 @@ class HostedPartiesContinuationTokenTest extends AnyWordSpec with SizeLimitTestU
       decodedToken.value should equal(originalContinuation)
     }
 
+    "calculate the same checksum for an omitted filter and the default filter" in {
+      val omitted = originalRequest.copy(filter = None)
+      val default = originalRequest.copy(
+        filter = Some(
+          HostedPartiesFilter(
+            partyFilter = Seq.empty,
+            allParticipants = false,
+            synchronizerIdFilter = Seq.empty,
+          )
+        )
+      )
+      HostedPartiesContinuationToken.calcChecksum(omitted, participantId) should equal(
+        HostedPartiesContinuationToken.calcChecksum(default, participantId)
+      )
+    }
+
     "calculate the same checksum all the time" in {
       originalRequestChecksum should equal(
-        Checksum(ByteString.copyFrom(Array[Byte](23, -57, 116, -57)))
+        Checksum(ByteString.copyFrom(Array[Byte](-34, 11, -76, 56)))
       )
     }
   }

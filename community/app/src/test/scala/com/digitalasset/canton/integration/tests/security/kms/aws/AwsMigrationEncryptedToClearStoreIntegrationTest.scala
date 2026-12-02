@@ -11,7 +11,7 @@ import com.digitalasset.canton.integration.tests.security.kms.MigrationEncrypted
   * store.
   */
 @RequiresExternalKms
-class AwsMigrationEncryptedToClearStoreReferenceIntegrationTestPostgres
+class AwsMigrationEncryptedToClearStoreIntegrationTestPostgres
     extends MigrationEncryptedToClearStoreIntegrationTest
     with AwsEncryptedCryptoPrivateStoreTestBase {
 

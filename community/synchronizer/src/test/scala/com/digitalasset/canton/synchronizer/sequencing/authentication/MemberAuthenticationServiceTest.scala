@@ -17,6 +17,7 @@ import com.digitalasset.canton.crypto.{
   SynchronizerCryptoClient,
   SynchronizerSnapshotSyncCryptoApi,
 }
+import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.sequencing.authentication.MemberAuthentication.{
@@ -27,6 +28,7 @@ import com.digitalasset.canton.sequencing.authentication.MemberAuthentication.{
 }
 import com.digitalasset.canton.sequencing.authentication.grpc.AuthenticationTokenWithExpiry
 import com.digitalasset.canton.sequencing.authentication.{AuthenticationToken, MemberAuthentication}
+import com.digitalasset.canton.synchronizer.config.SequencerPublicApiAuthConfig
 import com.digitalasset.canton.synchronizer.sequencer.config.SequencerBatchingConfig
 import com.digitalasset.canton.time.{NonNegativeFiniteDuration, SimClock}
 import com.digitalasset.canton.topology.client.TopologySnapshot
@@ -72,6 +74,7 @@ class MemberAuthenticationServiceTest extends AsyncWordSpec with BaseTest with F
         PositiveInt.tryCreate(10),
         loggerFactory,
       ),
+      authConfig: SequencerPublicApiAuthConfig = SequencerPublicApiAuthConfig(),
   ): MemberAuthenticationService =
     new MemberAuthenticationService(
       physicalSynchronizerId,
@@ -86,6 +89,7 @@ class MemberAuthenticationServiceTest extends AsyncWordSpec with BaseTest with F
       DefaultProcessingTimeouts.testing,
       SequencerBatchingConfig(),
       loggerFactory,
+      authConfig,
     ) {
       override def isParticipantActive(participant: ParticipantId)(implicit
           traceContext: TraceContext
@@ -115,6 +119,103 @@ class MemberAuthenticationServiceTest extends AsyncWordSpec with BaseTest with F
     MemberAuthentication(member).getOrElse(fail("unsupported"))
 
   "MemberAuthenticationService" should {
+
+    "apply login overrides without bypassing topology membership in either snapshot" in {
+      def check(
+          authConfig: SequencerPublicApiAuthConfig,
+          currentCanLogin: Boolean,
+          headCanLogin: Boolean,
+          currentActive: Boolean = true,
+          headActive: Boolean = true,
+      ): FutureUnlessShutdown[Boolean] = {
+        val crypto = mock[SynchronizerCryptoClient]
+        val current = mock[SynchronizerSnapshotSyncCryptoApi]
+        val head = mock[SynchronizerSnapshotSyncCryptoApi]
+        val currentTopology = mock[TopologySnapshot]
+        val headTopology = mock[TopologySnapshot]
+        when(crypto.currentSnapshotApproximation(anyTraceContext))
+          .thenReturn(FutureUnlessShutdown.pure(current))
+        when(crypto.headSnapshot).thenReturn(head)
+        when(current.ipsSnapshot).thenReturn(currentTopology)
+        when(head.ipsSnapshot).thenReturn(headTopology)
+        Seq(
+          (currentTopology, currentCanLogin, currentActive),
+          (headTopology, headCanLogin, headActive),
+        ).foreach { case (snapshot, canLogin, active) =>
+          when(snapshot.timestamp).thenReturn(CantonTimestamp.Epoch)
+          when(
+            snapshot.isParticipantActiveAndCanLoginAt(
+              org.mockito.ArgumentMatchers.eq(p1),
+              org.mockito.ArgumentMatchers.eq(CantonTimestamp.Epoch),
+            )(anyTraceContext)
+          )
+            .thenReturn(FutureUnlessShutdown.pure(canLogin))
+          when(snapshot.isParticipantActive(org.mockito.ArgumentMatchers.eq(p1))(anyTraceContext))
+            .thenReturn(FutureUnlessShutdown.pure(active))
+        }
+        val sut = new MemberAuthenticationService(
+          physicalSynchronizerId,
+          crypto,
+          store,
+          clock,
+          JDuration.ofMinutes(1),
+          JDuration.ofHours(1),
+          useExponentialRandomTokenExpiration = false,
+          _ => (),
+          FutureUnlessShutdown.unit,
+          DefaultProcessingTimeouts.testing,
+          SequencerBatchingConfig(),
+          loggerFactory,
+          authConfig,
+        )
+        sut.isMemberCurrentlyActive(p1)
+      }
+
+      val default = SequencerPublicApiAuthConfig()
+      val allow = SequencerPublicApiAuthConfig(allowLogin = Set(p1.uid))
+      val deny = SequencerPublicApiAuthConfig(denyLogin = Set(p1.uid))
+      for {
+        unrestricted <- check(default, currentCanLogin = true, headCanLogin = true)
+        currentRestricted <- check(default, currentCanLogin = false, headCanLogin = true)
+        headRestricted <- check(default, currentCanLogin = true, headCanLogin = false)
+        allowed <- check(allow, currentCanLogin = false, headCanLogin = false)
+        currentInactive <- check(allow, false, false, currentActive = false)
+        headInactive <- check(allow, false, false, headActive = false)
+        denied <- check(deny, currentCanLogin = true, headCanLogin = true)
+        overlap <- check(allow.copy(denyLogin = Set(p1.uid)), true, true)
+        otherUid <- check(
+          SequencerPublicApiAuthConfig(allowLogin = Set(participant2.uid)),
+          false,
+          false,
+        )
+      } yield {
+        unrestricted shouldBe true
+        currentRestricted shouldBe false
+        headRestricted shouldBe false
+        allowed shouldBe true
+        currentInactive shouldBe false
+        headInactive shouldBe false
+        denied shouldBe false
+        overlap shouldBe false
+        otherUid shouldBe false
+      }
+    }
+
+    "deny challenges and signatures for locally denied members even when topology allows login" in {
+      val sut = service(
+        participantIsActive = true,
+        authConfig = SequencerPublicApiAuthConfig(denyLogin = Set(p1.uid)),
+      )
+      for {
+        challengeError <- leftOrFail(sut.generateChallenge(p1))("locally denied challenge")
+        signatureError <- leftOrFail(
+          sut.validateSignature(p1, noSignature, Nonce.generate(syncCrypto.pureCrypto))
+        )("locally denied signature")
+      } yield {
+        challengeError shouldBe MemberAccessDisabled(p1)
+        signatureError shouldBe MemberAccessDisabled(p1)
+      }
+    }
 
     def generateToken(sut: MemberAuthenticationService) =
       for {
@@ -421,7 +522,8 @@ class MemberAuthenticationServiceTest extends AsyncWordSpec with BaseTest with F
     // Prepare a valid nonce in the store to satisfy the challenge check
 
     val storedNonce = store.fetchOrGenerateNonce(
-      p1, {
+      p1,
+      clock.now, {
         val rawNonce = Nonce.generate(syncCrypto.pureCrypto)
         StoredNonce(p1, rawNonce, clock.now, JDuration.ofMinutes(1))
       },
@@ -527,7 +629,8 @@ class MemberAuthenticationServiceTest extends AsyncWordSpec with BaseTest with F
 
     // Prepare a valid nonce in the store to satisfy the challenge check
     val storedNonce = store.fetchOrGenerateNonce(
-      p1, {
+      p1,
+      clock.now, {
         val rawNonce = Nonce.generate(syncCrypto.pureCrypto)
         StoredNonce(p1, rawNonce, clock.now, JDuration.ofMinutes(1))
       },
@@ -640,4 +743,139 @@ class MemberAuthenticationServiceTest extends AsyncWordSpec with BaseTest with F
       store.fetchTokens(p1) shouldBe empty
     }
   }
+
+  "generateChallenge" should {
+    "not schedule per-request tasks or leak shutdown hooks under heavy load" in {
+      clock.reset()
+      val sut = service(participantIsActive = true)
+      val numCalls = 500
+
+      // Only the single periodic background cleanup task should be scheduled on startup
+      clock.numberOfScheduledTasks shouldBe 1
+
+      for {
+        _ <- MonadUtil.sequentialTraverse(1 to numCalls)(_ => sut.generateChallenge(p1))
+      } yield {
+        // Queue size remains constant regardless of request volume
+        clock.numberOfScheduledTasks shouldBe 1
+
+        // Closing the service cancels the periodic task cleanly
+        sut.close()
+        clock.numberOfScheduledTasks shouldBe 0
+      }
+    }
+
+    "periodically expire nonces in a single sweep without a thundering herd" in {
+      var expirationCallCount = 0
+      val countingStore = new MemberAuthenticationStore(
+        PositiveInt.tryCreate(10),
+        loggerFactory,
+      ) {
+        override def expireNoncesAndTokens(timestamp: CantonTimestamp): Unit = {
+          expirationCallCount += 1
+          super.expireNoncesAndTokens(timestamp)
+        }
+      }
+
+      clock.reset()
+      val sut = service(participantIsActive = true, store = countingStore)
+      val numCalls = 500
+
+      for {
+        _ <- MonadUtil.sequentialTraverse(1 to numCalls)(_ => sut.generateChallenge(p1))
+      } yield {
+        expirationCallCount shouldBe 0
+        countingStore.fetchNonce(p1) shouldBe defined
+
+        // Advance past the 1-minute expiration window: cleanup runs once (not 500 times) and purges the nonce
+        clock.advance(JDuration.ofMinutes(2))
+        expirationCallCount shouldBe 1
+        countingStore.fetchNonce(p1) shouldBe None
+
+        // Advancing another interval confirms the periodic cleanup reschedules itself
+        clock.advance(JDuration.ofMinutes(1))
+        expirationCallCount shouldBe 2
+        clock.numberOfScheduledTasks shouldBe 1
+
+        sut.close()
+        clock.numberOfScheduledTasks shouldBe 0
+      }
+    }
+
+    "fall back to maxTokenExpirationInterval when nonceExpirationInterval is zero" in {
+      var expirationCallCount = 0
+      val countingStore = new MemberAuthenticationStore(
+        PositiveInt.tryCreate(10),
+        loggerFactory,
+      ) {
+        override def expireNoncesAndTokens(timestamp: CantonTimestamp): Unit = {
+          expirationCallCount += 1
+          super.expireNoncesAndTokens(timestamp)
+        }
+      }
+
+      clock.reset()
+      val sut = service(
+        participantIsActive = true,
+        nonceDuration = JDuration.ZERO,
+        tokenDuration = JDuration.ofHours(1),
+        store = countingStore,
+      )
+
+      // Service initiated, and the expirations are scheduled once
+      clock.numberOfScheduledTasks shouldBe 1
+      expirationCallCount shouldBe 0
+
+      // Advancing 30m (< 1h fallback interval) must not trigger cleanup yet
+      clock.advance(JDuration.ofMinutes(30))
+      clock.numberOfScheduledTasks shouldBe 1
+      expirationCallCount shouldBe 0
+
+      // Advancing past 1h triggers the fallback cleanup once and reschedules
+      clock.advance(JDuration.ofMinutes(31))
+      expirationCallCount shouldBe 1
+      clock.numberOfScheduledTasks shouldBe 1
+
+      sut.close()
+      clock.numberOfScheduledTasks shouldBe 0
+    }
+
+    "replace an expired nonce when generateChallenge is called between cleanup sweeps" in {
+      clock.reset()
+      val sut = service(participantIsActive = true, nonceDuration = JDuration.ofMinutes(1))
+
+      // Offset nonce creation from the t=60s and t=120s cleanup ticks by creating at t=30s
+      clock.advance(JDuration.ofSeconds(30))
+
+      for {
+        firstChallenge <- sut.generateChallenge(p1)
+        (firstNonce, _) = firstChallenge
+        _ = {
+          // Sweep at t=60s runs, keeping firstNonce (expires at t=90s)
+          clock.advance(JDuration.ofSeconds(30))
+          // Advance to t=95s: firstNonce is now expired, before the t=120s sweep
+          clock.advance(JDuration.ofSeconds(35))
+        }
+        secondChallenge <- sut.generateChallenge(p1)
+        (secondNonce, fingerprints) = secondChallenge
+        _ = secondNonce should not be firstNonce
+        signature <- getMemberAuthentication(p1)
+          .signSynchronizerNonce(
+            p1,
+            secondNonce,
+            physicalSynchronizerId,
+            fingerprints,
+            syncCrypto.crypto,
+          )
+        tokenAndExpiry <- sut.validateSignature(p1, signature, secondNonce)
+        _ <- EitherT.fromEither[FutureUnlessShutdown](
+          sut.validateToken(physicalSynchronizerId, p1, tokenAndExpiry.token)
+        )
+      } yield {
+        sut.close()
+        clock.numberOfScheduledTasks shouldBe 0
+      }
+    }
+  }
+
 }

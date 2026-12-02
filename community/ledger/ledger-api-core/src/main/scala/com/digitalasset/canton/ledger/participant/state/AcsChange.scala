@@ -3,7 +3,11 @@
 
 package com.digitalasset.canton.ledger.participant.state
 
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.logging.{HasLoggerName, NamedLoggingContext}
 import com.digitalasset.canton.platform.store.interning.StringInterning
 import com.digitalasset.canton.protocol.LfContractId
@@ -24,11 +28,8 @@ final case class AcsChange(
     activations: Map[LfContractId, ContractStakeholdersAndReassignmentCounter],
     deactivations: Map[LfContractId, ContractStakeholdersAndReassignmentCounter],
 ) extends GenericAcsChange[LfPartyId]
-    with PrettyPrinting {
-  override protected def pretty: Pretty[AcsChange] = prettyOfClass(
-    param("activations", _.activations),
-    param("deactivations", _.deactivations),
-  )
+    with PrettyPrintingFromCompanion {
+  override def prettyCompanion: PrettyPrintingCompanion[AcsChange] = AcsChange
 }
 
 final case class InternalizedAcsChange(
@@ -69,26 +70,46 @@ final case class ContractStakeholdersAndReassignmentCounter(
     stakeholders: Set[LfPartyId],
     reassignmentCounter: ReassignmentCounter,
 ) extends GenericContractStakeholdersAndReassignmentCounter[LfPartyId]
-    with PrettyPrinting {
-  override protected def pretty: Pretty[ContractStakeholdersAndReassignmentCounter] = prettyOfClass(
-    param("stakeholders", _.stakeholders),
-    param("reassignment counter", _.reassignmentCounter),
-  )
+    with PrettyPrintingFromCompanion {
+  override def prettyCompanion
+      : PrettyPrintingCompanion[ContractStakeholdersAndReassignmentCounter] =
+    ContractStakeholdersAndReassignmentCounter
 }
 
-final case class InternalizedContractStakeholdersAndReassignmentCounter(
-    stakeholders: Set[InternedPartyId],
-    reassignmentCounter: ReassignmentCounter,
-) extends GenericContractStakeholdersAndReassignmentCounter[InternedPartyId]
-    with PrettyPrinting {
-  override protected def pretty: Pretty[InternalizedContractStakeholdersAndReassignmentCounter] =
+object ContractStakeholdersAndReassignmentCounter
+    extends PrettyPrintingCompanion[ContractStakeholdersAndReassignmentCounter] {
+  override protected val pretty: Pretty[ContractStakeholdersAndReassignmentCounter] =
     prettyOfClass(
       param("stakeholders", _.stakeholders),
       param("reassignment counter", _.reassignmentCounter),
     )
 }
 
-object AcsChange {
+final case class InternalizedContractStakeholdersAndReassignmentCounter(
+    stakeholders: Set[InternedPartyId],
+    reassignmentCounter: ReassignmentCounter,
+) extends GenericContractStakeholdersAndReassignmentCounter[InternedPartyId]
+    with PrettyPrintingFromCompanion {
+  override def prettyCompanion
+      : PrettyPrintingCompanion[InternalizedContractStakeholdersAndReassignmentCounter] =
+    InternalizedContractStakeholdersAndReassignmentCounter
+}
+
+object InternalizedContractStakeholdersAndReassignmentCounter
+    extends PrettyPrintingCompanion[InternalizedContractStakeholdersAndReassignmentCounter] {
+  override protected val pretty: Pretty[InternalizedContractStakeholdersAndReassignmentCounter] =
+    prettyOfClass(
+      param("stakeholders", _.stakeholders),
+      param("reassignment counter", _.reassignmentCounter),
+    )
+}
+
+object AcsChange extends PrettyPrintingCompanion[AcsChange] {
+  override protected val pretty: Pretty[AcsChange] = prettyOfClass(
+    param("activations", _.activations),
+    param("deactivations", _.deactivations),
+  )
+
   val empty: AcsChange = AcsChange(Map.empty, Map.empty)
 }
 

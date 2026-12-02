@@ -179,6 +179,7 @@ object AssignmentValidationResult {
       reassignmentIdResult: Option[ReassignmentValidationError],
       multiSynchronizerFeatureFlagCheckResult: Option[ReassignmentValidationError],
       replayCheckResult: Option[ReassignmentValidationError],
+      storeCheckResult: Option[ReassignmentValidationError],
   ) extends ReassignmentValidationResult.CommonValidationResult
 
   final case class ReassigningParticipantValidationResult(

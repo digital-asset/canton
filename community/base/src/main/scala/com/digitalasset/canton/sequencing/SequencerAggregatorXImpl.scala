@@ -33,6 +33,7 @@ import com.digitalasset.canton.store.SequencedEventStore.SequencedEventWithTrace
 import com.digitalasset.canton.topology.SequencerId
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.{EitherUtil, ErrorUtil, FutureUtil, Mutex}
+import com.digitalasset.canton.version.ProtocolVersion
 import com.digitalasset.nonempty.NonEmpty
 import com.google.common.annotations.VisibleForTesting
 
@@ -45,6 +46,7 @@ import scala.concurrent.{ExecutionContext, Future, blocking}
 class SequencerAggregatorXImpl(
     postAggregationHandler: PostAggregationHandler,
     cryptoPureApi: CryptoPureApi,
+    protocolVersion: ProtocolVersion,
     eventInboxSize: PositiveInt,
     pastEventsCacheSize: PositiveInt,
     val loggerFactory: NamedLoggerFactory,
@@ -158,7 +160,7 @@ class SequencerAggregatorXImpl(
                   case Some(eventAndSignatures) =>
                     Some(eventAndSignatures.updated(sequencerId, newEvent))
                   case None =>
-                    Some(EventAndSignatures.create(sequencerId, newEvent))
+                    Some(EventAndSignatures.create(sequencerId, newEvent, protocolVersion))
                 }
                 .discard
               state.contributors += sequencerId -> eventHash
@@ -248,7 +250,7 @@ class SequencerAggregatorXImpl(
           // to be low, we favor simplicity until this becomes a performance bottleneck.
           val hashToNbOfContributions =
             hashToContributions.map {
-              case hash -> EventAndSignatures(_event, signaturesPerSequencer) =>
+              case hash -> EventAndSignatures(_event, signaturesPerSequencer, _) =>
                 hash -> signaturesPerSequencer.size
             }
           logger.debug(
@@ -308,7 +310,7 @@ class SequencerAggregatorXImpl(
       case Right(Some(hash -> eventAndSignatures)) =>
         logger.debug(s"[$context] Threshold reached with hash $hash")
 
-        val combinedEvent = eventAndSignatures.combineSignatures
+        val combinedEvent = eventAndSignatures.combineSignatures(protocolVersion)
 
         // Update accepted event information
         pastEventsCacheRef.set {
@@ -383,6 +385,7 @@ object SequencerAggregatorXImpl {
   private final case class EventAndSignatures private (
       event: ConnectionSerializedEvent,
       sequencerWithSignatures: NonEmpty[Seq[(SequencerId, Signature, TraceContext)]],
+      protocolVersion: ProtocolVersion,
   ) {
     def updated(
         sequencerId: SequencerId,
@@ -395,7 +398,7 @@ object SequencerAggregatorXImpl {
       ) +: sequencerWithSignatures
     )
 
-    def combineSignatures: SequencedSerializedEvent = {
+    def combineSignatures(protocolVersion: ProtocolVersion): SequencedSerializedEvent = {
       val combinedSignatures = sequencerWithSignatures.map {
         case (_sequencerId, signature, _traceContext) => signature
       }
@@ -413,20 +416,21 @@ object SequencerAggregatorXImpl {
         .getOrElse(TraceContext.empty) // Fall back to empty tc if there is really nothing else
 
       SequencedEventWithTraceContext(
-        AggregatedSignedContent(
-          event.signedEvent.content,
-          combinedSignatures,
-          event.signedEvent.representativeProtocolVersion.representative,
-        )
+        AggregatedSignedContent(event.signedEvent.content, combinedSignatures, protocolVersion)
       )(mostFrequentTraceContext)
     }
   }
 
   private object EventAndSignatures {
-    def create(sequencerId: SequencerId, event: ConnectionSerializedEvent): EventAndSignatures =
+    def create(
+        sequencerId: SequencerId,
+        event: ConnectionSerializedEvent,
+        protocolVersion: ProtocolVersion,
+    ): EventAndSignatures =
       EventAndSignatures(
         event,
         NonEmpty(Seq, (sequencerId, event.signedEvent.signature, event.traceContext)),
+        protocolVersion,
       )
   }
 

@@ -4,16 +4,29 @@
 package com.digitalasset.canton.validation
 
 import com.digitalasset.canton.ProtoDeserializationError
-import com.digitalasset.canton.ProtoDeserializationError.{InvariantViolation, StringConversionError}
+import com.digitalasset.canton.ProtoDeserializationError.{
+  InvariantViolation,
+  StringConversionError,
+  ValueConversionError,
+}
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.protocol.v30
 import com.digitalasset.canton.version.{ProtocolVersion, ProtocolVersionValidation}
 import com.google.protobuf.ByteString
-import org.scalatest.EitherValues
+import com.google.protobuf.duration.Duration as PbDuration
+import com.google.protobuf.timestamp.Timestamp as PbTimestamp
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
+import org.scalatest.{EitherValues, Inspectors, OptionValues}
 
-final class ProtoValidationTest extends AnyWordSpec with EitherValues with Matchers {
+import java.time.{Duration, Instant}
+
+final class ProtoValidationTest
+    extends AnyWordSpec
+    with EitherValues
+    with Matchers
+    with Inspectors
+    with OptionValues {
 
   // every entry point requires the name; only the errors carry it as an Option
   private val fieldName = "f"
@@ -22,12 +35,22 @@ final class ProtoValidationTest extends AnyWordSpec with EitherValues with Match
   // Proto string fields arrive wrapped; wrap test inputs the same way.
   private def u(s: String): ProtoUnvalidatedString = ProtoUnvalidatedString(s)
   private def uBytes(b: ByteString): ProtoUnvalidatedByteString = ProtoUnvalidatedByteString(b)
+  private def uTimestamp(seconds: Long, nanos: Int): ProtoUnvalidatedTimestamp =
+    ProtoUnvalidatedTimestamp(PbTimestamp(seconds, nanos))
+  private def uDuration(seconds: Long, nanos: Int): ProtoUnvalidatedDuration =
+    ProtoUnvalidatedDuration(PbDuration(seconds, nanos))
   private def seq[E](es: E*): ProtoUnvalidatedSeq[E] = ProtoUnvalidatedSeq(es)
   private def seqStr(ss: String*): ProtoUnvalidatedSeq[ProtoUnvalidatedString] = seq(ss.map(u)*)
   // Each check has its own validating protocol version, so pin each fixture to that alias.
   private val pvvStrings = ProtocolVersionValidation.PV(ProtocolVersion.v36)
   private val pvvBounds = ProtocolVersionValidation.PV(ProtocolVersion.v36)
   private val pvv35 = ProtocolVersionValidation.PV(ProtocolVersion.v35) // below both of them
+  private val allPvvs = Seq(
+    pvv35,
+    ProtocolVersionValidation.PV(ProtocolVersion.dev),
+    ProtocolVersionValidation.NoValidation,
+    ProtocolVersionValidation.AlwaysValidation,
+  )
   // The common case for a protocol message: a bound that has held since the framework was
   // introduced, stated with the version it applies from.
   private def maxLength(n: Int): ValidationParam[PositiveInt] =
@@ -313,6 +336,35 @@ final class ProtoValidationTest extends AnyWordSpec with EitherValues with Match
     }
   }
 
+  "ProtoValidation.validateConditionSince" should {
+    val error = InvariantViolation("my field", "BOOM")
+    def check(pvv: ProtocolVersionValidation, condition: Boolean) =
+      ProtoValidation.validateConditionSince(pvv, ProtocolVersion.v37)(condition, error)
+
+    "return unit when the condition holds" in {
+      check(ProtocolVersionValidation.PV(ProtocolVersion.v37), condition = true).value shouldBe ()
+    }
+
+    "reject from the since protocol version on" in {
+      check(
+        ProtocolVersionValidation.PV(ProtocolVersion.v37),
+        condition = false,
+      ).left.value shouldBe error
+    }
+
+    "not check below the since protocol version" in {
+      check(ProtocolVersionValidation.PV(ProtocolVersion.v36), condition = false).value shouldBe ()
+    }
+
+    "not check on NoValidation" in {
+      check(ProtocolVersionValidation.NoValidation, condition = false).value shouldBe ()
+    }
+
+    "check on AlwaysValidation" in {
+      check(ProtocolVersionValidation.AlwaysValidation, condition = false).left.value shouldBe error
+    }
+  }
+
   "ProtoValidation.validateCondition" should {
     val error = InvariantViolation("my field", "BOOM")
 
@@ -458,6 +510,55 @@ final class ProtoValidationTest extends AnyWordSpec with EitherValues with Match
     }
   }
 
+  "ProtoValidation.validateTimestamp" should {
+    val instant = Instant.parse("2026-11-24T10:15:30.000000001Z")
+    val timestamp = uTimestamp(instant.getEpochSecond, instant.getNano)
+    // Beyond Instant.MAX, so converting it by hand throws a DateTimeException
+    val outOfRange = uTimestamp(Long.MaxValue, 0)
+
+    "convert a timestamp that fits an Instant" in {
+      forEvery(allPvvs) { pvv =>
+        ProtoValidation.validateTimestamp(timestamp, fieldName, pvv).value shouldBe instant
+      }
+    }
+
+    "reject a timestamp that does not fit an Instant under every pvv, naming the field" in {
+      forEvery(allPvvs) { pvv =>
+        ProtoValidation.validateTimestamp(outOfRange, fieldName, pvv).left.value should
+          matchPattern { case ValueConversionError(`fieldName`, _) => }
+      }
+    }
+
+    "accept the bounds of Instant" in {
+      forEvery(Seq(Instant.MIN, Instant.MAX)) { bound =>
+        ProtoValidation
+          .validateTimestamp(uTimestamp(bound.getEpochSecond, bound.getNano), fieldName, pvv35)
+          .value shouldBe bound
+      }
+    }
+  }
+
+  "ProtoValidation.validateDuration" should {
+    val duration = Duration.ofSeconds(90, 1)
+    // Seconds and nanos that overflow a long when normalized, so converting them by hand throws
+    val outOfRange = uDuration(Long.MaxValue, Int.MaxValue)
+
+    "convert a duration that fits a java Duration" in {
+      forEvery(allPvvs) { pvv =>
+        ProtoValidation
+          .validateDuration(uDuration(duration.getSeconds, duration.getNano), fieldName, pvv)
+          .value shouldBe duration
+      }
+    }
+
+    "reject a duration that does not fit a java Duration under every pvv, naming the field" in {
+      forEvery(allPvvs) { pvv =>
+        ProtoValidation.validateDuration(outOfRange, fieldName, pvv).left.value should
+          matchPattern { case ValueConversionError(`fieldName`, _) => }
+      }
+    }
+  }
+
   "the repeated-string transformation" should {
     "make a community-base proto collection readable only through ProtoValidation" in {
       // Guards the field_transformation in the root package.proto: `all` is a ProtoUnvalidatedSeq,
@@ -473,6 +574,36 @@ final class ProtoValidationTest extends AnyWordSpec with EitherValues with Match
       ProtoValidation
         .validate(proto.all, "all", pvvBounds, ProtoValidation.MaxCollectionSize)
         .value shouldBe Seq("alice", "bob")
+    }
+  }
+
+  "the timestamp and duration transformations" should {
+    "make a community-base proto timestamp readable only through ProtoValidation" in {
+      // Guards the field_transformation in the root package.proto: the field is a
+      // ProtoUnvalidatedTimestamp, whose seconds and nanos cannot be read directly.
+      val proto = v30.VettedPackages.VettedPackage(
+        packageId = u("packageId"),
+        validFromInclusive = Some(uTimestamp(1, 0)),
+        validUntilExclusive = None,
+      )
+
+      proto.validFromInclusive.value shouldBe a[ProtoUnvalidatedTimestamp]
+
+      ProtoValidation
+        .validateTimestamp(proto.validFromInclusive.value, "valid_from_inclusive", pvvStrings)
+        .value shouldBe Instant.ofEpochSecond(1)
+    }
+
+    "make a community-base proto duration readable only through ProtoValidation" in {
+      val proto = v30.DeduplicationPeriod(
+        v30.DeduplicationPeriod.Period.Duration(uDuration(90, 0))
+      )
+
+      proto.period.duration.value shouldBe a[ProtoUnvalidatedDuration]
+
+      ProtoValidation
+        .validateDuration(proto.period.duration.value, "duration", pvvStrings)
+        .value shouldBe Duration.ofSeconds(90)
     }
   }
 }

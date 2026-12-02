@@ -5,7 +5,7 @@ package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewo
 
 import com.digitalasset.canton.ProtoDeserializationError
 import com.digitalasset.canton.crypto.Signature
-import com.digitalasset.canton.protocol.BftOrdererLimits
+import com.digitalasset.canton.protocol.BftOrdererLimitsView
 import com.digitalasset.canton.serialization.ProtoConverter.{ParsingResult, parseRequired}
 import com.digitalasset.canton.serialization.ProtocolVersionedMemoizedEvidence
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.integration.canton.SupportedVersions
@@ -36,6 +36,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.Availability.RemoteDissemination.AvailabilityDeserializationContext
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.dependencies.AvailabilityModuleDependencies
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.{Env, Module}
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.DeserializingOnlyCompanion
 import com.digitalasset.canton.synchronizer.sequencing.sequencer.bftordering.v30
 import com.digitalasset.canton.tracing.Traced
 import com.digitalasset.canton.version.*
@@ -60,6 +61,53 @@ object Availability {
       with ProtocolVersionedMemoizedEvidence
       with MessageFrom {
     protected def toProtoV30: v30.AvailabilityMessage
+  }
+
+  /** Deserialization-only versioning companion for the [[RemoteProtocolMessage]] trait type: it
+    * dispatches to the concrete message companions based on the message case.
+    */
+  object RemoteProtocolMessage
+      extends VersioningCompanionContextMemoization[
+        RemoteProtocolMessage,
+        AvailabilityDeserializationContext,
+      ]
+      with DeserializingOnlyCompanion {
+
+    override def name: String = "RemoteProtocolMessage"
+
+    override val versioningTable: VersioningTable = VersioningTable(
+      SupportedVersions.ProtoData30 ->
+        VersionedProtoCodec(ProtocolVersion.v36)(v30.AvailabilityMessage)(
+          supportedProtoVersionMemoizedPVV(_)(fromProtoAvailabilityMessage),
+          serializationNotSupported(SupportedVersions.ProtoData30),
+        )
+    )
+
+    def fromProtoAvailabilityMessage(
+        pvv: ProtocolVersionValidation,
+        context: AvailabilityDeserializationContext,
+        message: v30.AvailabilityMessage,
+    )(originalByteString: OriginalByteString): ParsingResult[RemoteProtocolMessage] =
+      message.message match {
+        case v30.AvailabilityMessage.Message.Empty =>
+          Left(ProtoDeserializationError.FieldNotSet("inner message"))
+        case v30.AvailabilityMessage.Message.Ping(_) =>
+          Left(ProtoDeserializationError.OtherError("Ping received in AvailabilityMessage"))
+        case v30.AvailabilityMessage.Message.StoreRequest(value) =>
+          RemoteDissemination.RemoteBatch.fromProtoV30(pvv, context, value)(originalByteString)
+        case v30.AvailabilityMessage.Message.StoreResponse(value) =>
+          RemoteDissemination.RemoteBatchAcknowledged.fromProtoV30(pvv, context.from, value)(
+            originalByteString
+          )
+        case v30.AvailabilityMessage.Message.BatchRequest(value) =>
+          RemoteOutputFetch.FetchRemoteBatchData.fromProtoV30(context.from, value)(
+            originalByteString
+          )
+        case v30.AvailabilityMessage.Message.BatchResponse(value) =>
+          RemoteOutputFetch.RemoteBatchDataFetched.fromProtoV30(pvv, context, value)(
+            originalByteString
+          )
+      }
   }
 
   final case class UnverifiedProtocolMessage(
@@ -146,7 +194,7 @@ object Availability {
     /** Deserialization context for BFT orderer availability structures */
     final case class AvailabilityDeserializationContext(
         from: BftNodeId,
-        limits: BftOrdererLimits,
+        limits: BftOrdererLimitsView,
     )
 
     object RemoteBatch
@@ -160,7 +208,7 @@ object Availability {
       override val versioningTable: VersioningTable =
         VersioningTable(
           SupportedVersions.ProtoData30 -> {
-            VersionedProtoCodec(SupportedVersions.CantonProtocol36)(v30.AvailabilityMessage)(
+            VersionedProtoCodec(ProtocolVersion.v36)(v30.AvailabilityMessage)(
               supportedProtoVersionMemoizedPVV(_)(fromProtoAvailabilityMessage),
               _.toProtoV30,
             )
@@ -251,7 +299,7 @@ object Availability {
 
       override val versioningTable: VersioningTable = VersioningTable(
         SupportedVersions.ProtoData30 ->
-          VersionedProtoCodec(SupportedVersions.CantonProtocol36)(v30.AvailabilityMessage)(
+          VersionedProtoCodec(ProtocolVersion.v36)(v30.AvailabilityMessage)(
             supportedProtoVersionMemoizedPVV(_)(RemoteBatchAcknowledged.fromAvailabilityMessage),
             _.toProtoV30,
           )
@@ -402,7 +450,7 @@ object Availability {
 
       override val versioningTable: VersioningTable = VersioningTable(
         SupportedVersions.ProtoData30 ->
-          VersionedProtoCodec(SupportedVersions.CantonProtocol36)(v30.AvailabilityMessage)(
+          VersionedProtoCodec(ProtocolVersion.v36)(v30.AvailabilityMessage)(
             supportedProtoVersionMemoized(_)(
               FetchRemoteBatchData.fromAvailabilityMessage
             ),
@@ -484,7 +532,7 @@ object Availability {
       override val versioningTable: VersioningTable =
         VersioningTable(
           SupportedVersions.ProtoData30 ->
-            VersionedProtoCodec(SupportedVersions.CantonProtocol36)(v30.AvailabilityMessage)(
+            VersionedProtoCodec(ProtocolVersion.v36)(v30.AvailabilityMessage)(
               supportedProtoVersionMemoizedPVV(_)(fromProtoAvailabilityMessage),
               _.toProtoV30,
             )

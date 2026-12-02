@@ -225,6 +225,12 @@ private[lf] object SBuiltinFun {
       case otherwise => unexpectedType(i, "SBigNumeric", otherwise)
     }
 
+  final protected def getSUint256(args: ArraySeq[SValue], i: Int): data.Uint256.Uint256 =
+    args(i) match {
+      case SUint256(value) => value
+      case otherwise => unexpectedType(i, "SUint256", otherwise)
+    }
+
   final protected def getSList(args: ArraySeq[SValue], i: Int): FrontStack[SValue] =
     args(i) match {
       case SList(value) => value
@@ -361,13 +367,13 @@ private[lf] object SBuiltinFun {
 
   sealed abstract class SBuiltinArithmetic(val name: String, arity: Int)
       extends SBuiltinFun(arity) {
-    private[speedy] def compute(args: ArraySeq[SValue]): Option[SValue]
+    private[speedy] def compute(args: ArraySeq[SValue], machine: Machine[?]): Option[SValue]
 
     override private[speedy] def execute[Q](
         args: ArraySeq[SValue],
         machine: Machine[Q],
     ): Control[Q] =
-      compute(args) match {
+      compute(args, machine) match {
         case Some(value) =>
           Control.Value(value)
         case None =>
@@ -375,10 +381,20 @@ private[lf] object SBuiltinFun {
       }
   }
 
-  sealed abstract class SBBinaryOpInt64(name: String, op: (Long, Long) => Option[Long])
-      extends SBuiltinArithmetic(name, 2) {
-    override private[speedy] def compute(args: ArraySeq[SValue]): Option[SValue] =
-      op(getSInt64(args, 0), getSInt64(args, 1)).map(SInt64.apply)
+  sealed abstract class SBBinaryOpInt64(
+      name: String,
+      op: (Long, Long) => Option[Long],
+  ) extends SBuiltinArithmetic(name, 2) {
+    override private[speedy] def compute(
+        args: ArraySeq[SValue],
+        machine: Machine[?],
+    ): Option[SValue] = {
+      val x = getSInt64(args, 0)
+      val y = getSInt64(args, 1)
+      // no need to charge the wrapping option since it gets unwrapped by caller immediately
+      machine.gasMeter = machine.gasMeter.charge(machine.costModel.BInt64BInt64Default())
+      op(x, y).map(SInt64(_))
+    }
   }
 
   final case object SBAddInt64 extends SBBinaryOpInt64("ADD_INT64", add)
@@ -405,11 +421,17 @@ private[lf] object SBuiltinFun {
     else
       Numeric.divide(scale, x, y).toOption
 
-  sealed abstract class SBBinaryOpNumeric(name: String, op: (Numeric, Numeric) => Option[Numeric])
-      extends SBuiltinArithmetic(name, 2) {
-    override private[speedy] def compute(args: ArraySeq[SValue]): Option[SValue] = {
+  sealed abstract class SBBinaryOpNumeric(
+      name: String,
+      op: (Numeric, Numeric) => Option[Numeric],
+  ) extends SBuiltinArithmetic(name, 2) {
+    override private[speedy] def compute(
+        args: ArraySeq[SValue],
+        machine: Machine[?],
+    ): Option[SValue] = {
       val a = getSNumeric(args, 0)
       val b = getSNumeric(args, 1)
+      machine.gasMeter = machine.gasMeter.charge(machine.costModel.BNumericDefault())
       op(a, b).map(SNumeric(_))
     }
   }
@@ -418,10 +440,14 @@ private[lf] object SBuiltinFun {
       name: String,
       op: (Scale, Numeric, Numeric) => Option[Numeric],
   ) extends SBuiltinArithmetic(name, 3) {
-    override private[speedy] def compute(args: ArraySeq[SValue]): Option[SValue] = {
+    override private[speedy] def compute(
+        args: ArraySeq[SValue],
+        machine: Machine[?],
+    ): Option[SValue] = {
       val scale = getSScale(args, 0)
       val a = getSNumeric(args, 1)
       val b = getSNumeric(args, 2)
+      machine.gasMeter = machine.gasMeter.charge(machine.costModel.BNumericDefault())
       op(scale, a, b).map(SNumeric(_))
     }
   }
@@ -432,17 +458,25 @@ private[lf] object SBuiltinFun {
   final case object SBDivNumeric extends SBBinaryOpNumeric2("DIV_NUMERIC", divide)
 
   final case object SBRoundNumeric extends SBuiltinArithmetic("ROUND_NUMERIC", 2) {
-    override private[speedy] def compute(args: ArraySeq[SValue]): Option[SNumeric] = {
+    override private[speedy] def compute(
+        args: ArraySeq[SValue],
+        machine: Machine[?],
+    ): Option[SNumeric] = {
       val prec = getSInt64(args, 0)
       val x = getSNumeric(args, 1)
+      machine.gasMeter = machine.gasMeter.charge(machine.costModel.BNumericDefault())
       Numeric.round(prec, x).toOption.map(SNumeric(_))
     }
   }
 
   final case object SBCastNumeric extends SBuiltinArithmetic("CAST_NUMERIC", 2) {
-    override private[speedy] def compute(args: ArraySeq[SValue]): Option[SNumeric] = {
+    override private[speedy] def compute(
+        args: ArraySeq[SValue],
+        machine: Machine[?],
+    ): Option[SNumeric] = {
       val outputScale = getSScale(args, 0)
       val x = getSNumeric(args, 1)
+      machine.gasMeter = machine.gasMeter.charge(machine.costModel.BNumericDefault())
       Numeric.fromBigDecimal(outputScale, x).toOption.map(SNumeric(_))
     }
   }
@@ -454,9 +488,7 @@ private[lf] object SBuiltinFun {
     ): SNumeric = {
       val outputScale = getSScale(args, 0)
       val x = getSNumeric(args, 1)
-
-      machine.updateGasBudget(_.BShiftNumeric.cost(outputScale, x))
-
+      machine.gasMeter = machine.gasMeter.charge(machine.costModel.BNumericDefault())
       val inputScale = x.scale
       SNumeric(
         Numeric.assertFromBigDecimal(outputScale, x.scaleByPowerOfTen(inputScale - outputScale))
@@ -513,6 +545,7 @@ private[lf] object SBuiltinFun {
       case SDate(date) => date.toString
       case SBigNumeric(x) => Numeric.toUnscaledString(x)
       case SNumeric(x) => Numeric.toUnscaledString(x)
+      case SUint256(x) => data.Uint256.toString(x)
       case _: SContractId | SToken | _: SAny | _: SEnum | _: SList | _: SMap | _: SOptional |
           _: SPAP | _: SRecord | _: SStruct | _: STypeRep | _: SVariant =>
         throw SError.Crash(location, s"litToText: unexpected $x")
@@ -607,8 +640,12 @@ private[lf] object SBuiltinFun {
   // leading and trailing '0's as long as the corresponding number fits a Numeric without loss of
   // precision. We should take care not calling String to BigDecimal conversion on huge strings.
   final case object SBTextToNumeric extends SBuiltinPure(2) {
-    private val validFormat =
-      """([+-]?)0*(\d+)(\.(\d*[1-9]|0)0*)?""".r
+    // The integer part is either a single '0' or starts with a non-zero digit, so that it cannot
+    // compete with the leading `0*` for zeros. With the more natural `0*(\d+)`, a failing match
+    // on a long run of zeros (e.g. "000...0x") backtracks over every way of splitting the zeros
+    // between `0*` and `\d+`, which takes time quadratic in the length of the input.
+    private[speedy] val validFormat =
+      """([+-]?)0*(0|[1-9]\d*)(\.(\d*[1-9]|0)0*)?""".r
 
     override private[speedy] def executePure(
         args: ArraySeq[SValue],
@@ -1211,17 +1248,29 @@ private[lf] object SBuiltinFun {
   //
 
   final case object SBInt64ToNumeric extends SBuiltinArithmetic("INT64_TO_NUMERIC", 2) {
-    override private[speedy] def compute(args: ArraySeq[SValue]): Option[SNumeric] = {
+    override private[speedy] def compute(
+        args: ArraySeq[SValue],
+        machine: Machine[?],
+    ): Option[SNumeric] = {
       val scale = getSScale(args, 0)
       val x = getSInt64(args, 1)
-      Numeric.fromLong(scale, x).toOption.map(SNumeric(_))
+      Numeric.fromLong(scale, x).toOption.map { r =>
+        machine.gasMeter = machine.gasMeter.charge(machine.costModel.BNumericDefault())
+        SNumeric(r)
+      }
     }
   }
 
   final case object SBNumericToInt64 extends SBuiltinArithmetic("NUMERIC_TO_INT64", 1) {
-    override private[speedy] def compute(args: ArraySeq[SValue]): Option[SInt64] = {
+    override private[speedy] def compute(
+        args: ArraySeq[SValue],
+        machine: Machine[?],
+    ): Option[SInt64] = {
       val x = getSNumeric(args, 0)
-      Numeric.toLong(x).toOption.map(SInt64.apply)
+      Numeric.toLong(x).toOption.map { r =>
+        machine.gasMeter = machine.gasMeter.charge(machine.costModel.BInt64BInt64Default())
+        SInt64(r)
+      }
     }
   }
 
@@ -1239,9 +1288,15 @@ private[lf] object SBuiltinFun {
   }
 
   final case object SBUnixDaysToDate extends SBuiltinArithmetic("UNIX_DAYS_TO_DATE", 1) {
-    override private[speedy] def compute(args: ArraySeq[SValue]): Option[SDate] = {
+    override private[speedy] def compute(
+        args: ArraySeq[SValue],
+        machine: Machine[?],
+    ): Option[SDate] = {
       val days = getSInt64(args, 0)
-      Time.Date.asInt(days).flatMap(Time.Date.fromDaysSinceEpoch).toOption.map(SDate.apply)
+      Time.Date.asInt(days).flatMap(Time.Date.fromDaysSinceEpoch).toOption.map { r =>
+        machine.gasMeter = machine.gasMeter.charge(machine.costModel.BUnixDaysToDate(days))
+        SDate(r)
+      }
     }
   }
 
@@ -1260,9 +1315,16 @@ private[lf] object SBuiltinFun {
 
   final case object SBUnixMicrosecondsToTimestamp
       extends SBuiltinArithmetic("UNIX_MICROSECONDS_TO_TIMESTAMP", 1) {
-    override private[speedy] def compute(args: ArraySeq[SValue]): Option[STimestamp] = {
+    override private[speedy] def compute(
+        args: ArraySeq[SValue],
+        machine: Machine[?],
+    ): Option[STimestamp] = {
       val micros = getSInt64(args, 0)
-      Time.Timestamp.fromLong(micros).toOption.map(STimestamp.apply)
+      Time.Timestamp.fromLong(micros).toOption.map { r =>
+        machine.gasMeter =
+          machine.gasMeter.charge(machine.costModel.BUnixMicrosecondsToTimestamp(micros))
+        STimestamp(r)
+      }
     }
   }
 
@@ -1461,31 +1523,46 @@ private[lf] object SBuiltinFun {
   }
 
   final object SBAddBigNumeric extends SBuiltinArithmetic("ADD_BIGNUMERIC", 2) {
-    override private[speedy] def compute(args: ArraySeq[SValue]): Option[SBigNumeric] = {
+    override private[speedy] def compute(
+        args: ArraySeq[SValue],
+        machine: Machine[?],
+    ): Option[SBigNumeric] = {
       val x = getSBigNumeric(args, 0)
       val y = getSBigNumeric(args, 1)
       SBigNumeric.fromBigDecimal(x add y).toOption
+      // no gas because dev-only
     }
   }
 
   final object SBSubBigNumeric extends SBuiltinArithmetic("SUB_BIGNUMERIC", 2) {
-    override private[speedy] def compute(args: ArraySeq[SValue]): Option[SBigNumeric] = {
+    override private[speedy] def compute(
+        args: ArraySeq[SValue],
+        machine: Machine[?],
+    ): Option[SBigNumeric] = {
       val x = getSBigNumeric(args, 0)
       val y = getSBigNumeric(args, 1)
       SBigNumeric.fromBigDecimal(x subtract y).toOption
+      // no gas because dev-only
     }
   }
 
   final object SBMulBigNumeric extends SBuiltinArithmetic("MUL_BIGNUMERIC", 2) {
-    override private[speedy] def compute(args: ArraySeq[SValue]): Option[SBigNumeric] = {
+    override private[speedy] def compute(
+        args: ArraySeq[SValue],
+        machine: Machine[?],
+    ): Option[SBigNumeric] = {
       val x = getSBigNumeric(args, 0)
       val y = getSBigNumeric(args, 1)
       SBigNumeric.fromBigDecimal(x multiply y).toOption
+      // no gas because dev-only
     }
   }
 
   final object SBDivBigNumeric extends SBuiltinArithmetic("DIV_BIGNUMERIC", 4) {
-    override private[speedy] def compute(args: ArraySeq[SValue]): Option[SBigNumeric] = {
+    override private[speedy] def compute(
+        args: ArraySeq[SValue],
+        machine: Machine[?],
+    ): Option[SBigNumeric] = {
       val unchekedScale = getSInt64(args, 0)
       val unchekedRoundingMode = getSInt64(args, 1)
       val x = getSBigNumeric(args, 2)
@@ -1497,11 +1574,18 @@ private[lf] object SBuiltinFun {
         uncheckedResult <- handleArithmeticException(x.divide(y, scale, roundingMode))
         result <- SBigNumeric.fromBigDecimal(uncheckedResult).toOption
       } yield result
+      // no gas because dev-only
     }
   }
 
   final object SBShiftRightBigNumeric extends SBuiltinArithmetic("SHIFT_RIGHT_BIGNUMERIC", 2) {
-    override private[speedy] def compute(args: ArraySeq[SValue]): Option[SBigNumeric] = {
+    override private[speedy] def compute(
+        args: ArraySeq[SValue],
+        machine: Machine[?],
+    ): Option[SBigNumeric] = {
+
+      // no gas because dev-only
+
       val shifting = getSInt64(args, 0)
       val x = getSBigNumeric(args, 1)
       if (x.signum() == 0)
@@ -1525,10 +1609,16 @@ private[lf] object SBuiltinFun {
   }
 
   final object SBBigNumericToNumeric extends SBuiltinArithmetic("BIGNUMERIC_TO_NUMERIC", 2) {
-    override private[speedy] def compute(args: ArraySeq[SValue]): Option[SNumeric] = {
+    override private[speedy] def compute(
+        args: ArraySeq[SValue],
+        machine: Machine[?],
+    ): Option[SNumeric] = {
       val scale = getSScale(args, 0)
       val x = getSBigNumeric(args, 1)
-      Numeric.fromBigDecimal(scale, x).toOption.map(SNumeric(_))
+      Numeric.fromBigDecimal(scale, x).toOption.map { r =>
+        // no gas because dev-only
+        SNumeric(r)
+      }
     }
   }
 
@@ -3476,6 +3566,201 @@ private[lf] object SBuiltinFun {
           contractInfoStruct,
         )
         k(contract)
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Uint256 builtins
+  // ---------------------------------------------------------------------------
+
+  private type Uint256 = data.Uint256.Uint256
+
+  // Unsafe (modular / wrapping) binary operations — always succeed
+  sealed abstract class SBBinaryOpUint256Unsafe(op: (Uint256, Uint256) => Uint256)
+      extends SBuiltinPure(2) {
+    override private[speedy] def executePure(
+        args: ArraySeq[SValue],
+        machine: Machine[?],
+    ): SUint256 =
+      SUint256(op(getSUint256(args, 0), getSUint256(args, 1)))
+  }
+
+  final case object SBAddUint256 extends SBBinaryOpUint256Unsafe(data.Uint256.add)
+  final case object SBSubUint256 extends SBBinaryOpUint256Unsafe(data.Uint256.sub)
+  final case object SBMulUint256 extends SBBinaryOpUint256Unsafe(data.Uint256.mul)
+  final case object SBDivUint256 extends SBBinaryOpUint256Unsafe(data.Uint256.div)
+  final case object SBModUint256 extends SBBinaryOpUint256Unsafe(data.Uint256.mod)
+  final case object SBExpUint256 extends SBBinaryOpUint256Unsafe(data.Uint256.exp)
+
+  // Safe (throwing) binary operations — throw ArithmeticError on overflow
+  sealed abstract class SBBinaryOpUint256Safe(name: String, op: (Uint256, Uint256) => Uint256)
+      extends SBuiltinArithmetic(name, 2) {
+    override private[speedy] def compute(
+        args: ArraySeq[SValue],
+        machine: Machine[?],
+    ): Option[SValue] =
+      handleArithmeticException(SUint256(op(getSUint256(args, 0), getSUint256(args, 1))))
+  }
+
+  // Bitwise operations
+  final case object SBAndUint256 extends SBBinaryOpUint256Unsafe(data.Uint256.and)
+  final case object SBOrUint256 extends SBBinaryOpUint256Unsafe(data.Uint256.or)
+  final case object SBXorUint256 extends SBBinaryOpUint256Unsafe(data.Uint256.xor)
+
+  final case object SBNotUint256 extends SBuiltinPure(1) {
+    override private[speedy] def executePure(
+        args: ArraySeq[SValue],
+        machine: Machine[?],
+    ): SUint256 =
+      SUint256(data.Uint256.not(getSUint256(args, 0)))
+  }
+
+  final case object SBShlUint256 extends SBuiltinPure(2) {
+    override private[speedy] def executePure(
+        args: ArraySeq[SValue],
+        machine: Machine[?],
+    ): SUint256 = {
+      val x = getSUint256(args, 0)
+      val n = getSUint256(args, 1)
+      val shift =
+        try { (n: java.math.BigInteger).intValueExact() }
+        catch { case _: ArithmeticException => 256 }
+      SUint256(data.Uint256.shl(x, shift))
+    }
+  }
+
+  final case object SBShrUint256 extends SBuiltinPure(2) {
+    override private[speedy] def executePure(
+        args: ArraySeq[SValue],
+        machine: Machine[?],
+    ): SUint256 = {
+      val x = getSUint256(args, 0)
+      val n = getSUint256(args, 1)
+      val shift =
+        try { (n: java.math.BigInteger).intValueExact() }
+        catch { case _: ArithmeticException => 256 }
+      SUint256(data.Uint256.shr(x, shift))
+    }
+  }
+
+  final case object SBTextToUint256 extends SBuiltinPure(1) {
+    override private[speedy] def executePure(
+        args: ArraySeq[SValue],
+        machine: Machine[?],
+    ): SOptional = {
+      val text = getSText(args, 0)
+      SOptional(data.Uint256.fromString(text).toOption.map(SUint256.apply))
+    }
+  }
+
+  final case object SBInt64ToUint256 extends SBuiltinArithmetic("INT64_TO_UINT256", 1) {
+    override private[speedy] def compute(
+        args: ArraySeq[SValue],
+        machine: Machine[?],
+    ): Option[SValue] =
+      data.Uint256.fromLong(getSInt64(args, 0)).toOption.map(SUint256.apply)
+  }
+
+  final case object SBUint256ToInt64 extends SBuiltinArithmetic("UINT256_TO_INT64", 1) {
+    override private[speedy] def compute(
+        args: ArraySeq[SValue],
+        machine: Machine[?],
+    ): Option[SValue] = {
+      val x = getSUint256(args, 0)
+      try {
+        Some(SInt64((x: java.math.BigInteger).longValueExact()))
+      } catch {
+        case _: ArithmeticException => None
+      }
+    }
+  }
+
+  // EVM-specific operations
+  final case object SBAddModUint256 extends SBuiltinPure(3) {
+    override private[speedy] def executePure(
+        args: ArraySeq[SValue],
+        machine: Machine[?],
+    ): SUint256 =
+      SUint256(
+        data.Uint256.addMod(getSUint256(args, 0), getSUint256(args, 1), getSUint256(args, 2))
+      )
+  }
+
+  final case object SBMulModUint256 extends SBuiltinPure(3) {
+    override private[speedy] def executePure(
+        args: ArraySeq[SValue],
+        machine: Machine[?],
+    ): SUint256 =
+      SUint256(
+        data.Uint256.mulMod(getSUint256(args, 0), getSUint256(args, 1), getSUint256(args, 2))
+      )
+  }
+
+  final case object SBSDivUint256 extends SBuiltinPure(2) {
+    override private[speedy] def executePure(
+        args: ArraySeq[SValue],
+        machine: Machine[?],
+    ): SUint256 =
+      SUint256(data.Uint256.sDiv(getSUint256(args, 0), getSUint256(args, 1)))
+  }
+
+  final case object SBSModUint256 extends SBuiltinPure(2) {
+    override private[speedy] def executePure(
+        args: ArraySeq[SValue],
+        machine: Machine[?],
+    ): SUint256 =
+      SUint256(data.Uint256.sMod(getSUint256(args, 0), getSUint256(args, 1)))
+  }
+
+  final case object SBSltUint256 extends SBuiltinPure(2) {
+    override private[speedy] def executePure(args: ArraySeq[SValue], machine: Machine[?]): SBool =
+      SBool(data.Uint256.slt(getSUint256(args, 0), getSUint256(args, 1)))
+  }
+
+  final case object SBSgtUint256 extends SBuiltinPure(2) {
+    override private[speedy] def executePure(args: ArraySeq[SValue], machine: Machine[?]): SBool =
+      SBool(data.Uint256.sgt(getSUint256(args, 0), getSUint256(args, 1)))
+  }
+
+  final case object SBSarUint256 extends SBuiltinPure(2) {
+    override private[speedy] def executePure(
+        args: ArraySeq[SValue],
+        machine: Machine[?],
+    ): SUint256 = {
+      val x = getSUint256(args, 0)
+      val n = getSUint256(args, 1)
+      val shift =
+        try { (n: java.math.BigInteger).intValueExact() }
+        catch { case _: ArithmeticException => 256 }
+      SUint256(data.Uint256.sar(x, shift))
+    }
+  }
+
+  final case object SBByteUint256 extends SBuiltinPure(2) {
+    override private[speedy] def executePure(
+        args: ArraySeq[SValue],
+        machine: Machine[?],
+    ): SUint256 = {
+      val i = getSUint256(args, 0)
+      val x = getSUint256(args, 1)
+      val idx =
+        try { (i: java.math.BigInteger).intValueExact() }
+        catch { case _: ArithmeticException => 32 }
+      SUint256(data.Uint256.byteAt(x, idx))
+    }
+  }
+
+  final case object SBSignExtendUint256 extends SBuiltinPure(2) {
+    override private[speedy] def executePure(
+        args: ArraySeq[SValue],
+        machine: Machine[?],
+    ): SUint256 = {
+      val b = getSUint256(args, 0)
+      val x = getSUint256(args, 1)
+      val byteNum =
+        try { (b: java.math.BigInteger).intValueExact() }
+        catch { case _: ArithmeticException => 31 }
+      SUint256(data.Uint256.signExtend(x, byteNum))
     }
   }
 

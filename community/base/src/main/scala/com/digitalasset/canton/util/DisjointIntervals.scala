@@ -5,7 +5,11 @@ package com.digitalasset.canton.util
 
 import cats.syntax.either.*
 import com.digitalasset.canton.checked
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.daml.lf.data.TreeMap
 import com.digitalasset.nonempty.NonEmpty
 import pprint.Tree
@@ -60,7 +64,10 @@ object MergeableIntervalOps {
 
 /** Represents a set of pairwise disjoint intervals.
   */
-sealed trait DisjointIntervals[A] extends PrettyPrinting with Product with Serializable {
+sealed trait DisjointIntervals[A]
+    extends PrettyPrintingFromCompanion
+    with Product
+    with Serializable {
   type Point
 
   protected def instance: IntervalOps.Aux[A, Point]
@@ -133,15 +140,22 @@ sealed trait DisjointIntervals[A] extends PrettyPrinting with Product with Seria
   override def productElement(n: Int): Any = intervals
   override def productPrefix: String = "DisjointIntervals"
 
-  override protected val pretty: Pretty[DisjointIntervals.this.type] = { inst =>
-    Tree.Apply(
-      "DisjointIntervals",
-      inst.intervals.valuesIterator.map(instance.pretty.treeOf),
-    )
-  }
+  override def prettyCompanion: PrettyPrintingCompanion[this.type] =
+    DisjointIntervalsPrettyPrinting
+  // Pretty-printing trees of the intervals. They use the `IntervalOps` instance of this object, which the shared companion cannot access.
+  private[util] def intervalPrintTrees: Iterator[Tree] =
+    intervals.valuesIterator.map(instance.pretty.treeOf)
 
   protected final def asMapEntry(interval: A): (Point, A) =
     instance.endInclusive(interval) -> interval
+
+}
+
+private object DisjointIntervalsPrettyPrinting
+    extends PrettyPrintingCompanion[DisjointIntervals[?]] {
+  override protected val pretty: Pretty[DisjointIntervals[?]] = { inst =>
+    Tree.Apply("DisjointIntervals", inst.intervalPrintTrees)
+  }
 }
 
 sealed trait DisjointIntervalsCompanion[DI[X] <: DisjointIntervals[X]] {

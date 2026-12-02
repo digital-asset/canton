@@ -143,8 +143,7 @@ class CommandDeduplicatorImpl(
       // where the clock lags behind.  We accept this for now as the deduplication guarantee
       // does not forbid clocks that run backwards. Including `clock.now` ensures that time advances
       // for deduplication even if no events happen on the synchronizer.
-      val baseline =
-        Ordering[CantonTimestamp].max(clock.now, publicationTimeLowerBound.value).toInstant
+      val baseline = Ordering[CantonTimestamp].max(clock.now, publicationTimeLowerBound.value)
 
       def checkAgainstPruning(
           deduplicationStart: CantonTimestamp
@@ -160,16 +159,14 @@ class CommandDeduplicatorImpl(
 
       for {
         deduplicationStart <- EitherT.fromEither[FutureUnlessShutdown](
-          CantonTimestamp.fromInstant(baseline.minus(duration)).leftMap[DeduplicationFailed] {
-            err =>
-              logger.info(s"Deduplication period underflow: $err")
-              val longestDeduplicationPeriod =
-                java.time.Duration.between(CantonTimestamp.MinValue.toInstant, baseline)
-              DeduplicationPeriod.DeduplicationDuration.create(longestDeduplicationPeriod) match {
-                case Left(reason) => InvalidDeduplicationDuration(reason)
-                case Right(longestPeriod) =>
-                  DeduplicationPeriodTooEarly(deduplicationPeriod, longestPeriod)
-              }
+          baseline.safeSubtract(duration).leftMap[DeduplicationFailed] { err =>
+            logger.info(s"Deduplication period underflow: $err")
+            val longestDeduplicationPeriod = baseline - CantonTimestamp.MinValue
+            DeduplicationPeriod.DeduplicationDuration.create(longestDeduplicationPeriod) match {
+              case Left(reason) => InvalidDeduplicationDuration(reason)
+              case Right(longestPeriod) =>
+                DeduplicationPeriodTooEarly(deduplicationPeriod, longestPeriod)
+            }
           }
         )
         dedupEntryO <- EitherT.right(store.value.lookup(changeIdHash).value)

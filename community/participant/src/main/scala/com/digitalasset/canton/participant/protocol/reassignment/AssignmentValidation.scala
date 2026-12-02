@@ -23,7 +23,10 @@ import com.digitalasset.canton.participant.protocol.reassignment.AssignmentValid
 }
 import com.digitalasset.canton.participant.protocol.reassignment.AssignmentValidationResult.ReassigningParticipantValidationResult
 import com.digitalasset.canton.participant.protocol.reassignment.ReassignmentProcessingSteps.*
-import com.digitalasset.canton.participant.protocol.validation.AuthenticationValidator
+import com.digitalasset.canton.participant.protocol.validation.{
+  AuthenticationValidator,
+  LegacyContractV11StoreCheck,
+}
 import com.digitalasset.canton.participant.protocol.{ProcessingSteps, reassignment}
 import com.digitalasset.canton.participant.store.*
 import com.digitalasset.canton.participant.store.ReassignmentStore.{
@@ -47,6 +50,7 @@ private[reassignment] class AssignmentValidation(
     participantId: ParticipantId,
     reassignmentCoordination: ReassignmentCoordination,
     contractValidator: ContractValidator,
+    legacyContractV11StoreCheck: LegacyContractV11StoreCheck,
     protected val loggerFactory: NamedLoggerFactory,
 )(implicit val ec: ExecutionContext)
     extends NamedLogging {
@@ -146,6 +150,15 @@ private[reassignment] class AssignmentValidation(
     for {
       activenessResult <- activenessF
 
+      storeCheckResult <- ReassignmentValidation
+        .checkContractsAgainstStore(
+          legacyContractV11StoreCheck,
+          assignmentRequest,
+          assignmentRequest.targetSynchronizer.unwrap.protocolVersion,
+        )
+        .value
+        .map(_.swap.toOption)
+
       submitterCheckResult <-
         ReassignmentValidation
           .checkSubmitter(
@@ -203,6 +216,7 @@ private[reassignment] class AssignmentValidation(
         assignmentRequest.targetSynchronizer.unwrap.protocolVersion,
         isFreshOwnTimelyRequest = parsedRequest.isFreshOwnTimelyRequest,
       ),
+      storeCheckResult = storeCheckResult,
     )
   }
 

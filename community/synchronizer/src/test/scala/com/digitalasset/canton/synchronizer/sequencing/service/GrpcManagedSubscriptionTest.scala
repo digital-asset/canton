@@ -31,8 +31,8 @@ import io.grpc.StatusException
 import org.mockito.ArgumentCaptor
 import org.scalatest.wordspec.AnyWordSpec
 
-import scala.concurrent.Await
 import scala.concurrent.duration.*
+import scala.concurrent.{Await, ExecutionContext, Promise}
 
 class GrpcManagedSubscriptionTest extends AnyWordSpec with BaseTest with HasExecutionContext {
 
@@ -88,16 +88,26 @@ class GrpcManagedSubscriptionTest extends AnyWordSpec with BaseTest with HasExec
         Some(SerializableTraceContext(event.traceContext).toProtoV30),
       )
 
-    def createManagedSubscription() = {
-      val subscription = new GrpcManagedSubscription(
-        createSequencerSubscription,
+    def newManagedSubscription(
+        createSubscription: SequencedEventOrErrorHandler[SequencedEventError] => EitherT[
+          FutureUnlessShutdown,
+          CreateSubscriptionError,
+          SequencerSubscription[SequencedEventError],
+        ],
+        ec: ExecutionContext = parallelExecutionContext,
+    ) =
+      new GrpcManagedSubscription(
+        createSubscription,
         observer,
         member,
         None,
         timeouts,
         loggerFactory,
         toSubscriptionResponseV30,
-      )
+      )(ec)
+
+    def createManagedSubscription() = {
+      val subscription = newManagedSubscription(createSequencerSubscription)
       subscription.initialize().futureValueUS
       subscription
     }
@@ -131,6 +141,28 @@ class GrpcManagedSubscriptionTest extends AnyWordSpec with BaseTest with HasExec
         status.getCode shouldBe Code.UNAVAILABLE
         status.getDescription shouldBe closeReason.description
       }
+    }
+
+    "close the underlying subscription if it is created after the managed subscription was closed" in new Env {
+      // Runs every callback immediately on the completing thread
+      val sameThreadEc: ExecutionContext = new ExecutionContext {
+        override def execute(runnable: Runnable): Unit = runnable.run()
+        override def reportFailure(cause: Throwable): Unit = throw cause
+      }
+      val created =
+        Promise[Either[CreateSubscriptionError, SequencerSubscription[SequencedEventError]]]()
+      val subscription = newManagedSubscription(
+        _ => EitherT(FutureUnlessShutdown.outcomeF(created.future)(sameThreadEc)),
+        sameThreadEc,
+      )
+
+      // Mirrors SubscriptionPool.create closing a cancelled subscription as soon as initialize() completes
+      val closedF = subscription.initialize().map(_ => subscription.close())(sameThreadEc)
+      created.success(Right(sequencerSubscription))
+      closedF.futureValueUS
+
+      verify(observer).onCompleted()
+      verify(sequencerSubscription).close()
     }
   }
 }

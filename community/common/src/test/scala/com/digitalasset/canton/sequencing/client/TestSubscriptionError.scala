@@ -3,19 +3,38 @@
 
 package com.digitalasset.canton.sequencing.client
 
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.sequencing.client.SubscriptionCloseReason.SubscriptionError
 
 sealed trait TestSubscriptionError
     extends SubscriptionError
     with Product
     with Serializable
-    with PrettyPrinting {
-  override protected def pretty: Pretty[this.type] = prettyOfObject[this.type]
-}
+    with PrettyPrintingFromCompanion
 object TestSubscriptionError {
-  case object RetryableError extends TestSubscriptionError
-  case object UnretryableError extends TestSubscriptionError
+  case object RetryableError extends TestSubscriptionError {
+    override def prettyCompanion: PrettyPrintingCompanion[RetryableError.type] =
+      RetryableErrorPrettyPrintingCompanion
+  }
+  private object RetryableErrorPrettyPrintingCompanion
+      extends PrettyPrintingCompanion[RetryableError.type] {
+    override protected val pretty: Pretty[RetryableError.type] = prettyOfObject[RetryableError.type]
+  }
+
+  case object UnretryableError extends TestSubscriptionError {
+    override def prettyCompanion: PrettyPrintingCompanion[UnretryableError.type] =
+      UnretryableErrorPrettyPrintingCompanion
+  }
+  private object UnretryableErrorPrettyPrintingCompanion
+      extends PrettyPrintingCompanion[UnretryableError.type] {
+    override protected val pretty: Pretty[UnretryableError.type] =
+      prettyOfObject[UnretryableError.type]
+  }
+
   case object RetryableExn extends Exception
   case object FatalExn extends Exception
 }

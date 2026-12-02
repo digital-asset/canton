@@ -3,10 +3,10 @@
 
 package com.digitalasset.canton.participant
 
-import com.digitalasset.canton.config.GeneratorsConfig
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeLong, PositiveInt}
+import com.digitalasset.canton.config.{GeneratorsConfig, SynchronizerTimeTrackerConfig}
 import com.digitalasset.canton.crypto.{Hash, Signature}
-import com.digitalasset.canton.data.{CantonTimestamp, DeduplicationPeriod}
+import com.digitalasset.canton.data.{CantonTimestamp, Counter, DeduplicationPeriod, GeneratorsData}
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.ledger.participant.state.{CompletionInfo, Update}
 import com.digitalasset.canton.participant.admin.data.ActiveContract
@@ -34,6 +34,13 @@ import com.digitalasset.canton.participant.admin.party.acsreplication.AcsReplica
   AgreementStatus,
   PersistentProgress,
 }
+import com.digitalasset.canton.participant.commitment.{
+  AcsDigestTrace,
+  ReceivedAcsCommitments,
+  SingleTrace,
+  TraceElement,
+  TraceGroup,
+}
 import com.digitalasset.canton.participant.protocol.party.acsreplication.{
   AcsReplicationSourceParticipantMessage,
   AcsReplicationTargetParticipantMessage,
@@ -52,11 +59,26 @@ import com.digitalasset.canton.participant.protocol.submission.{
   SubmissionTrackingData,
   TransactionSubmissionTrackingData,
 }
+import com.digitalasset.canton.participant.pruning.{
+  CommitmentContractMetadata,
+  CommitmentInspectContract,
+  ContractArchived,
+  ContractAssigned,
+  ContractCreated,
+  ContractState,
+  ContractStateOnSynchronizer,
+  ContractUnassigned,
+  ContractUnknown,
+}
 import com.digitalasset.canton.participant.synchronizer.{
   PendingLsuOperation,
   PendingOnboardingTransactions,
+  SynchronizerConnectionConfig,
 }
-import com.digitalasset.canton.protocol.LfContractId
+import com.digitalasset.canton.protocol.messages.{AcsCommitmentProtocolMessage, GeneratorsMessages}
+import com.digitalasset.canton.protocol.{GeneratorsProtocol, LfContractId, ReassignmentId}
+import com.digitalasset.canton.sequencing.{GeneratorsSequencing, SequencerConnections}
+import com.digitalasset.canton.time.{GeneratorsTime, NonNegativeFiniteDuration}
 import com.digitalasset.canton.topology.processing.EffectiveTime
 import com.digitalasset.canton.topology.transaction.SignedTopologyTransaction.GenericSignedTopologyTransaction
 import com.digitalasset.canton.topology.transaction.{GeneratorsTransaction, ParticipantPermission}
@@ -76,31 +98,42 @@ import com.digitalasset.canton.{
   LfPartyId,
   ReassignmentCounter,
   RepairCounter,
+  SynchronizerAlias,
 }
+import com.digitalasset.daml.lf.transaction.CreationTime
 import com.google.protobuf.ByteString
 import magnolify.scalacheck.auto.*
 import org.scalacheck.{Arbitrary, Gen}
 
 final class GeneratorsParticipant(
+    generatorsData: GeneratorsData,
+    generatorsProtocol: GeneratorsProtocol,
     generatorsTopology: GeneratorsTopology,
     generatorsTransaction: GeneratorsTransaction,
+    generatorsSequencing: GeneratorsSequencing,
+    generatorsMessages: GeneratorsMessages,
     generatorsLf: GeneratorsLf,
     version: ProtocolVersion,
 ) {
 
   import GeneratorsConfig.*
+  import GeneratorsTime.*
   import com.digitalasset.canton.Generators.*
   import generatorsTopology.*
+  import generatorsData.*
   import generatorsTransaction.*
+  import generatorsSequencing.*
+  import generatorsMessages.*
   import generatorsLf.*
   import com.digitalasset.canton.ledger.api.GeneratorsApi.*
+  import com.digitalasset.canton.GeneratorsLapi.arbCreatedEvent
   import com.digitalasset.canton.crypto.GeneratorsCrypto.*
 
   implicit val completionInfoArb: Arbitrary[CompletionInfo] = Arbitrary {
     for {
       actAs <- boundedListGen[LfPartyId]
       userId <- Arbitrary.arbitrary[LedgerUserId]
-      commandId <- ledgerSubmissionIdArb.arbitrary
+      commandId <- ledgerStringArb.arbitrary
       optDedupPeriod <- Gen.option(Arbitrary.arbitrary[DeduplicationPeriod])
       submissionId <- Gen.option(lfSubmissionIdArb.arbitrary)
       trafficCost <- Arbitrary.arbitrary[NonNegativeLong]
@@ -133,11 +166,17 @@ final class GeneratorsParticipant(
       rejectionCause <- Arbitrary.arbitrary[RejectionCause]
       physicalSynchronizerId <- Arbitrary.arbitrary[PhysicalSynchronizerId]
       transactionHash <- Gen.option(Arbitrary.arbitrary[Hash])
-    } yield TransactionSubmissionTrackingData.create(
+      maxSequencingTimeO <- Gen.option(Arbitrary.arbitrary[CantonTimestamp])
+    } yield TransactionSubmissionTrackingData(
       completionInfo,
       rejectionCause,
       physicalSynchronizerId,
-      transactionHash = transactionHash,
+      transactionHash,
+      maxSequencingTimeO,
+    )(
+      SubmissionTrackingData.protocolVersionRepresentativeFor(
+        physicalSynchronizerId.protocolVersion
+      )
     )
 
   val reassignmentSubmissionTrackingDataGen: Gen[ReassignmentSubmissionTrackingData] =
@@ -145,10 +184,16 @@ final class GeneratorsParticipant(
       completionInfo <- Arbitrary.arbitrary[CompletionInfo]
       rejectionCause <- Arbitrary.arbitrary[RejectionCause]
       physicalSynchronizerId <- Arbitrary.arbitrary[PhysicalSynchronizerId]
-    } yield ReassignmentSubmissionTrackingData.create(
+      maxSequencingTimeO <- Gen.option(Arbitrary.arbitrary[CantonTimestamp])
+    } yield ReassignmentSubmissionTrackingData(
       completionInfo,
       rejectionCause,
       physicalSynchronizerId,
+      maxSequencingTimeO,
+    )(
+      SubmissionTrackingData.protocolVersionRepresentativeFor(
+        physicalSynchronizerId.protocolVersion
+      )
     )
 
   implicit val submissionTrackingDataArg: Arbitrary[SubmissionTrackingData] =
@@ -167,16 +212,23 @@ final class GeneratorsParticipant(
     Arbitrary(Gen.chooseNum(0L, Long.MaxValue).map(ReassignmentCounter(_)))
 
   import com.daml.ledger.api.v2.state_service.ActiveContract as LapiActiveContract
+  import com.daml.ledger.api.v2.event.CreatedEvent
+
   implicit val activeContractArb: Arbitrary[ActiveContract] =
     Arbitrary(
       for {
         synchronizerId <- Arbitrary.arbitrary[SynchronizerId]
         reassignmentCounter <- Arbitrary.arbitrary[ReassignmentCounter]
-        // TODO(#26599): Add generator for LapiActiveContract
-        lapiActiveContract <- Gen.const(
-          LapiActiveContract(None, synchronizerId.toProtoPrimitive, reassignmentCounter.unwrap)
+        createdEventP <- Arbitrary.arbitrary[CreatedEvent]
+      } yield {
+        val lapiActiveContract = LapiActiveContract(
+          Some(createdEventP),
+          synchronizerId.toProtoPrimitive,
+          reassignmentCounter.unwrap,
+          None,
         )
-      } yield ActiveContract.create(lapiActiveContract)(version)
+        ActiveContract.create(lapiActiveContract)(version)
+      }
     )
 
   // If this pattern match is not exhaustive anymore, update the message generator below
@@ -444,6 +496,145 @@ final class GeneratorsParticipant(
           AcsReplicationTargetParticipantMessage.SendAcsUpTo(contractOrdinal),
         )
     } yield AcsReplicationTargetParticipantMessage.apply(instruction, version)
+  )
+
+  implicit val singleTraceArb: Arbitrary[SingleTrace] = Arbitrary(
+    for {
+      contractId <- Arbitrary.arbitrary[LfContractId]
+      reassignmentCounter <- Arbitrary.arbitrary[ReassignmentCounter]
+      isActivation <- Arbitrary.arbitrary[Boolean]
+      partyId1 <- Arbitrary.arbitrary[LfPartyId]
+      partyId2 <- Arbitrary.arbitrary[LfPartyId]
+    } yield SingleTrace(
+      contractId = contractId,
+      reassignmentCounter = reassignmentCounter,
+      partyId1 = partyId1,
+      partyId2 = partyId2,
+      isActivation = isActivation,
+    )
+  )
+
+  implicit val traceGroupArb: Arbitrary[TraceGroup] = Arbitrary(
+    for {
+      description <- Gen.stringOfN(20, Gen.alphaNumChar)
+      traces <- nonEmptyListGen[SingleTrace]
+      addedToHash <- Arbitrary.arbitrary[Boolean]
+    } yield TraceGroup(description = description, traces = traces, addedToHash = addedToHash)
+  )
+
+  implicit val traceElementArb: Arbitrary[TraceElement] =
+    arbitraryForAllSubclasses(classOf[TraceElement])(
+      GeneratorForClass(singleTraceArb.arbitrary, classOf[SingleTrace]),
+      GeneratorForClass(traceGroupArb.arbitrary, classOf[TraceGroup]),
+    )
+
+  implicit val acsDigestTraceArb: Arbitrary[AcsDigestTrace] = Arbitrary(
+    for {
+      traces <- nonEmptyListGen[TraceElement]
+    } yield AcsDigestTrace(traces)
+  )
+
+  implicit val commitmentContractMetadataArb: Arbitrary[CommitmentContractMetadata] = Arbitrary(
+    for {
+      cid <- Arbitrary.arbitrary[LfContractId]
+      reassignmentCounter <- Gen.long
+    } yield CommitmentContractMetadata(
+      cid = cid,
+      reassignmentCounter = Counter(reassignmentCounter),
+    )
+  )
+
+  implicit val contractCreatedArb: Arbitrary[ContractCreated] = genArbitrary
+  implicit val contractUnknownArb: Arbitrary[ContractUnknown] = genArbitrary
+  implicit val contractArchivedArb: Arbitrary[ContractArchived] = genArbitrary
+
+  implicit val contractAssignedArb: Arbitrary[ContractAssigned] = Arbitrary(
+    for {
+      reassignmentCounter <- Gen.long
+      reassignmentIdO <- Gen.option(Arbitrary.arbitrary[ReassignmentId])
+    } yield ContractAssigned(
+      reassignmentCounterTarget = Counter(reassignmentCounter),
+      reassignmentId = reassignmentIdO,
+    )
+  )
+
+  implicit val contractUnassignedArb: Arbitrary[ContractUnassigned] = Arbitrary(
+    for {
+      synchronizerId <- Arbitrary.arbitrary[SynchronizerId]
+      reassignmentCounter <- Gen.long
+      reassignmentIdO <- Gen.option(Arbitrary.arbitrary[ReassignmentId])
+    } yield ContractUnassigned(
+      targetSynchronizerId = synchronizerId,
+      reassignmentCounterSrc = Counter(reassignmentCounter),
+      reassignmentId = reassignmentIdO,
+    )
+  )
+
+  implicit val contractStateArb: Arbitrary[ContractState] =
+    arbitraryForAllSubclasses(classOf[ContractState])(
+      GeneratorForClass(contractCreatedArb.arbitrary, classOf[ContractCreated]),
+      GeneratorForClass(contractArchivedArb.arbitrary, classOf[ContractArchived]),
+      GeneratorForClass(contractAssignedArb.arbitrary, classOf[ContractAssigned]),
+      GeneratorForClass(contractUnassignedArb.arbitrary, classOf[ContractUnassigned]),
+      GeneratorForClass(contractUnknownArb.arbitrary, classOf[ContractUnknown]),
+    )
+
+  implicit val contractStateOnSynchronizerArb: Arbitrary[ContractStateOnSynchronizer] = Arbitrary(
+    for {
+      synchronizerId <- Arbitrary.arbitrary[SynchronizerId]
+      contractState <- Arbitrary.arbitrary[ContractState]
+    } yield ContractStateOnSynchronizer(
+      synchronizerId = synchronizerId,
+      contractState = contractState,
+    )
+  )
+
+  implicit val commitmentInspectContractArb: Arbitrary[CommitmentInspectContract] = Arbitrary(
+    for {
+      cid <- Arbitrary.arbitrary[LfContractId]
+      activeOnExpectedSynchronizer <- Arbitrary.arbitrary[Boolean]
+      contract <- Gen.option(
+        generatorsProtocol
+          .contractInstanceArb(genTime = Arbitrary.arbitrary[CreationTime.CreatedAt])
+          .arbitrary
+      )
+      state <- nonEmptyListGen[ContractStateOnSynchronizer]
+    } yield CommitmentInspectContract(
+      cid = cid,
+      activeOnExpectedSynchronizer = activeOnExpectedSynchronizer,
+      contract = contract,
+      state = state,
+    )
+  )
+
+  implicit val synchronizerConnectionConfigArb: Arbitrary[SynchronizerConnectionConfig] = Arbitrary(
+    for {
+      synchronizerAlias <- Arbitrary.arbitrary[SynchronizerAlias]
+      sequencerConnections <- Arbitrary.arbitrary[SequencerConnections]
+      manualConnect <- Arbitrary.arbitrary[Boolean]
+      psidO <- Gen.option(Arbitrary.arbitrary[PhysicalSynchronizerId])
+      priority <- Arbitrary.arbitrary[Int]
+      initialRetryDelayO <- Gen.option(Arbitrary.arbitrary[NonNegativeFiniteDuration])
+      maxRetryDelayO <- Gen.option(Arbitrary.arbitrary[NonNegativeFiniteDuration])
+      timeTracker <- Arbitrary.arbitrary[SynchronizerTimeTrackerConfig]
+      initializeFromTrustedSynchronizer <- Arbitrary.arbitrary[Boolean]
+      disableAuthorizedStoreDispatching <- Arbitrary.arbitrary[Boolean]
+    } yield SynchronizerConnectionConfig(
+      synchronizerAlias = synchronizerAlias,
+      sequencerConnections = sequencerConnections,
+      manualConnect = manualConnect,
+      psid = psidO,
+      priority = priority,
+      initialRetryDelay = initialRetryDelayO,
+      maxRetryDelay = maxRetryDelayO,
+      timeTracker = timeTracker,
+      initializeFromTrustedSynchronizer = initializeFromTrustedSynchronizer,
+      disableAuthorizedStoreDispatching = disableAuthorizedStoreDispatching,
+    )
+  )
+
+  implicit val receivedAcsCommitmentsArb: Arbitrary[ReceivedAcsCommitments] = Arbitrary(
+    nonEmptyListGen[AcsCommitmentProtocolMessage].map(ReceivedAcsCommitments.apply)
   )
 
   implicit val pendingLsuOperationArb: Arbitrary[PendingLsuOperation] =

@@ -5,7 +5,7 @@ package com.digitalasset.canton.synchronizer.block.update
 
 import cats.data.EitherT
 import com.digitalasset.canton.config.ProcessingTimeout
-import com.digitalasset.canton.config.RequireTypes.PositiveInt
+import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, PositiveInt}
 import com.digitalasset.canton.crypto.{
   HashPurpose,
   KeyName,
@@ -14,9 +14,12 @@ import com.digitalasset.canton.crypto.{
   SynchronizerSnapshotSyncCryptoApi,
 }
 import com.digitalasset.canton.data.CantonTimestamp
+import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.lifecycle.{CloseContext, FlagCloseable, FutureUnlessShutdown}
 import com.digitalasset.canton.logging.SuppressionRule
+import com.digitalasset.canton.protocol.SynchronizerParameters.MaxRequestSize
+import com.digitalasset.canton.protocol.{DynamicSynchronizerParameters, SynchronizerParameters}
 import com.digitalasset.canton.sequencing.protocol.ProtocolObjectTestUtils.normalizeSubmissionRequest
 import com.digitalasset.canton.sequencing.protocol.{
   AllMembersOfSynchronizer,
@@ -935,6 +938,258 @@ class BlockUpdateGeneratorImplTest
             Traced(RawLedgerBlock(1L, aTimestamp.toMicros, Seq.empty, None))
           )
           .value shouldBe BlockEvents(1L, aTimestamp, Seq.empty, None)
+      }
+    }
+  }
+
+  "BlockUpdateGeneratorImpl signature prevalidation" should {
+    val sender = topologyTransactionFactory.participant1
+    val smallMaxRequestSize = MaxRequestSize(NonNegativeInt.tryCreate(20_000))
+    val largeMaxRequestSize = MaxRequestSize(NonNegativeInt.tryCreate(100_000))
+    // Each envelope fits the per-envelope budget, but together they exceed `smallMaxRequestSize`
+    val oversizedEnvelopes =
+      Seq.fill(3)(ByteString.copyFrom(new Array[Byte](smallMaxRequestSize.unwrap / 2)))
+    val smallEnvelopes = Seq(ByteString.copyFromUtf8("content"))
+
+    def withMaxRequestSize(maxRequestSize: MaxRequestSize) =
+      DynamicSynchronizerParameters
+        .defaultValues(testedProtocolVersion)
+        .tryUpdate(maxRequestSize = maxRequestSize)
+
+    /** The approximate snapshot used for prevalidation is at the epoch and the snapshot used for
+      * processing is at `aTimestamp`, so the two can see different values of `maxRequestSize`.
+      */
+    def mkTopology(
+        approximateMaxRequestSize: MaxRequestSize,
+        exactMaxRequestSize: MaxRequestSize,
+    ) = {
+      val switchTs = aTimestamp.immediatePredecessor
+      TestingTopology(
+        synchronizerParameters = List(
+          SynchronizerParameters.WithValidity(
+            validFrom = CantonTimestamp.MinValue,
+            validUntil = Some(switchTs),
+            parameter = withMaxRequestSize(approximateMaxRequestSize),
+          ),
+          SynchronizerParameters.WithValidity(
+            validFrom = switchTs,
+            validUntil = None,
+            parameter = withMaxRequestSize(exactMaxRequestSize),
+          ),
+        )
+      ).withSimpleParticipants(sender).build(loggerFactory)
+    }
+
+    def signedSendRequest(topology: TestingIdentityFactory, envelopeContents: Seq[ByteString]) = {
+      val senderSigningKey = topology.crypto.cryptoPublicStore
+        .findSigningKeyIdByName(
+          KeyName.tryCreate(s"${sender.toProtoPrimitive}-${SigningKeyUsage.Protocol}")
+        )
+        .value
+        .futureValueUS
+        .getOrElse(fail(s"No protocol signing key found for $sender"))
+      def sign(purpose: HashPurpose, bytes: ByteString) =
+        topology.crypto.privateCrypto
+          .sign(
+            topology.crypto.pureCrypto.digest(purpose, bytes),
+            senderSigningKey.fingerprint,
+            SigningKeyUsage.ProtocolOnly,
+          )
+          .valueOrFailShutdown("Failed to sign")
+      for {
+        envelopes <- Future.traverse(envelopeContents.toList) { content =>
+          sign(HashPurpose.SignedProtocolMessageSignature, content).map(signature =>
+            ClosedUncompressedEnvelope
+              .create(content, Recipients.cc(sender), Seq(signature), testedProtocolVersion)
+          )
+        }
+        request = SubmissionRequest.tryCreate(
+          sender,
+          MessageId.randomMessageId(),
+          Batch[ClosedEnvelope](envelopes, testedProtocolVersion),
+          CantonTimestamp.MaxValue,
+          None,
+          None,
+          testedProtocolVersion,
+        )
+        requestSignature <- sign(
+          HashPurpose.SubmissionRequestSignature,
+          request.getCryptographicEvidence,
+        )
+      } yield SignedContent(request, requestSignature, Some(ts1), testedProtocolVersion)
+    }
+
+    /** Runs a send through extraction, signature prevalidation and processing at `aTimestamp`.
+      *
+      * @return
+      *   whether the send was prevalidated, and its submission outcome
+      */
+    def prevalidateAndProcess(
+        envelopeContents: Seq[ByteString],
+        approximateMaxRequestSize: MaxRequestSize = smallMaxRequestSize,
+        exactMaxRequestSize: MaxRequestSize = smallMaxRequestSize,
+        enablePrevalidation: Boolean = true,
+    ): Future[(Boolean, SubmissionOutcome)] = {
+      val topology = mkTopology(approximateMaxRequestSize, exactMaxRequestSize)
+      val syncCryptoApi =
+        topology.forOwnerAndSynchronizer(sequencerId, physicalSynchronizerId, aTimestamp)
+      // Building a topology snapshot also generates the members' keys
+      syncCryptoApi.ipsSnapshot(aTimestamp)(TraceContext.empty).futureValueUS.discard
+
+      val memberValidator = mock[SequencerMemberValidator]
+      when(
+        memberValidator.isMemberRegisteredAt(eqTo(sender), any[CantonTimestamp])(anyTraceContext)
+      ).thenReturn(FutureUnlessShutdown.pure(true))
+      when(
+        memberValidator.areMembersRegisteredAt(any[Seq[Member]], any[CantonTimestamp])(
+          anyTraceContext
+        )
+      ).thenReturn(FutureUnlessShutdown.pure(Map[Member, Boolean](sender -> true)))
+      val rateLimitManager = mock[SequencerRateLimitManager]
+      when(
+        rateLimitManager.validateRequestAndConsumeTraffic(
+          any[SubmissionRequest],
+          any[CantonTimestamp],
+          any[com.digitalasset.canton.topology.client.TopologySnapshot],
+          any[Option[CantonTimestamp]],
+          any[Option[CantonTimestamp]],
+          anyBoolean,
+          any[com.digitalasset.canton.topology.SequencerId],
+        )(anyTraceContext, any[CloseContext])
+      ).thenReturn(EitherT.rightT[FutureUnlessShutdown, SequencerRateLimitError](None))
+
+      val blockUpdateGenerator =
+        new BlockUpdateGeneratorImpl(
+          syncCryptoApi,
+          sequencerId,
+          rateLimitManager,
+          drSequencingTimeUpperBound = None,
+          getAnnouncedLsu = None,
+          consistencyChecks = true,
+          parameters = parameters.copy(enablePrevalidation = enablePrevalidation),
+          metrics,
+          memberValidator,
+          loggerFactory,
+        )
+      val state = BlockUpdateGenerator.AccumulatedStateProcessingBlocks(
+        lastBlockTs = aTimestamp.immediatePredecessor,
+        lastChunkTs = aTimestamp.immediatePredecessor,
+        latestSequencerEventTimestamp = None,
+        latestPendingTopologyTransactionTimestamp = None,
+        inFlightAggregations = InFlightAggregations.empty,
+      )
+      for {
+        signedRequest <- signedSendRequest(topology, envelopeContents)
+        // Go through the raw block event, so that the envelopes are parsed as compressed
+        // envelopes with the per-envelope decompression budget, as for ordered events.
+        blockEvents = blockUpdateGenerator
+          .extractBlockEvents(
+            Traced(
+              RawLedgerBlock(
+                1L,
+                aTimestamp.toMicros,
+                Seq(
+                  Traced(
+                    RawBlockEvent.Send(
+                      signedRequest.toByteString,
+                      aTimestamp.toMicros,
+                      sequencerId.toProtoPrimitive,
+                    )
+                  )(TraceContext.empty)
+                ),
+                tickTopologyAtMicrosFromEpoch = None,
+              )
+            )(TraceContext.empty)
+          )
+          .value
+        prevalidatedChunk <- blockUpdateGenerator
+          .prevalidateSignatures(
+            NextChunk(
+              1L,
+              0,
+              NonEmpty
+                .from(
+                  blockEvents.events.map(event =>
+                    TracedPossiblyPrevalidated.notValidated(event.value)(event.traceContext)
+                  )
+                )
+                .getOrElse(fail("Expected a block event")),
+            ),
+            PositiveInt.two,
+          )
+          .failOnShutdown
+        prevalidated = prevalidatedChunk match {
+          case NextChunk(_, _, events) =>
+            events.forgetNE.loneElement.value shouldBe a[Send]
+            events.forgetNE.loneElement.prevalidated
+          case other => fail(s"Expected a next chunk, got $other")
+        }
+        result <- loggerFactory
+          .suppress(SuppressionRule.LevelAndAbove(Level.WARN))(
+            blockUpdateGenerator.processBlockChunk(state, prevalidatedChunk)
+          )
+          .failOnShutdown
+      } yield result._2 match {
+        case update: ChunkUpdate => prevalidated -> update.submissionsOutcomes.loneElement
+        case other => fail(s"Expected a chunk update, got $other")
+      }
+    }
+
+    def assertRejected(outcome: SubmissionOutcome): Assertion =
+      outcome should not be a[SubmissionOutcome.Deliver]
+
+    "prevalidate and deliver a request within the decompression budget" in {
+      prevalidateAndProcess(smallEnvelopes).map { case (prevalidated, outcome) =>
+        prevalidated shouldBe true
+        outcome shouldBe a[SubmissionOutcome.Deliver]
+      }
+    }
+
+    "neither prevalidate nor deliver a request that exceeds the cumulative decompression budget" in {
+      prevalidateAndProcess(oversizedEnvelopes).map { case (prevalidated, outcome) =>
+        prevalidated shouldBe false
+        assertRejected(outcome)
+      }
+    }
+
+    "deliver a request that exceeds only the approximate maxRequestSize" in {
+      prevalidateAndProcess(
+        oversizedEnvelopes,
+        approximateMaxRequestSize = smallMaxRequestSize,
+        exactMaxRequestSize = largeMaxRequestSize,
+      ).map { case (prevalidated, outcome) =>
+        prevalidated shouldBe false
+        outcome shouldBe a[SubmissionOutcome.Deliver]
+      }
+    }
+
+    "reject a request that exceeds only the exact maxRequestSize" in {
+      prevalidateAndProcess(
+        oversizedEnvelopes,
+        approximateMaxRequestSize = largeMaxRequestSize,
+        exactMaxRequestSize = smallMaxRequestSize,
+      ).map { case (prevalidated, outcome) =>
+        prevalidated shouldBe true
+        assertRejected(outcome)
+      }
+    }
+
+    "produce the same outcome with and without prevalidation" in {
+      // Run sequentially: log suppression does not support concurrent calls
+      def outcomeKinds(envelopeContents: Seq[ByteString]) =
+        for {
+          (_, withPrevalidation) <- prevalidateAndProcess(envelopeContents)
+          (_, withoutPrevalidation) <- prevalidateAndProcess(
+            envelopeContents,
+            enablePrevalidation = false,
+          )
+        } yield Seq(withPrevalidation.getClass, withoutPrevalidation.getClass)
+      for {
+        small <- outcomeKinds(smallEnvelopes)
+        oversized <- outcomeKinds(oversizedEnvelopes)
+      } yield {
+        small.distinct.loneElement shouldBe classOf[SubmissionOutcome.Deliver]
+        oversized.distinct should have size 1
       }
     }
   }

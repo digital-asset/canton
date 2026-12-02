@@ -173,7 +173,6 @@ trait PrettyUtil {
     // Need to restrict to Product subtypes as the Walker cannot faithfully deal with arbitrary types.
     new Walker {
       override def additionalHandlers: PartialFunction[Any, Tree] = {
-        case p: PrettyPrinting if !c.runtimeClass.isInstance(p) => p.prettyInternal.treeOf(p)
         case p: PrettyPrintingFromCompanion if !c.runtimeClass.isInstance(p) =>
           p.prettyCompanion.prettyInternal.treeOf(p)
         case p: Product if p.productArity == 0 => treeOfString(p.productPrefix)
@@ -225,12 +224,14 @@ object PrettyUtil extends PrettyUtil {
 
 /** A trait for case classes that should be pretty-printed with their name only.
   */
-trait PrettyNameOnlyCase extends Product with PrettyPrinting {
-  @SuppressWarnings(Array("org.wartremover.warts.Product"))
-  override protected def pretty: Pretty[this.type] = prettyOfObject
+trait PrettyNameOnlyCase extends Product with PrettyPrintingFromCompanion {
+  override def prettyCompanion: PrettyPrintingCompanion[this.type] = PrettyNameOnlyCase
 }
-object PrettyNameOnlyCase {
+object PrettyNameOnlyCase extends PrettyPrintingCompanion[PrettyNameOnlyCase] {
   import scala.language.implicitConversions
+
+  @SuppressWarnings(Array("org.wartremover.warts.Product"))
+  override protected val pretty: Pretty[PrettyNameOnlyCase] = prettyOfObject
 
   implicit def toString(pt: PrettyNameOnlyCase): String = pt.toString
 }

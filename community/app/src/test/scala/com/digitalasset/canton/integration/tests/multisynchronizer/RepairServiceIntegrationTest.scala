@@ -24,7 +24,6 @@ import com.digitalasset.canton.integration.{
   CommunityIntegrationTest,
   ConfigTransforms,
   EnvironmentDefinition,
-  EnvironmentSetupPlugin,
   SharedEnvironment,
 }
 import com.digitalasset.canton.participant.util.JavaCodegenUtil.*
@@ -33,7 +32,7 @@ import com.digitalasset.canton.topology.transaction.ParticipantPermission.Submis
 
 import scala.jdk.CollectionConverters.*
 
-abstract class RepairServiceIntegrationTest
+final class RepairServiceIntegrationTest
     extends CommunityIntegrationTest
     with AcsInspection
     with SharedEnvironment
@@ -45,9 +44,17 @@ abstract class RepairServiceIntegrationTest
   private var payer: PartyId = _
   private var owner: PartyId = _
 
-  protected def plugin: EnvironmentSetupPlugin
-
-  registerPlugin(plugin)
+  registerPlugin(
+    new UseBftSequencer(
+      loggerFactory,
+      sequencerGroups = MultiSynchronizer(
+        Seq(
+          Set(InstanceName.tryCreate("sequencer1"), InstanceName.tryCreate("sequencer2")),
+          Set(InstanceName.tryCreate("sequencer3"), InstanceName.tryCreate("sequencer4")),
+        )
+      ),
+    )
+  )
   registerPlugin(new UsePostgres(loggerFactory))
 
   override lazy val environmentDefinition: EnvironmentDefinition =
@@ -200,17 +207,4 @@ abstract class RepairServiceIntegrationTest
       }
     }
   }
-}
-
-class ReferenceRepairServiceIntegrationTest extends RepairServiceIntegrationTest {
-  override protected lazy val plugin =
-    new UseBftSequencer(
-      loggerFactory,
-      sequencerGroups = MultiSynchronizer(
-        Seq(
-          Set(InstanceName.tryCreate("sequencer1"), InstanceName.tryCreate("sequencer2")),
-          Set(InstanceName.tryCreate("sequencer3"), InstanceName.tryCreate("sequencer4")),
-        )
-      ),
-    )
 }

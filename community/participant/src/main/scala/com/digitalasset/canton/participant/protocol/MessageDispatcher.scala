@@ -44,10 +44,7 @@ import com.digitalasset.canton.participant.protocol.reassignment.{
   AssignmentProcessor,
   UnassignmentProcessor,
 }
-import com.digitalasset.canton.participant.protocol.submission.{
-  InFlightSubmissionSynchronizerTracker,
-  SequencedSubmission,
-}
+import com.digitalasset.canton.participant.protocol.submission.InFlightSubmissionSynchronizerTracker
 import com.digitalasset.canton.participant.pruning.AcsCommitmentProcessor
 import com.digitalasset.canton.participant.sync.SyncServiceError.SyncServiceAlarm
 import com.digitalasset.canton.protocol.Phase37Processor.PublishUpdateViaRecordOrderPublisher
@@ -251,9 +248,9 @@ trait MessageDispatcher { this: NamedLogging =>
     */
   protected def processBatch(
       sequencerCounter: SequencerCounter,
-      eventE: WithOpeningErrors[AggregatedSignedContent[Deliver[Batch[DefaultOpenEnvelope]]]],
+      event: WithOpeningErrors[AggregatedSignedContent[Deliver[Batch[DefaultOpenEnvelope]]]],
   )(implicit traceContext: TraceContext): ProcessingResult = {
-    val deliver = eventE.event.content
+    val deliver = event.event.content
     // TODO(#13883) Validate the topology timestamp
     // TODO(#13883) Centralize the topology timestamp constraints in a single place so that they are well-documented
     val Deliver(_pts, ts, _, _, batch, _) = deliver
@@ -283,7 +280,7 @@ trait MessageDispatcher { this: NamedLogging =>
       )
       acsCommitmentResult <- processAcsCommitmentEnvelopes(envelopesWithCorrectSynchronizerId, ts)
       transactionReassignmentResult <- processTransactionAndReassignmentMessages(
-        eventE,
+        event,
         sequencerCounter,
         ts,
         envelopesWithCorrectSynchronizerId,
@@ -354,11 +351,11 @@ trait MessageDispatcher { this: NamedLogging =>
       confirmationResults,
     ) match {
       // Regular confirmation result
-      case (Seq(), Seq(), Seq(msg)) =>
-        val viewType = msg.protocolMessage.message.viewType
+      case (Seq(), Seq(), Seq(confirmationResult)) =>
+        val viewType = confirmationResult.protocolMessage.message.viewType
         val processor = tryProtocolProcessor(viewType)
 
-        doProcess(ResultKind(viewType, () => processor.processResult(sc, event)))
+        doProcess(ResultKind(viewType, () => processor.processResult(sc, ts, confirmationResult)))
 
       case _ =>
         // Alarm about invalid confirmation result messages
@@ -671,7 +668,7 @@ trait MessageDispatcher { this: NamedLogging =>
             _,
           ) =>
         // The event was submitted by the current participant iff the message ID is set.
-        messageIdO.map(_ -> SequencedSubmission(timestamp))
+        messageIdO.map(_ -> timestamp)
       case DeliverError(
             _previousTimestamp,
             _timestamp,
@@ -684,10 +681,10 @@ trait MessageDispatcher { this: NamedLogging =>
         None
     }
     // In case of duplicate messageIds, we want to keep the earliest submission, but `toMap` keeps the latest
-    val receiptsMap = receipts.foldLeft(Map.empty[MessageId, SequencedSubmission]) {
-      case (map, (msgId, submission)) if map.contains(msgId) =>
+    val receiptsMap = receipts.foldLeft(Map.empty[MessageId, CantonTimestamp]) {
+      case (map, (msgId, sequencingTime)) if map.contains(msgId) =>
         logger.warn(
-          s"Ignoring duplicate $submission for messageId $msgId when observing sequencing"
+          s"Ignoring duplicate sequencing at $sequencingTime for messageId $msgId when observing sequencing"
         )
         map
       case (map, receipt) => map + receipt

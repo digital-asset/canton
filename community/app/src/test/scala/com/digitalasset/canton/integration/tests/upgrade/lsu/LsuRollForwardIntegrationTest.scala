@@ -5,7 +5,6 @@ package com.digitalasset.canton.integration.tests.upgrade.lsu
 
 import cats.syntax.option.*
 import com.daml.metrics.api.MetricQualification
-import com.digitalasset.canton.ProtoDeserializationError.ProtoDeserializationFailure
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, PositiveInt, PositiveLong}
 import com.digitalasset.canton.console.{
   CommandFailure,
@@ -33,6 +32,8 @@ import com.digitalasset.canton.ledger.participant.state.SynchronizerIndex
 import com.digitalasset.canton.logging.SuppressingLogger.LogEntryOptionality
 import com.digitalasset.canton.logging.{LogEntry, SuppressionRule}
 import com.digitalasset.canton.metrics.{MetricsConfig, MetricsReporterConfig}
+import com.digitalasset.canton.participant.admin.data.LsuForceFlag
+import com.digitalasset.canton.participant.admin.data.LsuForceFlag.AllowNonConsecutiveSerial
 import com.digitalasset.canton.participant.store.SynchronizerConnectionConfigStore.{
   LsuSource,
   UnknownPsid,
@@ -210,6 +211,9 @@ abstract class LsuRollForwardIntegrationTest
   private var fixture1: Fixture = _
   private var fixture2: Fixture = _
 
+  private val forceNonConsecutiveSerial: Set[LsuForceFlag] =
+    Set(LsuForceFlag.AllowNonConsecutiveSerial)
+
   private var bank: PartyId = _
   private var alice: PartyId = _
   private var bob: PartyId = _
@@ -343,6 +347,8 @@ abstract class LsuRollForwardIntegrationTest
       import env.*
 
       IouSyntax.createIou(participant1)(bank, alice, 3.0)
+      // The roll forward has to transfer this purchase, which is made on the broken synchronizer
+      purchaseTrafficForUnregisteredMember(sequencer3)
       wally = participant2.parties.enable("Wally")
 
       lastTopologyActivityS2 = participant2.topology.party_to_participant_mappings
@@ -383,7 +389,8 @@ abstract class LsuRollForwardIntegrationTest
         ),
         oldSynchronizerOwners = null, // it should not be used
         newPV = testedProtocolVersion, // potentially a downgrade
-        newSerial = fixture1.newPsid.serial.increment.value.toNonNegative,
+        // not consecutive: allows to check that force flag is required
+        newSerial = NonNegativeInt.tryCreate(fixture1.newPsid.serial.unwrap + 2),
       )
 
       fixture2.newSynchronizerNodes.all.start()
@@ -474,6 +481,7 @@ abstract class LsuRollForwardIntegrationTest
           participant1.synchronizers.perform_manual_lsu(
             currentPsid = fixture2.currentPsid,
             successorPsid = fixture2.newPsid,
+            forceFlags = forceNonConsecutiveSerial,
             upgradeTime = upgradeTime.some, // is smaller than the clean synchronizer index
             sequencerSuccessors =
               Map(sequencer1.id -> sequencer5.sequencerConnection.transformInto[GrpcConnection]),
@@ -489,6 +497,24 @@ abstract class LsuRollForwardIntegrationTest
       )
     }
 
+    "manual upgrade fails without the force flag if the serial is not consecutive" in {
+      implicit env =>
+        import env.*
+
+        loggerFactory.assertThrowsAndLogs[CommandFailure](
+          participant1.synchronizers.perform_manual_lsu(
+            currentPsid = fixture2.currentPsid,
+            successorPsid = fixture2.newPsid,
+            upgradeTime = None,
+            sequencerSuccessors = Map(
+              sequencer1.id -> sequencer5.sequencerConnection.transformInto[GrpcConnection],
+              sequencer2.id -> sequencer6.sequencerConnection.transformInto[GrpcConnection],
+            ),
+          ),
+          _.errorMessage should (include("plus one") and include("AllowNonConsecutiveSerial")),
+        )
+    }
+
     "manual upgrade fails if the list of successors is empty" in { implicit env =>
       import env.*
 
@@ -497,6 +523,7 @@ abstract class LsuRollForwardIntegrationTest
         participant1.synchronizers.perform_manual_lsu(
           currentPsid = fixture2.currentPsid,
           successorPsid = fixture2.newPsid,
+          forceFlags = forceNonConsecutiveSerial,
           upgradeTime = Option.when(isOnline)(upgradeTime1),
           sequencerSuccessors = Map(), // should not be empty
         ),
@@ -514,6 +541,7 @@ abstract class LsuRollForwardIntegrationTest
           participant2.synchronizers.perform_manual_lsu(
             currentPsid = fixture2.currentPsid,
             successorPsid = fixture2.newPsid,
+            forceFlags = forceNonConsecutiveSerial,
             upgradeTime = Option.when(isOnline)(upgradeTime2),
             sequencerSuccessors =
               Map(sequencer1.id -> sequencer5.sequencerConnection.transformInto[GrpcConnection]),
@@ -541,13 +569,11 @@ abstract class LsuRollForwardIntegrationTest
               sequencer1.id -> sequencer5.sequencerConnection.transformInto[GrpcConnection],
               sequencer2.id -> sequencer6.sequencerConnection.transformInto[GrpcConnection],
             ),
+            forceFlags = Set(AllowNonConsecutiveSerial),
           ),
-          entry => {
-            entry.shouldBeCantonErrorCode(ProtoDeserializationFailure)
-            entry.errorMessage should include(
-              "Current and successor physical synchronizer ids must have same logical ids"
-            )
-          },
+          _.errorMessage should include(
+            "Current and successor physical synchronizer ids must have same logical ids"
+          ),
         )
 
         // a mismatch in the logical synchronizer id is caught before the LSU is kicked off and
@@ -576,6 +602,7 @@ abstract class LsuRollForwardIntegrationTest
             participant1.synchronizers.perform_manual_lsu(
               currentPsid = fixture2.currentPsid,
               successorPsid = wrongPsid,
+              forceFlags = forceNonConsecutiveSerial,
               upgradeTime = None,
               sequencerSuccessors = Map(
                 sequencer1.id -> sequencer5.sequencerConnection.transformInto[GrpcConnection],
@@ -655,6 +682,7 @@ abstract class LsuRollForwardIntegrationTest
           participant1.synchronizers.perform_manual_lsu(
             currentPsid = fixture2.currentPsid,
             successorPsid = fixture2.newPsid,
+            forceFlags = forceNonConsecutiveSerial,
             upgradeTime = None,
             sequencerSuccessors = Map(
               sequencer1.id -> sequencer3.sequencerConnection.transformInto[GrpcConnection],
@@ -699,6 +727,7 @@ abstract class LsuRollForwardIntegrationTest
           participant1.synchronizers.perform_manual_lsu(
             currentPsid = fixture2.currentPsid,
             successorPsid = fixture2.newPsid,
+            forceFlags = forceNonConsecutiveSerial,
             upgradeTime = Option.when(isOnline)(upgradeTime1),
             sequencerSuccessors =
               Map(sequencer1.id -> sequencer5.sequencerConnection.transformInto[GrpcConnection]),
@@ -720,6 +749,7 @@ abstract class LsuRollForwardIntegrationTest
           participant2.synchronizers.perform_manual_lsu(
             currentPsid = fixture2.currentPsid,
             successorPsid = fixture2.newPsid,
+            forceFlags = forceNonConsecutiveSerial,
             upgradeTime = Option.when(isOnline)(upgradeTime2),
             sequencerSuccessors = Map(
               sequencer1.id -> sequencer5.sequencerConnection.transformInto[GrpcConnection],
@@ -749,6 +779,7 @@ abstract class LsuRollForwardIntegrationTest
       def performManualLsu() = participant3.synchronizers.perform_manual_lsu(
         currentPsid = fixture2.currentPsid,
         successorPsid = fixture2.newPsid,
+        forceFlags = forceNonConsecutiveSerial,
         upgradeTime = Option.when(isOnline)(upgradeTime3),
         sequencerSuccessors =
           Map(sequencer1.id -> sequencer5.sequencerConnection.transformInto[GrpcConnection]),
@@ -783,6 +814,7 @@ abstract class LsuRollForwardIntegrationTest
         participant3.synchronizers.perform_manual_lsu(
           currentPsid = fixture2.currentPsid,
           successorPsid = fixture2.newPsid,
+          forceFlags = forceNonConsecutiveSerial,
           upgradeTime = Option.when(isOnline)(upgradeTime3),
           sequencerSuccessors =
             Map(sequencer1.id -> sequencer5.sequencerConnection.transformInto[GrpcConnection]),
@@ -799,6 +831,7 @@ abstract class LsuRollForwardIntegrationTest
       )
 
       waitForTargetTimeOnSequencer(sequencer5, environment.clock.now, logger)
+      purchaseTrafficForUnregisteredMember(sequencer5)
 
       participants.all.forall(_.synchronizers.is_connected(fixture2.newPsid)) shouldBe true
 
@@ -844,6 +877,7 @@ abstract class LsuRollForwardIntegrationTest
         participant3.synchronizers.perform_manual_lsu(
           currentPsid = fixture2.currentPsid,
           successorPsid = fixture2.newPsid,
+          forceFlags = forceNonConsecutiveSerial,
           upgradeTime = Option.when(isOnline)(upgradeTime3),
           sequencerSuccessors =
             Map(sequencer1.id -> sequencer5.sequencerConnection.transformInto[GrpcConnection]),
@@ -856,6 +890,7 @@ abstract class LsuRollForwardIntegrationTest
         participant3.synchronizers.perform_manual_lsu(
           currentPsid = fixture2.currentPsid,
           successorPsid = fixture2.newPsid,
+          forceFlags = forceNonConsecutiveSerial,
           upgradeTime = cleanSynchronizerIndex(participant3).recordTime.some,
           sequencerSuccessors =
             Map(sequencer1.id -> sequencer5.sequencerConnection.transformInto[GrpcConnection]),

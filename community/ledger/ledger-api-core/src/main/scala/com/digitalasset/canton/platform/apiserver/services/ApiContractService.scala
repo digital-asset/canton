@@ -21,8 +21,8 @@ import com.digitalasset.canton.logging.LoggingContextWithTrace.implicitExtractTr
 import com.digitalasset.canton.logging.{LoggingContextWithTrace, NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.participant.store.PersistedContractInstance
 import com.digitalasset.canton.platform.store.LedgerApiContractStore
-import com.digitalasset.canton.platform.store.dao.EventProjectionProperties
 import com.digitalasset.canton.platform.store.dao.EventProjectionProperties.Projection
+import com.digitalasset.canton.platform.store.dao.TemplatePartyEventProjectionProperties
 import com.digitalasset.canton.platform.store.dao.events.LfValueTranslation
 import com.digitalasset.canton.tracing.TraceContextGrpc
 import com.digitalasset.daml.lf.data.Ref
@@ -72,7 +72,7 @@ final class ApiContractService(
       )
     } yield lfValueTranslation
       .toApiCreatedEvent(
-        eventProjectionProperties = EventProjectionProperties(
+        eventProjectionProperties = TemplatePartyEventProjectionProperties(
           verbose = false,
           witnessTemplateProjections = Map(
             // witness wildcard

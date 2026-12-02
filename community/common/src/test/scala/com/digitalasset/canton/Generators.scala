@@ -3,11 +3,16 @@
 
 package com.digitalasset.canton
 
+import com.daml.tracing.SpanAttribute
 import com.digitalasset.canton.config.CantonRequireTypes.{
   AbstractLengthLimitedString,
   LengthLimitedStringCompanion,
+  String255,
 }
+import com.digitalasset.canton.config.GeneratorsConfig
+import com.digitalasset.canton.tracing.{SerializableTraceContext, TraceContext}
 import com.digitalasset.canton.version.IgnoreInSerializationTestExhaustivenessCheck
+import com.digitalasset.daml.lf.data.Ref.LedgerString
 import com.digitalasset.nonempty.NonEmpty
 import com.google.protobuf.ByteString
 import org.reflections.Reflections
@@ -17,6 +22,8 @@ import scala.collection.concurrent.TrieMap
 import scala.jdk.CollectionConverters.*
 
 object Generators {
+  import GeneratorsConfig.*
+
   private val containerMaxSize: Int = 4
 
   implicit val byteStringArb: Arbitrary[ByteString] = Arbitrary(
@@ -29,12 +36,34 @@ object Generators {
   implicit val commandIdArb: Arbitrary[CommandId] = Arbitrary(
     Gen.stringOfN(32, Gen.alphaNumChar).map(CommandId.assertFromString)
   )
-  implicit val ledgerSubmissionIdArb: Arbitrary[LedgerSubmissionId] = Arbitrary(
-    Gen.stringOfN(32, Gen.alphaNumChar).map(LedgerSubmissionId.assertFromString)
+  implicit val ledgerStringArb: Arbitrary[LedgerString] = Arbitrary(
+    Gen.stringOfN(32, Gen.alphaNumChar).map(LedgerString.assertFromString)
   )
   implicit val workflowIdArb: Arbitrary[WorkflowId] = Arbitrary(
     Gen.stringOfN(32, Gen.alphaNumChar).map(WorkflowId.assertFromString)
   )
+
+  implicit val synchronizerAliasArb: Arbitrary[SynchronizerAlias] = Arbitrary(
+    Arbitrary.arbitrary[String255].map(SynchronizerAlias.apply)
+  )
+
+  implicit val spanAttributeArb: Arbitrary[SpanAttribute] = Arbitrary(
+    Gen.stringOfN(10, Gen.alphaNumChar).map(SpanAttribute.apply)
+  )
+
+  implicit val serializableTraceContextArb: Arbitrary[SerializableTraceContext] =
+    Arbitrary(
+      for {
+        name <- Gen.stringOfN(16, Gen.alphaNumChar)
+        attributeMap <- nonEmptyListGen[(SpanAttribute, String)]
+      } yield {
+        val traceContext = SerializableTraceContext(TraceContext.createNew(name))
+
+        traceContext.traceContext.setSpanAttributes(attributeMap)
+
+        traceContext
+      }
+    )
 
   def reassignmentCounterGen: Gen[ReassignmentCounter] =
     Gen.choose(0, Long.MaxValue).map(i => ReassignmentCounter(i))

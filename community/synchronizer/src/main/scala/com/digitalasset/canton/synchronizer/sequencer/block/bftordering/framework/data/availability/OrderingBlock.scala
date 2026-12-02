@@ -10,7 +10,7 @@ import com.digitalasset.canton.synchronizer.sequencing.sequencer.bftordering.v30
 }
 
 final case class OrderingBlock(proofs: Seq[ProofOfAvailability]) {
-  def toProto: ProtoOrderingBlock =
+  def toProtoV30: ProtoOrderingBlock =
     ProtoOrderingBlock.of(proofs.map { proof =>
       ProtoProofOfAvailability(
         proof.batchId.hash.getCryptographicEvidence,

@@ -34,7 +34,7 @@ import monocle.Monocle.toAppliedFocusOps
 import java.util.ConcurrentModificationException
 import scala.annotation.tailrec
 import scala.collection.concurrent.TrieMap
-import scala.concurrent.{ExecutionContext, Future}
+import scala.concurrent.ExecutionContext
 
 class InMemoryReassignmentStore(
     synchronizer: Target[SynchronizerId],
@@ -428,28 +428,26 @@ class InMemoryReassignmentStore(
   )(implicit
       traceContext: TraceContext
   ): FutureUnlessShutdown[Map[LfContractId, Seq[ReassignmentId]]] =
-    FutureUnlessShutdown.outcomeF(
-      Future.successful(
-        reassignmentEntryMap
-          .filter { case (_reassignmentId, entry) =>
-            entry.unassignmentData
-              .map(_.contractsBatch.contractIds)
-              .exists(contractIds.contains) &&
-            sourceSynchronizer.forall(source =>
-              entry.unassignmentData.exists(_.sourcePsid == source)
-            ) &&
-            unassignmentTs.forall(
-              _ == entry.unassignmentTs
-            ) &&
-            completionTs.forall(ts => entry.assignmentTs.forall(ts == _))
-          }
-          .collect { case (reassignmentId, ReassignmentEntry(_, _, _, Some(request), _, _, _, _)) =>
-            request.contractsBatch.contractIds.map(_ -> reassignmentId)
-          }
-          .flatten
-          .groupBy(_._1)
-          .map { case (cid, values) => (cid, values.map(_._2).toSeq) }
-      )
+    FutureUnlessShutdown.pure(
+      reassignmentEntryMap
+        .filter { case (_reassignmentId, entry) =>
+          entry.unassignmentData
+            .map(_.contractsBatch.contractIds)
+            .exists(contractIds.contains) &&
+          sourceSynchronizer.forall(source =>
+            entry.unassignmentData.exists(_.sourcePsid == source)
+          ) &&
+          unassignmentTs.forall(
+            _ == entry.unassignmentTs
+          ) &&
+          completionTs.forall(ts => entry.assignmentTs.forall(ts == _))
+        }
+        .collect { case (reassignmentId, ReassignmentEntry(_, _, _, Some(request), _, _, _, _)) =>
+          request.contractsBatch.contractIds.map(_ -> reassignmentId)
+        }
+        .flatten
+        .groupBy(_._1)
+        .map { case (cid, values) => (cid, values.map(_._2).toSeq) }
     )
 
   override def findReassignmentEntry(reassignmentId: ReassignmentId)(implicit

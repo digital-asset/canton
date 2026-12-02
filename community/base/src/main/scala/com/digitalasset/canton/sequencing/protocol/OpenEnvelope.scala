@@ -5,7 +5,7 @@ package com.digitalasset.canton.sequencing.protocol
 
 import cats.Functor
 import cats.syntax.either.*
-import com.digitalasset.canton.logging.pretty.Pretty
+import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrintingCompanion}
 import com.digitalasset.canton.protocol.messages.{DefaultOpenEnvelope, ProtocolMessage}
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.topology.Member
@@ -31,8 +31,7 @@ final case class OpenEnvelope[+M <: ProtocolMessage](
       else this.copy(protocolMessage = newProtocolMessage)
     }
 
-  override protected def pretty: Pretty[DefaultOpenEnvelope] =
-    prettyOfClass(unnamedParam(_.protocolMessage), param("recipients", _.recipients))
+  override def prettyCompanion: PrettyPrintingCompanion[DefaultOpenEnvelope] = OpenEnvelope
 
   override def forRecipient(
       member: Member,
@@ -57,4 +56,9 @@ final case class OpenEnvelope[+M <: ProtocolMessage](
       protocolMessage: MM = protocolMessage,
       recipients: Recipients = recipients,
   ): OpenEnvelope[MM] = OpenEnvelope(protocolMessage, recipients)(protocolVersion)
+}
+
+object OpenEnvelope extends PrettyPrintingCompanion[DefaultOpenEnvelope] {
+  override protected val pretty: Pretty[DefaultOpenEnvelope] =
+    prettyOfClass(unnamedParam(_.protocolMessage), param("recipients", _.recipients))
 }

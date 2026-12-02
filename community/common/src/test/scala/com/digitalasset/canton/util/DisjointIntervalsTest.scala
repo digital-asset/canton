@@ -4,7 +4,11 @@
 package com.digitalasset.canton.util
 
 import com.digitalasset.canton.BaseTest
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import org.scalatest.wordspec.AnyWordSpec
 
 class DisjointIntervalsTest extends AnyWordSpec with BaseTest {
@@ -186,18 +190,16 @@ object DisjointIntervalsTest {
       start: Int,
       end: Int,
       associatedData: Set[String] = Set.empty,
-  ) extends PrettyPrinting {
-    override protected def pretty: Pretty[TestInterval.this.type] = TestInterval.prettyTestInterval
+  ) extends PrettyPrintingFromCompanion {
+    override def prettyCompanion: PrettyPrintingCompanion[TestInterval] = TestInterval
   }
-  private object TestInterval {
-    implicit val prettyTestInterval: Pretty[TestInterval] = {
-      import Pretty.*
+  private object TestInterval extends PrettyPrintingCompanion[TestInterval] {
+    override protected val pretty: Pretty[TestInterval] =
       prettyOfClass[TestInterval](
         param("start", _.start),
         param("end", _.end),
         unnamedParam(_.associatedData.map(_.unquoted)),
       )
-    }
 
     implicit val intervalOps: MergeableIntervalOps.Aux[TestInterval, Int] =
       new MergeableIntervalOps[TestInterval] {

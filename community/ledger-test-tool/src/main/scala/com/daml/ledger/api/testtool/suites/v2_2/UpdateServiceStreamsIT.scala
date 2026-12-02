@@ -8,24 +8,44 @@ import com.daml.ledger.api.testtool.infrastructure.Allocation.*
 import com.daml.ledger.api.testtool.infrastructure.Assertions.*
 import com.daml.ledger.api.testtool.infrastructure.TransactionHelpers.*
 import com.daml.ledger.api.testtool.infrastructure.participant.ParticipantTestContext
-import com.daml.ledger.api.testtool.infrastructure.{LedgerTestSuite, TestConstraints}
-import com.daml.ledger.api.v2.transaction_filter.TransactionShape.TRANSACTION_SHAPE_LEDGER_EFFECTS
-import com.daml.ledger.api.v2.transaction_filter.{TransactionFormat, UpdateFormat}
+import com.daml.ledger.api.testtool.infrastructure.{LedgerTestSuite, Party, TestConstraints}
+import com.daml.ledger.api.v2.command_service.SubmitAndWaitForReassignmentRequest
+import com.daml.ledger.api.v2.event.{ArchivedEvent, CreatedEvent}
+import com.daml.ledger.api.v2.reassignment.Reassignment
+import com.daml.ledger.api.v2.reassignment_commands.{
+  AssignCommand,
+  ReassignmentCommand,
+  ReassignmentCommands,
+  UnassignCommand,
+}
+import com.daml.ledger.api.v2.transaction_filter.TransactionShape.{
+  TRANSACTION_SHAPE_ACS_DELTA,
+  TRANSACTION_SHAPE_LEDGER_EFFECTS,
+}
+import com.daml.ledger.api.v2.transaction_filter.{EventFormat, TransactionFormat, UpdateFormat}
 import com.daml.ledger.api.v2.update_service.{GetUpdateResponse, GetUpdatesPageRequest}
-import com.daml.ledger.javaapi.data.codegen.ContractId
+import com.daml.ledger.javaapi.data.Template
+import com.daml.ledger.javaapi.data.codegen.{ContractCompanion, ContractId}
 import com.daml.ledger.test.java.model.iou.Iou
 import com.daml.ledger.test.java.model.test.{Dummy, DummyFactory}
 import com.daml.ledger.test.java.ongoing_stream_package_upload.ongoingstreampackageuploadtest.OngoingStreamPackageUploadTestTemplate
+import com.daml.ledger.test.java.semantic.interfaceviews.{I, T1}
+import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.ledger.api.TransactionShape.{AcsDelta, LedgerEffects}
 import com.digitalasset.canton.ledger.error.groups.RequestValidationErrors
 import com.digitalasset.canton.util.MonadUtil
+import com.digitalasset.daml.lf.value.Value.ContractId as LfContractId
 import com.google.protobuf.ByteString
+import org.scalatest.Inside.inside
 
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 import scala.concurrent.{ExecutionContext, Future}
 import scala.jdk.CollectionConverters.*
 
 class UpdateServiceStreamsIT(testDars: TestDars) extends LedgerTestSuite {
   import testDars.companionImplicits.*
+  import UpdateServiceStreamsIT.*
 
   private[this] val testPackageResourcePath = testDars.OngoingStreamPackageUploadTestDar.path
 
@@ -170,10 +190,11 @@ class UpdateServiceStreamsIT(testDars: TestDars) extends LedgerTestSuite {
     "TXServeTailingStreamAcsDeltaPartyWildcard",
     "Items should be served if party and transaction were added during subscription",
     allocate(SingleParty),
-    runConcurrently = false,
   )(implicit ec => { case Participants(Participant(ledger, Seq(party))) =>
     val transactionsToSubmit = 14
     val transactionsToRead = 15
+    // party2 is allocated after subscribing, so it joins the filter once it is known
+    val party2 = new AtomicReference(Option.empty[Party])
     for {
       endOffsetAtTestStart <- ledger.currentEnd()
       dummies <- Future.sequence(
@@ -185,12 +206,16 @@ class UpdateServiceStreamsIT(testDars: TestDars) extends LedgerTestSuite {
           begin = endOffsetAtTestStart,
           end = None,
         )
-      flats = ledger.transactions(
-        transactionsToRead,
-        txReq,
-      )
-      party2 <- ledger.allocateParty()
-      _ <- ledger.create(party2, new Dummy(party2))
+      flats = ledger
+        .updates(
+          transactionsToRead,
+          txReq,
+          _.update.transaction.exists(tx => concerns((party +: party2.get().toList)*)(tx)),
+        )
+        .map(_.flatMap(_.transaction))
+      p <- ledger.allocateParty()
+      _ = party2.set(Some(p))
+      _ <- ledger.create(p, new Dummy(p))
       transactions <- flats
     } yield {
       assert(
@@ -213,10 +238,11 @@ class UpdateServiceStreamsIT(testDars: TestDars) extends LedgerTestSuite {
     "TXServeTailingStreamLedgerEffectsPartyWildcard",
     "Transaction with ledger effects should be served if party and transaction added during subscription",
     allocate(SingleParty),
-    runConcurrently = false,
   )(implicit ec => { case Participants(Participant(ledger, Seq(party))) =>
     val transactionsToSubmit = 14
     val transactionsToRead = 15
+    // party2 is allocated after subscribing, so it joins the filter once it is known
+    val party2 = new AtomicReference(Option.empty[Party])
     for {
       endOffsetAtTestStart <- ledger.currentEnd()
       dummies <- Future.sequence(
@@ -229,12 +255,16 @@ class UpdateServiceStreamsIT(testDars: TestDars) extends LedgerTestSuite {
           begin = endOffsetAtTestStart,
           end = None,
         )
-      trees = ledger.transactions(
-        transactionsToRead,
-        txReq,
-      )
-      party2 <- ledger.allocateParty()
-      _ <- ledger.create(party2, new Dummy(party2))
+      trees = ledger
+        .updates(
+          transactionsToRead,
+          txReq,
+          _.update.transaction.exists(tx => concerns((party +: party2.get().toList)*)(tx)),
+        )
+        .map(_.flatMap(_.transaction))
+      p <- ledger.allocateParty()
+      _ = party2.set(Some(p))
+      _ <- ledger.create(p, new Dummy(p))
       transactions <- trees
     } yield {
       assert(
@@ -366,7 +396,6 @@ class UpdateServiceStreamsIT(testDars: TestDars) extends LedgerTestSuite {
     "TXFilterByTemplate",
     "The transaction service should correctly filter by template identifier",
     allocate(SingleParty),
-    runConcurrently = false,
   )(implicit ec => { case Participants(Participant(ledger, Seq(party))) =>
     val create = ledger.submitAndWaitRequest(
       party,
@@ -383,6 +412,7 @@ class UpdateServiceStreamsIT(testDars: TestDars) extends LedgerTestSuite {
       )
       transactionsPartyWildcard <- ledger
         .transactionsByTemplateIdWithVariants(Dummy.TEMPLATE_ID, None, Some("wildcard party"))
+        .map(_.filter(concerns(party)))
     } yield {
       val contract = assertSingleton("FilterByTemplate", transactions.flatMap(createdEvents))
       assertEquals(
@@ -402,7 +432,6 @@ class UpdateServiceStreamsIT(testDars: TestDars) extends LedgerTestSuite {
     "TXFilterByInterface",
     "The transaction service should correctly filter by interface identifier",
     allocate(SingleParty),
-    runConcurrently = false,
   )(implicit ec => { case Participants(Participant(ledger, Seq(party))) =>
     import com.daml.ledger.test.java.model.iou.{Iou, IIou}
 
@@ -436,7 +465,6 @@ class UpdateServiceStreamsIT(testDars: TestDars) extends LedgerTestSuite {
     "TXTransactionFormat",
     "The transactions should be served when the transaction format is set",
     allocate(SingleParty),
-    runConcurrently = false,
   )(implicit ec => { case Participants(Participant(ledger, Seq(party))) =>
     val transactionsToRead = 1
     for {
@@ -619,7 +647,6 @@ class UpdateServiceStreamsIT(testDars: TestDars) extends LedgerTestSuite {
     "TXStreamDummyFilterDummyIouDummy",
     "Updates stream with Dummy transaction filter should return empty stream if asking for a range containing sole Iou transaction surrounded by dummy transaction outside of the requested range",
     allocate(SingleParty),
-    runConcurrently = false,
   )(implicit ec => { case Participants(Participant(ledger, Seq(party))) =>
     for {
       _ <- ledger.create(party, new Dummy(party))
@@ -648,6 +675,641 @@ class UpdateServiceStreamsIT(testDars: TestDars) extends LedgerTestSuite {
       )
     }
   })
+
+  test(
+    "TXStreamFilterByContractId",
+    "Updates stream with filter by contract ID only should return only updates containing this contract id",
+    allocate(SingleParty),
+  )(implicit ec => { case Participants(Participant(ledger, Seq(party))) =>
+    for {
+      _ <- ledger.create(party, new Dummy(party))
+      beforeIou <- ledger.currentEnd()
+      contractId <- ledger.create(
+        party,
+        new Iou(party, party, "USD", java.math.BigDecimal.ONE, Nil.asJava),
+      )
+      _ <- ledger.create(
+        party,
+        new Iou(party, party, "PLN", java.math.BigDecimal.ONE, Nil.asJava),
+      )
+      afterIou <- ledger.currentEnd()
+      _ <- ledger.create(party, new Dummy(party))
+      request = ledger.getTransactionsRequestWithEnd(
+        transactionFormat = ledger.transactionsByContractId(
+          Set(contractId),
+          false,
+        ),
+        begin = beforeIou,
+        end = Some(afterIou),
+      )
+      transactions <- ledger.transactionsWithVariants(request)
+    } yield {
+      val created =
+        assertSingleton("TXStreamFilterByContractId", transactions.flatMap(createdEvents))
+      assertEquals(
+        "The created event should be the one of the filtered contract",
+        created.contractId,
+        contractId.contractId,
+      )
+      assert(
+        created.createdEventBlob.isEmpty,
+        "The created event blob should not be included when includeCreatedEventBlob is false",
+      )
+    }
+  })
+
+  test(
+    "TXStreamFilterByContractIdAcsDeltaLifecycle",
+    "Updates stream with filter by contract ID in ACS delta shape should return only the create and the archive of the contract",
+    allocate(SingleParty),
+  )(implicit ec => { case Participants(Participant(ledger, Seq(party))) =>
+    for {
+      begin <- ledger.currentEnd()
+      (createUpdateId, dummy) <- ledger.createAndGetUpdateId(party, new Dummy(party))
+      _ <- ledger.exercise(party, dummy.exerciseDummyNonConsuming())
+      _ <- ledger.exercise(party, dummy.exerciseClone())
+      archive <- ledger.exercise(party, dummy.exerciseDummyChoice1())
+      end <- ledger.currentEnd()
+      transactions <- ledger.transactionsWithVariants(
+        ledger.getTransactionsRequestWithEnd(
+          transactionFormat = ledger.transactionsByContractId(Set(dummy), false),
+          begin = begin,
+          end = Some(end),
+        )
+      )
+    } yield {
+      assertLength(
+        "Only the create and the archive transactions should be returned",
+        2,
+        transactions,
+      ).discard
+      val createTx = transactions(0)
+      val archiveTx = transactions(1)
+      assertEquals("Update id of the create", createTx.updateId, createUpdateId)
+      assertEquals("Update id of the archive", archiveTx.updateId, archive.updateId)
+      assertEquals(
+        "The create transaction should contain only the create of the filtered contract",
+        createdEvents(createTx).map(_.contractId),
+        Vector(dummy.contractId),
+      )
+      assertEquals(
+        "The create transaction should contain no archives",
+        archivedEvents(createTx),
+        Vector.empty,
+      )
+      assertEquals(
+        "The archive transaction should contain only the archive of the filtered contract",
+        archivedEvents(archiveTx).map(_.contractId),
+        Vector(dummy.contractId),
+      )
+      assertEquals(
+        "The archive transaction should contain no creates",
+        createdEvents(archiveTx),
+        Vector.empty,
+      )
+    }
+  })
+
+  test(
+    "TXStreamFilterByContractIdLedgerEffectsRejected",
+    "Updates stream with filter by contract ID in ledger effects shape should be rejected",
+    allocate(SingleParty),
+  )(implicit ec => { case Participants(Participant(ledger, Seq(party))) =>
+    for {
+      dummy <- ledger.create(party, new Dummy(party))
+      end <- ledger.currentEnd()
+      failure <- ledger
+        .transactions(
+          ledger.getTransactionsRequestWithEnd(
+            transactionFormat = ledger.transactionsByContractId(
+              Set(dummy),
+              includeCreatedEventBlob = false,
+              transactionShape = LedgerEffects,
+            ),
+            end = Some(end),
+          )
+        )
+        .mustFail("subscribing by contract id with ledger effects shape")
+    } yield {
+      assertGrpcError(
+        failure,
+        RequestValidationErrors.InvalidArgument,
+        Some(
+          "The submitted request has invalid arguments: Contract id filter is supported only for ACS_DELTA transaction shape"
+        ),
+      )
+    }
+  })
+
+  test(
+    "TXStreamFilterByMultipleContractIds",
+    "Updates stream with filter by multiple contract IDs should return only the updates of the selected contracts",
+    allocate(SingleParty),
+  )(implicit ec => { case Participants(Participant(ledger, Seq(party))) =>
+    for {
+      begin <- ledger.currentEnd()
+      dummies <- MonadUtil.sequentialTraverse(1 to 6)(_ => ledger.create(party, new Dummy(party)))
+      selected = dummies.zipWithIndex.collect { case (dummy, idx) if idx % 2 == 0 => dummy }
+      // archive one selected and one not selected contract
+      _ <- ledger.exercise(party, dummies(0).exerciseDummyChoice1())
+      _ <- ledger.exercise(party, dummies(1).exerciseDummyChoice1())
+      end <- ledger.currentEnd()
+      transactions <- ledger.transactionsWithVariants(
+        ledger.getTransactionsRequestWithEnd(
+          transactionFormat = ledger.transactionsByContractId(selected.toSet, false),
+          begin = begin,
+          end = Some(end),
+        )
+      )
+    } yield {
+      assertLength(
+        "Three creates and one archive should be returned",
+        4,
+        transactions,
+      ).discard
+      assertEquals(
+        "Created contracts should be exactly the selected ones, in ledger order",
+        transactions.flatMap(createdEvents).map(_.contractId),
+        selected.map(_.contractId).toVector,
+      )
+      assertEquals(
+        "Archived contracts should only include the selected archived contract",
+        transactions.flatMap(archivedEvents).map(_.contractId),
+        Vector(dummies(0).contractId),
+      )
+    }
+  })
+
+  test(
+    "TXStreamFilterByContractIdsWithinSingleTransaction",
+    "Updates stream with filter by contract IDs should return only the events of the selected contracts within a transaction touching many contracts",
+    allocate(SingleParty),
+  )(implicit ec => { case Participants(Participant(ledger, Seq(party))) =>
+    for {
+      begin <- ledger.currentEnd()
+      iou <- ledger.create(
+        party,
+        new Iou(party, party, "USD", java.math.BigDecimal.TEN, Nil.asJava),
+      )
+      splitTx <- ledger.exercise(party, iou.exerciseIou_Split(java.math.BigDecimal.ONE))
+      splitCid = assertDefined(
+        createdEvents(splitTx).headOption,
+        "The split transaction should create contracts",
+      ).contractId
+      restCids = createdEvents(splitTx).map(_.contractId).filterNot(_ == splitCid)
+      end <- ledger.currentEnd()
+      transactions <- ledger.transactionsWithVariants(
+        ledger.getTransactionsRequestWithEnd(
+          transactionFormat = ledger.transactionsByContractId(
+            Set(iou, new Iou.ContractId(splitCid)),
+            false,
+          ),
+          begin = begin,
+          end = Some(end),
+        )
+      )
+    } yield {
+      assertLength(
+        "The create and the split transactions should be returned",
+        2,
+        transactions,
+      ).discard
+      val createTx = transactions(0)
+      val splitTxFiltered = transactions(1)
+      assertEquals(
+        "The create transaction should contain only the original contract",
+        createdEvents(createTx).map(_.contractId),
+        Vector(iou.contractId),
+      )
+      assertEquals(
+        "The split transaction should contain the archive of the original contract",
+        archivedEvents(splitTxFiltered).map(_.contractId),
+        Vector(iou.contractId),
+      )
+      assertEquals(
+        "The split transaction should contain only the selected created contract",
+        createdEvents(splitTxFiltered).map(_.contractId),
+        Vector(splitCid),
+      )
+      assert(
+        restCids.nonEmpty && !transactions
+          .flatMap(createdEvents)
+          .exists(c => restCids.contains(c.contractId)),
+        "The not selected contract created in the same transaction must not be returned",
+      )
+    }
+  })
+
+  test(
+    "TXStreamFilterByContractIdCreatedEventBlob",
+    "Updates stream with filter by contract ID should include the created event blob when requested",
+    allocate(SingleParty),
+  )(implicit ec => { case Participants(Participant(ledger, Seq(party))) =>
+    for {
+      begin <- ledger.currentEnd()
+      dummy <- ledger.create(party, new Dummy(party))
+      end <- ledger.currentEnd()
+      transactions <- ledger.transactionsWithVariants(
+        ledger.getTransactionsRequestWithEnd(
+          transactionFormat = ledger.transactionsByContractId(Set(dummy), true),
+          begin = begin,
+          end = Some(end),
+        )
+      )
+    } yield {
+      val created = assertSingleton(
+        "A single created event should be returned",
+        transactions.flatMap(createdEvents),
+      )
+      assertEquals("Contract id", created.contractId, dummy.contractId)
+      assert(
+        !created.createdEventBlob.isEmpty,
+        "The created event blob should be included when includeCreatedEventBlob is true",
+      )
+    }
+  })
+
+  test(
+    "TXStreamFilterByContractIdAcrossParties",
+    "Updates stream with filter by contract IDs should return contracts of different parties, each event exactly once",
+    allocate(TwoParties),
+  )(implicit ec => { case Participants(Participant(ledger, Seq(alice, bob))) =>
+    for {
+      begin <- ledger.currentEnd()
+      aliceDummy <- ledger.create(alice, new Dummy(alice))
+      bobDummy <- ledger.create(bob, new Dummy(bob))
+      sharedIou <- ledger.create(
+        actAs = List(alice, bob),
+        readAs = Nil,
+        template = new Iou(alice, bob, "USD", java.math.BigDecimal.ONE, Nil.asJava),
+      )
+      _ <- ledger.create(alice, new Dummy(alice))
+      _ <- ledger.create(bob, new Dummy(bob))
+      end <- ledger.currentEnd()
+      transactions <- ledger.transactionsWithVariants(
+        ledger.getTransactionsRequestWithEnd(
+          transactionFormat =
+            ledger.transactionsByContractId(Set(aliceDummy, bobDummy, sharedIou), false),
+          begin = begin,
+          end = Some(end),
+        )
+      )
+    } yield {
+      val created = transactions.flatMap(createdEvents)
+      assertEquals(
+        "Each selected contract should be returned exactly once, regardless of the number of its stakeholders",
+        created.map(_.contractId),
+        Vector(aliceDummy.contractId, bobDummy.contractId, sharedIou.contractId),
+      )
+      val sharedCreated = assertDefined(
+        created.find(_.contractId == sharedIou.contractId),
+        "The shared contract should be returned",
+      )
+      assertSameElements(
+        sharedCreated.witnessParties,
+        Seq(alice.getValue, bob.getValue),
+        "Witnesses of a contract with two stakeholders",
+      )
+    }
+  })
+
+  test(
+    "TXStreamFilterByNonExistentContractId",
+    "Updates stream with filter by a non-existent contract ID should return an empty stream",
+    allocate(SingleParty),
+  )(implicit ec => { case Participants(Participant(ledger, Seq(party))) =>
+    for {
+      begin <- ledger.currentEnd()
+      _ <- ledger.create(party, new Dummy(party))
+      end <- ledger.currentEnd()
+      transactions <- ledger.transactionsWithVariants(
+        ledger.getTransactionsRequestWithEnd(
+          transactionFormat = ledger.transactionsByContractId(Set(nonExistentContractId), false),
+          begin = begin,
+          end = Some(end),
+        )
+      )
+    } yield {
+      assertIsEmpty(transactions)
+    }
+  })
+
+  test(
+    "TXStreamFilterByExistingAndNonExistentContractIds",
+    "Updates stream with filter by existing and non-existent contract IDs should return only the updates of the existing contracts",
+    allocate(SingleParty),
+  )(implicit ec => { case Participants(Participant(ledger, Seq(party))) =>
+    for {
+      begin <- ledger.currentEnd()
+      dummy1 <- ledger.create(party, new Dummy(party))
+      _ <- ledger.create(party, new Dummy(party))
+      dummy3 <- ledger.create(party, new Dummy(party))
+      end <- ledger.currentEnd()
+      transactions <- ledger.transactionsWithVariants(
+        ledger.getTransactionsRequestWithEnd(
+          transactionFormat = ledger.transactionsByContractId(
+            Set(dummy1, nonExistentContractId, dummy3),
+            false,
+          ),
+          begin = begin,
+          end = Some(end),
+        )
+      )
+    } yield {
+      assertEquals(
+        "Only the existing selected contracts should be returned",
+        transactions.flatMap(createdEvents).map(_.contractId),
+        Vector(dummy1.contractId, dummy3.contractId),
+      )
+    }
+  })
+
+  test(
+    "TXStreamFilterByContractIdOutsideOfRange",
+    "Updates stream with filter by contract ID should respect the requested offset range",
+    allocate(SingleParty),
+  )(implicit ec => { case Participants(Participant(ledger, Seq(party))) =>
+    for {
+      archivedBefore <- ledger.create(party, new Dummy(party))
+      _ <- ledger.exercise(party, archivedBefore.exerciseDummyChoice1())
+      archivedWithin <- ledger.create(party, new Dummy(party))
+      begin <- ledger.currentEnd()
+      archiveTx <- ledger.exercise(party, archivedWithin.exerciseDummyChoice1())
+      end <- ledger.currentEnd()
+      createdAfter <- ledger.create(party, new Dummy(party))
+      transactions <- ledger.transactionsWithVariants(
+        ledger.getTransactionsRequestWithEnd(
+          transactionFormat = ledger.transactionsByContractId(
+            Set(archivedBefore, archivedWithin, createdAfter),
+            false,
+          ),
+          begin = begin,
+          end = Some(end),
+        )
+      )
+    } yield {
+      val tx = assertSingleton(
+        "Only the archive within the range should be returned",
+        transactions,
+      )
+      assertEquals("Update id", tx.updateId, archiveTx.updateId)
+      assertEquals(
+        "Only the archive of the contract created before the range should be returned",
+        archivedEvents(tx).map(_.contractId),
+        Vector(archivedWithin.contractId),
+      )
+      assertIsEmpty(createdEvents(tx))
+    }
+  })
+
+  test(
+    "TXStreamFilterByMalformedContractId",
+    "Updates stream with filter by a malformed contract ID should be rejected",
+    allocate(SingleParty),
+  )(implicit ec => { case Participants(Participant(ledger, Seq(party))) =>
+    for {
+      end <- ledger.currentEnd()
+      failure <- ledger
+        .transactions(
+          ledger.getTransactionsRequestWithEnd(
+            transactionFormat = ledger.transactionsByContractId(
+              Set(new Dummy.ContractId("not-a-valid-contract-id")),
+              false,
+            ),
+            end = Some(end),
+          )
+        )
+        .mustFail("subscribing with a malformed contract id")
+    } yield {
+      assertGrpcError(
+        failure,
+        RequestValidationErrors.InvalidField,
+        Some("contract_id"),
+      )
+    }
+  })
+
+  test(
+    "TXStreamFilterByContractIdCombinedWithPartyFilter",
+    "Updates stream with filter by contract ID combined with a party filter should be rejected",
+    allocate(SingleParty),
+  )(implicit ec => { case Participants(Participant(ledger, Seq(party))) =>
+    for {
+      dummy <- ledger.create(party, new Dummy(party))
+      end <- ledger.currentEnd()
+      byContractId = ledger.transactionsByContractId(Set(dummy), false)
+      byParty = ledger.eventFormat(verbose = false, parties = Some(Seq(party)))
+      byPartyFailure <- ledger
+        .transactions(
+          ledger.getTransactionsRequestWithEnd(
+            transactionFormat = byContractId.update(
+              _.eventFormat.filtersByParty := byParty.filtersByParty
+            ),
+            end = Some(end),
+          )
+        )
+        .mustFail("subscribing with both contract id and party filters")
+      anyPartyFailure <- ledger
+        .transactions(
+          ledger.getTransactionsRequestWithEnd(
+            transactionFormat = byContractId.update(
+              _.eventFormat.filtersForAnyParty := ledger.filters()
+            ),
+            end = Some(end),
+          )
+        )
+        .mustFail("subscribing with both contract id and any party filters")
+    } yield {
+      assertGrpcError(
+        byPartyFailure,
+        RequestValidationErrors.InvalidArgument,
+        Some(
+          "The submitted request has invalid arguments: filtersByContractId cannot be used together with filtersByParty"
+        ),
+      )
+      assertGrpcError(
+        anyPartyFailure,
+        RequestValidationErrors.InvalidArgument,
+        Some(
+          "The submitted request has invalid arguments: filtersByContractId cannot be used together with filtersByParty"
+        ),
+      )
+    }
+  })
+
+  test(
+    "TXStreamFilterByContractIdReassignmentsAndTransactions",
+    "Updates stream with filter by contract ID should return the transactions and the reassignments of the selected contract",
+    allocate(SingleParty).expectingMinimumNumberOfSynchronizers(2),
+  )(implicit ec => { case Participants(Participant(ledger, Seq(party))) =>
+    val (synchronizer1, synchronizer2) =
+      inside(party.initialSynchronizers) { case Seq(synchronizer1, synchronizer2, _*) =>
+        synchronizer1 -> synchronizer2
+      }
+    for {
+      begin <- ledger.currentEnd()
+      selected <- createDummyOnSynchronizer(ledger, party, synchronizer1)
+      other <- createDummyOnSynchronizer(ledger, party, synchronizer1)
+      (unassign, assign) <- reassign(ledger, party, selected, synchronizer1, synchronizer2)
+      _ <- reassign(ledger, party, other, synchronizer1, synchronizer2)
+      archiveTx <- ledger.exercise(party, selected.exerciseDummyChoice1())
+      end <- ledger.currentEnd()
+      updates <- ledger.updatesWithVariants(
+        ledger.getUpdatesRequestWithEnd(
+          transactionFormatO = Some(ledger.transactionsByContractId(Set(selected), false)),
+          reassignmentsFormatO = Some(ledger.eventFormatByContractIds(Seq(selected), false)),
+          begin = begin,
+          end = Some(end),
+        )
+      )
+    } yield {
+      assertLength(
+        "The create, unassign, assign and archive of the selected contract should be returned",
+        4,
+        updates,
+      ).discard
+      val createUpdate = updates(0)
+      val unassignUpdate = updates(1)
+      val assignUpdate = updates(2)
+      val archiveUpdate = updates(3)
+      val createTx = assertDefined(createUpdate.transaction, "First update should be a transaction")
+      assertEquals(
+        "Created contract",
+        createdEvents(createTx).map(_.contractId),
+        Vector(selected.contractId),
+      )
+      assertEquals("Create synchronizer", createTx.synchronizerId, synchronizer1)
+
+      val unassignReassignment =
+        assertDefined(unassignUpdate.reassignment, "Second update should be a reassignment")
+      assertEquals("Unassign update id", unassignReassignment.updateId, unassign.updateId)
+      val unassigned = assertDefined(
+        assertSingleton("Unassign events", unassignReassignment.events).event.unassigned,
+        "Unassign reassignment should contain an unassigned event",
+      )
+      assertEquals("Unassigned contract", unassigned.contractId, selected.contractId)
+      assertEquals("Unassign source", unassigned.source, synchronizer1)
+      assertEquals("Unassign target", unassigned.target, synchronizer2)
+
+      val assignReassignment =
+        assertDefined(assignUpdate.reassignment, "Third update should be a reassignment")
+      assertEquals("Assign update id", assignReassignment.updateId, assign.updateId)
+      val assigned = assertDefined(
+        assertSingleton("Assign events", assignReassignment.events).event.assigned,
+        "Assign reassignment should contain an assigned event",
+      )
+      assertEquals(
+        "Assigned contract",
+        assigned.createdEvent.map(_.contractId),
+        Some(selected.contractId),
+      )
+      assertEquals("Assign reassignment id", assigned.reassignmentId, unassigned.reassignmentId)
+      assertEquals("Assign reassignment counter", assigned.reassignmentCounter, 1L)
+
+      val archive =
+        assertDefined(archiveUpdate.transaction, "Fourth update should be a transaction")
+      assertEquals("Archive update id", archive.updateId, archiveTx.updateId)
+      assertEquals("Archive synchronizer", archive.synchronizerId, synchronizer2)
+      assertEquals(
+        "Archived contract",
+        archivedEvents(archive).map(_.contractId),
+        Vector(selected.contractId),
+      )
+      assert(
+        !updates.exists(_.reassignment.exists(_.events.exists { e =>
+          e.event.unassigned.exists(_.contractId == other.contractId) ||
+          e.event.assigned.exists(_.createdEvent.exists(_.contractId == other.contractId))
+        })),
+        "Reassignments of a contract which was not selected must not be returned",
+      )
+    }
+  })
+
+  test(
+    "TXStreamFilterByContractIdInterfaceViewOnlyForImplementingTemplate",
+    "Updates stream with filters by contract ID requesting an interface view should render the view only for contracts whose template implements the interface",
+    allocate(SingleParty),
+  )(implicit ec => { case Participants(Participant(ledger, Seq(party))) =>
+    for {
+      begin <- ledger.currentEnd()
+      implementing <- ledger.create(party, new T1(party, 1))
+      notImplementing <- ledger.create(party, new Dummy(party))
+      _ <- ledger.exercise(party, implementing.exerciseArchive())
+      _ <- ledger.exercise(party, notImplementing.exerciseArchive())
+      end <- ledger.currentEnd()
+      transactions <- ledger.transactionsWithVariants(
+        ledger.getTransactionsRequestWithEnd(
+          transactionFormat = acsDeltaFormat(
+            eventFormatByContractIds(
+              ledger,
+              Seq(implementing, notImplementing),
+              ViewOnly,
+            )
+          ),
+          begin = begin,
+          end = Some(end),
+        )
+      )
+    } yield {
+      val created = transactions.flatMap(createdEvents)
+      assertEquals(
+        "Created contracts",
+        created.map(_.contractId),
+        Vector(implementing, notImplementing).map(_.contractId),
+      )
+      val createdById = created.map(c => c.contractId -> c).toMap
+      assertProjection(
+        "Contract implementing the interface",
+        createdById(implementing.contractId),
+        ViewOnly,
+      )
+      assertProjection(
+        "Contract not implementing the interface",
+        createdById(notImplementing.contractId),
+        NoProjection,
+      )
+
+      val archived = transactions.flatMap(archivedEvents)
+      assertEquals(
+        "Archived contracts",
+        archived.map(_.contractId),
+        Vector(implementing, notImplementing).map(_.contractId),
+      )
+      val archivedById = archived.map(a => a.contractId -> a).toMap
+      assertArchivedProjection(
+        "Archived contract implementing the interface",
+        archivedById(implementing.contractId),
+        ViewOnly,
+      )
+      assertArchivedProjection(
+        "Archived contract not implementing the interface",
+        archivedById(notImplementing.contractId),
+        NoProjection,
+      )
+    }
+  })
+
+  contractIdFilterReassignmentProjectionTest(
+    "TXStreamFilterByContractIdReassignmentsProjections",
+    "The transaction and the reassignment contract id filters should each apply only their own projection",
+    Seq(
+      // The created event blob requested only by the reassignment filter is rendered only for the assigned event
+      Some(NoProjection) -> BlobOnly,
+      // The created event blob requested only by the transaction filter is rendered only for the created event
+      Some(BlobOnly) -> NoProjection,
+      // The created event blob requested by the reassignment filter is rendered when no transactions are requested
+      None -> BlobOnly,
+      // Interface views requested only by the reassignment filter are rendered only for the assigned event
+      Some(NoProjection) -> ViewOnly,
+      // Interface views requested only by the transaction filter are rendered only for the created event
+      Some(ViewOnly) -> NoProjection,
+      // Interface views requested by the reassignment filter are rendered when no transactions are requested
+      None -> ViewOnly,
+      // Each filter applies only its own projection
+      Some(BlobOnly) -> ViewOnly,
+      Some(ViewOnly) -> BlobOnly,
+    ),
+  )
 
   test(
     "TXStreamBeginExclusiveExcludesBoundaryUpdate",
@@ -994,11 +1656,7 @@ class UpdateServiceStreamsIT(testDars: TestDars) extends LedgerTestSuite {
       )
 
       firstPage <- ledger.getUpdatesPageRaw(request)
-      _ <- ledger.pruneCantonSafe(
-        pruningOffset,
-        party,
-        p => new Dummy(p).create.commands,
-      )
+      _ <- ledger.pruneCantonSafe(pruningOffset, party)
       secondPage <- ledger.getUpdatesPageRaw(
         request.update(_.pageToken := firstPage.nextPageToken.value)
       )
@@ -1051,11 +1709,7 @@ class UpdateServiceStreamsIT(testDars: TestDars) extends LedgerTestSuite {
       )
 
       firstPage <- ledger.getUpdatesPageRaw(request)
-      _ <- ledger.pruneCantonSafe(
-        pruningOffset,
-        party,
-        p => new Dummy(p).create.commands,
-      )
+      _ <- ledger.pruneCantonSafe(pruningOffset, party)
       secondPage <- ledger.getUpdatesPageRaw(
         request.update(_.pageToken := firstPage.nextPageToken.value)
       )
@@ -1114,11 +1768,7 @@ class UpdateServiceStreamsIT(testDars: TestDars) extends LedgerTestSuite {
       )
 
       firstPage <- ledger.getUpdatesPageRaw(request)
-      _ <- ledger.pruneCantonSafe(
-        pruningOffset,
-        party,
-        p => new Dummy(p).create.commands,
-      )
+      _ <- ledger.pruneCantonSafe(pruningOffset, party)
       secondPage <- ledger.getUpdatesPageRaw(
         request.update(_.pageToken := firstPage.nextPageToken.value)
       )
@@ -1174,11 +1824,7 @@ class UpdateServiceStreamsIT(testDars: TestDars) extends LedgerTestSuite {
         descendingOrder = false,
         pageToken = None,
       )
-      _ <- ledger.pruneCantonSafe(
-        pruningOffset,
-        party,
-        p => new Dummy(p).create.commands,
-      )
+      _ <- ledger.pruneCantonSafe(pruningOffset, party)
       firstPage <- ledger.getUpdatesPageRaw(request)
     } yield {
       compareContractIds("First page contains two elements", firstPage.updates, Seq(dummy2, dummy3))
@@ -1229,11 +1875,7 @@ class UpdateServiceStreamsIT(testDars: TestDars) extends LedgerTestSuite {
         pageToken = None,
       )
       firstPage <- ledger.getUpdatesPageRaw(request)
-      _ <- ledger.pruneCantonSafe(
-        pruningOffset,
-        party,
-        p => new Dummy(p).create.commands,
-      )
+      _ <- ledger.pruneCantonSafe(pruningOffset, party)
       err <- ledger
         .getUpdatesPageRaw(request.update(_.pageToken := firstPage.getNextPageToken))
         .mustFail(
@@ -1285,11 +1927,7 @@ class UpdateServiceStreamsIT(testDars: TestDars) extends LedgerTestSuite {
         descendingOrder = false,
         pageToken = None,
       )
-      _ <- ledger.pruneCantonSafe(
-        pruningOffset,
-        party,
-        p => new Dummy(p).create.commands,
-      )
+      _ <- ledger.pruneCantonSafe(pruningOffset, party)
       err <- ledger
         .getUpdatesPageRaw(request)
         .mustFail(
@@ -1303,6 +1941,239 @@ class UpdateServiceStreamsIT(testDars: TestDars) extends LedgerTestSuite {
       )
     }
   })
+
+  private val nonExistentContractId: ContractId[Dummy] =
+    new Dummy.ContractId(LfContractId.V1.assertFromString("00" * 32 + "0001").coid)
+
+  private def createDummyOnSynchronizer(
+      ledger: ParticipantTestContext,
+      party: Party,
+      synchronizerId: String,
+  )(implicit ec: ExecutionContext): Future[Dummy.ContractId] =
+    createOnSynchronizer(ledger, party, new Dummy(party), synchronizerId)
+      .map(new Dummy.ContractId(_))
+
+  /** Creates the contract on the given synchronizer and returns its contract id. */
+  private def createOnSynchronizer(
+      ledger: ParticipantTestContext,
+      party: Party,
+      template: Template,
+      synchronizerId: String,
+  )(implicit ec: ExecutionContext): Future[String] =
+    ledger
+      .submitAndWaitForTransaction(
+        ledger
+          .submitAndWaitForTransactionRequest(party, template.create.commands)
+          .update(_.commands.synchronizerId := synchronizerId)
+      )
+      .map { response =>
+        val created = assertSingleton(
+          "A single contract should be created",
+          response.transaction.toList.flatMap(createdEvents),
+        )
+        created.contractId
+      }
+
+  private implicit val t1Companion: ContractCompanion.WithoutKey[T1.Contract, T1.ContractId, T1] =
+    T1.COMPANION.withPackageId(testDars.SemanticTestDar.packageId)
+
+  private val interfaceIId = I.TEMPLATE_ID.withPackageId(testDars.SemanticTestDar.packageId).toV1
+
+  private def contractIdFilterReassignmentProjectionTest(
+      shortIdentifier: String,
+      description: String,
+      cases: Seq[(Option[ContractProjection], ContractProjection)],
+  ): Unit =
+    test(
+      shortIdentifier,
+      description,
+      allocate(SingleParty).expectingMinimumNumberOfSynchronizers(2),
+    )(implicit ec => { case Participants(Participant(ledger, Seq(party))) =>
+      val (synchronizer1, synchronizer2) =
+        inside(party.initialSynchronizers) { case Seq(synchronizer1, synchronizer2, _*) =>
+          synchronizer1 -> synchronizer2
+        }
+      for {
+        begin <- ledger.currentEnd()
+        contract <- createOnSynchronizer(ledger, party, new T1(party, 1), synchronizer1)
+          .map(new T1.ContractId(_))
+        _ <- reassign(ledger, party, contract, synchronizer1, synchronizer2)
+        _ <- ledger.exercise(party, contract.exerciseArchive())
+        end <- ledger.currentEnd()
+        _ <- MonadUtil.sequentialTraverse(cases) {
+          case (transactionProjectionO, reassignmentProjection) =>
+            verifyContractIdFilterReassignmentProjection(
+              ledger,
+              contract,
+              begin,
+              end,
+              transactionProjectionO,
+              reassignmentProjection,
+            )
+        }
+      } yield ()
+    })
+
+  private def verifyContractIdFilterReassignmentProjection(
+      ledger: ParticipantTestContext,
+      contract: T1.ContractId,
+      begin: Long,
+      end: Long,
+      transactionProjection: Option[ContractProjection],
+      reassignmentProjection: ContractProjection,
+  )(implicit ec: ExecutionContext): Future[Unit] = {
+    val clue =
+      s"[transaction projection: $transactionProjection, reassignment projection: $reassignmentProjection]"
+    ledger
+      .updatesWithVariants(
+        ledger.getUpdatesRequestWithEnd(
+          transactionFormatO = transactionProjection.map(projection =>
+            acsDeltaFormat(eventFormatByContractIds(ledger, Seq(contract), projection))
+          ),
+          reassignmentsFormatO =
+            Some(eventFormatByContractIds(ledger, Seq(contract), reassignmentProjection)),
+          begin = begin,
+          end = Some(end),
+        )
+      )
+      .map { updates =>
+        val transactions = updates.flatMap(_.transaction)
+        val created = transactions.flatMap(createdEvents)
+        val archived = transactions.flatMap(archivedEvents)
+        transactionProjection match {
+          case Some(transactionProjection) =>
+            val createdEvent = assertSingleton(s"$clue Created events", created)
+            assertEquals(s"$clue Created contract", createdEvent.contractId, contract.contractId)
+            assertProjection(s"$clue Created event", createdEvent, transactionProjection)
+            val archivedEvent = assertSingleton(s"$clue Archived events", archived)
+            assertEquals(s"$clue Archived contract", archivedEvent.contractId, contract.contractId)
+            assertArchivedProjection(s"$clue Archived event", archivedEvent, transactionProjection)
+          case None =>
+            assert(
+              transactions.isEmpty,
+              s"$clue No transactions should be returned, got: $transactions",
+            )
+        }
+        val assigned = assertSingleton(
+          s"$clue Assigned events",
+          updates
+            .flatMap(_.reassignment)
+            .flatMap(_.events)
+            .flatMap(_.event.assigned)
+            .flatMap(_.createdEvent),
+        )
+        assertEquals(s"$clue Assigned contract", assigned.contractId, contract.contractId)
+        assertProjection(s"$clue Assigned event", assigned, reassignmentProjection)
+      }
+  }
+
+  /** An event format with one contract id filter per entry, requesting a projection. */
+  private def eventFormatByContractIds(
+      ledger: ParticipantTestContext,
+      contractIds: Seq[ContractId[?]],
+      projection: ContractProjection,
+  ): EventFormat =
+    ledger.eventFormatByContractIds(
+      contractIds,
+      includeCreatedEventBlob = projection.createdEventBlob,
+      includeInterfaceViews = if (projection.interfaceView) Seq(I.TEMPLATE_ID) else Seq.empty,
+    )
+
+  private def acsDeltaFormat(eventFormat: EventFormat): TransactionFormat =
+    TransactionFormat(
+      eventFormat = Some(eventFormat),
+      transactionShape = TRANSACTION_SHAPE_ACS_DELTA,
+    )
+
+  private def assertProjection(
+      clue: String,
+      created: CreatedEvent,
+      expected: ContractProjection,
+  ): Unit = {
+    assertEquals(
+      s"$clue: created event blob included",
+      !created.createdEventBlob.isEmpty,
+      expected.createdEventBlob,
+    )
+    if (expected.interfaceView) {
+      val view = assertSingleton(s"$clue: interface views", created.interfaceViews)
+      assertEquals(s"$clue: interface view id", view.interfaceId, Some(interfaceIId))
+      assertEquals(s"$clue: interface view status", view.viewStatus.map(_.code), Some(0))
+    } else
+      assertEquals(s"$clue: interface views", created.interfaceViews, Seq.empty)
+  }
+
+  /** Asserts that the archived event lists the implemented interface `I` exactly when its view was
+    * requested. The created event blob has no counterpart in archivals.
+    */
+  private def assertArchivedProjection(
+      clue: String,
+      archived: ArchivedEvent,
+      expected: ContractProjection,
+  ): Unit =
+    assertEquals(
+      s"$clue: implemented interfaces",
+      archived.implementedInterfaces,
+      if (expected.interfaceView) Seq(interfaceIId) else Seq.empty,
+    )
+
+  /** Unassigns the contract from the source and assigns it to the target synchronizer. Returns the
+    * unassign and the assign reassignments.
+    */
+  private def reassign(
+      ledger: ParticipantTestContext,
+      party: Party,
+      contractId: ContractId[?],
+      source: String,
+      target: String,
+  )(implicit ec: ExecutionContext): Future[(Reassignment, Reassignment)] = {
+    def submit(command: ReassignmentCommand.Command): Future[Reassignment] =
+      ledger
+        .submitAndWaitForReassignment(
+          SubmitAndWaitForReassignmentRequest(
+            reassignmentCommands = Some(
+              ReassignmentCommands(
+                workflowId = "",
+                userId = ledger.userId,
+                commandId = UUID.randomUUID().toString,
+                submitter = party,
+                submissionId = UUID.randomUUID().toString,
+                commands = Seq(ReassignmentCommand(command)),
+                accountId = "",
+              )
+            ),
+            eventFormat = Some(ledger.eventFormat(verbose = false, parties = Some(Seq(party)))),
+          )
+        )
+        .map(response => assertDefined(response.reassignment, "Reassignment should be returned"))
+
+    for {
+      unassign <- submit(
+        ReassignmentCommand.Command.UnassignCommand(
+          UnassignCommand(
+            contractId = contractId.contractId,
+            source = source,
+            target = target,
+            overrideSourceValidationPackageId = None,
+            overrideTargetValidationPackageId = None,
+          )
+        )
+      )
+      unassigned = assertDefined(
+        unassign.events.headOption.flatMap(_.event.unassigned),
+        "Unassign reassignment should contain an unassigned event",
+      )
+      assign <- submit(
+        ReassignmentCommand.Command.AssignCommand(
+          AssignCommand(
+            reassignmentId = unassigned.reassignmentId,
+            source = source,
+            target = target,
+          )
+        )
+      )
+    } yield (unassign, assign)
+  }
 
   private def fetchNPages(ledger: ParticipantTestContext)(
       request: GetUpdatesPageRequest,
@@ -1340,4 +2211,21 @@ class UpdateServiceStreamsIT(testDars: TestDars) extends LedgerTestSuite {
       s"$clue, Expected: ${expectedIds.map(_.contractId)}, got ${updates
           .map(_.update.transaction.value.events.loneElement.getCreated.contractId)}",
     )
+}
+
+object UpdateServiceStreamsIT {
+
+  /** The projection requested by a contract id filter: whether to render the created event blob and
+    * the view of the interface `I`.
+    */
+  final case class ContractProjection(createdEventBlob: Boolean, interfaceView: Boolean)
+
+  val NoProjection: ContractProjection =
+    ContractProjection(createdEventBlob = false, interfaceView = false)
+  val BlobOnly: ContractProjection =
+    ContractProjection(createdEventBlob = true, interfaceView = false)
+  val ViewOnly: ContractProjection =
+    ContractProjection(createdEventBlob = false, interfaceView = true)
+  val BlobAndView: ContractProjection =
+    ContractProjection(createdEventBlob = true, interfaceView = true)
 }

@@ -88,7 +88,7 @@ trait KeyRotationWithMultipleSequencersIntegrationTest
   }
 }
 
-class KeyRotationWithMultipleSequencersReferenceIntegrationTestPostgres
+class KeyRotationWithMultipleSequencersIntegrationTestPostgres
     extends KeyRotationWithMultipleSequencersIntegrationTest {
   registerPlugin(new UsePostgres(loggerFactory))
   registerPlugin(new UseBftSequencer(loggerFactory))

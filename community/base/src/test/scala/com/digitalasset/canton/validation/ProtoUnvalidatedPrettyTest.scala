@@ -9,6 +9,8 @@ import com.digitalasset.canton.logging.audit.ApiRequestLogger
 import com.digitalasset.canton.logging.pretty.Pretty.PrettyOps
 import com.digitalasset.canton.logging.pretty.{CantonPrettyPrinter, Pretty}
 import com.digitalasset.canton.protocol.v30
+import com.google.protobuf.duration.Duration as PbDuration
+import com.google.protobuf.timestamp.Timestamp as PbTimestamp
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
@@ -94,6 +96,30 @@ class ProtoUnvalidatedPrettyTest extends AnyWordSpec with Matchers {
     }
   }
 
+  "ProtoUnvalidatedTimestamp" should {
+    "print the instant" in {
+      ProtoUnvalidatedTimestamp(PbTimestamp(seconds = 1, nanos = 0)).toString shouldBe
+        "1970-01-01T00:00:01Z"
+    }
+
+    "name the violation of a timestamp that does not fit an Instant" in {
+      ProtoUnvalidatedTimestamp(PbTimestamp(seconds = Long.MaxValue, nanos = 0)).toString shouldBe
+        "<invalid timestamp: timestamp exceeds min or max of Instant>"
+    }
+  }
+
+  "ProtoUnvalidatedDuration" should {
+    "print the duration" in {
+      ProtoUnvalidatedDuration(PbDuration(seconds = 90, nanos = 0)).toString shouldBe "PT1M30S"
+    }
+
+    "name the violation of a duration that does not fit a java Duration" in {
+      ProtoUnvalidatedDuration(
+        PbDuration(seconds = Long.MaxValue, nanos = Int.MaxValue)
+      ).toString shouldBe "<invalid duration: long overflow>"
+    }
+  }
+
   "the adhoc printer" should {
     "print a topology mapping without naming the wrappers" in {
       val rendered =
@@ -119,6 +145,24 @@ class ProtoUnvalidatedPrettyTest extends AnyWordSpec with Matchers {
       rendered should not include secret
       rendered shouldBe
         s"StoredParties(Seq(alice, <invalid string: it contains a control character (U+0007) at index ${secret.length}>))"
+    }
+
+    "print timestamps and durations without naming the wrappers" in {
+      val vetted = v30.VettedPackages.VettedPackage(
+        packageId = ProtoUnvalidatedString("packageId"),
+        validFromInclusive = Some(ProtoUnvalidatedTimestamp(PbTimestamp(seconds = 1, nanos = 0))),
+        validUntilExclusive =
+          Some(ProtoUnvalidatedTimestamp(PbTimestamp(seconds = Long.MaxValue, nanos = 0))),
+      )
+      printer.printAdHoc(vetted) shouldBe
+        "VettedPackage(packageId, 1970-01-01T00:00:01Z, " +
+        "<invalid timestamp: timestamp exceeds min or max of Instant>)"
+
+      val period = v30.DeduplicationPeriod(
+        v30.DeduplicationPeriod.Period
+          .Duration(ProtoUnvalidatedDuration(PbDuration(seconds = 90, nanos = 0)))
+      )
+      printer.printAdHoc(period) shouldBe "DeduplicationPeriod(Duration(PT1M30S))"
     }
 
     "reach the payload of an API request log" in {

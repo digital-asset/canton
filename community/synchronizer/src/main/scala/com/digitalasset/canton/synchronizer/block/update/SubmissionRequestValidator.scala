@@ -6,6 +6,7 @@ package com.digitalasset.canton.synchronizer.block.update
 import cats.data.{EitherT, WriterT}
 import cats.kernel.Monoid
 import cats.syntax.either.*
+import cats.syntax.traverse.*
 import com.digitalasset.base.error.BaseAlarm
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.crypto.SignatureCheckError.GeneralError
@@ -32,7 +33,12 @@ import com.digitalasset.canton.synchronizer.sequencer.store.SequencerMemberValid
 import com.digitalasset.canton.topology.*
 import com.digitalasset.canton.topology.client.TopologySnapshot
 import com.digitalasset.canton.tracing.TraceContext
-import com.digitalasset.canton.util.{EitherTUtil, MonadUtil, TracedPossiblyPrevalidated}
+import com.digitalasset.canton.util.{
+  EitherTUtil,
+  MaxBytesToDecompress,
+  MonadUtil,
+  TracedPossiblyPrevalidated,
+}
 import com.digitalasset.canton.version.ProtocolVersion
 
 import scala.concurrent.ExecutionContext
@@ -77,12 +83,23 @@ private[update] final class SubmissionRequestValidator(
             approxCryptoSnapshot,
             reportError = false,
           ).value
-        val batchSignatureFE = checkClosedEnvelopesSignatures(
-          approxCryptoSnapshot,
-          TracedPossiblyPrevalidated.notValidated(send.signedSubmissionRequest.content),
-          approxCryptoSnapshot.ipsSnapshot.timestamp,
-          reportError = false,
-        ).value
+        // Bound the decompression of the whole batch by `maxRequestSize` of the approximate
+        // snapshot, and decompress a copy only, so that the decompressed bytes are not retained
+        // by the event.
+        val batchSignatureFE = for {
+          parameters <- approxCryptoSnapshot.ipsSnapshot
+            // The approximate snapshot may not yet know the parameters; the sequencing-time check warns
+            .findDynamicSynchronizerParametersOrDefault(protocolVersion, warnOnUsingDefault = false)
+          boundedSubmissionRequest = send.signedSubmissionRequest.content.withDecompressionPolicy(
+            DecompressionPolicy.Cumulative(MaxBytesToDecompress(parameters.maxRequestSize.value))
+          )
+          result <- checkClosedEnvelopesSignatures(
+            approxCryptoSnapshot,
+            TracedPossiblyPrevalidated.notValidated(boundedSubmissionRequest),
+            approxCryptoSnapshot.ipsSnapshot.timestamp,
+            reportError = false,
+          ).value
+        } yield result
         for {
           submissionIsValidSignature <- submissionSignatureFE
           envelopesHaveValidSignature <- batchSignatureFE
@@ -434,30 +451,33 @@ private[update] final class SubmissionRequestValidator(
   )(implicit
       traceContext: TraceContext,
       executionContext: ExecutionContext,
-  ): EitherT[FutureUnlessShutdown, SubmissionOutcome, Unit] =
-    MonadUtil
-      .parTraverseWithLimit_(parallelism)(submissionRequest.value.batch.envelopes) {
-        closedEnvelope =>
-          EitherT
-            .fromEither[FutureUnlessShutdown](
-              closedEnvelope.toClosedUncompressedEnvelopeResult
-                .leftMap[SignatureCheckError] { deserializationError =>
-                  GeneralError(new IllegalArgumentException(deserializationError.message))
-                }
+  ): EitherT[FutureUnlessShutdown, SubmissionOutcome, Unit] = {
+    // Decompress sequentially, so that the batch's decompression budget is charged by an envelope
+    // before the next one is decompressed. Otherwise, concurrent decompressions could overshoot a
+    // cumulative budget. Only the signature verification runs in parallel.
+    val signatureCheck = for {
+      closedUncompressedEnvelopes <- EitherT.fromEither[FutureUnlessShutdown](
+        submissionRequest.value.batch.envelopes
+          .traverse(_.toClosedUncompressedEnvelopeResult)
+          .leftMap[SignatureCheckError] { deserializationError =>
+            GeneralError(new IllegalArgumentException(deserializationError.message))
+          }
+      )
+      _ <- MonadUtil.parTraverseWithLimit_(parallelism)(closedUncompressedEnvelopes) {
+        closedUncompressedEnvelope =>
+          if (submissionRequest.prevalidated)
+            closedUncompressedEnvelope.verifyKeyUsage(
+              topologyOrSequencingSnapshot,
+              submissionRequest.value.sender,
             )
-            .flatMap { closedUncompressedEnvelope =>
-              if (submissionRequest.prevalidated)
-                closedUncompressedEnvelope.verifyKeyUsage(
-                  topologyOrSequencingSnapshot,
-                  submissionRequest.value.sender,
-                )
-              else
-                closedUncompressedEnvelope.verifySignatures(
-                  topologyOrSequencingSnapshot,
-                  submissionRequest.value.sender,
-                )
-            }
+          else
+            closedUncompressedEnvelope.verifySignatures(
+              topologyOrSequencingSnapshot,
+              submissionRequest.value.sender,
+            )
       }
+    } yield ()
+    signatureCheck
       .leftMap { error =>
         SubmissionRequestValidator.discardOrBetterRejectInvalidRequest(
           submissionRequest.value,
@@ -468,6 +488,7 @@ private[update] final class SubmissionRequestValidator(
           reportError = reportError,
         )
       }
+  }
 
   /** Checks registration at every PV and topology authorization only above PV 37, so direct
     * recipients can be checked unconditionally. Expanded group recipients need caller-side gating
@@ -569,8 +590,6 @@ private[update] object SubmissionRequestValidator {
   type SequencedEventValidation[A] = EitherT[SequencedEventValidationF, SubmissionOutcome, A]
   def validationFUSK(implicit executionContext: ExecutionContext) =
     WriterT.liftK[FutureUnlessShutdown, TrafficConsumption]
-  def validationK(implicit executionContext: ExecutionContext) =
-    FutureUnlessShutdown.outcomeK.andThen(validationFUSK)
 
   /** Report invalid requests
     *

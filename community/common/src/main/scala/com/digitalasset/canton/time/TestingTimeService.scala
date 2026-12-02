@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.time
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.tracing.TraceContext
 
@@ -28,7 +29,7 @@ class TestingTimeService(clock: Clock, private val getSimClocks: () => Seq[SimCl
       )
       ledgerTime = clock.now
       _ <- Either.cond(
-        ledgerTime.compareTo(currentTime) == 0,
+        ledgerTime === currentTime,
         (),
         s"Specified current time ${currentTime.toString} does not match ledger time ${ledgerTime.toString}",
       )

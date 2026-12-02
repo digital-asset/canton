@@ -11,7 +11,7 @@ import com.digitalasset.canton.integration.tests.security.kms.RotateWrapperKeyIn
   * "alias/canton-kms-rotation-test-key" - and selected to be the new wrapper key.
   */
 @RequiresExternalKms
-class AwsRotateWrapperKeyWithPreDefinedKeyReferenceIntegrationTestPostgres
+class AwsRotateWrapperKeyWithPreDefinedKeyIntegrationTestPostgres
     extends RotateWrapperKeyIntegrationTest
     with AwsEncryptedCryptoPrivateStoreTestBase {
 

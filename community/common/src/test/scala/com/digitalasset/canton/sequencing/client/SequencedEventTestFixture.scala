@@ -139,6 +139,7 @@ class SequencedEventTestFixture(
       useNewAggregator,
       postAggregationHandler = postAggregationHandler,
       cryptoPureApi = subscriberCryptoApi.pureCrypto,
+      protocolVersion = testedProtocolVersion,
       eventInboxSize = PositiveInt.tryCreate(2),
       pastEventsCacheSize = pastEventCacheSize,
       loggerFactory = loggerFactory,

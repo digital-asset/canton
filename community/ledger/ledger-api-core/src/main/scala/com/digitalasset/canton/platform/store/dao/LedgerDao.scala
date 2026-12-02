@@ -52,7 +52,7 @@ private[platform] trait LedgerDaoUpdateReader {
 
   def getActiveContracts(
       activeAt: Option[Offset],
-      filter: TemplatePartiesFilter,
+      filter: EventFilter,
       eventProjectionProperties: EventProjectionProperties,
       rangeInfo: AcsRangeInfo,
       configOverrides: Option[ActiveContractsServiceStreamsConfigOverrides],
@@ -103,16 +103,6 @@ private[platform] trait LedgerDaoEventsReader {
       contractId: ContractId,
       internalEventFormatO: Option[InternalEventFormat],
   )(implicit loggingContext: LoggingContextWithTrace): Future[GetEventsByContractIdResponse]
-
-  // TODO(i16065): Re-enable getEventsByContractKey tests
-//  def getEventsByContractKey(
-//      contractKey: com.digitalasset.daml.lf.value.Value,
-//      templateId: Ref.Identifier,
-//      requestingParties: Set[Party],
-//      endExclusiveSeqId: Option[Long],
-//      maxIterations: Int,
-//  )(implicit loggingContext: LoggingContextWithTrace): Future[GetEventsByContractKeyResponse]
-
 }
 private[platform] trait LedgerReadDao extends ReportsHealth {
 

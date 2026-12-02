@@ -29,6 +29,7 @@ import com.digitalasset.canton.version.{
   HasProtocolVersionedWrapper,
   ProtoVersion,
   ProtocolVersion,
+  ProtocolVersionValidation,
   RepresentativeProtocolVersion,
   VersionedProtoCodec,
   VersioningCompanion,
@@ -123,13 +124,13 @@ final case class SequencingParameters private (
     )(representativeProtocolVersion)
 
   def toProto31: v31.DynamicSequencingParametersPayload = v31.DynamicSequencingParametersPayload(
-    Option(pbftViewChangeTimeout.toProtoPrimitive),
+    Some(pbftViewChangeTimeout.toProtoPrimitive),
     segmentLength.length.value,
     Option(blacklistLeaderSelectionPolicyConfig.toProto),
     maxRequestsInBatch.toInt,
     maxBatchesPerBlockProposal.toInt,
-    pbftViewChangeTimeoutStep = Option(pbftViewChangeTimeoutStep.toProtoPrimitive),
-    pbftViewChangeTimeoutUpperBound = Option(pbftViewChangeTimeoutUpperBound.toProtoPrimitive),
+    pbftViewChangeTimeoutStep = Some(pbftViewChangeTimeoutStep.toProtoPrimitive),
+    pbftViewChangeTimeoutUpperBound = Some(pbftViewChangeTimeoutUpperBound.toProtoPrimitive),
     stricterDetectionOfRequestsPotentiallyChangingOrderingTopology =
       stricterDetectionOfRequestsPotentiallyChangingOrderingTopology,
   )
@@ -223,21 +224,22 @@ object SequencingParameters
     )
 
   def fromProto31(
-      proto: v31.DynamicSequencingParametersPayload
+      pvv: ProtocolVersionValidation,
+      proto: v31.DynamicSequencingParametersPayload,
   ): ParsingResult[SequencingParameters] =
     for {
       rpv <- protocolVersionRepresentativeFor(ProtoVersion(31))
-      pbftViewChangeTimeout <- PositiveFiniteDuration.fromProtoPrimitiveO("pbftViewChangeTimeout")(
-        proto.pbftViewChangeTimeout
-      )
+      pbftViewChangeTimeout <- ProtoConverter
+        .required("pbftViewChangeTimeout", proto.pbftViewChangeTimeout)
+        .flatMap(PositiveFiniteDuration.fromProtoPrimitive(pvv, "pbftViewChangeTimeout", _))
       pbftViewChangeTimeoutStep <- proto.pbftViewChangeTimeoutStep
         .traverse(
-          NonNegativeFiniteDuration.fromProtoPrimitive("pbftViewChangeTimeoutStep")(_)
+          NonNegativeFiniteDuration.fromProtoPrimitive(pvv, "pbftViewChangeTimeoutStep", _)
         )
         .map(_.getOrElse(DefaultPbftViewChangeTimeoutStep))
       pbftViewChangeTimeoutUpperBound <- proto.pbftViewChangeTimeoutUpperBound
         .traverse(
-          NonNegativeFiniteDuration.fromProtoPrimitive("pbftViewChangeTimeoutUpperBound")
+          NonNegativeFiniteDuration.fromProtoPrimitive(pvv, "pbftViewChangeTimeoutUpperBound", _)
         )
         .map(_.getOrElse(DefaultPbftViewChangeTimeoutUpperBound))
       segmentLength <- PositiveLong
@@ -292,7 +294,7 @@ object SequencingParameters
         VersionedProtoCodec(ProtocolVersion.minimum)(
           v31.DynamicSequencingParametersPayload
         )(
-          supportedProtoVersion(_)(SequencingParameters.fromProto31),
+          supportedProtoVersionPVV(_)(SequencingParameters.fromProto31),
           _.toProto31,
         )
     )

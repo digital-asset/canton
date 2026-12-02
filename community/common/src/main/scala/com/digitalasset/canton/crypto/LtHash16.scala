@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.crypto
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.util.{HexString, Mutex}
 import com.google.protobuf.ByteString
@@ -23,7 +24,7 @@ class LtHash16 private (private val buffer: Array[Byte]) {
   import LtHash16.*
 
   require(
-    buffer.length == BYTE_LENGTH,
+    buffer.length === BYTE_LENGTH,
     s"Can't initialize LtHash16 from the given ${buffer.length} bytes",
   )
 
@@ -60,7 +61,7 @@ class LtHash16 private (private val buffer: Array[Byte]) {
   }
 
   def isEmpty: Boolean = blockSync {
-    buffer.forall(_ == 0)
+    buffer.forall(_ === 0.toByte)
   }
 
   def hexString(): String = HexString.toHexString(buffer)
@@ -94,5 +95,5 @@ object LtHash16 {
   def tryCreate(bytes: ByteString) = new LtHash16(bytes.toByteArray)
 
   def isNonEmptyCommitment(bytes: ByteString): Boolean =
-    bytes.size() == BYTE_LENGTH && bytes.asScala.exists(_ != 0)
+    bytes.size() === BYTE_LENGTH && bytes.asScala.exists(_.byteValue =!= 0.toByte)
 }

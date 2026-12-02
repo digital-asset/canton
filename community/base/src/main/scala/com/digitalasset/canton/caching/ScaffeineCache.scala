@@ -29,6 +29,21 @@ import scala.util.chaining.scalaUtilChainingOps
 
 object ScaffeineCache {
 
+  def build[K, V](
+      cache: Scaffeine[Any, Any],
+      metrics: Option[CacheMetrics],
+  ): com.github.blemale.scaffeine.Cache[K, V] =
+    metrics match {
+      case Some(cacheMetrics) =>
+        val result = cache
+          .recordStats(() => new StatsCounterMetrics(cacheMetrics))
+          .build[K, V]()
+        CaffeineCache.installMetrics(cacheMetrics, result.underlying)
+        result
+      case None =>
+        cache.build()
+    }
+
   def buildMappedAsync[K, V](
       cache: Scaffeine[Any, Any],
       metrics: Option[CacheMetrics] = None,

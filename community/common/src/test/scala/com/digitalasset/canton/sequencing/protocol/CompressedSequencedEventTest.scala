@@ -5,7 +5,7 @@ package com.digitalasset.canton.sequencing.protocol
 
 import com.digitalasset.canton.BaseTestWordSpec
 
-class CompressedSequencedEventTest extends BaseTestWordSpec {
+final class CompressedSequencedEventTest extends BaseTestWordSpec {
 
   "CompressedSequencedEvent.versioningTable" should {
     // CompressedSequencedEvent deserializes the same wire format as SequencedEvent while keeping

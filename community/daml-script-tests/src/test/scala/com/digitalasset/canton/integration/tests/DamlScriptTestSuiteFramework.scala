@@ -140,8 +140,18 @@ abstract class DamlScriptTestSuiteFramework(
   private lazy val useTestingTimeService: ConfigTransform =
     ConfigTransforms.updateAllParticipantConfigs_(ConfigTransforms.useTestingTimeService)
 
+  private lazy val maybeEnableLfDev: Seq[ConfigTransform] =
+    // If any testSuite selects an LF=dev version, then Canton needs to be launched in dev mode
+    // otherwise dar uploads for LF=dev Daml projects will fail.
+    if (testSuites.exists(_.testedLanguageVersion.map(_.isDevVersion).getOrElse(false))) {
+      ConfigTransforms.enableDevVersionSupport
+    } else {
+      Seq.empty
+    }
+
   override def environmentDefinition: EnvironmentDefinition =
     EnvironmentDefinition.P1_S1M1
+      .addConfigTransforms(maybeEnableLfDev*)
       .addConfigTransforms(lowerCommandTrackerDuration)
       .addConfigTransforms(useTestingTimeService)
       .addConfigTransforms(ConfigTransforms.useStaticTime)

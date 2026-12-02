@@ -153,6 +153,7 @@ class LedgerApiCommandInspectionIntegrationTest
         val cid = participant1.ledger_api.javaapi.state.acs.await(E.iou.Dummy.COMPANION)(alice)
 
         val have = Promise[Unit]() // to notify that we are holding
+        val secondSubmissionCompleted = Promise[Unit]()
         val sequencer = getProgrammableSequencer(sequencer1.name)
         val participant1id = participant1.id // Do not inline as this is a gRPC call
         sequencer.setPolicy_("delay all messages from participant1") { submissionRequest =>
@@ -160,7 +161,7 @@ class LedgerApiCommandInspectionIntegrationTest
             if (!have.isCompleted) {
               have.trySuccess(())
               // hold until we see the next one
-              SendDecision.OnHoldUntil(_.isConfirmationRequest)
+              SendDecision.HoldBack(secondSubmissionCompleted.future)
             } else {
               SendDecision.Process
             }
@@ -184,6 +185,13 @@ class LedgerApiCommandInspectionIntegrationTest
         // submit the second command
         submit("willnotfail")
 
+        // wait until the second command finishes successfully
+        eventually() {
+          participant1.ledger_api.commands
+            .succeeded(commandId = "willnotfail") should not be empty
+        }
+        // let the first command commence
+        secondSubmissionCompleted.trySuccess(())
         // now wait until the first one failed
         eventually() {
           participant1.ledger_api.commands

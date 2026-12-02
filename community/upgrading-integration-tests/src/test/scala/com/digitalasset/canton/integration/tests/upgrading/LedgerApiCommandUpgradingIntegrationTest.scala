@@ -423,7 +423,7 @@ sealed abstract class LedgerApiCommandUpgradingIntegrationTest
   }
 }
 
-final class ReferenceLedgerApiCommandUpgradingIntegrationTestPostgres
+final class LedgerApiCommandUpgradingIntegrationTestPostgres
     extends LedgerApiCommandUpgradingIntegrationTest {
   registerPlugin(new UsePostgres(loggerFactory))
   registerPlugin(new UseBftSequencer(loggerFactory))

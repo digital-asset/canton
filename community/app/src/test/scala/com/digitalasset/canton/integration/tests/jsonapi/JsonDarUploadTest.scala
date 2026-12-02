@@ -5,6 +5,7 @@ package com.digitalasset.canton.integration.tests.jsonapi
 
 import com.daml.jwt.Jwt
 import com.daml.ledger.api.v2.admin.user_management_service.{CreateUserRequest, User}
+import com.digitalasset.canton.config.Confidential.Implicits.*
 import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
 import com.digitalasset.canton.config.{AuthServiceConfig, CantonConfig}
 import com.digitalasset.canton.discard.Implicits.DiscardOps
@@ -19,7 +20,8 @@ import com.digitalasset.canton.integration.tests.jsonapi.HttpServiceTestFixture.
 import com.digitalasset.canton.integration.tests.ledgerapi.fixture.CantonFixture
 import com.digitalasset.canton.integration.{ConfigTransforms, EnvironmentSetupPlugin}
 import com.digitalasset.canton.ledger.error.JsonApiErrors
-import com.digitalasset.canton.logging.{LogEntry, NamedLoggerFactory}
+import com.digitalasset.canton.logging.audit.ApiRequestLogger
+import com.digitalasset.canton.logging.{LogEntry, NamedLoggerFactory, SuppressionRule}
 import com.digitalasset.canton.util.Thereafter.syntax.*
 import com.digitalasset.daml.lf.language.LanguageVersion
 import com.google.protobuf
@@ -31,6 +33,7 @@ import org.apache.pekko.http.scaladsl.Http
 import org.apache.pekko.http.scaladsl.model.*
 import org.apache.pekko.http.scaladsl.settings.ConnectionPoolSettings
 import org.apache.pekko.pattern
+import org.apache.pekko.stream.StreamTcpException
 import org.apache.pekko.stream.scaladsl.Source
 import org.apache.pekko.util.ByteString
 import org.scalatest.Assertion
@@ -40,6 +43,7 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 import scala.concurrent.Future
 import scala.concurrent.duration.*
+import scala.util.{Failure, Success}
 
 import JsonDarUploadTest.StalledUpload
 
@@ -234,22 +238,41 @@ class JsonDarUploadTest
     }
 
     "reject a chunked upload that outgrows the size limit with 413" in httpTestFixture { fixture =>
-      // The upload stalls after one byte more than the limit. If it kept sending, the client could
+      // The upload stalls after one byte more than the limit and never ends, like an endless stream:
+      // the server must reject it without waiting for the end. If it kept sending, the client could
       // fail with a broken pipe before it reads the 413.
+      //
+      // As the request never ends, pekko-http closes the connection after the 413 (an "early
+      // response"), and the client may see the close as a connection reset before it reads the
+      // response (RFC 9112, section 9.6). The server's request log shows the 413 either way.
       val oversized = stalledUpload(
         fixture.uri withPath uploadPath,
         adminHeaders,
         sent = ByteString(Array.fill[Byte](maxInboundMessageSize + 1)(0)),
         chunked = true,
       )
-      oversized.response
-        .map { case (status, body) =>
-          status shouldBe StatusCodes.ContentTooLarge
-          decode[JsCantonError](body).map(_.code) shouldBe Right(
-            JsonApiErrors.RequestBodyTooLarge.id
-          )
-        }
-        .thereafter(_ => oversized.release())
+      loggerFactory.assertEventuallyLogsSeq(SuppressionRule.forLogger[ApiRequestLogger])(
+        oversized.response
+          .transform {
+            case Success((status, body)) =>
+              Success {
+                status shouldBe StatusCodes.ContentTooLarge
+                decode[JsCantonError](body).map(_.code) shouldBe Right(
+                  JsonApiErrors.RequestBodyTooLarge.id
+                )
+              }
+            case Failure(reset: StreamTcpException)
+                if reset.getMessage.contains("Connection reset") =>
+              Success(succeed)
+            case Failure(other) => Failure(other)
+          }
+          .thereafter(_ => oversized.release()),
+        logs =>
+          forAtLeast(1, logs.map(_.message)) { message =>
+            message should include(s"Request POST $uploadPath")
+            message should include("413 Payload Too Large")
+          },
+      )
     }
   }
 

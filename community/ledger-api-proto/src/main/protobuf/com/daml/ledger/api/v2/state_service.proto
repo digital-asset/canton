@@ -18,6 +18,7 @@ option java_package = "com.daml.ledger.api.v2";
 // Allows clients to get state from the ledger.
 service StateService {
   // Returns a stream of the snapshot of the active contracts and incomplete (un)assignments at a ledger offset.
+  // This endpoint does not accept ``filters_by_contract_id`` in ``EventFormat``.
   // Once the stream of GetActiveContractsResponses completes,
   // the client SHOULD begin streaming updates from the update service,
   // starting at the GetActiveContractsRequest.active_at_offset specified in this request.
@@ -31,6 +32,7 @@ service StateService {
   rpc GetActiveContracts(GetActiveContractsRequest) returns (stream GetActiveContractsResponse);
 
   // Returns a page of the snapshot of the active contracts and incomplete (un)assignments at a ledger offset.
+  // This endpoint does not accept ``filters_by_contract_id`` in ``EventFormat``.
   // Once all pages are fetched by repeated calls to ``GetActiveContractsPage``,
   // the client SHOULD begin retrieving updates from the update service,
   // starting at the ``GetActiveContractsPageResponse``.``active_at_offset`` specified in this request.
@@ -263,6 +265,11 @@ message ActiveContract {
   //
   // Required
   uint64 reassignment_counter = 3;
+
+  // The record time refers to the synchronizer which synchronized the transaction or reassignment leading to this activation.
+  //
+  // Required
+  google.protobuf.Timestamp record_time = 4;
 }
 
 message IncompleteUnassigned {
@@ -278,11 +285,31 @@ message IncompleteUnassigned {
 
   // Required
   UnassignedEvent unassigned_event = 2;
+
+  // A valid synchronizer id referring to the synchronzier which synchronized the unassigned_event.
+  //
+  // Required
+  string synchronizer_id = 3;
+
+  // The record time refers to the synchronizer which synchronized the unassigned_event.
+  //
+  // Required
+  google.protobuf.Timestamp record_time = 4;
 }
 
 message IncompleteAssigned {
   // Required
   AssignedEvent assigned_event = 1;
+
+  // A valid synchronizer id referring to the synchronzier which synchronized the assigned_event.
+  //
+  // Required
+  string synchronizer_id = 2;
+
+  // The record time refers to the synchronizer which synchronized the assigned_event.
+  //
+  // Required
+  google.protobuf.Timestamp record_time = 3;
 }
 
 message GetConnectedSynchronizersRequest {
@@ -425,8 +452,8 @@ message GetHostedPartiesRequest {
   // Optional
   optional int64 hosted_at_offset = 1;
 
-  // If not set, the result is restricted to the parties the caller can read as (all parties if the
-  // caller can read as any party), hosted on any synchronizer on the local participant.
+  // If not set, the default filter is used, which returns all parties hosted on any synchronizer on
+  // the local participant.
   //
   // Optional
   HostedPartiesFilter filter = 2;
@@ -459,8 +486,8 @@ message GetHostedPartiesPageRequest {
   // Optional
   optional int64 hosted_at_offset = 1;
 
-  // If not set, the result is restricted to the parties the caller can read as (all parties if the
-  // caller can read as any party), hosted on any synchronizer on the local participant.
+  // If not set, the default filter is used, which returns all parties hosted on any synchronizer on
+  // the local participant.
   //
   // Optional
   HostedPartiesFilter filter = 2;
@@ -547,6 +574,8 @@ message HostedParty {
 
   // Includes one entry per participant and synchronizer where the party is hosted at the offset
   // of ``hosted_at_offset`` in the request.
+  // The entries reflect only the ``PartyToParticipant`` topology mapping, which can differ from the effective hosting.
+  // For details, see the description of ``com.daml.ledger.api.v2.TopologyEvent``.
   //
   // Required: must be non-empty
   repeated HostingParticipant hosting_participants = 2;

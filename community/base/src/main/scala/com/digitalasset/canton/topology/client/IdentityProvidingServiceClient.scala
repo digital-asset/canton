@@ -53,8 +53,8 @@ import com.google.common.annotations.VisibleForTesting
 
 import scala.collection.concurrent.TrieMap
 import scala.collection.immutable
+import scala.concurrent.ExecutionContext
 import scala.concurrent.duration.*
-import scala.concurrent.{ExecutionContext, Future}
 import scala.math.Ordered.orderingToOrdered
 
 // architecture-handbook-entry-begin: IdentityProvidingServiceClient
@@ -267,10 +267,6 @@ trait SynchronizerTopologyClient extends TopologyClientApi[TopologySnapshot] wit
     * @return
     *   true if the condition became true, false if it timed out
     */
-  def await(condition: TopologySnapshot => Future[Boolean], timeout: Duration)(implicit
-      traceContext: TraceContext
-  ): FutureUnlessShutdown[Boolean]
-
   def awaitUS(condition: TopologySnapshot => FutureUnlessShutdown[Boolean], timeout: Duration)(
       implicit traceContext: TraceContext
   ): FutureUnlessShutdown[Boolean]

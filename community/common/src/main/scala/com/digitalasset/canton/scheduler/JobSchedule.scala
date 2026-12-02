@@ -4,6 +4,7 @@
 package com.digitalasset.canton.scheduler
 
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.option.*
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.logging.TracedLogger
@@ -203,7 +204,7 @@ object JobSchedule {
 
   def apply(schedules: List[IndividualSchedule]): Option[JobSchedule] =
     NonEmpty.from(schedules).map { schedulesNel =>
-      if (schedulesNel.lengthCompare(1) == 0)
+      if (schedulesNel.lengthCompare(1) === 0)
         schedulesNel.head1
       else
         new CompoundSchedule(schedulesNel.toSet)

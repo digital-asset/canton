@@ -200,8 +200,7 @@ object GrpcStreamingUtils {
       // gRPC backpressure works by "blocking" the onNext call.
       blocking(getBytes(request).writeTo(output))
     } forFailed {
-      case err: java.io.IOException
-          if err.getMessage != null && err.getMessage.contains("Pipe closed") =>
+      case err: java.io.IOException if Option(err.getMessage).exists(_.contains("Pipe closed")) =>
         // Expected race condition during an early stream abort.
         // If the downstream processing (`action`) fails with an application error (e.g., validation failure),
         // it closes the `input` stream (`PipedInputStream`). If the client concurrently sends another chunk,

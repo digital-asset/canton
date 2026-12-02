@@ -31,6 +31,7 @@ import com.digitalasset.canton.topology.transaction.ParticipantAttributes
 import com.digitalasset.canton.topology.transaction.ParticipantPermission.Confirmation
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.ShowUtil.*
+import com.digitalasset.canton.version.ProtocolVersion
 import com.digitalasset.canton.{BaseTest, CommandId, LfPartyId, UserId}
 import com.digitalasset.nonempty.{NonEmpty, NonEmptyUtil}
 import org.mockito.ArgumentCaptor
@@ -256,6 +257,7 @@ class ResponseAggregationTest extends PathAnyFunSpec with BaseTest {
               responseWithWrongRootHash,
               topologySnapshot,
               batchingConfig,
+              testedProtocolVersion,
             )
             .futureValueUS,
           _.shouldBeCantonError(
@@ -286,7 +288,13 @@ class ResponseAggregationTest extends PathAnyFunSpec with BaseTest {
             )
             val rejected1 =
               sut
-                .validateAndProgress(changeTs1, response1, topologySnapshot, batchingConfig)
+                .validateAndProgress(
+                  changeTs1,
+                  response1,
+                  topologySnapshot,
+                  batchingConfig,
+                  testedProtocolVersion,
+                )
                 .futureValueUS
                 .value
 
@@ -311,7 +319,13 @@ class ResponseAggregationTest extends PathAnyFunSpec with BaseTest {
           val response1 = mkResponse(view1Position, testReject(), Set(bob), rootHash)
           lazy val rejected1 = loggerFactory.suppressWarningsAndErrors {
             sut
-              .validateAndProgress(changeTs1, response1, topologySnapshot, batchingConfig)
+              .validateAndProgress(
+                changeTs1,
+                response1,
+                topologySnapshot,
+                batchingConfig,
+                testedProtocolVersion,
+              )
               .futureValueUS
               .value
           }
@@ -354,7 +368,13 @@ class ResponseAggregationTest extends PathAnyFunSpec with BaseTest {
               rootHash,
             )
             lazy val rejected2 = rejected1
-              .validateAndProgress(changeTs2, response2, topologySnapshot, batchingConfig)
+              .validateAndProgress(
+                changeTs2,
+                response2,
+                topologySnapshot,
+                batchingConfig,
+                testedProtocolVersion,
+              )
               .futureValueUS
               .value
 
@@ -385,7 +405,13 @@ class ResponseAggregationTest extends PathAnyFunSpec with BaseTest {
               )
               lazy val rejected3 =
                 rejected2
-                  .validateAndProgress(changeTs3, response3, topologySnapshot, batchingConfig)
+                  .validateAndProgress(
+                    changeTs3,
+                    response3,
+                    topologySnapshot,
+                    batchingConfig,
+                    testedProtocolVersion,
+                  )
                   .futureValueUS
               it("should not rejection after finalization") {
                 rejected3 shouldBe None
@@ -402,7 +428,13 @@ class ResponseAggregationTest extends PathAnyFunSpec with BaseTest {
               )
               lazy val rejected3 =
                 rejected2
-                  .validateAndProgress(changeTs3, response3, topologySnapshot, batchingConfig)
+                  .validateAndProgress(
+                    changeTs3,
+                    response3,
+                    topologySnapshot,
+                    batchingConfig,
+                    testedProtocolVersion,
+                  )
                   .futureValueUS
               it("should not allow approval after finalization") {
                 rejected3 shouldBe None
@@ -422,7 +454,13 @@ class ResponseAggregationTest extends PathAnyFunSpec with BaseTest {
         )
         lazy val result =
           sut
-            .validateAndProgress(changeTs, response1, topologySnapshot, batchingConfig)
+            .validateAndProgress(
+              changeTs,
+              response1,
+              topologySnapshot,
+              batchingConfig,
+              testedProtocolVersion,
+            )
             .futureValueUS
             .value
 
@@ -461,7 +499,13 @@ class ResponseAggregationTest extends PathAnyFunSpec with BaseTest {
           )
           lazy val step2 =
             result
-              .validateAndProgress(changeTs, response2, topologySnapshot, batchingConfig)
+              .validateAndProgress(
+                changeTs,
+                response2,
+                topologySnapshot,
+                batchingConfig,
+                testedProtocolVersion,
+              )
               .futureValueUS
               .value
 
@@ -473,7 +517,13 @@ class ResponseAggregationTest extends PathAnyFunSpec with BaseTest {
           )
           lazy val step3 =
             step2
-              .validateAndProgress(changeTs, response3, topologySnapshot, batchingConfig)
+              .validateAndProgress(
+                changeTs,
+                response3,
+                topologySnapshot,
+                batchingConfig,
+                testedProtocolVersion,
+              )
               .futureValueUS
               .value
 
@@ -507,6 +557,7 @@ class ResponseAggregationTest extends PathAnyFunSpec with BaseTest {
                   response4,
                   topologySnapshot,
                   batchingConfig,
+                  testedProtocolVersion,
                 )
                 .futureValueUS
             it("should not allow repeated rejection") {
@@ -528,6 +579,7 @@ class ResponseAggregationTest extends PathAnyFunSpec with BaseTest {
                   response4,
                   topologySnapshot,
                   batchingConfig,
+                  testedProtocolVersion,
                 )
                 .futureValueUS
             it("should not allow repeated rejection") {
@@ -555,6 +607,7 @@ class ResponseAggregationTest extends PathAnyFunSpec with BaseTest {
               response1,
               topologySnapshot,
               batchingConfig,
+              testedProtocolVersion,
             )
             .futureValueUS
             .value
@@ -587,7 +640,13 @@ class ResponseAggregationTest extends PathAnyFunSpec with BaseTest {
           )
           val t2 = requestId.unwrap.plusSeconds(2)
           val abstain = sut
-            .validateAndProgress(t2, response1, topologySnapshot, batchingConfig)
+            .validateAndProgress(
+              t2,
+              response1,
+              topologySnapshot,
+              batchingConfig,
+              testedProtocolVersion,
+            )
             .futureValueUS
             .value
 
@@ -732,7 +791,13 @@ class ResponseAggregationTest extends PathAnyFunSpec with BaseTest {
           )
           val result =
             sut
-              .validateAndProgress(changeTs, response, topologySnapshot, batchingConfig)
+              .validateAndProgress(
+                changeTs,
+                response,
+                topologySnapshot,
+                batchingConfig,
+                testedProtocolVersion,
+              )
               .futureValueUS
               .value
 
@@ -782,7 +847,13 @@ class ResponseAggregationTest extends PathAnyFunSpec with BaseTest {
           )
           val result =
             sut
-              .validateAndProgress(changeTs, response, topologySnapshot, batchingConfig)
+              .validateAndProgress(
+                changeTs,
+                response,
+                topologySnapshot,
+                batchingConfig,
+                testedProtocolVersion,
+              )
               .futureValueUS
               .value
           result.version shouldBe changeTs
@@ -1166,13 +1237,31 @@ class ResponseAggregationTest extends PathAnyFunSpec with BaseTest {
           lazy val rejected1 = loggerFactory.suppressWarningsAndErrors {
             (for {
               p1 <- sut
-                .validateAndProgress(changeTs1, response1a, topologySnapshot, batchingConfig)
+                .validateAndProgress(
+                  changeTs1,
+                  response1a,
+                  topologySnapshot,
+                  batchingConfig,
+                  testedProtocolVersion,
+                )
                 .futureValueUS
               p2 <- p1
-                .validateAndProgress(changeTs2, response1b, topologySnapshot, batchingConfig)
+                .validateAndProgress(
+                  changeTs2,
+                  response1b,
+                  topologySnapshot,
+                  batchingConfig,
+                  testedProtocolVersion,
+                )
                 .futureValueUS
               p3 <- p2
-                .validateAndProgress(changeTs3, response1c, topologySnapshot, batchingConfig)
+                .validateAndProgress(
+                  changeTs3,
+                  response1c,
+                  topologySnapshot,
+                  batchingConfig,
+                  testedProtocolVersion,
+                )
                 .futureValueUS
             } yield p3).value
           }
@@ -1254,13 +1343,31 @@ class ResponseAggregationTest extends PathAnyFunSpec with BaseTest {
           lazy val result =
             (for {
               p1 <- sut
-                .validateAndProgress(changeTs1, response1a, topologySnapshot, batchingConfig)
+                .validateAndProgress(
+                  changeTs1,
+                  response1a,
+                  topologySnapshot,
+                  batchingConfig,
+                  testedProtocolVersion,
+                )
                 .futureValueUS
               p2 <- p1
-                .validateAndProgress(changeTs2, response1b, topologySnapshot, batchingConfig)
+                .validateAndProgress(
+                  changeTs2,
+                  response1b,
+                  topologySnapshot,
+                  batchingConfig,
+                  testedProtocolVersion,
+                )
                 .futureValueUS
               p3 <- p2
-                .validateAndProgress(changeTs3, response1c, topologySnapshot, batchingConfig)
+                .validateAndProgress(
+                  changeTs3,
+                  response1c,
+                  topologySnapshot,
+                  batchingConfig,
+                  testedProtocolVersion,
+                )
                 .futureValueUS
             } yield p3).value
 
@@ -1339,12 +1446,24 @@ class ResponseAggregationTest extends PathAnyFunSpec with BaseTest {
               )
             val rejected1a =
               sut
-                .validateAndProgress(changeTs1, response1a, topologySnapshot, batchingConfig)
+                .validateAndProgress(
+                  changeTs1,
+                  response1a,
+                  topologySnapshot,
+                  batchingConfig,
+                  testedProtocolVersion,
+                )
                 .futureValueUS
                 .value
 
             val rejected1b = rejected1a
-              .validateAndProgress(changeTs2, response1b, topologySnapshot, batchingConfig)
+              .validateAndProgress(
+                changeTs2,
+                response1b,
+                topologySnapshot,
+                batchingConfig,
+                testedProtocolVersion,
+              )
               .futureValueUS
               .value
 
@@ -1434,13 +1553,31 @@ class ResponseAggregationTest extends PathAnyFunSpec with BaseTest {
           lazy val rejected1 = loggerFactory.suppressWarningsAndErrors {
             (for {
               p1 <- sut
-                .validateAndProgress(changeTs1, response1a, topologySnapshot, batchingConfig)
+                .validateAndProgress(
+                  changeTs1,
+                  response1a,
+                  topologySnapshot,
+                  batchingConfig,
+                  testedProtocolVersion,
+                )
                 .futureValueUS
               p2 <- p1
-                .validateAndProgress(changeTs2, response1b, topologySnapshot, batchingConfig)
+                .validateAndProgress(
+                  changeTs2,
+                  response1b,
+                  topologySnapshot,
+                  batchingConfig,
+                  testedProtocolVersion,
+                )
                 .futureValueUS
               p3 <- p2
-                .validateAndProgress(changeTs3, response1c, topologySnapshot, batchingConfig)
+                .validateAndProgress(
+                  changeTs3,
+                  response1c,
+                  topologySnapshot,
+                  batchingConfig,
+                  testedProtocolVersion,
+                )
                 .futureValueUS
             } yield p3).value
           }
@@ -1515,10 +1652,22 @@ class ResponseAggregationTest extends PathAnyFunSpec with BaseTest {
             lazy val rejected2 =
               (for {
                 p1 <- rejected1
-                  .validateAndProgress(changeTs4, response2a, topologySnapshot, batchingConfig)
+                  .validateAndProgress(
+                    changeTs4,
+                    response2a,
+                    topologySnapshot,
+                    batchingConfig,
+                    testedProtocolVersion,
+                  )
                   .futureValueUS
                 p2 <- p1
-                  .validateAndProgress(changeTs5, response2b, topologySnapshot, batchingConfig)
+                  .validateAndProgress(
+                    changeTs5,
+                    response2b,
+                    topologySnapshot,
+                    batchingConfig,
+                    testedProtocolVersion,
+                  )
                   .futureValueUS
               } yield p2).value
             val rejection =
@@ -1548,7 +1697,13 @@ class ResponseAggregationTest extends PathAnyFunSpec with BaseTest {
               )
               lazy val rejected3 =
                 rejected2
-                  .validateAndProgress(changeTs6, response3, topologySnapshot, batchingConfig)
+                  .validateAndProgress(
+                    changeTs6,
+                    response3,
+                    topologySnapshot,
+                    batchingConfig,
+                    testedProtocolVersion,
+                  )
                   .futureValueUS
               it("should not rejection after finalization") {
                 rejected3 shouldBe None
@@ -1565,7 +1720,13 @@ class ResponseAggregationTest extends PathAnyFunSpec with BaseTest {
               )
               lazy val rejected3 =
                 rejected2
-                  .validateAndProgress(changeTs6, response3, topologySnapshot, batchingConfig)
+                  .validateAndProgress(
+                    changeTs6,
+                    response3,
+                    topologySnapshot,
+                    batchingConfig,
+                    testedProtocolVersion,
+                  )
                   .futureValueUS
               it("should not allow approval after finalization") {
                 rejected3 shouldBe None
@@ -1605,13 +1766,31 @@ class ResponseAggregationTest extends PathAnyFunSpec with BaseTest {
         lazy val result =
           (for {
             p1 <- sut
-              .validateAndProgress(changeTs1, response1a, topologySnapshot, batchingConfig)
+              .validateAndProgress(
+                changeTs1,
+                response1a,
+                topologySnapshot,
+                batchingConfig,
+                testedProtocolVersion,
+              )
               .futureValueUS
             p2 <- p1
-              .validateAndProgress(changeTs2, response1b, topologySnapshot, batchingConfig)
+              .validateAndProgress(
+                changeTs2,
+                response1b,
+                topologySnapshot,
+                batchingConfig,
+                testedProtocolVersion,
+              )
               .futureValueUS
             p3 <- p2
-              .validateAndProgress(changeTs3, response1c, topologySnapshot, batchingConfig)
+              .validateAndProgress(
+                changeTs3,
+                response1c,
+                topologySnapshot,
+                batchingConfig,
+                testedProtocolVersion,
+              )
               .futureValueUS
           } yield p3).value
 
@@ -1677,10 +1856,22 @@ class ResponseAggregationTest extends PathAnyFunSpec with BaseTest {
             (for {
               // starting from the previous result
               p1 <- result
-                .validateAndProgress(changeTs3, response2a, topologySnapshot, batchingConfig)
+                .validateAndProgress(
+                  changeTs3,
+                  response2a,
+                  topologySnapshot,
+                  batchingConfig,
+                  testedProtocolVersion,
+                )
                 .futureValueUS
               p2 <- p1
-                .validateAndProgress(changeTs3, response2b, topologySnapshot, batchingConfig)
+                .validateAndProgress(
+                  changeTs3,
+                  response2b,
+                  topologySnapshot,
+                  batchingConfig,
+                  testedProtocolVersion,
+                )
                 .futureValueUS
             } yield p2).value
 
@@ -1719,13 +1910,31 @@ class ResponseAggregationTest extends PathAnyFunSpec with BaseTest {
           val result =
             (for {
               p1 <- sut
-                .validateAndProgress(changeTs1, response1a, topologySnapshot, batchingConfig)
+                .validateAndProgress(
+                  changeTs1,
+                  response1a,
+                  topologySnapshot,
+                  batchingConfig,
+                  testedProtocolVersion,
+                )
                 .futureValueUS
               p2 <- p1
-                .validateAndProgress(changeTs2, response1b, topologySnapshot, batchingConfig)
+                .validateAndProgress(
+                  changeTs2,
+                  response1b,
+                  topologySnapshot,
+                  batchingConfig,
+                  testedProtocolVersion,
+                )
                 .futureValueUS
               p3 <- p2
-                .validateAndProgress(changeTs3, response1c, topologySnapshot, batchingConfig)
+                .validateAndProgress(
+                  changeTs3,
+                  response1c,
+                  topologySnapshot,
+                  batchingConfig,
+                  testedProtocolVersion,
+                )
                 .futureValueUS
             } yield p3).value
 
@@ -1764,13 +1973,31 @@ class ResponseAggregationTest extends PathAnyFunSpec with BaseTest {
           lazy val result =
             (for {
               p1 <- sut
-                .validateAndProgress(changeTs1, response1a, topologySnapshot, batchingConfig)
+                .validateAndProgress(
+                  changeTs1,
+                  response1a,
+                  topologySnapshot,
+                  batchingConfig,
+                  testedProtocolVersion,
+                )
                 .futureValueUS
               p2 <- p1
-                .validateAndProgress(changeTs2, response1b, topologySnapshot, batchingConfig)
+                .validateAndProgress(
+                  changeTs2,
+                  response1b,
+                  topologySnapshot,
+                  batchingConfig,
+                  testedProtocolVersion,
+                )
                 .futureValueUS
               p3 <- p2
-                .validateAndProgress(changeTs3, response1c, topologySnapshot, batchingConfig)
+                .validateAndProgress(
+                  changeTs3,
+                  response1c,
+                  topologySnapshot,
+                  batchingConfig,
+                  testedProtocolVersion,
+                )
                 .futureValueUS
             } yield p3).value
 
@@ -1811,13 +2038,31 @@ class ResponseAggregationTest extends PathAnyFunSpec with BaseTest {
         lazy val result =
           (for {
             p1 <- sut
-              .validateAndProgress(changeTs1, response1a, topologySnapshot, batchingConfig)
+              .validateAndProgress(
+                changeTs1,
+                response1a,
+                topologySnapshot,
+                batchingConfig,
+                testedProtocolVersion,
+              )
               .futureValueUS
             p2 <- p1
-              .validateAndProgress(changeTs2, response1b, topologySnapshot, batchingConfig)
+              .validateAndProgress(
+                changeTs2,
+                response1b,
+                topologySnapshot,
+                batchingConfig,
+                testedProtocolVersion,
+              )
               .futureValueUS
             p3 <- p2
-              .validateAndProgress(changeTs3, response1c, topologySnapshot, batchingConfig)
+              .validateAndProgress(
+                changeTs3,
+                response1c,
+                topologySnapshot,
+                batchingConfig,
+                testedProtocolVersion,
+              )
               .futureValueUS
           } yield p3).value
         it("should update the pending confirming parties set") {
@@ -1885,10 +2130,22 @@ class ResponseAggregationTest extends PathAnyFunSpec with BaseTest {
           lazy val step2 =
             (for {
               p1 <- result
-                .validateAndProgress(changeTs2, response2a, topologySnapshot, batchingConfig)
+                .validateAndProgress(
+                  changeTs2,
+                  response2a,
+                  topologySnapshot,
+                  batchingConfig,
+                  testedProtocolVersion,
+                )
                 .futureValueUS
               p2 <- p1
-                .validateAndProgress(changeTs2, response2b, topologySnapshot, batchingConfig)
+                .validateAndProgress(
+                  changeTs2,
+                  response2b,
+                  topologySnapshot,
+                  batchingConfig,
+                  testedProtocolVersion,
+                )
                 .futureValueUS
             } yield p2).value
           val response3a = mkResponse(
@@ -1914,13 +2171,31 @@ class ResponseAggregationTest extends PathAnyFunSpec with BaseTest {
           )
           lazy val step3 = (for {
             p1 <- step2
-              .validateAndProgress(changeTs2, response3a, topologySnapshot, batchingConfig)
+              .validateAndProgress(
+                changeTs2,
+                response3a,
+                topologySnapshot,
+                batchingConfig,
+                testedProtocolVersion,
+              )
               .futureValueUS
             p2 <- p1
-              .validateAndProgress(changeTs2, response3b, topologySnapshot, batchingConfig)
+              .validateAndProgress(
+                changeTs2,
+                response3b,
+                topologySnapshot,
+                batchingConfig,
+                testedProtocolVersion,
+              )
               .futureValueUS
             p3 <- p2
-              .validateAndProgress(changeTs2, response3c, topologySnapshot, batchingConfig)
+              .validateAndProgress(
+                changeTs2,
+                response3c,
+                topologySnapshot,
+                batchingConfig,
+                testedProtocolVersion,
+              )
               .futureValueUS
           } yield p3).value
 
@@ -1954,6 +2229,7 @@ class ResponseAggregationTest extends PathAnyFunSpec with BaseTest {
                   response4,
                   topologySnapshot,
                   batchingConfig,
+                  testedProtocolVersion,
                 )
                 .futureValueUS
             it("should not allow repeated rejection") {
@@ -1975,6 +2251,7 @@ class ResponseAggregationTest extends PathAnyFunSpec with BaseTest {
                   response4,
                   topologySnapshot,
                   batchingConfig,
+                  testedProtocolVersion,
                 )
                 .futureValueUS
             it("should not allow repeated rejection") {
@@ -2141,6 +2418,7 @@ class ResponseAggregationTest extends PathAnyFunSpec with BaseTest {
                 response,
                 topologySnapshot,
                 batchingConfig,
+                testedProtocolVersion,
               )
               .futureValueUS
               .value
@@ -2242,6 +2520,7 @@ class ResponseAggregationTest extends PathAnyFunSpec with BaseTest {
                 response,
                 topologySnapshot,
                 batchingConfig,
+                testedProtocolVersion,
               )
               .futureValueUS
               .value
@@ -2284,6 +2563,126 @@ class ResponseAggregationTest extends PathAnyFunSpec with BaseTest {
         pairCounts((partyBob, four.toLf)) shouldBe 1
         pairCounts((partyBob, five.toLf)) shouldBe 1
         pairCounts((partyBob, six.toLf)) shouldBe 1
+      }
+    }
+
+    describe("rejection reasons of a participant that rejects and then abstains") {
+      val numRejectedParties = 5 // K
+      val oneMiB = 1024 * 1024
+
+      // K + 2 single-host parties, all hosted by `solo`
+      val parties = (1 to numRejectedParties + 2).map(i => LfPartyId.assertFromString(s"party$i"))
+      val rejectedParties = parties.take(numRejectedParties).toSet
+      val otherParty = parties(numRejectedParties)
+
+      val viewCommonData = ViewCommonData.tryCreate(hashOps)(
+        ViewConfirmationParameters.tryCreate(
+          parties.toSet,
+          Seq(Quorum(parties.map(_ -> PositiveInt.one).toMap, NonNegativeInt.two)),
+        ),
+        salt(54172),
+        testedProtocolVersion,
+      )
+      val view = TransactionView.tryCreate(hashOps)(
+        viewCommonData,
+        b(8),
+        emptySubviews,
+        testedProtocolVersion,
+      )
+      val viewPosition = ViewPosition(List(MerkleSeqIndex(List.empty)))
+      val informeeMessage = InformeeMessage(
+        FullInformeeTree.tryCreate(
+          GenTransactionTree.tryCreate(hashOps)(
+            submitterMetadata,
+            commonMetadata,
+            b(2),
+            MerkleSeq.fromSeq(hashOps, testedProtocolVersion)(view :: Nil),
+          ),
+          testedProtocolVersion,
+        ),
+        Signature.noSignature,
+        testedProtocolVersion,
+      )
+
+      val topologySnapshot: TopologySnapshot = mock[TopologySnapshot]
+      when(
+        topologySnapshot.activeParticipantsOfPartiesWithInfo(any[Seq[LfPartyId]])(anyTraceContext)
+      ).thenAnswer { (ps: Seq[LfPartyId]) =>
+        FutureUnlessShutdown.pure(
+          ps.map(
+            _ ->
+              PartyInfo
+                .forTesting(PositiveInt.one, Map(solo -> ParticipantAttributes(Confirmation)))
+          ).toMap
+        )
+      }
+      when(topologySnapshot.canConfirm(any[ParticipantId], any[Set[LfPartyId]])(anyTraceContext))
+        .thenAnswer((_: ParticipantId, ps: Set[LfPartyId]) => FutureUnlessShutdown.pure(ps))
+
+      it(
+        s"should not repeat the same large rejection reason for every party if PV > ${ProtocolVersion.v38}"
+      ) {
+        val bigReject = LocalReject.create(
+          com.google.rpc.status.Status(message = "x" * oneMiB),
+          isMalformed = false,
+          testedProtocolVersion,
+        )
+        val abstain = LocalAbstain(com.google.rpc.status.Status(), testedProtocolVersion)
+
+        val initial = ResponseAggregation
+          .fromRequest(
+            requestId,
+            informeeMessage,
+            requestId.unwrap.plusSeconds(300),
+            requestId.unwrap.plusSeconds(600),
+            topologySnapshot,
+            batchingConfig,
+            participantResponseDeadlineTick = None,
+            PromiseUnlessShutdown.unit,
+          )
+          .futureValueUS
+
+        // A: LocalReject for K parties. The quorum (threshold 2) can still be satisfied by the 2 remaining parties.
+        val afterA = initial
+          .validateAndProgress(
+            requestId.unwrap.plusSeconds(1),
+            mkResponse(viewPosition, bigReject, rejectedParties, informeeMessage.rootHash),
+            topologySnapshot,
+            batchingConfig,
+            testedProtocolVersion,
+          )
+          .futureValueUS
+          .value
+        afterA.isFinalized shouldBe false
+
+        // B: LocalAbstain for the same K parties plus one other party. This makes the quorum unsatisfiable.
+        val afterB = afterA
+          .validateAndProgress(
+            requestId.unwrap.plusSeconds(2),
+            mkResponse(
+              viewPosition,
+              abstain,
+              rejectedParties + otherParty,
+              informeeMessage.rootHash,
+            ),
+            topologySnapshot,
+            batchingConfig,
+            testedProtocolVersion,
+          )
+          .futureValueUS
+          .value
+
+        val verdict = afterB.asFinalized(testedProtocolVersion).value.verdict
+        verdict shouldBe a[Verdict.ParticipantReject]
+
+        // The big reason is only needed once, so the size should be ~1 MiB, not ~K MiB.
+        val serializedSize = verdict.toByteString.size()
+        logger.info(s"Serialized ParticipantReject size: $serializedSize bytes")
+        serializedSize should be >= oneMiB
+        if (testedProtocolVersion <= ProtocolVersion.v38)
+          serializedSize should be >= (numRejectedParties * oneMiB)
+        else
+          serializedSize should be < (2 * oneMiB)
       }
     }
   }

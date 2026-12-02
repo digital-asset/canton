@@ -15,7 +15,7 @@ import com.digitalasset.canton.tracing.TraceContext
 
 import scala.concurrent.ExecutionContext
 
-trait SynchronizerConnectivityStatusStore {
+trait SynchronizerConnectivityStatusStore extends AutoCloseable {
 
   /** Sets new synchronizer parameters. Calls with the same argument are idempotent.
     *

@@ -205,7 +205,7 @@ abstract class BootstrapStageWithStorage[
       // retry here as long as we don't get a result or we get a serious failure
       // so we retry here if the result is Outcome(Right(None)) or AbortedDueToShutdown
       val success = Success[UnlessShutdown[Either[String, Option[StageResult]]]](
-        !_.forall(_ == Right(None))
+        !_.forall(_.exists(_.isEmpty))
       )
       EitherTUtil.doNotAwaitUS(
         EitherT(

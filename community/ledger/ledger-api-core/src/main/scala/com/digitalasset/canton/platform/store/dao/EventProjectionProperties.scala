@@ -7,7 +7,7 @@ import cats.syntax.option.*
 import com.digitalasset.canton.ledger.api.{CumulativeFilter, EventFormat}
 import com.digitalasset.canton.platform.index.IndexServiceImpl.InterfaceViewPackageUpgrade
 import com.digitalasset.canton.platform.store.dao.EventProjectionProperties.{
-  ContractIdProjections,
+  ContractIdProjection,
   Projection,
 }
 import com.digitalasset.daml.lf.data.Ref
@@ -17,6 +17,12 @@ import com.google.common.annotations.VisibleForTesting
 
 import scala.collection.View
 import scala.concurrent.Future
+
+trait EventProjectionProperties {
+  val verbose: Boolean
+  def render(witnesses: Set[String], templateId: NameTypeConRef): Projection
+  val interfaceViewPackageUpgrade: InterfaceViewPackageUpgrade
+}
 
 /** This class encapsulates the logic of how contract arguments and interface views are being
   * projected to the consumer based on the filter criteria and the relation between interfaces and
@@ -33,17 +39,16 @@ import scala.concurrent.Future
   *   computes which interface instance version should be used for rendering an interface view for a
   *   given interface instance
   */
-final case class EventProjectionProperties(
+final case class TemplatePartyEventProjectionProperties(
     verbose: Boolean,
     // Map((witness or wildcard) -> Map(template -> projection)), where a None key denotes a party wildcard
     witnessTemplateProjections: Map[Option[String], Map[Option[Ref.NameTypeConRef], Projection]] =
       Map.empty,
-    contractIdProjections: ContractIdProjections = ContractIdProjections.empty,
 )(
     // Note: including this field in a separate argument list to the case class to not affect the deep equality check of the
     //       regular argument list
-    val interfaceViewPackageUpgrade: InterfaceViewPackageUpgrade
-) {
+    override val interfaceViewPackageUpgrade: InterfaceViewPackageUpgrade
+) extends EventProjectionProperties {
   def render(witnesses: Set[String], templateId: NameTypeConRef): Projection = {
     require(witnesses.nonEmpty)
     (witnesses.iterator.map(Some(_))
@@ -54,19 +59,23 @@ final case class EventProjectionProperties(
         Projection()
       )(_ append _)
   }
+}
 
-  def render(
+final case class ContractIdEventProjectionProperties(
+    verbose: Boolean,
+    contractIdProjection: ContractIdProjection = ContractIdProjection.empty,
+)(
+    // Note: including this field in a separate argument list to the case class to not affect the deep equality check of the
+    //       regular argument list
+    override val interfaceViewPackageUpgrade: InterfaceViewPackageUpgrade
+) extends EventProjectionProperties {
+  override def render(
       witnesses: Set[String],
       templateId: NameTypeConRef,
-      contractId: ContractId,
-  ): Projection = {
-    val projectionByPartyFilters = render(witnesses, templateId)
-    contractIdProjections
-      .render(templateId, contractId)
-      .fold(projectionByPartyFilters)(
-        projectionByPartyFilters.append
-      ) // With current validation it should never happen that we append, because we allow either contract id filters or the other filters. May be useful in the future
-  }
+  ): Projection =
+    contractIdProjection
+      .render(templateId)
+
 }
 
 object EventProjectionProperties {
@@ -82,33 +91,31 @@ object EventProjectionProperties {
       )
   }
 
-  final case class ContractIdProjections(
-      projections: Map[ContractId, Projection],
+  final case class ContractIdProjection(
+      projection: Projection,
+      contractIds: Set[ContractId],
       interfaceImplementors: Map[FullIdentifier, Set[NameTypeConRef]],
   ) {
-    def render(templateId: NameTypeConRef, contractId: ContractId): Option[Projection] =
-      projections
-        .get(contractId)
-        .map(projection =>
-          projection.copy(interfaces =
-            projection.interfaces.filter(interfaceId =>
-              interfaceImplementors.get(interfaceId).exists(_.contains(templateId))
-            )
-          )
+    def render(templateId: NameTypeConRef): Projection =
+      projection.copy(interfaces =
+        projection.interfaces.filter(interfaceId =>
+          interfaceImplementors.get(interfaceId).exists(_.contains(templateId))
         )
+      )
   }
 
-  object ContractIdProjections {
-    val empty: ContractIdProjections = ContractIdProjections(Map.empty, Map.empty)
+  object ContractIdProjection {
+    val empty: ContractIdProjection = ContractIdProjection(Projection(), Set.empty, Map.empty)
 
     def withImplementors(
-        projections: Map[ContractId, Projection],
+        projection: Projection,
+        contractIds: Set[ContractId],
         interfaceImplementedBy: FullIdentifier => Set[FullIdentifier],
-    ): ContractIdProjections =
-      ContractIdProjections(
-        projections = projections,
-        interfaceImplementors = projections.values
-          .flatMap(_.interfaces)
+    ): ContractIdProjection =
+      ContractIdProjection(
+        projection = projection,
+        contractIds = contractIds,
+        interfaceImplementors = projection.interfaces
           .map(iface => iface -> interfaceImplementedBy(iface).map(_.toNameTypeConRef))
           .toMap,
       )
@@ -126,16 +133,50 @@ object EventProjectionProperties {
       resolveTypeConRef: NameTypeConRef => Set[FullIdentifier],
       interfaceViewPackageUpgrade: InterfaceViewPackageUpgrade,
   ): EventProjectionProperties =
-    EventProjectionProperties(
-      verbose = eventFormat.verbose,
-      witnessTemplateProjections = witnessTemplateProjections(
-        eventFormat,
-        interfaceImplementedBy,
-        resolveTypeConRef,
-      ),
-    )(
-      interfaceViewPackageUpgrade = interfaceViewPackageUpgrade
-    )
+    eventFormat.filterByContractId match {
+      case Some(contractIdFilter) =>
+        ContractIdEventProjectionProperties(
+          verbose = eventFormat.verbose,
+          contractIdProjection = contractIdProjection(
+            eventFormat,
+            interfaceImplementedBy,
+            resolveTypeConRef,
+          ),
+        )(interfaceViewPackageUpgrade)
+      case None =>
+        TemplatePartyEventProjectionProperties(
+          verbose = eventFormat.verbose,
+          witnessTemplateProjections = witnessTemplateProjections(
+            eventFormat,
+            interfaceImplementedBy,
+            resolveTypeConRef,
+          ),
+        )(
+          interfaceViewPackageUpgrade = interfaceViewPackageUpgrade
+        )
+
+    }
+
+  /** Builds a projection from the contract id filter of the event format.
+    */
+  private def contractIdProjection(
+      apiEventFormat: EventFormat,
+      interfaceImplementedBy: FullIdentifier => Set[FullIdentifier],
+      resolveTypeConRef: NameTypeConRef => Set[FullIdentifier],
+  ): ContractIdProjection =
+    apiEventFormat.filterByContractId
+      .map { contractIdFilter =>
+        ContractIdProjection.withImplementors(
+          projection = Projection(
+            interfaces =
+              contractIdFilter.includeInterfaceViews.view.flatMap(resolveTypeConRef).toSet,
+            createdEventBlob = contractIdFilter.includeCreatedEventBlob,
+          ),
+          contractIds = contractIdFilter.contractIds.toSet,
+          interfaceImplementedBy = interfaceImplementedBy,
+        )
+      }
+      .getOrElse(ContractIdProjection.empty)
 
   @VisibleForTesting
   val UseOriginalViewPackageId: InterfaceViewPackageUpgrade =

@@ -200,7 +200,7 @@ class ExtensionServiceExternalCallHandlerTest
   }
 
   "ExtensionCallError" should {
-    // The full-error log interpolates `$error`, so its rendering (via PrettyPrinting) must cover
+    // The full-error log interpolates `$error`, so its rendering (via PrettyPrintingFromCompanion) must cover
     // every client-relevant field -- in particular the optional external call id, which the 404
     // cases above omit, and the trace id, which always renders (bare tid: when empty).
     // `clientActionable` is deliberately not rendered: it is control metadata, and the rendering

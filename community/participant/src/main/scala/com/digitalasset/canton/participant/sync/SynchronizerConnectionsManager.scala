@@ -94,10 +94,11 @@ import org.apache.pekko.stream.Materializer
 import org.slf4j.event.Level
 
 import java.util.concurrent.atomic.AtomicReference
+import scala.annotation.unused
 import scala.collection.concurrent.TrieMap
 import scala.collection.mutable
 import scala.concurrent.duration.Duration
-import scala.concurrent.{ExecutionContext, ExecutionContextExecutor, Future}
+import scala.concurrent.{ExecutionContext, ExecutionContextExecutor}
 import scala.jdk.CollectionConverters.*
 import scala.util.chaining.*
 import scala.util.{Failure, Right, Success, Try}
@@ -203,7 +204,7 @@ private[sync] class SynchronizerConnectionsManager(
   private[sync] val connectQueue = {
     val queueName = "sync-service-connect-and-repair-queue"
 
-    new SimpleExecutionQueue(
+    new SimpleExecutionQueueWithHandle(
       queueName,
       futureSupervisor,
       timeouts,
@@ -325,10 +326,11 @@ private[sync] class SynchronizerConnectionsManager(
   ): EitherT[FutureUnlessShutdown, SyncServiceError, Seq[SynchronizerAlias]] =
     if (isActive() || !mustBeActive)
       connectQueue.executeEUS(
-        performReconnectSynchronizers(
-          ignoreFailures = ignoreFailures,
-          isTriggeredManually = isTriggeredManually,
-        ),
+        implicit executionHandle =>
+          performReconnectSynchronizers(
+            ignoreFailures = ignoreFailures,
+            isTriggeredManually = isTriggeredManually,
+          ),
         "reconnect synchronizers",
       )
     else {
@@ -337,7 +339,9 @@ private[sync] class SynchronizerConnectionsManager(
     }
 
   private def performReconnectSynchronizers(ignoreFailures: Boolean, isTriggeredManually: Boolean)(
-      implicit traceContext: TraceContext
+      implicit
+      traceContext: TraceContext,
+      executionHandle: connectQueue.ExecutionHandle,
   ): EitherT[FutureUnlessShutdown, SyncServiceError, Seq[SynchronizerAlias]] = {
 
     // TODO(i2833): do this in parallel to speed up start-up once this is stable enough
@@ -403,12 +407,12 @@ private[sync] class SynchronizerConnectionsManager(
 
     def startConnectedSynchronizers(
         synchronizers: Seq[SynchronizerAlias]
-    ): EitherT[Future, SyncServiceError, Unit] = {
+    ): EitherT[FutureUnlessShutdown, SyncServiceError, Unit] = {
       // we need to start all synchronizers concurrently in order to avoid the reassignment processing
       // to hang
-      val futE = Future.traverse(synchronizers)(synchronizer =>
+      val futE = synchronizers.parTraverse(synchronizer =>
         (for {
-          connectedSynchronizer <- EitherT.fromOption[Future](
+          connectedSynchronizer <- EitherT.fromOption[FutureUnlessShutdown](
             connectedSynchronizerForAlias(synchronizer),
             SyncServiceError.SyncServiceUnknownSynchronizer.Error(synchronizer),
           )
@@ -468,7 +472,7 @@ private[sync] class SynchronizerConnectionsManager(
           logger.info("Not starting any connected-synchronizer as none can be contacted")
       }
       // step subscribe
-      _ <- startConnectedSynchronizers(connected).mapK(FutureUnlessShutdown.outcomeK)
+      _ <- startConnectedSynchronizers(connected)
     } yield {
       if (connected != configs)
         logger.info(
@@ -486,22 +490,25 @@ private[sync] class SynchronizerConnectionsManager(
       connectedSynchronizer: ConnectedSynchronizer,
   )(implicit
       traceContext: TraceContext
-  ): EitherT[Future, SyncServiceError, Unit] =
-    EitherT(connectedSynchronizer.start())
+  ): EitherT[FutureUnlessShutdown, SyncServiceError, Unit] = {
+    val started = EitherT(connectedSynchronizer.start())
       .map(_ =>
         aliasManager.synchronizerIdForAlias(synchronizerAlias).foreach { synchronizerId =>
           connectionListeners.get().foreach(_(Traced(synchronizerId)))
         }
       )
-      .leftMap(error =>
+      .leftMap[SyncServiceError](error =>
         SyncServiceError.SyncServiceStartupError.InitError(synchronizerAlias, error)
       )
-      .onShutdown(
+    EitherT(
+      started.value.transformOnShutdown(
         Left(
           SyncServiceError.SyncServiceStartupError
             .InitError(synchronizerAlias, AbortedDueToShutdownError("Aborted due to shutdown"))
         )
       )
+    )
+  }
 
   /** Connect the sync service to the given synchronizer. This method makes sure there can only be
     * one connection in progress at a time.
@@ -569,38 +576,39 @@ private[sync] class SynchronizerConnectionsManager(
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, SyncServiceError, Option[PhysicalSynchronizerId]] =
     connectQueue.executeEUS(
-      if (keepRetrying && !attemptReconnect.isDefinedAt(synchronizerAlias)) {
-        EitherT.rightT[FutureUnlessShutdown, SyncServiceError](None)
-      } else {
-        performSynchronizerConnectionOrHandshake(
-          synchronizerAlias,
-          connectSynchronizer,
-          skipStatusCheck = false,
-          onboardingTransactions = onboardingTransactions,
-        ).transform {
-          case Left(SyncServiceError.SyncServiceFailedSynchronizerConnection(_, err))
-              if keepRetrying && err.retryable.nonEmpty =>
-            val level = if (initial) logLevelFailureInitialAttempt else Level.INFO
+      implicit executionHandle =>
+        if (keepRetrying && !attemptReconnect.isDefinedAt(synchronizerAlias)) {
+          EitherT.rightT[FutureUnlessShutdown, SyncServiceError](None)
+        } else {
+          performSynchronizerConnectionOrHandshake(
+            synchronizerAlias,
+            connectSynchronizer,
+            skipStatusCheck = false,
+            onboardingTransactions = onboardingTransactions,
+          ).transform {
+            case Left(SyncServiceError.SyncServiceFailedSynchronizerConnection(_, err))
+                if keepRetrying && err.retryable.nonEmpty =>
+              val level = if (initial) logLevelFailureInitialAttempt else Level.INFO
 
-            LoggerUtil.logAtLevel(
-              level,
-              s"Initial connection attempt to $synchronizerAlias failed with ${err.code
-                  .toMsg(err.cause, traceContext.traceId, limit = None)}. Will keep on trying.",
-            )
+              LoggerUtil.logAtLevel(
+                level,
+                s"Initial connection attempt to $synchronizerAlias failed with ${err.code
+                    .toMsg(err.cause, traceContext.traceId, limit = None)}. Will keep on trying.",
+              )
 
-            scheduleReconnectAttempt(
-              clock.now.plus(parameters.sequencerClient.startupConnectionRetryDelay.asJava),
-              ConnectSynchronizer.Connect,
-            )
-            Right(None)
-          case Right(psid) =>
-            resolveReconnectAttempts(synchronizerAlias)
-            Right(Some(psid))
-          case Left(x) =>
-            resolveReconnectAttempts(synchronizerAlias)
-            Left(x)
-        }
-      },
+              scheduleReconnectAttempt(
+                clock.now.plus(parameters.sequencerClient.startupConnectionRetryDelay.asJava),
+                ConnectSynchronizer.Connect,
+              )
+              Right(None)
+            case Right(psid) =>
+              resolveReconnectAttempts(synchronizerAlias)
+              Right(Some(psid))
+            case Left(x) =>
+              resolveReconnectAttempts(synchronizerAlias)
+              Left(x)
+          }
+        },
       s"connect to $synchronizerAlias",
     )
 
@@ -724,7 +732,8 @@ private[sync] class SynchronizerConnectionsManager(
       skipStatusCheck: Boolean,
       onboardingTransactions: Option[NonEmpty[Seq[GenericSignedTopologyTransaction]]],
   )(implicit
-      traceContext: TraceContext
+      traceContext: TraceContext,
+      executionHandle: connectQueue.ExecutionHandle,
   ): EitherT[FutureUnlessShutdown, SyncServiceError, PhysicalSynchronizerId] =
     connectSynchronizer match {
       case ConnectSynchronizer.HandshakeOnly =>
@@ -766,7 +775,8 @@ private[sync] class SynchronizerConnectionsManager(
       skipStatusCheck: Boolean,
       onboardingTransactions: Option[NonEmpty[Seq[GenericSignedTopologyTransaction]]],
   )(implicit
-      traceContext: TraceContext
+      traceContext: TraceContext,
+      @unused executionHandle: connectQueue.ExecutionHandle,
   ): EitherT[FutureUnlessShutdown, SyncServiceError, PhysicalSynchronizerId] =
     isConnected(synchronizerAlias) match {
       case Some(psid) =>
@@ -1085,7 +1095,8 @@ private[sync] class SynchronizerConnectionsManager(
       skipStatusCheck: Boolean,
       onboardingTransactions: Option[NonEmpty[Seq[GenericSignedTopologyTransaction]]],
   )(implicit
-      traceContext: TraceContext
+      traceContext: TraceContext,
+      executionHandle: connectQueue.ExecutionHandle,
   ): EitherT[FutureUnlessShutdown, SyncServiceError, PhysicalSynchronizerId] = {
     // returns the synchronizer handle and whether the onboarding transactions were loaded from the
     // pending store (and thus need clearing)
@@ -1351,9 +1362,7 @@ private[sync] class SynchronizerConnectionsManager(
               logger.info(
                 s"Connected to synchronizer and starting synchronisation: $synchronizerAlias"
               )
-              startConnectedSynchronizer(synchronizerAlias, connectedSynchronizer).mapK(
-                FutureUnlessShutdown.outcomeK
-              )
+              startConnectedSynchronizer(synchronizerAlias, connectedSynchronizer)
             } else {
               logger.info(
                 s"Connected to synchronizer: $synchronizerAlias, without starting synchronisation"
@@ -1445,7 +1454,7 @@ private[sync] class SynchronizerConnectionsManager(
       synchronizerAlias: SynchronizerAlias
   )(implicit traceContext: TraceContext): EitherT[FutureUnlessShutdown, SyncServiceError, Unit] =
     connectQueue.executeE(
-      {
+      implicit executionHandle => {
         resolveReconnectAttempts(synchronizerAlias)
         EitherT.fromEither(performSynchronizerDisconnect(synchronizerAlias))
       },
@@ -1472,7 +1481,10 @@ private[sync] class SynchronizerConnectionsManager(
     */
   def performSynchronizerDisconnect(
       synchronizerAlias: SynchronizerAlias
-  )(implicit traceContext: TraceContext): Either[SyncServiceError, Unit] = {
+  )(implicit
+      traceContext: TraceContext,
+      @unused executionHandle: connectQueue.ExecutionHandle,
+  ): Either[SyncServiceError, Unit] = {
     logger.info(show"Disconnecting from $synchronizerAlias")
 
     aliasManager
@@ -1615,6 +1627,14 @@ private[sync] class SynchronizerConnectionsManager(
       request: LateLsuRequest
   )(implicit traceContext: TraceContext): EitherT[FutureUnlessShutdown, LsuError, Unit] =
     for {
+      // Leftover successor state can hold outdated topology, which the late LSU would then use.
+      leftover <- EitherT.right[LsuError](
+        syncPersistentStateManager.hasStateWithoutConnectionConfig(request.successorPsid)
+      )
+      _ <- EitherTUtil.condUnitET[FutureUnlessShutdown](
+        !leftover,
+        LsuError.LeftoverSuccessorState.Error(request.successorPsid): LsuError,
+      )
       _ <- validateSequencerConnection(
         request.successorConfig,
         request.successorConnectionValidation,

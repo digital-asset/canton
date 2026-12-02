@@ -1,8 +1,5 @@
 name: Canton Nightly Workflow
 on:
-  # TODO(#34877): Re-enable the separate nightly scheduler after the CircleCI
-  # migration is complete. Until then, this workflow only runs when dispatched on
-  # a gha-migration/* branch (see pick_runner).
   workflow_dispatch:
     inputs:
       jobs:
@@ -17,9 +14,6 @@ on:
 jobs:
   pick_runner:
     name: Pick runner
-    # Every other job needs this one, so skipping it skips the whole run and keeps
-    # main and release lines (and their publish jobs) out of reach until TODO(#34877).
-    if: startsWith(github.ref, 'refs/heads/gha-migration/')
     runs-on: ubuntu-latest
     outputs:
       runner: ${{ steps.pick_runner.outputs.runner }}
@@ -187,6 +181,40 @@ jobs:
       job_name: test_36_with_java17
       runner: ${{ needs.pick_runner.outputs.runner }}
 
+  test_36:
+    name: Test protocol version 36
+    needs: [pick_runner, compile]
+    if: inputs.jobs == '' || contains(format(',{0},', inputs.jobs), ',test_36,')
+    uses: ./.github/workflows/_test.yml
+    permissions:
+      actions: write
+      contents: read
+      id-token: write
+      issues: write
+    secrets: inherit
+    with:
+      include_only_requires_external_kms_tests: false
+      override_java_version_for_tests: ""
+      protocol_version: "36"
+      job_name: test_36
+      test_environment_concurrency: 4
+      runner: ${{ needs.pick_runner.outputs.runner }}
+
+  test_data_continuity_dumps:
+    name: Test Data Continuity Dumps
+    needs: [pick_runner, compile]
+    if: inputs.jobs == '' || contains(format(',{0},', inputs.jobs), ',test_data_continuity_dumps,')
+    uses: ./.github/workflows/_test_data_continuity_dumps.yml
+    permissions:
+      actions: write
+      contents: read
+      id-token: write
+      issues: write
+    secrets: inherit
+    with:
+      full_coverage: true
+      runner: ${{ needs.pick_runner.outputs.runner }}
+
   test_37_with_expensive_checks:
     name: Test 37 With Expensive Checks
     needs: [pick_runner, compile]
@@ -204,10 +232,10 @@ jobs:
       enable_expensive_checks: true
       runner: ${{ needs.pick_runner.outputs.runner }}
 
-  ledger_api_compatibility_tests_37:
+  ledger_api_compatibility_tests_38:
     name: Ledger API Compatibility Tests
     needs: [pick_runner, compile]
-    if: inputs.jobs == '' || contains(format(',{0},', inputs.jobs), ',ledger_api_compatibility_tests_37,')
+    if: inputs.jobs == '' || contains(format(',{0},', inputs.jobs), ',ledger_api_compatibility_tests_38,')
     uses: ./.github/workflows/_ledger_api_compatibility_tests.yml
     permissions:
       actions: write
@@ -217,8 +245,8 @@ jobs:
     secrets: inherit
     with:
       runner: ${{ needs.pick_runner.outputs.runner }}
-      protocol_version: '37'
-      job_name: ledger_api_compatibility_test_37
+      protocol_version: '38'
+      job_name: ledger_api_compatibility_test_38
 
   protocol_continuity_test_all:
     name: Protocol Continuity Test All
@@ -255,6 +283,25 @@ jobs:
       runner: ${{ needs.pick_runner.outputs.runner }}
       protocol_version: '36'
       job_name: stability_crash_recovery_test_36
+
+  stability_crash_recovery_test_alerting:
+    name: Stability Crash Recovery Test Alerting
+    needs: [pick_runner, compile, stability_crash_recovery_test_36]
+    if: >-
+      !cancelled() &&
+      (needs.stability_crash_recovery_test_36.result == 'success' ||
+      needs.stability_crash_recovery_test_36.result == 'failure') &&
+      (inputs.jobs == '' ||
+      contains(format(',{0},', inputs.jobs), ',stability_crash_recovery_test_alerting,'))
+    uses: ./.github/workflows/_stability_crash_recovery_test_alerting.yml
+    permissions:
+      actions: read
+      contents: read
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+      stability_crash_recovery_test_name: stability_crash_recovery_test_36
+      min_successes: 8
 
   package_jsonapi:
     name: Package JSON API
@@ -309,6 +356,23 @@ jobs:
     with:
       runner: ${{ needs.pick_runner.outputs.runner }}
       protocol_version: '36'
+
+  nightly_integration_test_with_session_keys_36:
+    name: Nightly Integration Test With Session Keys 36
+    needs: [pick_runner, compile]
+    if: inputs.jobs == '' || contains(format(',{0},', inputs.jobs), ',nightly_integration_test_with_session_keys_36,')
+    uses: ./.github/workflows/_nightly_integration_test.yml
+    permissions:
+      actions: write
+      contents: read
+      id-token: write
+      issues: write
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+      protocol_version: '36'
+      job_name: nightly_integration_test_with_session_keys_36
+      session_signing_keys_enabled: true
 
   # One version at a time, as on CircleCI, to cap the leg at 12 runners.
   postgres_conformance_test_15:
@@ -378,10 +442,44 @@ jobs:
     needs: [pick_runner, compile]
     if: inputs.jobs == '' || contains(format(',{0},', inputs.jobs), ',model_based_test_36,')
     uses: ./.github/workflows/_model_based_test.yml
+    permissions:
+      actions: write
+      contents: read
+      issues: write
     secrets: inherit
     with:
       runner: ${{ needs.pick_runner.outputs.runner }}
       protocol_version: '36'
+      job_name: model_based_test_36
+
+  nightly_test_upgrades_matrix_and_check:
+    name: Nightly Test Upgrades Matrix And Check
+    needs: [pick_runner, compile]
+    if: inputs.jobs == '' || contains(format(',{0},', inputs.jobs), ',nightly_test_upgrades_matrix_and_check,')
+    uses: ./.github/workflows/_nightly_test_upgrades_matrix_and_check.yml
+    permissions:
+      actions: write
+      contents: read
+      id-token: write
+      issues: write
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+
+  nightly_integration_test_36_bftordering_only:
+    name: Nightly Integration Test 36 BFT Ordering Only
+    needs: [pick_runner, compile]
+    if: inputs.jobs == '' || contains(format(',{0},', inputs.jobs), ',nightly_integration_test_36_bftordering_only,')
+    uses: ./.github/workflows/_nightly_integration_test_bftordering_only.yml
+    permissions:
+      actions: write
+      contents: read
+      issues: write
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+      protocol_version: '36'
+      job_name: nightly_integration_test_36_bftordering_only
 
   build_and_publish_docker:
     name: Build and Publish Docker
@@ -459,6 +557,128 @@ jobs:
       protocol_version: '37'
       job_name: crash_recovery_test_37
 
+  benchmark:
+    name: Benchmark
+    needs: [pick_runner, compile]
+    if: inputs.jobs == '' || contains(format(',{0},', inputs.jobs), ',benchmark,')
+    uses: ./.github/workflows/_benchmark.yml
+    permissions:
+      actions: write
+      contents: read
+      id-token: write
+      issues: write
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+
+  nightly_cn_topology_snapshot_test_only:
+    name: Nightly CN Topology Snapshot Test Only
+    needs: [pick_runner, compile]
+    if: inputs.jobs == '' || contains(format(',{0},', inputs.jobs), ',nightly_cn_topology_snapshot_test_only,')
+    uses: ./.github/workflows/_nightly_cn_topology_snapshot_test_only.yml
+    secrets: inherit
+    permissions:
+      contents: read
+      actions: write
+      id-token: write
+      issues: write
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+      # CILR runs weekly in nightly_cn_topology_cilr_snapshot_test_only, it is too large for nightly.
+      include_patterns: ^com\.digitalasset\.canton\.integration\.tests\.nightly\.topology\.(?!CantonNetworkRecentCilr)
+
+  # Weekly only: selected through the jobs input by the scheduler, never part of a full nightly.
+  nightly_cn_topology_cilr_snapshot_test_only:
+    name: Nightly CN Topology CILR Snapshot Test Only
+    needs: [pick_runner, compile]
+    if: contains(format(',{0},', inputs.jobs), ',nightly_cn_topology_cilr_snapshot_test_only,')
+    uses: ./.github/workflows/_nightly_cn_topology_snapshot_test_only.yml
+    secrets: inherit
+    permissions:
+      contents: read
+      actions: write
+      id-token: write
+      issues: write
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+      job_name: nightly_cn_topology_cilr_snapshot_test_only
+      include_patterns: ^com\.digitalasset\.canton\.integration\.tests\.nightly\.topology\.CantonNetworkRecentCilr
+      shards: '[0]'
+      test_timeout_minutes: 480
+      job_timeout_minutes: 510
+
+  test_ping_windows:
+    name: Test Ping Windows
+    needs: [package_community]
+    if: inputs.jobs == '' || contains(format(',{0},', inputs.jobs), ',test_ping_windows,') || github.ref_type == 'tag'
+    uses: ./.github/workflows/_test_ping_windows.yml
+    with:
+      runner: windows-latest
+
+  test_performance_runner:
+    name: Test Performance Runner
+    needs: [pick_runner, package_community]
+    if: inputs.jobs == '' || contains(format(',{0},', inputs.jobs), ',test_performance_runner,')
+    uses: ./.github/workflows/_test_performance_runner.yml
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+
+  test_ping_arm:
+    name: Test Ping ARM
+    needs: [package_community]
+    if: inputs.jobs == '' || contains(format(',{0},', inputs.jobs), ',test_ping_arm,') || github.ref_type == 'tag'
+    uses: ./.github/workflows/_test_ping_arm.yml
+
+  topology_chaos_test_36:
+    name: Topology Chaos Test
+    needs: [pick_runner, compile]
+    if: inputs.jobs == '' || contains(format(',{0},', inputs.jobs), ',topology_chaos_test_36,')
+    uses: ./.github/workflows/_topology_chaos_test.yml
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+      run_all_ops_test: false
+      # There are currently 12 concrete ChangingTopology*Test suites excluding AllOps.
+      # Use one bucket per suite; 13 would leave an empty shard.
+      test_repetitions: 12
+      protocol_version: '36'
+      job_name: topology_chaos_test_36
+
+  publish_canton_open_source_code_drop:
+    name: Publish Canton Open Source Code Drop
+    needs: [pick_runner, package_community, build_scaladoc]
+    if: inputs.jobs == '' || contains(format(',{0},', inputs.jobs), ',publish_canton_open_source_code_drop,')
+    uses: ./.github/workflows/_publish_canton_open_source_code_drop.yml
+    permissions:
+      contents: read
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+
+  blackduck:
+    name: BlackDuck
+    needs: [pick_runner, package_community]
+    if: inputs.jobs == '' || contains(format(',{0},', inputs.jobs), ',blackduck,')
+    uses: ./.github/workflows/_blackduck.yml
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+
+  benchmark_transaction_snapshot:
+    name: Benchmark Transaction Snapshot
+    needs: [pick_runner, compile]
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (inputs.jobs == '' || contains(format(',{0},', inputs.jobs), ',benchmark_transaction_snapshot,'))
+    uses: ./.github/workflows/_benchmark_transaction_snapshot.yml
+    permissions:
+      contents: read
+      id-token: write
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+
   notify:
     name: Notify on Failure
     needs:
@@ -472,8 +692,10 @@ jobs:
       - unstable_test_36
       - unstable_test_slow_36
       - test_36_with_java17
+      - test_36
+      - test_data_continuity_dumps
       - test_37_with_expensive_checks
-      - ledger_api_compatibility_tests_37
+      - ledger_api_compatibility_tests_38
       - protocol_continuity_test_all
       - toxiproxy_test_slow_36
       - stability_crash_recovery_test_36
@@ -481,6 +703,7 @@ jobs:
       - assembly_ledger_api_test_tool
       - external_parties_test_36
       - nightly_integration_test_36
+      - nightly_integration_test_with_session_keys_36
       - model_based_test_36
       - postgres_conformance_test_15
       - postgres_conformance_test_16
@@ -490,6 +713,20 @@ jobs:
       - publish_release
       - test_scala3
       - crash_recovery_test_37
+      - benchmark
+      - nightly_cn_topology_snapshot_test_only
+      - nightly_cn_topology_cilr_snapshot_test_only
+      - test_ping_windows
+      - test_performance_runner
+      - test_ping_arm
+      - topology_chaos_test_36
+      - publish_canton_open_source_code_drop
+      - blackduck
+      # Some jobs are left out on purpose: they ping their owners directly (fixed_volunteer), not the rota:
+      # benchmark_transaction_snapshot,
+      # nightly_test_upgrades_matrix_and_check,
+      # nightly_integration_test_36_bftordering_only,
+      # stability_crash_recovery_test_alerting,
     if: |
       always() &&
       (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))

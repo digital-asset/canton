@@ -55,3 +55,74 @@ def test_failed_dispatch_turns_the_scheduler_red(tmp_path, monkeypatch):
     with pytest.raises(SystemExit) as exit_info:
         dn.main(["--repo", "o/r", "--manifest", str(manifest)])
     assert exit_info.value.code == 1
+
+
+def test_jobs_are_passed_as_the_jobs_input_before_the_ref(monkeypatch):
+    cmds = []
+    monkeypatch.setattr(dn.subprocess, "run", lambda cmd, check: cmds.append(cmd))
+    dn.dispatch("o/r", "main", "a,b")
+    dn.dispatch("o/r", "main")
+    assert cmds[0][-4:] == ["-f", "jobs=a,b", "--ref", "main"]
+    assert "-f" not in cmds[1]
+
+
+def test_skip_release_lines_skips_the_release_lines(tmp_path, monkeypatch):
+    # The weekly CILR job exists on main only, release lines would reject the unknown job id.
+    manifest = tmp_path / "lines.txt"
+    manifest.write_text("3.7\n3.8\n")
+    dispatched = []
+    monkeypatch.setattr(dn.subprocess, "run", lambda cmd, check: dispatched.append(cmd[-1]))
+    dn.main(["--repo", "o/r", "--manifest", str(manifest), "--skip-release-lines"])
+    assert dispatched == ["main"]
+
+
+def test_skip_specific_release_line_keeps_other_refs_and_jobs(tmp_path, monkeypatch):
+    manifest = tmp_path / "lines.txt"
+    manifest.write_text("3.7\n3.8\n")
+    commands = []
+    monkeypatch.setattr(dn.subprocess, "run", lambda cmd, check: commands.append(cmd))
+    dn.main(
+        [
+            "--repo",
+            "o/r",
+            "--manifest",
+            str(manifest),
+            "--skip-release-line",
+            "3.7",
+            "--jobs",
+            "weekly",
+        ]
+    )
+    assert [cmd[-1] for cmd in commands] == ["main", "release-line-3.8"]
+    assert all(cmd[-4:-2] == ["-f", "jobs=weekly"] for cmd in commands)
+
+
+def test_skip_multiple_specific_release_lines(tmp_path, monkeypatch):
+    manifest = tmp_path / "lines.txt"
+    manifest.write_text("3.7\n3.8\n3.9\n")
+    commands = []
+    monkeypatch.setattr(dn.subprocess, "run", lambda cmd, check: commands.append(cmd))
+    dn.main(
+        [
+            "--repo",
+            "o/r",
+            "--manifest",
+            str(manifest),
+            "--skip-release-line",
+            "3.7",
+            "--skip-release-line",
+            "3.8",
+        ]
+    )
+    assert [cmd[-1] for cmd in commands] == ["main", "release-line-3.9"]
+
+
+def test_invalid_skipped_release_line_fails_without_dispatch(tmp_path, monkeypatch):
+    manifest = tmp_path / "lines.txt"
+    manifest.write_text("3.7\n3.8\n")
+    commands = []
+    monkeypatch.setattr(dn.subprocess, "run", lambda cmd, check: commands.append(cmd))
+    with pytest.raises(SystemExit) as exit_info:
+        dn.main(["--repo", "o/r", "--manifest", str(manifest), "--skip-release-line", "3-7"])
+    assert exit_info.value.code == 2
+    assert commands == []

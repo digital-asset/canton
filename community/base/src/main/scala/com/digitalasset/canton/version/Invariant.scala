@@ -35,6 +35,8 @@ private[version] sealed trait InvariantImpl[ValueClass, Comp, T]
 /*
   This trait encodes a default value starting (or ending) at a specific protocol version.
  */
+// In the versioning framework, such calls are legitimate
+@SuppressWarnings(Array("com.digitalasset.canton.NoLiftedRepresentativeProtocolVersion"))
 private[version] sealed trait DefaultValue[ValueClass, Comp, T]
     extends InvariantImpl[ValueClass, Comp, T] {
 
@@ -52,6 +54,8 @@ private[version] sealed trait DefaultValue[ValueClass, Comp, T]
     validate(v, rpv.representative)
 }
 
+// In the versioning framework, such calls are legitimate
+@SuppressWarnings(Array("com.digitalasset.canton.NoLiftedRepresentativeProtocolVersion"))
 final case class DefaultValueFromInclusive[ValueClass, Comp, T](
     attribute: ValueClass => T,
     attributeName: String,
@@ -86,6 +90,8 @@ final case class DefaultValueFromInclusive[ValueClass, Comp, T](
   }
 }
 
+// In the versioning framework, such calls are legitimate
+@SuppressWarnings(Array("com.digitalasset.canton.NoLiftedRepresentativeProtocolVersion"))
 final case class DefaultValueUntilExclusive[ValueClass, Comp, T](
     attribute: ValueClass => T,
     attributeName: String,
@@ -119,6 +125,8 @@ final case class DefaultValueUntilExclusive[ValueClass, Comp, T](
   }
 }
 
+// In the versioning framework, such calls are legitimate
+@SuppressWarnings(Array("com.digitalasset.canton.NoLiftedRepresentativeProtocolVersion"))
 final case class EmptyOptionExactlyUntilExclusive[ValueClass, Comp, T](
     attribute: ValueClass => Option[T],
     attributeName: String,

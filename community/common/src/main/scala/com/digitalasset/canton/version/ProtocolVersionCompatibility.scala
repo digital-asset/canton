@@ -4,6 +4,7 @@
 package com.digitalasset.canton.version
 
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.base.error.ErrorCategory.SecurityAlert
 import com.digitalasset.base.error.{ErrorCode, Explanation, Resolution}
 import com.digitalasset.canton.config.CantonRequireTypes.InstanceName
@@ -114,7 +115,7 @@ object ProtocolVersionCompatibility {
   ): Either[HandshakeError, Unit] = {
     val clientSupportsRequiredVersion = clientSupportedVersions
       .filter(clientVersion => clientMinimumVersion.forall(_ <= clientVersion))
-      .contains(serverVersion)
+      .exists(_ === serverVersion)
 
     val clientMinVersionLargerThanReqVersion = clientMinimumVersion.exists(_ > serverVersion)
 
@@ -250,7 +251,7 @@ object SynchronizerProtocolVersion {
               includeBetaVersions = true,
               release = ReleaseVersion.current,
             )
-            .contains(version),
+            .exists(_ === version),
           (),
           UnsupportedVersion(
             version,
@@ -294,7 +295,7 @@ object ParticipantProtocolVersion {
               includeBetaVersions = true,
               release = ReleaseVersion.current,
             )
-            .contains(version),
+            .exists(_ === version),
           (),
           UnsupportedVersion(
             version,

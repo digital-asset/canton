@@ -32,7 +32,7 @@ import com.digitalasset.canton.participant.config.{
 }
 import com.digitalasset.canton.sequencing.protocol.SubmissionRequestType.ConfirmationRequest
 import com.digitalasset.canton.synchronizer.config.DeclarativeSequencerConfig
-import com.digitalasset.canton.synchronizer.sequencer.BlockSequencerConfig.IndividualThroughputCapConfig
+import com.digitalasset.canton.synchronizer.sequencer.BlockSequencerConfig.ThroughputCapByMessageTypeConfig
 import com.digitalasset.canton.synchronizer.sequencer.SequencerConfig
 import com.digitalasset.canton.{HasActorSystem, HasExecutionContext, UniquePortGenerator}
 import monocle.macros.syntax.lens.*
@@ -81,8 +81,15 @@ final class DeclarativeApiIntegrationTest
                     .replace(true)
                     .focus(_.block.throughputCap.enabled)
                     .replace(true)
-                    .focus(_.block.throughputCap.messages.confirmationRequest.globalTpsCap)
-                    .replace(PositiveDouble.tryCreate(5.0))
+                    .focus(_.block.throughputCap.messages)
+                    .modify(messages =>
+                      messages.updated(
+                        "confirmation-request",
+                        messages("confirmation-request").copy(
+                          globalTpsCap = PositiveDouble.tryCreate(5.0)
+                        ),
+                      )
+                    )
                 )
             case _ => fail("unexpected sequencer")
           }
@@ -297,7 +304,7 @@ final class DeclarativeApiIntegrationTest
     // check caps are initially at 5
     def checkCap(seq: SequencerReference, expected: Double) = {
       val currentCap = seq.traffic_control
-        .get_throughput_cap(ConfirmationRequest)
+        .get_throughput_cap("confirmation-request")
         .value
         .globalTpsCap
       assert(
@@ -314,8 +321,11 @@ final class DeclarativeApiIntegrationTest
         .focus(_.throughputCap)
         .replace(
           cfg.throughputCap.updated(
-            "confirmation request",
-            IndividualThroughputCapConfig(globalTpsCap = 10.0),
+            "confirmation-request",
+            ThroughputCapByMessageTypeConfig(
+              requestType = ConfirmationRequest,
+              globalTpsCap = 10.0,
+            ),
           )
         )
     }
@@ -356,6 +366,73 @@ final class DeclarativeApiIntegrationTest
     val rights = participant1.ledger_api.users.rights.list(id = "User1")
     rights.actAs.map(_.uid.identifier) shouldBe Set("Bob")
     rights.readAs.map(_.uid.identifier) shouldBe Set("Charlie")
+  }
+
+  "reconciling execute-as rights independently of read-as rights" in { implicit env =>
+    import env.*
+    val userId = "ExecuteAsUser"
+    val alice = participant1.parties.find("Alice")
+    val bob = participant1.parties.find("Bob")
+    val charlie = participant1.parties.find("Charlie")
+
+    participant1.ledger_api.users.create(
+      id = userId,
+      executeAs = Set(alice),
+      executeAsAnyParty = true,
+    )
+    val initialRights = participant1.ledger_api.users.rights.list(id = userId)
+    initialRights.executeAs shouldBe Set(alice)
+    initialRights.executeAsAnyParty shouldBe true
+    val emptyRights = initialRights.copy(executeAs = Set.empty, executeAsAnyParty = false)
+
+    def syncRights(rights: DeclarativeUserRightsConfig) = {
+      updateParticipantConfig(env, "participant1")(
+        _.focus(_.users).modify(users =>
+          users
+            .filterNot(_.user == userId) :+ DeclarativeUserConfig(user = userId, rights = rights)()
+        )
+      )
+      participant1.ledger_api.users.rights.list(id = userId)
+    }
+
+    clue("Revoke execute-as rights held by an existing user when the config requests none") {
+      syncRights(DeclarativeUserRightsConfig()) shouldBe emptyRights
+    }
+
+    val executeRights = DeclarativeUserRightsConfig(
+      executeAs = Set("Alice", "Bob", "UnknownExecuteAs"),
+      executeAsAnyParty = true,
+    )
+    val expectedExecuteRights =
+      emptyRights.copy(executeAs = Set(alice, bob), executeAsAnyParty = true)
+
+    clue("Grant execute-as rights using short party names while excluding unknown parties") {
+      syncRights(executeRights) shouldBe expectedExecuteRights
+    }
+
+    clue("Adding read-as rights must not grant execute-as rights for additional parties") {
+      syncRights(executeRights.copy(readAs = Set("Alice", "Charlie"))) shouldBe
+        expectedExecuteRights.copy(readAs = Set(alice, charlie))
+    }
+
+    clue("Removing read-as rights must preserve execute-as rights for the same party") {
+      syncRights(executeRights.copy(readAs = Set("Charlie"))) shouldBe
+        expectedExecuteRights.copy(readAs = Set(charlie))
+    }
+
+    clue("Change only execute-as rights, granting and revoking parties and revoking any-party") {
+      syncRights(
+        DeclarativeUserRightsConfig(
+          readAs = Set("Charlie"),
+          executeAs = Set("Bob", "Charlie"),
+        )
+      ) shouldBe emptyRights.copy(readAs = Set(charlie), executeAs = Set(bob, charlie))
+    }
+
+    clue("Revoke all execute-as rights without changing read-as rights") {
+      syncRights(DeclarativeUserRightsConfig(readAs = Set("Charlie"))) shouldBe
+        emptyRights.copy(readAs = Set(charlie))
+    }
   }
 
   "modifying ledger connections" in { implicit env =>

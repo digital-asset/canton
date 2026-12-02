@@ -250,6 +250,8 @@ final class ProtobufCompatibilityReaderTest
       """com/digitalasset/canton/admin/sequencer/v30/sequencer_connection.proto:Previously present field "5" with name "min_stable_duration" on message "SequencerConnectionPoolDelays" was deleted.""",
       // Added `include_onboarding_members` to `TrafficControlStateRequest`; older nodes simply ignore the new field
       """com/digitalasset/canton/sequencer/admin/v30/sequencer_administration_service.proto:Previously present field "4" with name "include_onboarding_members" on message "TrafficControlStateRequest" was deleted.""",
+      """com/digitalasset/canton/sequencer/admin/v30/sequencer_administration_service.proto:Previously present field "5" with name "observation_period_seconds" on message "IndividualThroughputCapConfig" was deleted.""",
+      """com/digitalasset/canton/sequencer/admin/v30/sequencer_administration_service.proto:Previously present field "6" with name "request_type" on message "IndividualThroughputCapConfig" was deleted.""",
     ),
     (3, 6) -> Seq(
       // Added LF-Vlue(s)
@@ -299,6 +301,8 @@ final class ProtobufCompatibilityReaderTest
       """com/digitalasset/canton/admin/sequencer/v30/sequencer_connection.proto:Previously present field "5" with name "min_stable_duration" on message "SequencerConnectionPoolDelays" was deleted.""",
       // Added `include_onboarding_members` to `TrafficControlStateRequest`; older nodes simply ignore the new field
       """com/digitalasset/canton/sequencer/admin/v30/sequencer_administration_service.proto:Previously present field "4" with name "include_onboarding_members" on message "TrafficControlStateRequest" was deleted.""",
+      """com/digitalasset/canton/sequencer/admin/v30/sequencer_administration_service.proto:Previously present field "5" with name "observation_period_seconds" on message "IndividualThroughputCapConfig" was deleted.""",
+      """com/digitalasset/canton/sequencer/admin/v30/sequencer_administration_service.proto:Previously present field "6" with name "request_type" on message "IndividualThroughputCapConfig" was deleted.""",
     ),
     (3, 7) -> Seq(
       // Added LF-Value(s)
@@ -322,6 +326,10 @@ final class ProtobufCompatibilityReaderTest
       """com/digitalasset/canton/sequencer/admin/v31/sequencer_administration_service.proto:Previously present field "4" with name "synchronizer_id" on message "OnboardingStateForSequencerV2" was deleted.""",
       // Added `min_stable_duration` field to `SequencerConnectionPoolDelays` for connection stability configuration
       """com/digitalasset/canton/admin/sequencer/v30/sequencer_connection.proto:Previously present field "5" with name "min_stable_duration" on message "SequencerConnectionPoolDelays" was deleted.""",
+      """com/digitalasset/canton/sequencer/admin/v30/sequencer_administration_service.proto:Previously present field "5" with name "observation_period_seconds" on message "IndividualThroughputCapConfig" was deleted.""",
+      """com/digitalasset/canton/sequencer/admin/v30/sequencer_administration_service.proto:Previously present field "6" with name "request_type" on message "IndividualThroughputCapConfig" was deleted.""",
+    ),
+    (3, 8) -> Seq(
     ),
   )
 
@@ -340,6 +348,7 @@ final class ProtobufCompatibilityReaderTest
   // The 3.4 image does not contain these messages
   private def transactionProtoMovedToSnapshot(majorMinor: (Int, Int)): Seq[String] =
     if (Ordering[(Int, Int)].lt(majorMinor, (3, 5))) Seq.empty
+    else if (Ordering[(Int, Int)].gteq(majorMinor, (3, 8))) Seq.empty
     else transactionProtoMovedToSnapshotChanges
 
   // 3.6 and later releases already ship the current google protobuf files
@@ -411,6 +420,15 @@ final class ProtobufCompatibilityReaderTest
     if (Ordering[(Int, Int)].lt(majorMinor, (3, 8))) reassignmentSubmissionTrackingChanges
     else Seq.empty
 
+  private val maxSequencingTimeTrackingChanges = Seq(
+    // Versions before 3.9 do not know max_sequencing_time and ignore it; participant-local storage
+    """com/digitalasset/canton/participant/protocol/v30/submission_tracking.proto:Previously present field "5" with name "max_sequencing_time" on message "TransactionSubmissionTrackingData" was deleted."""
+  )
+
+  private def maxSequencingTimeTracking(majorMinor: (Int, Int)): Seq[String] =
+    if (Ordering[(Int, Int)].lt(majorMinor, (3, 8))) maxSequencingTimeTrackingChanges
+    else Seq.empty
+
   "protobuf" should {
 
     val current = ReleaseVersion.current
@@ -452,7 +470,7 @@ final class ProtobufCompatibilityReaderTest
                 Nil,
               ) ++ googleProtobufBreakingChanges(majorMinor) ++ removalOfPv34(majorMinor) ++
                 transactionProtoMovedToSnapshot(majorMinor) ++
-                reassignmentSubmissionTracking(majorMinor)
+                reassignmentSubmissionTracking(majorMinor) ++ maxSequencingTimeTracking(majorMinor)
 
             val unacceptableBreakages = errorOutput.filter(!acceptedBreakingChanges.contains(_))
             if (unacceptableBreakages.nonEmpty) {

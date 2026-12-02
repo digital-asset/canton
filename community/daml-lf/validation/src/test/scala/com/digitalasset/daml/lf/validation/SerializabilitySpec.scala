@@ -5,7 +5,7 @@ package com.digitalasset.daml.lf
 package validation
 
 import com.digitalasset.daml.lf.data.Ref.DottedName
-import com.digitalasset.daml.lf.language.Ast.Package
+import com.digitalasset.daml.lf.language.Ast.*
 import com.digitalasset.daml.lf.testing.parser.Implicits.SyntaxHelper
 import com.digitalasset.daml.lf.testing.parser.ParserParameters
 import org.scalatest.matchers.should.Matchers
@@ -37,6 +37,10 @@ class SerializabilitySpec extends AnyWordSpec with TableDrivenPropertyChecks wit
         t"Bool",
         t"Unit",
         t"Uint256",
+        t"Option serializableType",
+        t"TextMap serializableType",
+        t"GenMap serializableType serializableType",
+        t"Mod:Box serializableType",
       )
 
       forEvery(testCases) { typ =>
@@ -64,6 +68,11 @@ class SerializabilitySpec extends AnyWordSpec with TableDrivenPropertyChecks wit
         t"ContractId",
         t"Arrow",
         t"< f: serializableType >",
+        t"Option unserializableType",
+        t"TextMap unserializableType",
+        t"GenMap unserializableType serializableType",
+        t"GenMap serializableType unserializableType",
+        t"Mod:Box unserializableType",
       )
 
       forEvery(testCases) { typ =>
@@ -74,6 +83,29 @@ class SerializabilitySpec extends AnyWordSpec with TableDrivenPropertyChecks wit
             .checkType()
       }
 
+    }
+
+    "be stack safe on deep types" in {
+
+      def genMapKey(x: Type) = TApp(TApp(TBuiltin(BTGenMap), x), TBuiltin(BTInt64))
+      def genMapValue(x: Type) = TApp(TApp(TBuiltin(BTGenMap), TBuiltin(BTInt64)), x)
+      def box(x: Type) = TApp(t"Mod:Box", x)
+
+      val testCases = Table[String, Type => Type](
+        ("name", "recursion-point"),
+        ("list", x => TApp(TBuiltin(BTList), x)),
+        ("optional", x => TApp(TBuiltin(BTOptional), x)),
+        ("textMap", x => TApp(TBuiltin(BTTextMap), x)),
+        ("genMapKey", genMapKey),
+        ("genMapValue", genMapValue),
+        ("box", box),
+      )
+
+      val depth = 10000
+      forEvery(testCases) { (_, recursionPoint) =>
+        val typ = (1 to depth).foldLeft[Type](TBuiltin(BTInt64))((t, _) => recursionPoint(t))
+        Serializability.Env(defaultPkgInterface, Context.None, SRDataType, typ).checkType()
+      }
     }
 
     "reject unserializable record definition " in {
@@ -350,6 +382,8 @@ class SerializabilitySpec extends AnyWordSpec with TableDrivenPropertyChecks wit
         record R (a: *) (b: *) = {f: a -> b };
 
         record @serializable T = {alice: Party, bob: Party};
+
+        record @serializable Box (a: *) = {f: a};
           template (this : T) =  {
             precondition True;
             signatories Cons @Party [bob] (Nil @Party);

@@ -224,7 +224,11 @@ final class InMemoryAcsCommitmentPeriodStore(
   ): FutureUnlessShutdown[Unit] = {
     withLock {
       outstanding.toList.foreach { case (participant, periodMap) =>
-        val keysToDelete = periodMap.rangeFrom(fromExclusive.immediateSuccessor).keys.toList
+        // nothing lies after `MaxValue`
+        val keysToDelete = fromExclusive.safeImmediateSuccessor.fold(
+          _ => List.empty,
+          fromInclusive => periodMap.rangeFrom(fromInclusive).keys.toList,
+        )
         keysToDelete.foreach(periodMap.remove(_).discard)
         if (periodMap.isEmpty) {
           outstanding.remove(participant).discard

@@ -3,6 +3,8 @@
 
 package com.digitalasset.canton.util
 
+import cats.data.EitherT
+import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.lifecycle.UnlessShutdown.{AbortedDueToShutdown, Outcome}
 import com.digitalasset.canton.lifecycle.{FutureUnlessShutdown, UnlessShutdown}
@@ -19,10 +21,11 @@ import org.scalatest.BeforeAndAfterEach
 import org.scalatest.wordspec.AsyncWordSpec
 import org.slf4j.event.Level
 
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
+import scala.annotation.unused
 import scala.concurrent.{Future, Promise}
 
-class SimpleExecutionQueueTest
+final class SimpleExecutionQueueTest
     extends AsyncWordSpec
     with BaseTest
     with HasExecutionContext
@@ -311,6 +314,30 @@ class SimpleExecutionQueueTest
       }
     }
 
+    "allow to force recovery" in {
+      val queue = mk()
+      val task1 = new MockTask("task1")
+      val task2 = new MockTask("task2")
+      val task3 = new MockTask("task3")
+      val task1Result = queue.executeUS(task1.run(), "Task1", forceRecoverOnFailure = true)
+      val task2Result = queue.executeUS(task2.run(), "Task2")
+      val task3Result = queue.executeUS(task3.run(), "Task3")
+
+      failTask(task1, Seq())
+
+      task2.complete()
+      task3.complete()
+      for {
+        task1Res <- task1Result.failed.failOnShutdown("aborted due to shutdown.")
+        task2Res <- task2Result.failOnShutdown("aborted due to shutdown.")
+        task3Res <- task3Result.failOnShutdown("aborted due to shutdown.")
+      } yield {
+        task1Res.getMessage shouldBe "mocked failure for task1"
+        task2Res shouldBe "task2"
+        task3Res shouldBe "task3"
+      }
+    }
+
     "correctly propagate failures" in {
       val queue = mk()
       val task1 = new MockTask("task1")
@@ -590,6 +617,118 @@ class SimpleExecutionQueueTest
       behave like simpleExecutionQueueTests(factory)
       // We cannot unit-test the crash behavior in a unit test because this would crash the JVM.
       behave like continueAfterAbortTests(factory)
+    }
+  }
+
+  // SimpleExecutionQueueWithHandle is a thin wrapper delegating queuing, failure modes, flushing,
+  // and shutdown to SimpleExecutionQueue. The tests below cover what the wrapper itself adds:
+  // lazy, in-order handle delivery across all execute* variants and compile-time handle invariants.
+  "SimpleExecutionQueueWithHandle" should {
+    def mkQueue(name: String): SimpleExecutionQueueWithHandle =
+      new SimpleExecutionQueueWithHandle(
+        name,
+        futureSupervisor,
+        queueTimeouts,
+        loggerFactory,
+        logTaskTiming = false,
+        failureMode = StopAfterFailure,
+      )
+
+    "provide an ExecutionHandle lazily and in order in all execute* variants" in {
+      val queue = mkQueue("test-queue")
+      val blocker = new MockTask("blocker")
+
+      val executed = new AtomicReference[Vector[String]](Vector.empty)
+
+      val blockerResult = queue.executeUS(_ => blocker.run(), "Blocker")
+
+      // Enqueue all four execute* variants while `blocker` is still running
+      val executeResult = queue.execute(
+        { (_: queue.ExecutionHandle) =>
+          executed.updateAndGet(_ :+ "execute").discard
+          Future.successful("execute")
+        },
+        "execute",
+      )
+      val executeUSResult = queue.executeUS(
+        { (_: queue.ExecutionHandle) =>
+          executed.updateAndGet(_ :+ "executeUS").discard
+          FutureUnlessShutdown.pure("executeUS")
+        },
+        "executeUS",
+      )
+      val executeEResult = queue.executeE(
+        { (_: queue.ExecutionHandle) =>
+          executed.updateAndGet(_ :+ "executeE").discard
+          EitherT.rightT[Future, String]("executeE")
+        },
+        "executeE",
+      )
+      val executeEUSResult = queue.executeEUS(
+        { (_: queue.ExecutionHandle) =>
+          executed.updateAndGet(_ :+ "executeEUS").discard
+          EitherT.rightT[FutureUnlessShutdown, String]("executeEUS")
+        },
+        "executeEUS",
+      )
+
+      // Shown: none of the callbacks run eagerly at enqueue time while `blocker` is still running
+      executed.get() shouldBe empty
+
+      // Unblock the queue; the four queued tasks return already-completed futures and finish on their own
+      blocker.complete()
+
+      for {
+        _ <- blockerResult.failOnShutdown
+        executeRes <- executeResult.failOnShutdown
+        executeUSRes <- executeUSResult.failOnShutdown
+        executeERes <- executeEResult.value.failOnShutdown
+        executeEUSRes <- executeEUSResult.value.failOnShutdown
+      } yield {
+        queue.close()
+        // Shown: all four variants execute in FIFO order and return their respective results
+        executed.get() shouldBe Vector("execute", "executeUS", "executeE", "executeEUS")
+        executeRes shouldBe "execute"
+        executeUSRes shouldBe "executeUS"
+        executeERes shouldBe Right("executeE")
+        executeEUSRes shouldBe Right("executeEUS")
+      }
+    }
+
+    "enforce serialization invariants at compile time" in {
+      val queue1 = mkQueue("test-queue-1")
+      val queue2 = mkQueue("test-queue-2")
+
+      // Guarded operations that must only run inside their respective queue
+      @unused def guardedOnQueue1()(implicit @unused h: queue1.ExecutionHandle): Unit = ()
+      @unused def guardedOnQueue2()(implicit @unused h: queue2.ExecutionHandle): Unit = ()
+
+      // Baseline: compiles when invoked inside the matching queue's execute block,
+      // confirming the negative checks below fail for type/access reasons rather than syntax errors.
+      assertCompiles(
+        """queue1.execute({ implicit h => guardedOnQueue1(); Future.unit }, "valid")"""
+      )
+
+      // Handle-less execution is rejected because SimpleExecutionQueueWithHandle only
+      // exposes handle-passing execute* methods.
+      assertTypeError("""queue1.execute(Future.unit, "missing handle")""")
+
+      // Per-queue isolation via path-dependent types: queue1.ExecutionHandle and
+      // queue2.ExecutionHandle are distinct, incompatible types.
+      assertTypeError(
+        """queue1.execute({ implicit h => guardedOnQueue2(); Future.unit }, "wrong queue implicit")"""
+      )
+      assertTypeError(
+        """queue1.execute({ h => guardedOnQueue2()(h); Future.unit }, "wrong queue explicit")"""
+      )
+
+      // Not enforced at compile time: intentionally leaking, returning, or storing an acquired
+      // handle outside the queued task (preventing scope escape requires discipline by callers,
+      // as documented on ExecutionHandle).
+
+      queue1.close()
+      queue2.close()
+      Future.successful(succeed)
     }
   }
 }

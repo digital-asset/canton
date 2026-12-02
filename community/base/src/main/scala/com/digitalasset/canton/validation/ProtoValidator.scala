@@ -5,9 +5,16 @@ package com.digitalasset.canton.validation
 
 import cats.syntax.either.*
 import com.digitalasset.base.validation.StringValidator
-import com.digitalasset.canton.ProtoDeserializationError.StringConversionError
+import com.digitalasset.canton.ProtoDeserializationError
+import com.digitalasset.canton.ProtoDeserializationError.{
+  StringConversionError,
+  ValueConversionError,
+}
+import com.digitalasset.canton.serialization.ProtoConverter
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.version.ProtocolVersion
+import com.google.protobuf.duration.Duration as PbDuration
+import com.google.protobuf.timestamp.Timestamp as PbTimestamp
 
 /** Validates an untrusted value of type `A` at the deserialization boundary. When using the method
   * with `pv`, the instance can decide whether and how to perform the check depending on the `pv` in
@@ -48,5 +55,35 @@ object ProtoValidator {
         pv: ProtocolVersion,
         field: Option[String],
     ): ParsingResult[String] = validateAlways(value, field)
+  }
+
+  /** Accepts a timestamp if it fits a `java.time.Instant`, so that reading it cannot throw. */
+  implicit val timestamp: ProtoValidator[PbTimestamp] =
+    convertibleWith(ProtoConverter.InstantConverter)
+
+  /** Accepts a duration if it fits a `java.time.Duration`, so that reading it cannot throw. */
+  implicit val duration: ProtoValidator[PbDuration] =
+    convertibleWith(ProtoConverter.DurationConverter)
+
+  /** Accepts exactly the values `converter` converts. Checked from every protocol version: the
+    * conversion has always been part of reading such a field, so no node relies on a value that
+    * fails it.
+    */
+  private def convertibleWith[P](
+      converter: ProtoConverter[?, P, ProtoDeserializationError]
+  ): ProtoValidator[P] = new ProtoValidator[P] {
+    override private[validation] def validateAlways(
+        value: P,
+        field: Option[String],
+    ): ParsingResult[P] =
+      converter
+        .fromProtoPrimitive(value)
+        .bimap(err => field.fold(err)(ValueConversionError(_, err.message)), _ => value)
+
+    override private[validation] def validate(
+        value: P,
+        pv: ProtocolVersion,
+        field: Option[String],
+    ): ParsingResult[P] = validateAlways(value, field)
   }
 }

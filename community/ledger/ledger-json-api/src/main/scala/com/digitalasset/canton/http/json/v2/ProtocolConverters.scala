@@ -793,7 +793,9 @@ class ProtocolConverters(
             .toJson(value.getAssignedEvent)
             .map(ae =>
               JsContractEntry.JsIncompleteAssigned(
-                ae
+                assignedEvent = ae,
+                synchronizerId = value.synchronizerId,
+                recordTime = value.recordTime,
               )
             )
       }
@@ -805,31 +807,45 @@ class ProtocolConverters(
     ): Future[lapi.state_service.GetActiveContractsResponse.ContractEntry] = jsContractEntry match {
       case JsContractEntry.JsEmpty =>
         Future(lapi.state_service.GetActiveContractsResponse.ContractEntry.Empty)
-      case JsContractEntry.JsIncompleteAssigned(assigned_event) =>
+      case JsContractEntry.JsIncompleteAssigned(assigned_event, synchronizerId, recordTime) =>
         for {
           createdEvent <- CreatedEvent.fromJson(assigned_event.createdEvent)
         } yield lapi.state_service.GetActiveContractsResponse.ContractEntry.IncompleteAssigned(
           lapi.state_service.IncompleteAssigned(
-            Some(
+            assignedEvent = Some(
               assigned_event
                 .into[lapi.reassignment.AssignedEvent]
                 .withFieldConst(_.createdEvent, Some(createdEvent))
                 .transform
-            )
+            ),
+            synchronizerId = synchronizerId,
+            recordTime = recordTime,
           )
         )
 
-      case JsContractEntry.JsIncompleteUnassigned(created_event, unassigned_event) =>
+      case JsContractEntry.JsIncompleteUnassigned(
+            created_event,
+            unassigned_event,
+            synchronizerId,
+            recordTime,
+          ) =>
         for {
           created <- CreatedEvent.fromJson(created_event)
         } yield lapi.state_service.GetActiveContractsResponse.ContractEntry.IncompleteUnassigned(
           lapi.state_service.IncompleteUnassigned(
             createdEvent = Some(created),
             unassignedEvent = Some(unassigned_event),
+            synchronizerId = synchronizerId,
+            recordTime = recordTime,
           )
         )
 
-      case JsContractEntry.JsActiveContract(created_event, synchronizer_id, reassignment_counter) =>
+      case JsContractEntry.JsActiveContract(
+            created_event,
+            synchronizer_id,
+            reassignment_counter,
+            recordTime,
+          ) =>
         CreatedEvent
           .fromJson(created_event)
           .map(ce =>
@@ -838,6 +854,7 @@ class ProtocolConverters(
                 createdEvent = Some(ce),
                 synchronizerId = synchronizer_id,
                 reassignmentCounter = reassignment_counter,
+                recordTime = recordTime,
               )
             )
           )

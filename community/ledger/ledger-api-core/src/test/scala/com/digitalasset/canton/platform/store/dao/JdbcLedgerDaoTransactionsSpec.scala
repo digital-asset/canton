@@ -297,7 +297,7 @@ private[dao] trait JdbcLedgerDaoTransactionsSpec extends OptionValues with Insid
             offsetRange = OffsetRange(startInclusive = from, endInclusive = to),
             internalUpdateFormat = updateFormat(
               filter = TemplatePartiesFilter(Map.empty, Some(Set(alice, bob, charlie))),
-              eventProjectionProperties = EventProjectionProperties(
+              eventProjectionProperties = TemplatePartyEventProjectionProperties(
                 verbose = true
               )(interfaceViewPackageUpgrade = UseOriginalViewPackageId),
             ),
@@ -336,7 +336,7 @@ private[dao] trait JdbcLedgerDaoTransactionsSpec extends OptionValues with Insid
             ),
             internalUpdateFormat = updateFormat(
               filter = TemplatePartiesFilter(Map.empty, Some(Set(alice))),
-              eventProjectionProperties = EventProjectionProperties(
+              eventProjectionProperties = TemplatePartyEventProjectionProperties(
                 verbose = true
               )(interfaceViewPackageUpgrade = UseOriginalViewPackageId),
             ),
@@ -354,7 +354,7 @@ private[dao] trait JdbcLedgerDaoTransactionsSpec extends OptionValues with Insid
             ),
             internalUpdateFormat = updateFormat(
               filter = TemplatePartiesFilter(Map.empty, Some(Set(bob))),
-              eventProjectionProperties = EventProjectionProperties(
+              eventProjectionProperties = TemplatePartyEventProjectionProperties(
                 verbose = true
               )(interfaceViewPackageUpgrade = UseOriginalViewPackageId),
             ),
@@ -372,7 +372,7 @@ private[dao] trait JdbcLedgerDaoTransactionsSpec extends OptionValues with Insid
             ),
             internalUpdateFormat = updateFormat(
               filter = TemplatePartiesFilter(Map.empty, Some(Set(charlie))),
-              eventProjectionProperties = EventProjectionProperties(
+              eventProjectionProperties = TemplatePartyEventProjectionProperties(
                 verbose = true
               )(interfaceViewPackageUpgrade = UseOriginalViewPackageId),
             ),
@@ -414,7 +414,7 @@ private[dao] trait JdbcLedgerDaoTransactionsSpec extends OptionValues with Insid
                 Map(otherTemplateIdFull.toNameTypeConRef -> Some(Set(alice))),
                 Some(Set.empty),
               ),
-              eventProjectionProperties = EventProjectionProperties(
+              eventProjectionProperties = TemplatePartyEventProjectionProperties(
                 verbose = true
               )(interfaceViewPackageUpgrade = UseOriginalViewPackageId),
             ),
@@ -459,7 +459,7 @@ private[dao] trait JdbcLedgerDaoTransactionsSpec extends OptionValues with Insid
                 ),
                 templateWildcardParties = Some(Set.empty),
               ),
-              eventProjectionProperties = EventProjectionProperties(
+              eventProjectionProperties = TemplatePartyEventProjectionProperties(
                 verbose = true
               )(interfaceViewPackageUpgrade = UseOriginalViewPackageId),
             ),
@@ -480,7 +480,7 @@ private[dao] trait JdbcLedgerDaoTransactionsSpec extends OptionValues with Insid
                 relation = Map(otherTemplateIdFull.toNameTypeConRef -> None),
                 templateWildcardParties = Some(Set.empty),
               ),
-              eventProjectionProperties = EventProjectionProperties(
+              eventProjectionProperties = TemplatePartyEventProjectionProperties(
                 verbose = true
               )(interfaceViewPackageUpgrade = UseOriginalViewPackageId),
             ),
@@ -538,7 +538,7 @@ private[dao] trait JdbcLedgerDaoTransactionsSpec extends OptionValues with Insid
                 ),
                 templateWildcardParties = Some(Set.empty),
               ),
-              eventProjectionProperties = EventProjectionProperties(
+              eventProjectionProperties = TemplatePartyEventProjectionProperties(
                 verbose = true
               )(interfaceViewPackageUpgrade = UseOriginalViewPackageId),
             ),
@@ -562,7 +562,7 @@ private[dao] trait JdbcLedgerDaoTransactionsSpec extends OptionValues with Insid
                 ),
                 templateWildcardParties = Some(Set.empty),
               ),
-              eventProjectionProperties = EventProjectionProperties(
+              eventProjectionProperties = TemplatePartyEventProjectionProperties(
                 verbose = true
               )(interfaceViewPackageUpgrade = UseOriginalViewPackageId),
             ),
@@ -615,7 +615,7 @@ private[dao] trait JdbcLedgerDaoTransactionsSpec extends OptionValues with Insid
                 ),
                 Some(Set(bob)),
               ),
-              eventProjectionProperties = EventProjectionProperties(
+              eventProjectionProperties = TemplatePartyEventProjectionProperties(
                 verbose = true
               )(interfaceViewPackageUpgrade = UseOriginalViewPackageId),
             ),
@@ -638,7 +638,7 @@ private[dao] trait JdbcLedgerDaoTransactionsSpec extends OptionValues with Insid
                 ),
                 Some(Set(bob)),
               ),
-              eventProjectionProperties = EventProjectionProperties(
+              eventProjectionProperties = TemplatePartyEventProjectionProperties(
                 verbose = true
               )(interfaceViewPackageUpgrade = UseOriginalViewPackageId),
             ),
@@ -680,7 +680,7 @@ private[dao] trait JdbcLedgerDaoTransactionsSpec extends OptionValues with Insid
           ),
           internalUpdateFormat = updateFormat(
             filter = TemplatePartiesFilter(Map.empty, Some(exercise.actAs.toSet)),
-            eventProjectionProperties = EventProjectionProperties(
+            eventProjectionProperties = TemplatePartyEventProjectionProperties(
               verbose = true
             )(interfaceViewPackageUpgrade = UseOriginalViewPackageId),
           ),
@@ -718,7 +718,7 @@ private[dao] trait JdbcLedgerDaoTransactionsSpec extends OptionValues with Insid
           offsetRange = OffsetRange(startInclusive = offset1.increment, endInclusive = offset2),
           internalUpdateFormat = updateFormat(
             TemplatePartiesFilter(Map.empty, Some(exercise.actAs.toSet)),
-            eventProjectionProperties = EventProjectionProperties(
+            eventProjectionProperties = TemplatePartyEventProjectionProperties(
               verbose = true
             )(interfaceViewPackageUpgrade = UseOriginalViewPackageId),
           ),
@@ -757,7 +757,7 @@ private[dao] trait JdbcLedgerDaoTransactionsSpec extends OptionValues with Insid
           ),
           internalUpdateFormat = updateFormat(
             TemplatePartiesFilter(Map.empty, Some(Set(alice))),
-            eventProjectionProperties = EventProjectionProperties(
+            eventProjectionProperties = TemplatePartyEventProjectionProperties(
               verbose = true
             )(interfaceViewPackageUpgrade = UseOriginalViewPackageId),
           ),
@@ -819,7 +819,7 @@ private[dao] trait JdbcLedgerDaoTransactionsSpec extends OptionValues with Insid
               OffsetRange(startInclusive = beginOffset.increment, endInclusive = endOffset),
             internalUpdateFormat = updateFormat(
               TemplatePartiesFilter(Map.empty, Some(Set(alice))),
-              eventProjectionProperties = EventProjectionProperties(
+              eventProjectionProperties = TemplatePartyEventProjectionProperties(
                 verbose = true
               )(interfaceViewPackageUpgrade = UseOriginalViewPackageId),
             ),
@@ -872,7 +872,7 @@ private[dao] trait JdbcLedgerDaoTransactionsSpec extends OptionValues with Insid
               ),
               internalUpdateFormat = updateFormat(
                 cp.filter,
-                EventProjectionProperties(
+                TemplatePartyEventProjectionProperties(
                   verbose = true
                 )(interfaceViewPackageUpgrade = UseOriginalViewPackageId),
               ),
@@ -1085,7 +1085,7 @@ private[dao] object JdbcLedgerDaoTransactionsSpec {
       eventProjectionProperties: EventProjectionProperties,
   ) = {
     val eventFormat = InternalEventFormat(
-      templatePartiesFilter = filter,
+      eventFilter = filter,
       eventProjectionProperties = eventProjectionProperties,
     )
     val txFormat = Some(
@@ -1104,11 +1104,11 @@ private[dao] object JdbcLedgerDaoTransactionsSpec {
   ): InternalTransactionFormat =
     InternalTransactionFormat(
       internalEventFormat = InternalEventFormat(
-        templatePartiesFilter = TemplatePartiesFilter(
+        eventFilter = TemplatePartiesFilter(
           relation = Map.empty,
           templateWildcardParties = Some(requestingParties),
         ),
-        eventProjectionProperties = EventProjectionProperties(
+        eventProjectionProperties = TemplatePartyEventProjectionProperties(
           verbose = true
         )(interfaceViewPackageUpgrade = UseOriginalViewPackageId),
       ),

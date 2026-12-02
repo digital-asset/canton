@@ -78,7 +78,7 @@ trait TransientContractIntegrationTest extends CommunityIntegrationTest with Sha
   }
 }
 
-class TransientContractReferenceIntegrationTestPostgres extends TransientContractIntegrationTest {
+class TransientContractIntegrationTestPostgres extends TransientContractIntegrationTest {
   registerPlugin(new UsePostgres(loggerFactory))
   registerPlugin(new UseBftSequencer(loggerFactory))
 }

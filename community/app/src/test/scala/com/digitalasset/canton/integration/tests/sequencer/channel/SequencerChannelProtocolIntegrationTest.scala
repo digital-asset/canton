@@ -93,7 +93,7 @@ sealed trait SequencerChannelProtocolIntegrationTest
         asyncExec("ping2")(client2.ping(sequencer1.id, ignorePoolCapacityExhaustion = false))
       }
 
-      val channelId = SequencerChannelId("empty channel")
+      val channelId = SequencerChannelId.tryCreate("empty channel")
       val testProcessor1 = new TestProcessor(daId)
       val testProcessor2 = new TestProcessor(daId)
 
@@ -137,7 +137,7 @@ sealed trait SequencerChannelProtocolIntegrationTest
         val sessionKeyMessages = recorder1.fetchSessionKeyMessages
         sessionKeyMessages should have size 1
         sessionKeyMessages.head should matchPattern {
-          case SequencerChannelSessionKey(enc) if enc.ciphertext.size() > 0 =>
+          case SequencerChannelSessionKey(enc, _) if enc.ciphertext.size() > 0 =>
         }
       }
 
@@ -171,7 +171,7 @@ sealed trait SequencerChannelProtocolIntegrationTest
       val messagesReceivedP1 = mutable.Buffer[String]()
       val responsesReceivedP2 = mutable.Buffer[String]()
 
-      val channelId = SequencerChannelId("exchange messages channel")
+      val channelId = SequencerChannelId.tryCreate("exchange messages channel")
       val testProcessor1 = new TestProcessor(daId) {
         override def handlePayload(payload: ByteString)(implicit
             traceContext: TraceContext
@@ -271,7 +271,7 @@ sealed trait SequencerChannelProtocolIntegrationTest
         .getSequencerChannelClient(daId)
         .getOrElse(fail("Cannot find client"))
 
-      val channelId = SequencerChannelId("canceled channel")
+      val channelId = SequencerChannelId.tryCreate("canceled channel")
       val testProcessor1 = new TestProcessor(daId)
       val recorder1 = new TestRecorder(participant1, daId, staticSynchronizerParameters1)
 
@@ -336,7 +336,7 @@ sealed trait SequencerChannelProtocolIntegrationTest
       exec("connect processor the first time")(
         channelClient.connectToSequencerChannel(
           sequencer1.id,
-          SequencerChannelId("reuse processor channel1"),
+          SequencerChannelId.tryCreate("reuse processor channel1"),
           participant2.id,
           testProcessor,
           isSessionKeyOwner = true,
@@ -356,7 +356,7 @@ sealed trait SequencerChannelProtocolIntegrationTest
       exec("connect processor the second time")(
         channelClient.connectToSequencerChannel(
           sequencer1.id,
-          SequencerChannelId("reuse processor channel2"),
+          SequencerChannelId.tryCreate("reuse processor channel2"),
           participant2.id,
           testProcessor,
           isSessionKeyOwner = true,

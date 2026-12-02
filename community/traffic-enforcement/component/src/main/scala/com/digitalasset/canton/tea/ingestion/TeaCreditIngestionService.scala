@@ -68,7 +68,7 @@ final class TeaCreditIngestionService(
     filtersByParty = paymasters.map(_ -> Filters(Seq(filter))).toMap,
     filtersForAnyParty = None,
     verbose = false,
-    filtersByContractId = Seq.empty,
+    filtersByContractId = None,
   )
 
   /** Offset-resume aware source factory: builds the credit delta source starting from the offset

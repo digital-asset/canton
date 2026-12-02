@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.availability.data.db
 
+import cats.syntax.either.*
 import cats.syntax.parallel.*
 import com.daml.nameof.NameOf.functionFullName
 import com.digitalasset.canton.caching.{CaffeineCache, ConcurrentCache}
@@ -12,10 +13,11 @@ import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.lifecycle.{CloseContext, FutureUnlessShutdown}
 import com.digitalasset.canton.logging.pretty.Pretty
 import com.digitalasset.canton.logging.{ErrorLoggingContext, NamedLoggerFactory, TracedLogger}
-import com.digitalasset.canton.protocol.BftOrdererLimits
+import com.digitalasset.canton.protocol.BftOrdererLimitsView
 import com.digitalasset.canton.resource.DbStorage.Profile.{H2, Postgres}
 import com.digitalasset.canton.resource.{DbStorage, DbStore, ToDbPrimitive}
 import com.digitalasset.canton.serialization.ProtoConverter
+import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.store.db.DbDeserializationException
 import com.digitalasset.canton.synchronizer.metrics.BftOrderingMetrics
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.bindings.pekko.PekkoModuleSystem.{
@@ -32,7 +34,7 @@ import com.digitalasset.canton.synchronizer.sequencer.config.SequencerCachingCon
 import com.digitalasset.canton.synchronizer.sequencing.sequencer.bftordering.v30
 import com.digitalasset.canton.tracing.{TraceContext, Traced}
 import com.digitalasset.canton.util.BatchAggregator
-import com.digitalasset.canton.version.ProtocolVersionValidation
+import com.digitalasset.canton.version.{ProtocolVersion, ProtocolVersionValidation}
 import com.digitalasset.nonempty.NonEmpty
 import slick.jdbc.{GetResult, SetParameter}
 
@@ -44,6 +46,7 @@ class DbAvailabilityStore(
     cachingConfigs: SequencerCachingConfigs,
     bftOrderingMetrics: BftOrderingMetrics,
     override protected val storage: DbStorage,
+    protocolVersion: ProtocolVersion,
     override protected val timeouts: ProcessingTimeout,
     override protected val loggerFactory: NamedLoggerFactory,
 )(implicit executionContext: ExecutionContext)
@@ -53,6 +56,11 @@ class DbAvailabilityStore(
   import storage.api.*
   private val profile = storage.profile
   private val converters = storage.converters
+
+  // Stored batches use the versioned format only for protocol versions above v38.
+  //  For lower protocol versions, the raw `v30.Batch` format is kept,
+  //  otherwise the stored data compatibility would be broken
+  private val useVersionedBatchFormat: Boolean = protocolVersion > ProtocolVersion.v38
 
   private val addBatchBatchAggregator = {
     val processor =
@@ -119,29 +127,35 @@ class DbAvailabilityStore(
       metrics = Some(bftOrderingMetrics.availability.dissemination.batchCache),
     )
 
-  @SuppressWarnings(Array("com.digitalasset.canton.NoProtocolVersionValidation"))
+  // Trusted path from DB: data was already validated when it was written.
+  //  Without validation, the limits are not read.
   private implicit def readOrderingRequestBatch: GetResult[OrderingRequestBatch] =
     converters.getResultByteArray.andThen { bytes =>
-      ProtoConverter.protoParserArray(v30.Batch.parseFrom)(bytes) match {
-        case Left(error) =>
-          throw new DbDeserializationException(s"Could not deserialize proto request batch: $error")
-        case Right(value) =>
-          OrderingRequestBatch.fromProtoV30(
-            // Trusted path from DB: data was already validated when it was written.
-            // Without validation, the limits are not read.
-            ProtocolVersionValidation.NoValidation,
-            BftOrdererLimits.default,
-            value,
-          ) match {
-            case Left(error) =>
-              throw new DbDeserializationException(s"Could not parse batch: $error")
-            case Right(value) => value
-          }
-      }
+      val batchOrError =
+        if (useVersionedBatchFormat)
+          OrderingRequestBatch.fromTrustedByteArray(BftOrdererLimitsView.default, bytes)
+        else parseLegacyBatch(bytes)
+      batchOrError.valueOr(error =>
+        throw new DbDeserializationException(s"Could not deserialize batch: $error")
+      )
     }
 
+  @SuppressWarnings(Array("com.digitalasset.canton.NoProtocolVersionValidation"))
+  private def parseLegacyBatch(bytes: Array[Byte]): ParsingResult[OrderingRequestBatch] =
+    ProtoConverter
+      .protoParserArray(v30.Batch.parseFrom)(bytes)
+      .flatMap(
+        OrderingRequestBatch.fromProtoV30(
+          ProtocolVersionValidation.NoValidation,
+          BftOrdererLimitsView.default,
+          _,
+        )
+      )
+
   private implicit val setOrderingRequestBatch: SetParameter[OrderingRequestBatch] = { (or, pp) =>
-    val array = or.toProtoV30.toByteArray
+    val array =
+      if (useVersionedBatchFormat) or.toByteArray
+      else or.toProtoV30.toByteArray
     converters.setParameterByteArray(array, pp)
   }
 
@@ -338,9 +352,10 @@ class DbAvailabilityStore(
       loadNumberOfRecordsName,
       () =>
         storage.query(
-          (for {
-            numberOfBatches <- sql"""select count(*) from ord_availability_batch""".as[Long].head
-          } yield AvailabilityStore.NumberOfRecords(numberOfBatches)),
+          sql"""select count(*) from ord_availability_batch"""
+            .as[Long]
+            .head
+            .map(AvailabilityStore.NumberOfRecords(_)),
           functionFullName,
         ),
       orderingStage = Some(functionFullName),

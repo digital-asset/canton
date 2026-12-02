@@ -1,42 +1,48 @@
 name: Canton Nightly Scheduler
 on:
-  # TODO(#34877): Re-enable this scheduler after the CircleCI migration is
-  # complete. The intended end state is a weekday 22:00 UTC dispatch of
-  # canton_nightly.yml for main and the lines in
-  # release/supported-release-lines.txt.
-  # schedule:
-  #   - cron: '0 22 * * 1-5'
-  workflow_dispatch: {}
+  schedule:
+    - cron: '30 5 * * 1-5'
+    # Weekly CILR topology snapshot test, too large for the nightly.
+    - cron: '30 5 * * 3'
 
-# TODO(#34877): Re-enable this scheduler after the CircleCI migration is
-# complete.
-#permissions:
-#  actions: write
-#  contents: read
+permissions:
+  actions: write
+  contents: read
 
 jobs:
   dispatch_nightly:
     name: Dispatch nightly workflow
-    if: ${{ startsWith(github.ref, 'refs/heads/gha-migration/') }}
+    if: github.event.schedule == '30 5 * * 1-5'
     runs-on: ubuntu-latest
     steps:
-      - run: echo "Nightly scheduler is disabled during migration"
-      # TODO(#34877): Re-enable these steps after migration to dispatch
-      # canton_nightly.yml for main and the supported release lines.
-      # - uses: actions/checkout@v5
-      #   with:
-      #     sparse-checkout: release
-      # - name: Dispatch canton_nightly for main and supported release lines
-      #   env:
-      #     GH_TOKEN: ${{ github.token }}
-      #     REPOSITORY: ${{ github.repository }}
-      #   run: python3 release/dispatch_nightly.py --repo "$REPOSITORY"
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: release
+      - name: Dispatch canton_nightly for main and supported release lines
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: python3 release/dispatch_nightly.py --repo "$REPOSITORY" --skip-release-line 3.7
 
-  # A failed or cancelled scheduled run pings the CI rota in #team-canton-internal, so a nightly
-  # that never got dispatched is not silent. Inert until TODO(#34877) re-enables the schedule.
+  dispatch_weekly_cilr_topology:
+    name: Dispatch weekly CILR topology test
+    if: github.event.schedule == '30 5 * * 3'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: release
+      - name: Dispatch the CILR topology snapshot test for main and supported release lines
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: >-
+          python3 release/dispatch_nightly.py --repo "$REPOSITORY" --skip-release-line 3.7
+          --jobs nightly_cn_topology_cilr_snapshot_test_only
+
   notify:
     name: Notify on Failure
-    needs: [dispatch_nightly]
+    needs: [dispatch_nightly, dispatch_weekly_cilr_topology]
     if: >-
       always() &&
       github.event_name == 'schedule' &&

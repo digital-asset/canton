@@ -57,9 +57,13 @@ trait AchsInitIntegrationTest extends CommunityIntegrationTest with IsolatedEnvi
         // cancelInitializationHint() call): OnShutdownRunner.close() flips
         // isClosing as its first action, which the ACHS init pipe observes
         // via externalShutdownSignal.
-        val bootstrap = participant.consoleEnvironment.environment.participants
+        // ACHS initialization runs in the background and does not block node startup, so by the
+        // time it is observed the node could have already transitioned from StartingUp to Running.
+        val participantNodes = participant.consoleEnvironment.environment.participants
+        val bootstrap = participantNodes
           .getStarting(participant.name)
-          .getOrElse(fail(s"participant ${participant.name} is not in StartingUp state"))
+          .orElse(participantNodes.getRunning(participant.name))
+          .getOrElse(fail(s"participant ${participant.name} is neither starting nor running"))
         bootstrap.close()
       }
     }
@@ -128,8 +132,9 @@ trait AchsInitIntegrationTest extends CommunityIntegrationTest with IsolatedEnvi
       val interruptedMessage = "ACHS snapshot initialization interrupted by shutdown request"
       loggerFactory.assertLogsSeq(achsLogRule)(
         {
-          // Start the participant in the background, start() blocks on full init,
-          // which in turn blocks on ACHS initialization completing.
+          // Start the participant in the background. ACHS initialization does not block
+          // participant startup (only indexing waits for it), so the shutdown below may hit
+          // the node while it is still starting up or after it is already running.
           val startF = Future(participant1.start())
 
           eventually(60.seconds, maxPollInterval = 100.millis) {

@@ -5,6 +5,7 @@ package com.digitalasset.canton.store.db
 
 import cats.data.{EitherT, OptionT}
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.daml.nameof.NameOf.functionFullName
 import com.digitalasset.canton.config.CantonRequireTypes.NonEmptyString
 import com.digitalasset.canton.config.ProcessingTimeout
@@ -130,7 +131,7 @@ class DbPendingOperationsStore[Op <: HasProtocolVersionedWrapper[Op], SId <: Syn
       """.as[PendingOperation[Op, SId]].headOption
 
     val transaction = readAction.flatMap {
-      case Some(existingOperation) if existingOperation != operation =>
+      case Some(existingOperation) if existingOperation =!= operation =>
         val error = ConflictingPendingOperationError(
           operation.synchronizer,
           operation.key,

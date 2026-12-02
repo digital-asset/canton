@@ -9,7 +9,6 @@ import com.digitalasset.canton.console.CommandFailure
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.integration.plugins.{
   UseBftSequencer,
-  UseH2,
   UsePostgres,
   UseProgrammableSequencer,
 }
@@ -41,10 +40,13 @@ import scala.collection.mutable.ListBuffer
   *   - 2 participants: participant1 hosts an external party to remote read by participant2
   *   - 1 mediator/sequencer each
   */
-sealed trait GetRemoteAcsIntegrationTest extends CommunityIntegrationTest with SharedEnvironment {
+final class GetRemoteAcsIntegrationTestPostgres
+    extends CommunityIntegrationTest
+    with SharedEnvironment {
 
   registerPlugin(new UseBftSequencer(loggerFactory))
   registerPlugin(new UseProgrammableSequencer(this.getClass.toString, loggerFactory))
+  registerPlugin(new UsePostgres(loggerFactory))
 
   private var aliceE: ExternalParty = _
   private var bob: PartyId = _
@@ -305,12 +307,4 @@ sealed trait GetRemoteAcsIntegrationTest extends CommunityIntegrationTest with S
         },
       )
   }
-}
-
-class GetRemoteAcsIntegrationTestH2 extends GetRemoteAcsIntegrationTest {
-  registerPlugin(new UseH2(loggerFactory))
-}
-
-class GetRemoteAcsIntegrationTestPostgres extends GetRemoteAcsIntegrationTest {
-  registerPlugin(new UsePostgres(loggerFactory))
 }

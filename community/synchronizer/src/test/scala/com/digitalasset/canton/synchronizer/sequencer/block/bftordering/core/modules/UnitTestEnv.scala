@@ -7,6 +7,7 @@ import cats.Traverse
 import cats.syntax.either.*
 import com.daml.metrics.api.MetricHandle.Timer
 import com.daml.metrics.api.MetricsContext
+import com.digitalasset.canton.BaseTest
 import com.digitalasset.canton.crypto.{Hash, Signature, SignatureCheckError, SyncCryptoError}
 import com.digitalasset.canton.logging.{NamedLoggerFactory, SuppressingLogger}
 import com.digitalasset.canton.serialization.ProtocolVersionedMemoizedEvidence
@@ -388,7 +389,14 @@ class ProgrammableUnitTestEnv extends BaseIgnoringUnitTestEnv[ProgrammableUnitTe
 }
 
 object ProgrammableUnitTestEnv {
+
   case object noSignatureCryptoProvider extends CryptoProvider[ProgrammableUnitTestEnv] {
+
+    override val psid =
+      com.digitalasset.canton.topology.DefaultTestIdentities.physicalSynchronizerId.copy(
+        protocolVersion = com.digitalasset.canton.version.ProtocolVersion.forSynchronizer
+      )
+
     override def signHash(hash: Hash, operationId: String)(implicit
         traceContext: TraceContext,
         metricsContext: MetricsContext,
@@ -401,7 +409,8 @@ object ProgrammableUnitTestEnv {
         traceContext: TraceContext,
         metricsContext: MetricsContext,
     ): () => Either[SyncCryptoError, SignedMessage[MessageT]] =
-      () => Right(SignedMessage(message, Signature.noSignature))
+      () =>
+        Right(SignedMessage.create(message, Signature.noSignature)(BaseTest.testedProtocolVersion))
 
     override def verifySignature(
         hash: Hash,

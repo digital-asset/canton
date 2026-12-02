@@ -447,9 +447,20 @@ class GrpcParticipantInspectionService(
           )
           .leftWiden[RpcError]
 
+        computedFromExclusive <- EitherT
+          .fromEither[FutureUnlessShutdown](
+            cantonTickTs.safeSubtract(java.time.Duration.ofMillis(1))
+          )
+          .leftMap(err =>
+            ParticipantInspectionServiceError.IllegalArgumentError.Error(
+              s"Invalid periodEndTick $cantonTickTs: $err"
+            )
+          )
+          .leftWiden[RpcError]
+
         computedCmts = syncStateInspection.findComputedCommitments(
           synchronizerAlias,
-          cantonTickTs.minusMillis(1),
+          computedFromExclusive,
           cantonTickTs,
           Some(counterParticipant),
         )

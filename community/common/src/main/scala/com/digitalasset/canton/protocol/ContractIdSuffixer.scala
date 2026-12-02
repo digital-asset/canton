@@ -3,8 +3,10 @@
 
 package com.digitalasset.canton.protocol
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.crypto.{HashOps, HmacOps}
 import com.digitalasset.canton.protocol.ContractIdSuffixer.RelativeSuffixResult
+import com.digitalasset.canton.util.EqInstances.*
 import com.digitalasset.canton.util.LfTransactionUtil
 import com.digitalasset.daml.lf.crypto.Hash.HashingMethod
 import com.digitalasset.daml.lf.data.Bytes
@@ -68,7 +70,7 @@ class ContractIdSuffixer(hashOps: HashOps & HmacOps, contractIdVersion: CantonCo
       case v2: CantonContractIdV2Version =>
         for {
           _ <- Either.cond(
-            ledgerTime == CreationTime.Now,
+            ledgerTime === CreationTime.Now,
             (),
             s"Invalid creation time $ledgerTime for relative contract ID suffix of version $contractIdVersion",
           )

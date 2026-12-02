@@ -10,11 +10,12 @@ import com.digitalasset.canton.admin.api.client.commands.VaultAdminCommands
 import com.digitalasset.canton.auth.CantonAdminToken
 import com.digitalasset.canton.concurrent.Threading
 import com.digitalasset.canton.config.CantonRequireTypes.NonEmptyString
+import com.digitalasset.canton.config.Confidential.Implicits.*
 import com.digitalasset.canton.config.{AuthServiceConfig, PositiveFiniteDuration}
 import com.digitalasset.canton.console.CommandFailure
 import com.digitalasset.canton.crypto.admin.grpc.BaseVaultRequest
 import com.digitalasset.canton.crypto.provider.symbolic.SymbolicPureCrypto
-import com.digitalasset.canton.integration.plugins.{UseBftSequencer, UseH2, UsePostgres}
+import com.digitalasset.canton.integration.plugins.{UseBftSequencer, UseH2}
 import com.digitalasset.canton.integration.{
   CommunityIntegrationTest,
   ConfigTransforms,
@@ -25,10 +26,14 @@ import com.digitalasset.canton.version.ReleaseVersion
 import monocle.macros.syntax.lens.*
 import org.scalatest.Assertion
 
-trait AdminApiKeyRotationIntegrationTest
+// Don't run in-memory because this may fail due to stale reads in H2.
+final class AdminApiKeyRotationIntegrationTestDefault
     extends CommunityIntegrationTest
     with SharedEnvironment
     with SecurityTestSuite {
+
+  registerPlugin(new UseH2(loggerFactory))
+  registerPlugin(new UseBftSequencer(loggerFactory))
 
   private val jwtSecret = NonEmptyString.tryCreate("pyjama")
   private val adminToken = CantonAdminToken.create(new SymbolicPureCrypto())
@@ -210,15 +215,4 @@ trait AdminApiKeyRotationIntegrationTest
       },
     )
 
-}
-
-// Don't run in-memory because this may fail due to stale reads in H2.
-class AdminApiKeyRotationIntegrationTestDefault extends AdminApiKeyRotationIntegrationTest {
-  registerPlugin(new UseH2(loggerFactory))
-  registerPlugin(new UseBftSequencer(loggerFactory))
-}
-
-class AdminApiKeyRotationIntegrationTestPostgres extends AdminApiKeyRotationIntegrationTest {
-  registerPlugin(new UsePostgres(loggerFactory))
-  registerPlugin(new UseBftSequencer(loggerFactory))
 }

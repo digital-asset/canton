@@ -1786,7 +1786,7 @@ class AcsCommitmentProcessorTest
         _ <- inFlightSubmissionStore
           .observeSequencing(
             submission2.submissionSynchronizerId,
-            Map(submission2.messageId -> SequencedSubmission(tsCleanRequest)),
+            Map(submission2.messageId -> tsCleanRequest),
           )
         testeeSafeToPrune = () =>
           PruningProcessor

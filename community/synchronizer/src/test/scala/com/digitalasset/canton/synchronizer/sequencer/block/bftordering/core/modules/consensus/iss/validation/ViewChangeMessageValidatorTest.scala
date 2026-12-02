@@ -40,6 +40,7 @@ import com.google.protobuf.ByteString
 import org.scalatest.wordspec.AnyWordSpec
 
 class ViewChangeMessageValidatorTest extends AnyWordSpec with BftSequencerBaseTest {
+  private val acceptingPbftValidator: PbftMessageValidator = _ => Right(())
   private val myId = BftNodeId("self")
   private val otherId = BftNodeId("otherId")
   private val membership = Membership.forTesting(myId, Set(otherId))
@@ -135,7 +136,8 @@ class ViewChangeMessageValidatorTest extends AnyWordSpec with BftSequencerBaseTe
 
   "ViewChangeMessageValidator.validateViewChangeMessage" should {
     "successfully validate view-change message with no certificates" in {
-      val validator = new ViewChangeMessageValidator(membership, blockNumbers)
+      val validator =
+        new ViewChangeMessageValidator(membership, blockNumbers, acceptingPbftValidator)
 
       val result = validator.validateViewChangeMessage(viewChangeMsg(view1, Seq.empty))
 
@@ -143,7 +145,8 @@ class ViewChangeMessageValidatorTest extends AnyWordSpec with BftSequencerBaseTe
     }
 
     "error when message is using wrong blockNumber" in {
-      val validator = new ViewChangeMessageValidator(membership, blockNumbers)
+      val validator =
+        new ViewChangeMessageValidator(membership, blockNumbers, acceptingPbftValidator)
 
       val result =
         validator.validateViewChangeMessage(viewChangeMsg(view1, Seq.empty, segment = 2L))
@@ -152,7 +155,8 @@ class ViewChangeMessageValidatorTest extends AnyWordSpec with BftSequencerBaseTe
     }
 
     "error when message has prepare certificates for the wrong epoch" in {
-      val validator = new ViewChangeMessageValidator(membership, blockNumbers)
+      val validator =
+        new ViewChangeMessageValidator(membership, blockNumbers, acceptingPbftValidator)
       val pc1 = PrepareCertificate(prePrepare(epochNumber + 1, 1L, view0), Seq.empty)
       val pc2 = PrepareCertificate(prePrepare(epochNumber + 2, 1L, view0), Seq.empty)
 
@@ -161,7 +165,8 @@ class ViewChangeMessageValidatorTest extends AnyWordSpec with BftSequencerBaseTe
     }
 
     "error when message has prepare certificates for the wrong segment" in {
-      val validator = new ViewChangeMessageValidator(membership, blockNumbers)
+      val validator =
+        new ViewChangeMessageValidator(membership, blockNumbers, acceptingPbftValidator)
       val pc1 = PrepareCertificate(prePrepare(epochNumber, 0L, view0), Seq.empty)
       val pc2 = PrepareCertificate(prePrepare(epochNumber, 2L, view0), Seq.empty)
 
@@ -170,7 +175,8 @@ class ViewChangeMessageValidatorTest extends AnyWordSpec with BftSequencerBaseTe
     }
 
     "error when message has more than one prepare certificates for the same block" in {
-      val validator = new ViewChangeMessageValidator(membership, blockNumbers)
+      val validator =
+        new ViewChangeMessageValidator(membership, blockNumbers, acceptingPbftValidator)
       val pc1 = PrepareCertificate(prePrepare(epochNumber, 1L, view0), Seq.empty)
       val pc2 = PrepareCertificate(prePrepare(epochNumber, 1L, view0), Seq.empty)
       val pc3 = PrepareCertificate(prePrepare(epochNumber, 3L, view0), Seq.empty)
@@ -185,7 +191,8 @@ class ViewChangeMessageValidatorTest extends AnyWordSpec with BftSequencerBaseTe
     }
 
     "error when message has certificates with pre-prepares from the current view number or later" in {
-      val validator = new ViewChangeMessageValidator(membership, blockNumbers)
+      val validator =
+        new ViewChangeMessageValidator(membership, blockNumbers, acceptingPbftValidator)
       val pc1 = PrepareCertificate(prePrepare(epochNumber, 1L, view2), Seq.empty)
       val pc2 = PrepareCertificate(prePrepare(epochNumber, 3L, view1), Seq.empty)
 
@@ -198,7 +205,11 @@ class ViewChangeMessageValidatorTest extends AnyWordSpec with BftSequencerBaseTe
 
     "successfully validate message with good certificates" in {
       val validator =
-        new ViewChangeMessageValidator(Membership.forTesting(myId), blockNumbers)
+        new ViewChangeMessageValidator(
+          Membership.forTesting(myId),
+          blockNumbers,
+          acceptingPbftValidator,
+        )
 
       val pp1 = prePrepare(epochNumber, 1L, view0)
       val pp3 = prePrepare(epochNumber, 3L, view0)
@@ -214,7 +225,11 @@ class ViewChangeMessageValidatorTest extends AnyWordSpec with BftSequencerBaseTe
 
     "successfully validate message with commit certificate from higher (or equal) view" in {
       val validator =
-        new ViewChangeMessageValidator(Membership.forTesting(myId), blockNumbers)
+        new ViewChangeMessageValidator(
+          Membership.forTesting(myId),
+          blockNumbers,
+          acceptingPbftValidator,
+        )
 
       val pp1 = prePrepare(epochNumber, 1L, view1)
 
@@ -228,7 +243,8 @@ class ViewChangeMessageValidatorTest extends AnyWordSpec with BftSequencerBaseTe
     }
 
     "error when certificates have no messages in them" in {
-      val validator = new ViewChangeMessageValidator(membership, blockNumbers)
+      val validator =
+        new ViewChangeMessageValidator(membership, blockNumbers, acceptingPbftValidator)
       val pc = PrepareCertificate(prePrepare(epochNumber, 1L, view0), Seq.empty)
       val cc = CommitCertificate(prePrepare(epochNumber, 3L, view0), Seq.empty)
 
@@ -241,7 +257,8 @@ class ViewChangeMessageValidatorTest extends AnyWordSpec with BftSequencerBaseTe
     }
 
     "error when certificates have messages with epoch numbers different across them or different from the pre-prepare's epoch number" in {
-      val validator = new ViewChangeMessageValidator(membership, blockNumbers)
+      val validator =
+        new ViewChangeMessageValidator(membership, blockNumbers, acceptingPbftValidator)
 
       val pp1 = prePrepare(epochNumber, 1L, view0)
       val pp3 = prePrepare(epochNumber, 3L, view0)
@@ -270,7 +287,8 @@ class ViewChangeMessageValidatorTest extends AnyWordSpec with BftSequencerBaseTe
     }
 
     "error when certificates have messages with multiples view numbers of not behind current view number" in {
-      val validator = new ViewChangeMessageValidator(membership, blockNumbers)
+      val validator =
+        new ViewChangeMessageValidator(membership, blockNumbers, acceptingPbftValidator)
 
       val pp1 = prePrepare(epochNumber, 1L, view0)
       val pp3 = prePrepare(epochNumber, 3L, view0)
@@ -299,7 +317,8 @@ class ViewChangeMessageValidatorTest extends AnyWordSpec with BftSequencerBaseTe
     }
 
     "error when certificates have multiple messages from the same sender" in {
-      val validator = new ViewChangeMessageValidator(membership, blockNumbers)
+      val validator =
+        new ViewChangeMessageValidator(membership, blockNumbers, acceptingPbftValidator)
 
       val pp1 = prePrepare(epochNumber, 1L, view0)
 
@@ -320,7 +339,8 @@ class ViewChangeMessageValidatorTest extends AnyWordSpec with BftSequencerBaseTe
     }
 
     "error when certificates have messages from blocks different than the one from the pre-prepare" in {
-      val validator = new ViewChangeMessageValidator(membership, blockNumbers)
+      val validator =
+        new ViewChangeMessageValidator(membership, blockNumbers, acceptingPbftValidator)
 
       val pp1 = prePrepare(epochNumber, 1L, view0)
       val pp3 = prePrepare(epochNumber, 3L, view0)
@@ -349,7 +369,8 @@ class ViewChangeMessageValidatorTest extends AnyWordSpec with BftSequencerBaseTe
     }
 
     "error when certificates have fewer messages than needed to reach strong quorum" in {
-      val validator = new ViewChangeMessageValidator(membership, blockNumbers)
+      val validator =
+        new ViewChangeMessageValidator(membership, blockNumbers, acceptingPbftValidator)
 
       val pp3 = prePrepare(epochNumber, 3L, view0)
       val cc = CommitCertificate(
@@ -368,7 +389,8 @@ class ViewChangeMessageValidatorTest extends AnyWordSpec with BftSequencerBaseTe
     }
 
     "error when certificates have messages with wrong hash" in {
-      val validator = new ViewChangeMessageValidator(membership, blockNumbers)
+      val validator =
+        new ViewChangeMessageValidator(membership, blockNumbers, acceptingPbftValidator)
 
       val pp1 = prePrepare(epochNumber, 1L, view0)
       val pp3 = prePrepare(epochNumber, 3L, view0)
@@ -402,7 +424,8 @@ class ViewChangeMessageValidatorTest extends AnyWordSpec with BftSequencerBaseTe
       val certificateType = if (useCommitCertificates) "commit" else "prepare"
 
       s"require $certificateType selection according to the protocol version when pre-prepare views disagree" in {
-        val validator = new ViewChangeMessageValidator(membership, blockNumbers)
+        val validator =
+          new ViewChangeMessageValidator(membership, blockNumbers, acceptingPbftValidator)
         val nextView = ViewNumber(3L)
         val carriedPrePrepare = prePrepare(epochNumber, 1L, view0)
         val olderPrePrepare = prePrepare(epochNumber, 1L, view1)
@@ -452,7 +475,8 @@ class ViewChangeMessageValidatorTest extends AnyWordSpec with BftSequencerBaseTe
     }
 
     "successfully validate new-view message with empty view-change messages" in {
-      val validator = new ViewChangeMessageValidator(membership, blockNumbers)
+      val validator =
+        new ViewChangeMessageValidator(membership, blockNumbers, acceptingPbftValidator)
 
       val newView = newViewMessage(
         view1,
@@ -472,8 +496,50 @@ class ViewChangeMessageValidatorTest extends AnyWordSpec with BftSequencerBaseTe
       result shouldBe Right(())
     }
 
+    "validate bottom pre-prepares with the PBFT message validator" in {
+      val validator = new ViewChangeMessageValidator(
+        membership,
+        blockNumbers,
+        pp =>
+          Either.cond(
+            pp.blockMetadata.blockNumber != BlockNumber(3L),
+            (),
+            "invalid canonical commit set",
+          ),
+      )
+      val newView = newViewMessage(
+        view1,
+        Seq(
+          viewChangeMsg(view1, Seq.empty).fakeSign,
+          viewChangeMsg(view1, Seq.empty, from = otherId).fakeSign,
+        ),
+        blockNumbers.map(block => prePrepare(epochNumber, block, view1)),
+      )
+
+      validator.validateNewViewMessage(newView) shouldBe Left("invalid canonical commit set")
+    }
+
+    "reject a bottom pre-prepare not signed by the new-view leader" in {
+      val validator =
+        new ViewChangeMessageValidator(membership, blockNumbers, acceptingPbftValidator)
+      val newView = newViewMessage(
+        view1,
+        Seq(
+          viewChangeMsg(view1, Seq.empty).fakeSign,
+          viewChangeMsg(view1, Seq.empty, from = otherId).fakeSign,
+        ),
+        blockNumbers.map(block => prePrepare(epochNumber, block, view1)),
+        from = otherId,
+      )
+
+      validator.validateNewViewMessage(newView).left.value should include(
+        "should be from otherId but it is from self"
+      )
+    }
+
     "error when message is using wrong blockNumber" in {
-      val validator = new ViewChangeMessageValidator(membership, blockNumbers)
+      val validator =
+        new ViewChangeMessageValidator(membership, blockNumbers, acceptingPbftValidator)
 
       val result =
         validator.validateNewViewMessage(newViewMessage(view1, Seq.empty, Seq.empty, segment = 2L))
@@ -482,7 +548,8 @@ class ViewChangeMessageValidatorTest extends AnyWordSpec with BftSequencerBaseTe
     }
 
     "error when there are view changes are for wrong epoch" in {
-      val validator = new ViewChangeMessageValidator(membership, blockNumbers)
+      val validator =
+        new ViewChangeMessageValidator(membership, blockNumbers, acceptingPbftValidator)
 
       val newView = newViewMessage(
         view1,
@@ -499,7 +566,8 @@ class ViewChangeMessageValidatorTest extends AnyWordSpec with BftSequencerBaseTe
     }
 
     "error when there are view changes are for wrong segment" in {
-      val validator = new ViewChangeMessageValidator(membership, blockNumbers)
+      val validator =
+        new ViewChangeMessageValidator(membership, blockNumbers, acceptingPbftValidator)
 
       val newView = newViewMessage(
         view1,
@@ -518,7 +586,8 @@ class ViewChangeMessageValidatorTest extends AnyWordSpec with BftSequencerBaseTe
     }
 
     "error when there are view changes are for wrong view" in {
-      val validator = new ViewChangeMessageValidator(membership, blockNumbers)
+      val validator =
+        new ViewChangeMessageValidator(membership, blockNumbers, acceptingPbftValidator)
 
       val newView = newViewMessage(
         view1,
@@ -537,7 +606,8 @@ class ViewChangeMessageValidatorTest extends AnyWordSpec with BftSequencerBaseTe
     }
 
     "error when there are multiple view changes from the same sender" in {
-      val validator = new ViewChangeMessageValidator(membership, blockNumbers)
+      val validator =
+        new ViewChangeMessageValidator(membership, blockNumbers, acceptingPbftValidator)
 
       val newView = newViewMessage(
         view1,
@@ -556,7 +626,8 @@ class ViewChangeMessageValidatorTest extends AnyWordSpec with BftSequencerBaseTe
     }
 
     "error when there is not exactly a quorum of view change messages" in {
-      val validator = new ViewChangeMessageValidator(membership, blockNumbers)
+      val validator =
+        new ViewChangeMessageValidator(membership, blockNumbers, acceptingPbftValidator)
 
       val newView = newViewMessage(
         view1,
@@ -574,7 +645,8 @@ class ViewChangeMessageValidatorTest extends AnyWordSpec with BftSequencerBaseTe
     }
 
     "error when there is an invalid view change" in {
-      val validator = new ViewChangeMessageValidator(membership, blockNumbers)
+      val validator =
+        new ViewChangeMessageValidator(membership, blockNumbers, acceptingPbftValidator)
 
       val invalidViewChangeMessage = viewChangeMsg(
         view1,
@@ -600,7 +672,8 @@ class ViewChangeMessageValidatorTest extends AnyWordSpec with BftSequencerBaseTe
     }
 
     "error when pre-prepares are not exactly for the blocks in the segment" in {
-      val validator = new ViewChangeMessageValidator(membership, blockNumbers)
+      val validator =
+        new ViewChangeMessageValidator(membership, blockNumbers, acceptingPbftValidator)
 
       val newView = newViewMessage(
         view1,
@@ -622,7 +695,8 @@ class ViewChangeMessageValidatorTest extends AnyWordSpec with BftSequencerBaseTe
       )
     }
     "error when there are pre-prepares for the wrong epoch" in {
-      val validator = new ViewChangeMessageValidator(membership, blockNumbers)
+      val validator =
+        new ViewChangeMessageValidator(membership, blockNumbers, acceptingPbftValidator)
 
       val newView = newViewMessage(
         view1,
@@ -646,7 +720,11 @@ class ViewChangeMessageValidatorTest extends AnyWordSpec with BftSequencerBaseTe
 
     "successfully validate new-view with correctly picked pre-prepares from certificates" in {
       val validator =
-        new ViewChangeMessageValidator(Membership.forTesting(myId), blockNumbers)
+        new ViewChangeMessageValidator(
+          Membership.forTesting(myId),
+          blockNumbers,
+          acceptingPbftValidator,
+        )
 
       val pp1 = prePrepare(epochNumber, 1L, view0)
       val pp3 = prePrepare(epochNumber, 3L, view0)
@@ -669,7 +747,11 @@ class ViewChangeMessageValidatorTest extends AnyWordSpec with BftSequencerBaseTe
   }
 
   "error when pre-prepares don't match the ones from the certificates" in {
-    val validator = new ViewChangeMessageValidator(Membership.forTesting(myId), blockNumbers)
+    val validator = new ViewChangeMessageValidator(
+      Membership.forTesting(myId),
+      blockNumbers,
+      acceptingPbftValidator,
+    )
 
     val pp1 = prePrepare(epochNumber, 1L, view0)
     val pp3 = prePrepare(epochNumber, 3L, view0)
@@ -697,7 +779,11 @@ class ViewChangeMessageValidatorTest extends AnyWordSpec with BftSequencerBaseTe
   }
 
   "error when bottom pre-prepares don't match expectations of what they should look like" in {
-    val validator = new ViewChangeMessageValidator(Membership.forTesting(myId), blockNumbers)
+    val validator = new ViewChangeMessageValidator(
+      Membership.forTesting(myId),
+      blockNumbers,
+      acceptingPbftValidator,
+    )
 
     val newView = newViewMessage(
       view1,
