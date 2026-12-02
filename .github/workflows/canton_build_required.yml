@@ -201,21 +201,6 @@ jobs:
       reset_classes_if_requested: true
       runner: ${{ needs.pick_runner.outputs.runner }}
 
-  test_36:
-    name: Test protocol version 36
-    needs: [pick_runner, plan_ci, compile]
-    if: |
-      needs.plan_ci.outputs.draft-only != 'true' &&
-      github.event_name != 'merge_group'
-    uses: ./.github/workflows/_test.yml
-    secrets: inherit
-    with:
-      include_only_requires_external_kms_tests: false
-      override_java_version_for_tests: ""
-      protocol_version: '36'
-      job_name: test
-      runner: ${{ needs.pick_runner.outputs.runner }}
-
   test_36_requires_external_kms:
     name: Test protocol version 36 (RequiresExternalKms)
     needs: [pick_runner, plan_ci, compile]
@@ -463,6 +448,7 @@ jobs:
     with:
       protocol_version: '37'
       job_name: test_37
+      test_environment_concurrency: 4
       runner: ${{ needs.pick_runner.outputs.runner }}
 
   test_37_requires_external_kms:
@@ -480,6 +466,7 @@ jobs:
       include_only_requires_external_kms_tests: true
       protocol_version: '37'
       job_name: test_protocol_version_37_requires_external_kms
+      test_environment_concurrency: 4
       runner: ${{ needs.pick_runner.outputs.runner }}
 
   test_38:
@@ -504,6 +491,7 @@ jobs:
     with:
       protocol_version: 'DEV'
       job_name: test_dev
+      test_environment_concurrency: 4
       runner: ${{ needs.pick_runner.outputs.runner }}
 
   toxiproxy_test_fast_37:
@@ -611,7 +599,6 @@ jobs:
       - setup_and_validation
       - static_tests
       - compile
-      - test_36
       - test_36_requires_external_kms
       - build_docs
       - build_docs_snippets
@@ -667,7 +654,6 @@ jobs:
       - setup_and_validation
       - static_tests
       - compile
-      - test_36
       - test_36_requires_external_kms
       - build_docs
       - build_docs_snippets
@@ -754,7 +740,12 @@ jobs:
                     print(f" - {job_name}: {result}")
                 sys.exit(1)
 
-            if os.environ["IS_PR"] == "true":
+            # Docs-only PRs skip compile and every test by design, so they have no coverage to require.
+            docs_only = (
+                needs.get("setup_and_validation", {}).get("outputs", {}).get("docs-only")
+                == "true"
+            )
+            if os.environ["IS_PR"] == "true" and not docs_only:
                 plan = needs["plan_ci"]["outputs"]
                 required = {
                     "compile": True,

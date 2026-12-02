@@ -164,6 +164,12 @@ class Env(
     .thenReturn(mockTopologySnapshot)
   when(mockTopologySnapshot.timestamp).thenReturn(CantonTimestamp.Epoch)
   when(
+    mockTopologySnapshot.isParticipantActiveAndCanLoginAt(
+      any[ParticipantId],
+      any[CantonTimestamp],
+    )(any[TraceContext])
+  ).thenReturn(FutureUnlessShutdown.pure(true))
+  when(
     mockTopologySnapshot.trafficControlParameters(
       any[ProtocolVersion],
       anyBoolean,

@@ -91,7 +91,11 @@ import com.digitalasset.canton.sequencing.authentication.{
   AuthenticationTokenManagerExponentialBackoffJitterConfig,
 }
 import com.digitalasset.canton.sequencing.client.SequencerClientConfig
-import com.digitalasset.canton.synchronizer.config.{DeclarativeSequencerConfig, PublicServerConfig}
+import com.digitalasset.canton.synchronizer.config.{
+  DeclarativeSequencerConfig,
+  PublicServerConfig,
+  SequencerPublicApiAuthConfig,
+}
 import com.digitalasset.canton.synchronizer.mediator.{
   DeduplicationStoreConfig,
   DelayedVerdictSenderConfig,
@@ -134,6 +138,7 @@ import com.digitalasset.canton.synchronizer.sequencer.config.{
 }
 import com.digitalasset.canton.synchronizer.sequencer.time.DisasterRecoverySequencingTimeUpperBound
 import com.digitalasset.canton.synchronizer.sequencer.traffic.SequencerTrafficConfig
+import com.digitalasset.canton.topology.UniqueIdentifier
 import com.digitalasset.canton.tracing.{TraceContext, TracingConfig}
 import com.digitalasset.canton.util.BytesUnit
 import com.digitalasset.daml.lf.engine.EngineLoggingConfig
@@ -1737,6 +1742,15 @@ object CantonConfig {
     implicit val mediatorNodeConfigReader: ConfigReader[MediatorNodeConfig] =
       deriveReader[MediatorNodeConfig]
 
+    implicit val sequencerPublicApiAuthConfigReader: ConfigReader[SequencerPublicApiAuthConfig] = {
+      implicit val uidReader: ConfigReader[UniqueIdentifier] = ConfigReader.fromString(str =>
+        UniqueIdentifier
+          .fromProtoPrimitive_(str)
+          .leftMap(err => CannotConvert(str, "UniqueIdentifier", err.message))
+      )
+      deriveReader[SequencerPublicApiAuthConfig]
+    }
+
     implicit val publicServerConfigReader: ConfigReader[PublicServerConfig] =
       deriveReader[PublicServerConfig]
 
@@ -2110,6 +2124,13 @@ object CantonConfig {
     lazy implicit final val sequencerWriterConfigLowLatencyWriter
         : ConfigWriter[SequencerWriterConfig.LowLatency] =
       deriveWriter[SequencerWriterConfig.LowLatency]
+
+    lazy implicit val sequencerPublicApiAuthConfigWriter
+        : ConfigWriter[SequencerPublicApiAuthConfig] = {
+      implicit val uidWriter: ConfigWriter[UniqueIdentifier] =
+        ConfigWriter[String].contramap(_.toProtoPrimitive)
+      deriveWriter[SequencerPublicApiAuthConfig]
+    }
 
     lazy implicit val publicServerConfigWriter: ConfigWriter[PublicServerConfig] =
       deriveWriter[PublicServerConfig]

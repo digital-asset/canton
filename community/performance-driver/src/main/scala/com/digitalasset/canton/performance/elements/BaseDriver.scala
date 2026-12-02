@@ -60,6 +60,7 @@ import org.apache.pekko.stream.scaladsl.{Broadcast, Flow, GraphDSL, Merge, Sourc
 
 import java.time.Instant
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger, AtomicReference}
+import scala.annotation.nowarn
 import scala.collection.concurrent.TrieMap
 import scala.collection.mutable.ListBuffer
 import scala.concurrent.duration.*
@@ -284,6 +285,7 @@ abstract class BaseDriver(
   def getRecentlyCreatedTransactionRecordTimes: Set[CantonTimestamp] =
     recentlyCreatedTransactionsRecordTimes.asMap().keySet().asScala.toSet
 
+  @nowarn("msg=Marked as deprecated in proto file")
   private def processReassignment(reassignment: Reassignment): Boolean = {
     logger.debug(
       s"Observed reassignment with commandId=${reassignment.commandId} and updateId=${reassignment.updateId} and offset=${reassignment.offset}"

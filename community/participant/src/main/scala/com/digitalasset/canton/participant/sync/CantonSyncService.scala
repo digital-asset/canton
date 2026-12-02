@@ -367,18 +367,34 @@ class CantonSyncService(
           AdminWorkflowServices.PingPackages.keySet ++
             AdminWorkflowServices.AcsReplicationPackages.keySet ++
             trafficCreditPackagesIfShouldVet
-        logger.debug("Checking whether admin workflows need to be vetted still.")
 
-        topologyClient.headSnapshot
-          .determinePackagesWithNoVettingEntry(participantId, packagesToVet)
-          .flatMap { packagesNotVetted =>
-            if (packagesNotVetted.nonEmpty) {
-              vetPackages(packagesNotVetted, topologyClient.psid)
-            } else {
-              logger.debug("Admin workflow packages are already present. Skipping loading.")
+        logger.info("Checking whether admin workflows need to be vetted still.")
+
+        val snapshot = topologyClient.headSnapshot
+
+        for {
+          announcedLsu <- snapshot.announcedLsu()
+          packagesNotVetted <- snapshot
+            .determinePackagesWithNoVettingEntry(participantId, packagesToVet)
+
+          _ <-
+            if (packagesNotVetted.nonEmpty)
+              announcedLsu match {
+                case None =>
+                  logger.info("Vetting missing admin packages")
+                  vetPackages(packagesNotVetted, topologyClient.psid)
+
+                case Some((successor, _)) =>
+                  logger.info(
+                    s"Some packages should be vetted but topology is frozen due to ongoing LSU to ${successor.psid}. Skipping vetting."
+                  )
+                  FutureUnlessShutdown.unit
+              }
+            else {
+              logger.info("Admin workflow packages are already vetted. Skipping vetting.")
               FutureUnlessShutdown.unit
             }
-          }
+        } yield ()
 
       case None =>
         logger.info(
@@ -386,7 +402,7 @@ class CantonSyncService(
         )
         FutureUnlessShutdown.unit
     }
-    parameters.processingTimeouts.unbounded.awaitUS_(s"Vet Admin Workflow packages")(vettingF)
+    parameters.processingTimeouts.unbounded.awaitUS_(s"Vet admin workflow packages")(vettingF)
   }
 
   subscribeToConnections(_.withTraceContext { implicit traceContext => lsid =>
@@ -1567,7 +1583,7 @@ class CantonSyncService(
         ) { persistentState =>
           getLsuAnnounced(persistentState).map {
             _.flatMap { successor =>
-              successor.psid.parseAsPhysical match {
+              successor.psid.parseAsPhysical() match {
                 case Left(err) =>
                   logger.warn(OpaquePhysicalSynchronizerId.unparseablePSIdMessage(successor, err))
                   None

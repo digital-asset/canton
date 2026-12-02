@@ -36,6 +36,7 @@ import io.scalaland.chimney.Transformer
 import io.scalaland.chimney.dsl.*
 import ujson.circe.CirceJson
 
+import scala.annotation.nowarn
 import scala.concurrent.{ExecutionContext, Future}
 import scala.language.implicitConversions
 
@@ -735,6 +736,7 @@ class ProtocolConverters(
         JsAssignedEvent,
       ] {
 
+    @nowarn("msg=Marked as deprecated in proto file")
     def toJson(v: lapi.reassignment.AssignedEvent)(implicit
         traceContext: TraceContext
     ): Future[JsAssignedEvent] =
@@ -761,6 +763,7 @@ class ProtocolConverters(
         lapi.state_service.GetActiveContractsResponse.ContractEntry,
         JsContractEntry,
       ] {
+    @nowarn("msg=Marked as deprecated in proto file")
     def toJson(
         v: lapi.state_service.GetActiveContractsResponse.ContractEntry
     )(implicit
@@ -793,7 +796,9 @@ class ProtocolConverters(
             .toJson(value.getAssignedEvent)
             .map(ae =>
               JsContractEntry.JsIncompleteAssigned(
-                ae
+                assignedEvent = ae,
+                synchronizerId = value.synchronizerId,
+                recordTime = value.recordTime,
               )
             )
       }
@@ -805,31 +810,45 @@ class ProtocolConverters(
     ): Future[lapi.state_service.GetActiveContractsResponse.ContractEntry] = jsContractEntry match {
       case JsContractEntry.JsEmpty =>
         Future(lapi.state_service.GetActiveContractsResponse.ContractEntry.Empty)
-      case JsContractEntry.JsIncompleteAssigned(assigned_event) =>
+      case JsContractEntry.JsIncompleteAssigned(assigned_event, synchronizerId, recordTime) =>
         for {
           createdEvent <- CreatedEvent.fromJson(assigned_event.createdEvent)
         } yield lapi.state_service.GetActiveContractsResponse.ContractEntry.IncompleteAssigned(
           lapi.state_service.IncompleteAssigned(
-            Some(
+            assignedEvent = Some(
               assigned_event
                 .into[lapi.reassignment.AssignedEvent]
                 .withFieldConst(_.createdEvent, Some(createdEvent))
                 .transform
-            )
+            ),
+            synchronizerId = synchronizerId,
+            recordTime = recordTime,
           )
         )
 
-      case JsContractEntry.JsIncompleteUnassigned(created_event, unassigned_event) =>
+      case JsContractEntry.JsIncompleteUnassigned(
+            created_event,
+            unassigned_event,
+            synchronizerId,
+            recordTime,
+          ) =>
         for {
           created <- CreatedEvent.fromJson(created_event)
         } yield lapi.state_service.GetActiveContractsResponse.ContractEntry.IncompleteUnassigned(
           lapi.state_service.IncompleteUnassigned(
             createdEvent = Some(created),
             unassignedEvent = Some(unassigned_event),
+            synchronizerId = synchronizerId,
+            recordTime = recordTime,
           )
         )
 
-      case JsContractEntry.JsActiveContract(created_event, synchronizer_id, reassignment_counter) =>
+      case JsContractEntry.JsActiveContract(
+            created_event,
+            synchronizer_id,
+            reassignment_counter,
+            recordTime,
+          ) =>
         CreatedEvent
           .fromJson(created_event)
           .map(ce =>
@@ -838,6 +857,7 @@ class ProtocolConverters(
                 createdEvent = Some(ce),
                 synchronizerId = synchronizer_id,
                 reassignmentCounter = reassignment_counter,
+                recordTime = recordTime,
               )
             )
           )
@@ -909,6 +929,7 @@ class ProtocolConverters(
 
   object ReassignmentEvent
       extends ProtocolConverter[lapi.reassignment.ReassignmentEvent.Event, JsReassignmentEvent] {
+    @nowarn("msg=Marked as deprecated in proto file")
     def toJson(v: lapi.reassignment.ReassignmentEvent.Event)(implicit
         traceContext: TraceContext
     ): Future[JsReassignmentEvent] =

@@ -31,8 +31,10 @@ import com.digitalasset.canton.participant.util.JavaCodegenUtil.*
 import com.digitalasset.canton.topology.PartyId
 import com.digitalasset.canton.topology.transaction.ParticipantPermission.Submission
 
+import scala.annotation.nowarn
 import scala.jdk.CollectionConverters.*
 
+@nowarn("msg=Marked as deprecated in proto file")
 abstract class RepairServiceIntegrationTest
     extends CommunityIntegrationTest
     with AcsInspection

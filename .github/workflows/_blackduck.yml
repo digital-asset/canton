@@ -1,0 +1,102 @@
+name: BlackDuck
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: GitHub Actions runner label
+        required: true
+        type: string
+    secrets:
+      DATADOG_API_KEY:
+        required: false
+      BLACKDUCK_HUBDETECT_TOKEN:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  blackduck:
+    name: BlackDuck
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 90
+    env:
+      DATADOG_API_KEY: ${{ secrets.DATADOG_API_KEY }}
+      BLACKDUCK_HUBDETECT_TOKEN: ${{ secrets.BLACKDUCK_HUBDETECT_TOKEN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with: {fetch-depth: 0}
+
+      - name: Restore precompiled classes and sbt caches
+        uses: ./.github/actions/build/restore_compile_sbt_caches
+
+      - name: Match Git remote for Black Duck
+        shell: bash
+        run: git remote set-url origin "git@github.com:${GITHUB_REPOSITORY}.git"
+
+      - name: Validate BlackDuck token
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${BLACKDUCK_HUBDETECT_TOKEN:-}" ]]; then
+            echo "BLACKDUCK_HUBDETECT_TOKEN is not configured." >&2
+            exit 1
+          fi
+
+      - name: Run BlackDuck Detect
+        id: detect
+        uses: ./.github/actions/nix/nix_script_run
+        with:
+          command: |
+            export BDS_JAVA_HOME="$JAVA_HOME"
+            # Matches CircleCI's DACH-NY_canton project. Before the public repo cutover,
+            # explicitly decide whether to retain it or migrate to digital-asset_canton,
+            # which Black Duck treats as a separate project.
+            bash <(curl -s https://raw.githubusercontent.com/DACH-NY/security-blackduck/master/synopsys-detect) \
+              ci-build "${GITHUB_REPOSITORY_OWNER}_${GITHUB_REPOSITORY#*/}" "${GITHUB_REF_NAME}" \
+              --logging.level.com.synopsys.integration=DEBUG \
+              --detect.tools=DETECTOR \
+              --detect.excluded.detector.types=GO_MOD,NPM \
+              --detect.excluded.directories="daml,project/project/target,**/target/streams" \
+              --detect.notices.report=true \
+              --detect.cleanup=false \
+              --detect.policy.check.fail.on.severities=MAJOR,CRITICAL,BLOCKER \
+              --detect.timeout=3600
+
+      - name: Copy BlackDuck notice file
+        id: notice
+        if: always() && (steps.detect.outcome == 'success' || steps.detect.outcome == 'failure')
+        shell: bash
+        env:
+          DETECT_OUTCOME: ${{ steps.detect.outcome }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          notice_files=("$GITHUB_WORKSPACE"/*_Black_Duck_Notices_Report.txt)
+          if [[ ${#notice_files[@]} -ne 1 ]]; then
+            if [[ "$DETECT_OUTCOME" == "failure" ]]; then
+              echo "::warning::Expected exactly one BlackDuck notice report, found ${#notice_files[@]}; Detect already failed, skipping notice upload."
+              exit 0
+            fi
+            echo "::error::Expected exactly one BlackDuck notice report, found ${#notice_files[@]}."
+            exit 1
+          fi
+          cp "${notice_files[0]}" "$GITHUB_WORKSPACE/NOTICE"
+          echo "copied=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload BlackDuck report
+        if: always() && steps.notice.outputs.copied == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: blackduck-notice
+          path: NOTICE
+          if-no-files-found: error
+
+      - name: Upload BlackDuck run artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: blackduck-run-artifacts
+          path: ~/blackduck/runs
+          if-no-files-found: warn

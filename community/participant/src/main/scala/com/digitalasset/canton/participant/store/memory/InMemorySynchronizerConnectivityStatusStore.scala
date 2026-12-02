@@ -48,4 +48,6 @@ class InMemorySynchronizerConnectivityStatusStore extends SynchronizerConnectivi
       traceContext: TraceContext
   ): Boolean =
     topologyInitialized.get
+
+  override def close(): Unit = ()
 }

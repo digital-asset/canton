@@ -49,7 +49,10 @@ NIGHTLY_JOBS_WITHOUT_PREFIX: Final[frozenset[str]] = frozenset(
     {
         "toxiproxy_test_slow_36",
         "external_parties_test_36",
+        "test_36",
+        "test_data_continuity_dumps",
         "test_36_with_java17",
+        "test_37_with_expensive_checks",
         "protocol_continuity_test_all",
         "crash_recovery_test_37",
         "postgres_conformance_test_15",
@@ -59,7 +62,7 @@ NIGHTLY_JOBS_WITHOUT_PREFIX: Final[frozenset[str]] = frozenset(
         "topology_chaos_test_36",
         "stability_crash_recovery_test_36",
         "ledger_api_compatibility_test_36",
-        "ledger_api_compatibility_test_37",
+        "ledger_api_compatibility_test_38",
         "model_based_test_36",
     }
 )
@@ -792,7 +795,10 @@ def test_is_nightly_job():
     assert is_nightly_job("nightly_test_upgrades_matrix")
     assert is_nightly_job("toxiproxy_test_slow_36")  # nightly, keeps its historical name
     assert is_nightly_job("external_parties_test_36")  # nightly, keeps its historical name
+    assert is_nightly_job("test_36")  # nightly, keeps its historical name
+    assert is_nightly_job("test_data_continuity_dumps")  # nightly, keeps its historical name
     assert is_nightly_job("test_36_with_java17")  # nightly, keeps its historical name
+    assert is_nightly_job("test_37_with_expensive_checks")  # nightly, listed without prefix
     assert not is_nightly_job("test_37")  # runs per-commit, not nightly
     assert is_nightly_job("protocol_continuity_test_all")  # nightly, keeps its historical name
     assert is_nightly_job("crash_recovery_test_37")  # nightly, keeps its historical name
@@ -803,7 +809,7 @@ def test_is_nightly_job():
     assert is_nightly_job("topology_chaos_test_36")  # nightly, keeps its historical name
     assert is_nightly_job("stability_crash_recovery_test_36")  # nightly, keeps its historical name
     assert is_nightly_job("ledger_api_compatibility_test_36")  # nightly, keeps its historical name
-    assert is_nightly_job("ledger_api_compatibility_test_37")  # GHA nightly, CCI keeps _36
+    assert is_nightly_job("ledger_api_compatibility_test_38")  # GHA nightly, CCI keeps _36
     assert is_nightly_job("model_based_test_36")  # nightly, keeps its historical name
     assert not is_nightly_job("toxiproxy_test_fast")  # runs per-commit, not nightly
     assert not is_nightly_job("unstable_test")  # intentionally unstable, excluded

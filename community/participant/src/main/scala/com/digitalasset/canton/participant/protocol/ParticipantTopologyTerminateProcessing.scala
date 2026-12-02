@@ -307,7 +307,7 @@ class ParticipantTopologyTerminateProcessing(
         PendingLsuOperation.operationKey,
         PendingLsuOperation.operationName,
       )
-      validPsidO = successor.psid.parseAsPhysical.toOption
+      validPsidO = successor.psid.parseAsPhysical().toOption
       successorConnectionO = validPsidO.flatMap(validPsid =>
         synchronizerConnectionConfigStore.get(validPsid).toOption
       )

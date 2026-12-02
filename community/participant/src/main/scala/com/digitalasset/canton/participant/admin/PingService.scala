@@ -61,6 +61,7 @@ import io.opentelemetry.api.trace.Tracer
 import java.time.{Duration, Instant}
 import java.util.UUID
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
+import scala.annotation.nowarn
 import scala.collection.concurrent.TrieMap
 import scala.concurrent.*
 import scala.concurrent.duration.{DurationLong, FiniteDuration}
@@ -451,6 +452,7 @@ object PingService {
     }
 
     /** Process a reassignment */
+    @nowarn("msg=Marked as deprecated in proto file")
     override private[admin] def processReassignment(tx: Reassignment): Unit = {
       implicit val traceContext: TraceContext =
         LedgerClient.traceContextFromLedgerApi(tx.traceContext)

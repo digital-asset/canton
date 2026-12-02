@@ -22,6 +22,7 @@ import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.sequencing.authentication.MemberAuthentication.*
 import com.digitalasset.canton.sequencing.authentication.grpc.AuthenticationTokenWithExpiry
 import com.digitalasset.canton.sequencing.authentication.{AuthenticationToken, MemberAuthentication}
+import com.digitalasset.canton.synchronizer.config.SequencerPublicApiAuthConfig
 import com.digitalasset.canton.time.{Clock, NonNegativeFiniteDuration}
 import com.digitalasset.canton.topology.*
 import com.digitalasset.canton.topology.client.TopologySnapshot
@@ -72,6 +73,7 @@ class MemberAuthenticationService(
     override val timeouts: ProcessingTimeout,
     batchingConfig: BatchingConfig,
     val loggerFactory: NamedLoggerFactory,
+    authConfig: SequencerPublicApiAuthConfig = SequencerPublicApiAuthConfig(),
 )(implicit ec: ExecutionContext)
     extends NamedLogging
     with FlagCloseable
@@ -356,24 +358,27 @@ class MemberAuthenticationService(
   private def isActive(
       member: Member
   )(implicit traceContext: TraceContext): EitherT[FutureUnlessShutdown, AuthenticationError, Unit] =
-    member match {
-      case participant: ParticipantId =>
-        EitherT(isParticipantActive(participant).map {
-          Either.cond(_, (), MemberAccessDisabled(participant))
-        })
-      case mediator: MediatorId =>
-        EitherT(isMediatorActive(mediator).map {
-          Either.cond(_, (), MemberAccessDisabled(mediator))
-        })
-      case sequencer: SequencerId =>
-        // TODO(#24306) allow sequencer-sequencer authentication only for BFT sequencers on P2P endpoints
-        EitherT(isSequencerActive(sequencer).map {
-          Either.cond(_, (), MemberAccessDisabled(sequencer))
-        })
-    }
+    if (authConfig.denyLogin.contains(member.uid))
+      EitherT.leftT[FutureUnlessShutdown, Unit](MemberAccessDisabled(member): AuthenticationError)
+    else
+      member match {
+        case participant: ParticipantId =>
+          EitherT(isParticipantActive(participant).map {
+            Either.cond(_, (), MemberAccessDisabled(participant))
+          })
+        case mediator: MediatorId =>
+          EitherT(isMediatorActive(mediator).map {
+            Either.cond(_, (), MemberAccessDisabled(mediator))
+          })
+        case sequencer: SequencerId =>
+          // TODO(#24306) allow sequencer-sequencer authentication only for BFT sequencers on P2P endpoints
+          EitherT(isSequencerActive(sequencer).map {
+            Either.cond(_, (), MemberAccessDisabled(sequencer))
+          })
+      }
 
   // public wrapper method around isActive for use by the GrpcSequencerService
-  // to check active state immediately next to creation of subscription
+  // to check active state immediately next to creation of subscriptions
   def isMemberCurrentlyActive(member: Member)(implicit
       traceContext: TraceContext
   ): FutureUnlessShutdown[Boolean] =
@@ -405,9 +410,11 @@ class MemberAuthenticationService(
 
   protected def isParticipantActive(participant: ParticipantId)(implicit
       traceContext: TraceContext
-  ): FutureUnlessShutdown[Boolean] = isMemberActive(snapshot =>
-    snapshot.isParticipantActiveAndCanLoginAt(participant, snapshot.timestamp)
-  )
+  ): FutureUnlessShutdown[Boolean] = isMemberActive { snapshot =>
+    if (authConfig.allowLogin.contains(participant.uid))
+      snapshot.isParticipantActive(participant)
+    else snapshot.isParticipantActiveAndCanLoginAt(participant, snapshot.timestamp)
+  }
 
   protected def isMediatorActive(mediator: MediatorId)(implicit
       traceContext: TraceContext
@@ -465,6 +472,7 @@ class MemberAuthenticationServiceImpl(
     timeouts: ProcessingTimeout,
     batchingConfig: BatchingConfig,
     loggerFactory: NamedLoggerFactory,
+    authConfig: SequencerPublicApiAuthConfig = SequencerPublicApiAuthConfig(),
 )(implicit ec: ExecutionContext)
     extends MemberAuthenticationService(
       synchronizerId,
@@ -479,6 +487,7 @@ class MemberAuthenticationServiceImpl(
       timeouts,
       batchingConfig,
       loggerFactory,
+      authConfig,
     )
     with TopologyTransactionProcessingSubscriber {
 
@@ -731,6 +740,7 @@ object MemberAuthenticationServiceFactory {
       batchingConfig: BatchingConfig,
       loggerFactory: NamedLoggerFactory,
       topologyTransactionProcessor: TopologyTransactionProcessor,
+      authConfig: SequencerPublicApiAuthConfig = SequencerPublicApiAuthConfig(),
   ): MemberAuthenticationServiceFactory =
     new MemberAuthenticationServiceFactory {
       override def createAndSubscribe(
@@ -752,6 +762,7 @@ object MemberAuthenticationServiceFactory {
           timeouts,
           batchingConfig,
           loggerFactory,
+          authConfig,
         )
         topologyTransactionProcessor.subscribe(service)
         service

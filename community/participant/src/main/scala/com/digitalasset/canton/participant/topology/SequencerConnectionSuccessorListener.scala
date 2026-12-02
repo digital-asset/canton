@@ -111,15 +111,17 @@ class SequencerConnectionSuccessorListener(
         .map(_.fmap(_.mapping))
 
       supportedSuccessorPsid <- OptionT.fromOption[FutureUnlessShutdown](
-        successorPsid.parseAsPhysical.fold(
-          { err =>
-            logger.warn(
-              OpaquePhysicalSynchronizerId.unparseablePSIdMessage(synchronizerSuccessor, err)
-            )
-            Option.empty[PhysicalSynchronizerId]
-          },
-          Option(_),
-        )
+        successorPsid
+          .parseAsPhysical()
+          .fold(
+            { err =>
+              logger.warn(
+                OpaquePhysicalSynchronizerId.unparseablePSIdMessage(synchronizerSuccessor, err)
+              )
+              Option.empty[PhysicalSynchronizerId]
+            },
+            Option(_),
+          )
       )
 
       successorConfig <- LogicalSynchronizerUpgrade

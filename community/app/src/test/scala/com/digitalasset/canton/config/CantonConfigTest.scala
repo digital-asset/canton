@@ -29,8 +29,12 @@ import com.digitalasset.canton.platform.config.{
   TrafficEnforcementServerConfig,
 }
 import com.digitalasset.canton.sequencing.protocol.SubmissionRequestType
+import com.digitalasset.canton.synchronizer.config.{
+  PublicServerConfig,
+  SequencerPublicApiAuthConfig,
+}
 import com.digitalasset.canton.synchronizer.sequencer.BlockSequencerConfig.ThroughputCapConfig
-import com.digitalasset.canton.topology.PartyId
+import com.digitalasset.canton.topology.{PartyId, UniqueIdentifier}
 import com.digitalasset.canton.version.HandshakeErrors.DeprecatedProtocolVersion
 import com.digitalasset.canton.version.{
   ApiDeprecation,
@@ -92,6 +96,52 @@ class CantonConfigTest extends AnyWordSpec with BaseTest {
   ): Either[CantonConfigError, CantonConfig] = {
     val files = resourcePaths.map(r => (baseDir.toString / r).toJava)
     CantonConfig.parseAndLoad(files, Some(DefaultPorts.create()))
+  }
+
+  "sequencer public API login overrides" should {
+    "read UID lists and round-trip them through the config writer" in {
+      val config = ConfigFactory.parseString("""
+        canton.sequencers.myseq.public-api.auth {
+          allow-login = ["participant1::namespace1", "participant2::namespace2"]
+          deny-login = ["participant3::namespace3"]
+        }
+        """)
+      val loaded = CantonConfig.loadRawConfig(config).value
+      val auth = loaded.sequencers(InstanceName.tryCreate("myseq")).publicApi.auth
+      auth shouldBe SequencerPublicApiAuthConfig(
+        allowLogin = Set(
+          UniqueIdentifier.tryFromProtoPrimitive("participant1::namespace1"),
+          UniqueIdentifier.tryFromProtoPrimitive("participant2::namespace2"),
+        ),
+        denyLogin = Set(UniqueIdentifier.tryFromProtoPrimitive("participant3::namespace3")),
+      )
+      val written = new CantonConfig.ConfigWriters(confidential = false).publicServerConfigWriter
+        .to(PublicServerConfig(auth = auth))
+      new CantonConfig.ConfigReaders().publicServerConfigReader
+        .from(written)
+        .value
+        .auth shouldBe auth
+    }
+
+    "default to empty lists" in {
+      val config = ConfigFactory.parseString("canton.sequencers.myseq.public-api {}")
+      CantonConfig
+        .loadRawConfig(config)
+        .value
+        .sequencers(InstanceName.tryCreate("myseq"))
+        .publicApi
+        .auth shouldBe SequencerPublicApiAuthConfig()
+    }
+
+    "reject malformed UIDs" in {
+      val config = ConfigFactory.parseString("""
+        canton.sequencers.myseq.public-api.auth.allow-login = ["missing-namespace"]
+        """)
+      loggerFactory.assertLogs(
+        CantonConfig.loadRawConfig(config).left.value shouldBe a[GenericConfigError.Error],
+        _.errorMessage should include("missing namespace"),
+      )
+    }
   }
 
   "the invalid node names configuration" should {

@@ -129,13 +129,10 @@ message UnassignedEvent {
   // Optional
   string submitter = 6;
 
-  // The reassignment counter associated with this unassignment on the source synchronizer.
-  //
-  // Reassignment counters strictly increase with each unassign command for the same contract.
-  // Creation of the contract corresponds to reassignment_counter equal to zero.
+  // Deprecated: reassignment_counter should not be used and will be removed in a future version.
   //
   // Required
-  uint64 reassignment_counter = 7;
+  uint64 reassignment_counter = 7 [deprecated = true];
 
   // Assignment exclusivity
   // Before this time (measured on the target synchronizer), only the submitter of the unassignment can initiate the assignment
@@ -200,13 +197,10 @@ message AssignedEvent {
   // Optional
   string submitter = 4;
 
-  // The reassignment counter associated with this assignment on the target synchronizer.
-  //
-  // Reassignment counters strictly increase with each unassign command for the same contract.
-  // Creation of the contract corresponds to reassignment_counter equal to zero.
+  // Deprecated: reassignment_counter should not be used and will be removed in a future version.
   //
   // Required
-  uint64 reassignment_counter = 5;
+  uint64 reassignment_counter = 5 [deprecated = true];
 
   // The offset of this event refers to the offset of the assignment,
   // while the node_id is the index of within the batch.

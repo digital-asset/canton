@@ -793,6 +793,7 @@ class SequencerNodeBootstrap(
             parameters.batchingConfig,
             synchronizerLoggerFactory,
             topologyProcessor,
+            authConfig = config.publicApi.auth,
           )
 
           // Session signing keys are used only if they are configured in Canton's configuration file.

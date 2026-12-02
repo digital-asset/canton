@@ -414,6 +414,12 @@ class JsonApiAuthIT
   )
 
   serviceCallName should {
+    "allow unauthenticated access to /v2/version" in httpTestFixture { fixture =>
+      fixture.getRequestString(Uri.Path("/v2/version"), Nil).map { case (status, _) =>
+        status should be(StatusCodes.OK)
+      }
+    }
+
     "allow access to an endpoint requiring admin rights with fall-back authorization" taggedAs securityAsset
       .setHappyCase(
         "Ledger API client can make a call with a canton admin token"

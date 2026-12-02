@@ -1,16 +1,14 @@
 // Copyright (c) 2026 Digital Asset (Switzerland) GmbH and/or its affiliates. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package com.digitalasset.daml.lf
-package engine
-package refinement
+package com.digitalasset.daml.lf.engine
 
 import cats.Order
 import cats.data.NonEmptySet
 import com.digitalasset.canton.logging.SuppressingLogging
 import com.digitalasset.daml.lf.crypto.{Hash, SValueHash}
 import com.digitalasset.daml.lf.data.*
-import com.digitalasset.daml.lf.data.Ref.PackageId
+import com.digitalasset.daml.lf.data.Ref.{PackageId, PackageName}
 import com.digitalasset.daml.lf.engine.Result.lookupHandler
 import com.digitalasset.daml.lf.language.Ast
 import com.digitalasset.daml.lf.language.Ast.{TNat, TTyCon, Type}
@@ -27,13 +25,21 @@ import com.digitalasset.daml.lf.transaction.test.{
   TransactionBuilder,
   TreeTransactionBuilder,
 }
-import com.digitalasset.daml.lf.transaction.{CommittedTransaction, NodeId, SerializationVersion}
+import com.digitalasset.daml.lf.transaction.{
+  CommittedTransaction,
+  FatContractInstance,
+  GlobalKeyWithMaintainers,
+  Node,
+  NodeId,
+  SerializationVersion,
+}
 import com.digitalasset.daml.lf.value.Value
 import com.digitalasset.daml.lf.value.Value.*
-import org.scalatest.Inside
+import com.digitalasset.daml.lf.{crypto, data}
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.prop.TableDrivenPropertyChecks
 import org.scalatest.wordspec.AnyWordSpec
+import org.scalatest.{Inside, LoneElement}
 
 import scala.collection.immutable.ArraySeq
 
@@ -42,7 +48,8 @@ class EnricherSpec
     with Matchers
     with Inside
     with TableDrivenPropertyChecks
-    with SuppressingLogging {
+    with SuppressingLogging
+    with LoneElement {
 
   import TransactionBuilder.Implicits.{defaultPackageId as _, *}
 
@@ -52,7 +59,7 @@ class EnricherSpec
   implicit val defaultPackageId: Ref.PackageId =
     defaultParserParameters.defaultPackageId
 
-  val nonEmptySuffix = Bytes.assertFromString("00")
+  private val nonEmptySuffix = Bytes.assertFromString("00")
 
   private def cid(key: String): ContractId =
     ContractId.V1.assertBuild(Hash.hashPrivateKey(key), nonEmptySuffix)
@@ -114,8 +121,8 @@ class EnricherSpec
 
     """
 
-  val pkgId1 = Ref.PackageId.assertFromString("-pkg-id-1-")
-  val pkg1 =
+  private val pkgId1 = Ref.PackageId.assertFromString("-pkg-id-1-")
+  private val pkg1 =
     p""" metadata ( 'test-pkg' : '1.0.0' )
         module M {
           record @serializable T = { p: Party };
@@ -128,8 +135,8 @@ class EnricherSpec
     """ (defaultParserParameters.copy(defaultPackageId = pkgId1))
 
   // A valid upgrade of pkg1
-  val pkgId2 = Ref.PackageId.assertFromString("-pkg-id-2-")
-  val pkg2 =
+  private val pkgId2 = Ref.PackageId.assertFromString("-pkg-id-2-")
+  private val pkg2 =
     p""" metadata ( 'test-pkg' : '2.0.0' )
         module M {
           record @serializable T = { p: Party, extra: Option Int64 };
@@ -142,8 +149,8 @@ class EnricherSpec
     """ (defaultParserParameters.copy(defaultPackageId = pkgId2))
 
   // An invalid upgrade of pkg1: field p has been renamed to renamed_p
-  val pkgId3 = Ref.PackageId.assertFromString("-pkg-id-3-")
-  val pkg3 =
+  private val pkgId3 = Ref.PackageId.assertFromString("-pkg-id-3-")
+  private val pkg3 =
     p""" metadata ( 'test-pkg' : '3.0.0' )
         module M {
           record @serializable T = { renamed_p: Party };
@@ -568,5 +575,165 @@ class EnricherSpec
         succeed
       }
     }
+  }
+
+  "contract key enrichment" should {
+
+    implicit val `Package ID Order`: Order[PackageId] = Order.fromOrdering(PackageId.ordering)
+
+    val packageName = PackageName.assertFromString("-test-keyed-pkg-")
+
+    def keyedPkg(version: String, pkgId: Ref.PackageId): Ast.Package =
+      p""" metadata ( '$packageName' : '$version' )
+            module M {
+              record @serializable K = { owner: Party };
+              record @serializable T = { owner: Party };
+              template (this : T) = {
+                precondition True;
+                signatories Cons @Party [M:T {owner} this] (Nil @Party);
+                observers Nil @Party;
+                choice @nonConsuming Noop (self) (ctl: Party) : Unit,
+                  controllers (Cons @Party [ctl] Nil @Party)
+                  to upure @Unit ();
+                key @M:K (M:K { owner = M:T {owner} this })
+                  (\(k: M:K) -> Cons @Party [M:K {owner} k] (Nil @Party));
+               };
+            }
+          """ (defaultParserParameters.copy(defaultPackageId = pkgId))
+
+    val alice = Ref.Party.assertFromString("alice")
+
+    val srcPkgId = Ref.PackageId.assertFromString("-keyed-pkg-id-1-")
+    val srcPkg = keyedPkg("1.0.0", srcPkgId)
+    val srcTemplateId = Ref.TypeConId(srcPkgId, "M:T")
+    val srcKeySValue = SValue.SRecord(
+      Ref.TypeConId(srcPkgId, "M:K"),
+      ImmArray("owner"),
+      ArraySeq(SValue.SParty(alice)),
+    )
+    val srcContract: FatContractInstance =
+      TransactionBuilder.fatContractInstanceWithDummyDefaults(
+        version = SerializationVersion.minVersion,
+        packageName = packageName,
+        template = srcTemplateId,
+        arg = ValueRecord(None, ImmArray(None -> ValueParty(alice))),
+        signatories = Set(alice),
+        contractKeyWithMaintainers = Some(
+          GlobalKeyWithMaintainers(
+            srcTemplateId,
+            srcKeySValue.toNormalizedValue,
+            SValueHash
+              .assertHashContractKey(packageName, srcTemplateId.qualifiedName, srcKeySValue),
+            Set(alice),
+            srcPkg.pkgName,
+          )
+        ),
+      )
+    val srcEnrichedKey = ValueRecord(
+      Some(Ref.TypeConId(srcPkgId, "M:K")),
+      ImmArray(Some[Ref.Name]("owner") -> ValueParty(alice)),
+    )
+    val srcPkgResolution = Map(srcPkgId -> srcPkg)
+
+    val tgtPkgId = Ref.PackageId.assertFromString("-keyed-pkg-id-2-")
+    val tgtPkg = keyedPkg("2.0.0", tgtPkgId)
+    val tgtTemplateId = Ref.TypeConId(tgtPkgId, "M:T")
+    val tgtPkgResolution = Map(tgtPkgId -> tgtPkg)
+    val tgtEnrichedArg = ValueRecord(
+      Some(tgtTemplateId),
+      ImmArray(Some[Ref.Name]("owner") -> ValueParty(alice)),
+    )
+    val tgtEnrichedKey = ValueRecord(
+      Some(Ref.TypeConId(tgtPkgId, "M:K")),
+      ImmArray(Some[Ref.Name]("owner") -> ValueParty(alice)),
+    )
+
+    // Create fresh enricher so packages are not cached
+    def freshEnricher() = Enricher(Engine.DevEngine(loggerFactory))
+
+    "use the target package to enrich contracts" in {
+      val result = freshEnricher()
+        .enrichContractWithPackages(srcContract, NonEmptySet.of(tgtPkgId))
+        .consume(lookupHandler(pkgs = tgtPkgResolution))
+      inside(result) { case Right(Right(enriched)) =>
+        enriched.createArg shouldBe tgtEnrichedArg
+        enriched.contractKeyWithMaintainers.map(_.value) shouldBe Some(tgtEnrichedKey)
+      }
+    }
+
+    // For external signing this is done after the transaction has been created
+    // so all creating packages will be vetted/available
+    "use the create package to enrich create nodes" in {
+      val result = freshEnricher()
+        .enrichVersionedTransaction(
+          TreeTransactionBuilder.toVersionedTransaction(srcContract.toCreateNode)
+        )
+        .consume(lookupHandler(pkgs = srcPkgResolution))
+      inside(result) { case Right(tx) =>
+        inside(tx.nodes.values.loneElement) { case node: Node.Create =>
+          node.keyOpt.map(_.value) shouldBe Some(srcEnrichedKey)
+        }
+      }
+    }
+
+    "use the target package to enrich fetch nodes" in {
+      val fetch = TestNodeBuilder
+        .fetch(srcContract.toCreateNode, byKey = false, upgradePackageId = Some(tgtPkgId))
+      val result = freshEnricher()
+        .enrichVersionedTransaction(
+          TreeTransactionBuilder.toVersionedTransaction(fetch)
+        )
+        .consume(lookupHandler(pkgs = tgtPkgResolution))
+      inside(result) { case Right(tx) =>
+        inside(tx.nodes.values.loneElement) { case node: Node.Fetch =>
+          node.keyOpt.map(_.value) shouldBe Some(tgtEnrichedKey)
+        }
+      }
+    }
+
+    "use the target package to enrich exercise nodes" in {
+      val exercise = TestNodeBuilder
+        .exercise(
+          srcContract.toCreateNode,
+          choice = Ref.ChoiceName.assertFromString("Noop"),
+          consuming = false,
+          actingParties = Set(alice),
+          argument = ValueParty(alice),
+          byKey = false,
+          upgradePackageId = Some(tgtPkgId),
+        )
+      val result = freshEnricher()
+        .enrichVersionedTransaction(
+          TreeTransactionBuilder.toVersionedTransaction(exercise)
+        )
+        .consume(lookupHandler(pkgs = tgtPkgResolution))
+      inside(result) { case Right(tx) =>
+        inside(tx.nodes.values.loneElement) { case node: Node.Exercise =>
+          node.keyOpt.map(_.value) shouldBe Some(tgtEnrichedKey)
+        }
+      }
+    }
+
+    "use the target package to enrich QueryByKey" in {
+      val queryByKey = TestNodeBuilder
+        .queryByKey(
+          srcContract.contractKeyWithMaintainers.toList.loneElement,
+          Vector.empty,
+          exhaustive = true,
+          upgradePackageId = Some(tgtPkgId),
+        )
+      val result = freshEnricher()
+        .enrichVersionedTransaction(
+          TreeTransactionBuilder.toVersionedTransaction(queryByKey)
+        )
+        .consume(lookupHandler(pkgs = tgtPkgResolution))
+
+      inside(result) { case Right(tx) =>
+        inside(tx.nodes.values.loneElement) { case node: Node.QueryByKey =>
+          node.keyOpt.map(_.value) shouldBe Some(tgtEnrichedKey)
+        }
+      }
+    }
+
   }
 }

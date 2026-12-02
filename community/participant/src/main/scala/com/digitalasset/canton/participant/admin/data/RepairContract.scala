@@ -11,6 +11,8 @@ import com.digitalasset.canton.topology.SynchronizerId
 import com.digitalasset.canton.{LfPackageId, ReassignmentCounter}
 import com.digitalasset.daml.lf.transaction.{ContractInstanceCoder, CreationTime}
 
+import scala.annotation.nowarn
+
 /** A contract to add/import with admin repairs.
   */
 final case class RepairContract(
@@ -28,6 +30,7 @@ final case class RepairContract(
 
 object RepairContract {
 
+  @nowarn("msg=Marked as deprecated in proto file")
   def fromLapiActiveContract(contract: LapiActiveContract): Either[String, RepairContract] =
     for {
       event <- Either.fromOption(
@@ -85,6 +88,7 @@ object RepairContract {
         createdEvent = Some(createdEvent),
         synchronizerId = targetSynchronizerId.toProtoPrimitive,
         reassignmentCounter = repairContract.reassignmentCounter.v,
+        recordTime = None, // not used
       )
     }
 }

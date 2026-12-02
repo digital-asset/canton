@@ -330,6 +330,20 @@ class GrpcSequencerService(
         )
       snapshot <- EitherT.right(topologyClient.currentSnapshotApproximation)
       request <- parseAndValidate(synchronizerParameters.maxRequestSize, snapshot)
+      _ <-
+        if (parameters.disableSubmissionChecksForTesting) EitherTUtil.unitUS
+        else
+          EitherT(
+            isSubmissionSenderActive(request.content.sender, snapshot).map { active =>
+              Either.cond(
+                active,
+                (),
+                refuse(request.content.messageId.toProtoPrimitive, request.content.sender)(
+                  s"${request.content.sender} is not active or login is disabled"
+                ),
+              )
+            }
+          )
       _ <- checkRate(request.content)
       _ <- sequencer.sendAsyncSigned(request)
     } yield v30.SendAsyncResponse()
@@ -349,6 +363,25 @@ class GrpcSequencerService(
       err.toCantonRpcError
     })
     CantonGrpcUtil.mapErrNewEUS(resET)
+  }
+
+  private def isSubmissionSenderActive(
+      sender: Member,
+      currentSnapshot: TopologySnapshot,
+  )(implicit traceContext: TraceContext): FutureUnlessShutdown[Boolean] = {
+    // Write admission must use topology directly, never the locally overridable login policy.
+    def isActive(snapshot: TopologySnapshot): FutureUnlessShutdown[Boolean] =
+      sender match {
+        case participant: ParticipantId =>
+          snapshot.isParticipantActiveAndCanLoginAt(participant, snapshot.timestamp)
+        case mediator: MediatorId => snapshot.isMediatorActive(mediator)
+        case sequencerId: SequencerId => snapshot.isSequencerActive(sequencerId)
+      }
+
+    for {
+      currentActive <- isActive(currentSnapshot)
+      headActive <- isActive(topologyClient.headSnapshot)
+    } yield currentActive && headActive
   }
 
   private def requestDeserializationError(

@@ -350,16 +350,23 @@ object JsContractEntry {
   sealed trait JsContractEntry
 
   case object JsEmpty extends JsContractEntry
-  final case class JsIncompleteAssigned(assignedEvent: JsAssignedEvent) extends JsContractEntry
+  final case class JsIncompleteAssigned(
+      assignedEvent: JsAssignedEvent,
+      synchronizerId: String,
+      recordTime: Option[com.google.protobuf.timestamp.Timestamp],
+  ) extends JsContractEntry
   final case class JsIncompleteUnassigned(
       createdEvent: JsEvent.CreatedEvent,
       unassignedEvent: reassignment.UnassignedEvent,
+      synchronizerId: String,
+      recordTime: Option[com.google.protobuf.timestamp.Timestamp],
   ) extends JsContractEntry
 
   final case class JsActiveContract(
       createdEvent: JsEvent.CreatedEvent,
       synchronizerId: String,
       reassignmentCounter: Long,
+      recordTime: Option[com.google.protobuf.timestamp.Timestamp],
   ) extends JsContractEntry
 }
 

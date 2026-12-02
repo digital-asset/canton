@@ -15,6 +15,7 @@ import com.digitalasset.canton.console.LocalSequencerReference
 import com.digitalasset.canton.crypto.provider.symbolic.SymbolicPureCrypto
 import com.digitalasset.canton.crypto.{SigningKeyUsage, SynchronizerCrypto}
 import com.digitalasset.canton.data.CantonTimestamp
+import com.digitalasset.canton.integration.bootstrap.NetworkBootstrapper
 import com.digitalasset.canton.integration.plugins.{UseBftSequencer, UsePostgres}
 import com.digitalasset.canton.integration.{
   CommunityIntegrationTest,
@@ -68,9 +69,10 @@ trait AuthenticationTokenIntegrationTest
   private val confirmationRequestsMaxRate = NonNegativeInt.tryCreate(10000)
 
   override lazy val environmentDefinition: EnvironmentDefinition =
-    EnvironmentDefinition.P3_S2M2
+    EnvironmentDefinition.P3S2M2_Manual
       .addConfigTransforms(
         ConfigTransforms.useStaticTime,
+        _.focus(_.parameters.devVersionSupport).replace(true),
         // retries are needed so that pings succeed after rolling the token
         ConfigTransforms.setPingRetries(true),
         ConfigTransforms.updateAllSequencerConfigs_(
@@ -78,6 +80,27 @@ trait AuthenticationTokenIntegrationTest
             .replace(config.NonNegativeFiniteDuration.ofHours(1))
         ),
       )
+      .withSetup { implicit env =>
+        import env.*
+        participant1.start()
+        participant2.start()
+        participant3.start()
+        val participantUid = participant2.id.uid
+        val newConfig = ConfigTransforms.updateSequencerConfig("sequencer2")(
+          _.focus(_.publicApi.auth.allowLogin)
+            .replace(Set(participantUid))
+            .focus(_.publicApi.auth.denyLogin)
+            .replace(Set(participantUid))
+        )(
+          ConfigTransforms.updateSequencerConfig("sequencer1")(
+            _.focus(_.publicApi.auth.allowLogin).replace(Set(participantUid))
+          )(environment.config)
+        )
+        environment.pokeOrUpdateConfig(Some(Right(newConfig)))
+      }
+      .withNetworkBootstrap { implicit env =>
+        new NetworkBootstrapper(EnvironmentDefinition.S2M2)
+      }
       .withSetup { implicit env =>
         import env.*
 
@@ -199,6 +222,49 @@ trait AuthenticationTokenIntegrationTest
       // 2. run one ping (to ensure that the bongs have started)
       // 3. move the sim-clock
       // 4. wait for the bongs to conclude
+      }
+    }
+
+    "a participant is locally denied" should {
+      "deny authentication even when topology and the local allowlist permit it" in {
+        implicit env =>
+          import env.*
+          if (!participant2.synchronizers.is_connected(daId))
+            participant2.synchronizers.connect_local(sequencer1, alias = daName)
+          val channel =
+            SequencerTestHelper.createChannel(sequencer2, loggerFactory, executionContext)
+          val endpoint =
+            Endpoint(sequencer2.config.publicApi.address, sequencer2.config.publicApi.port)
+          try {
+            val crypto = SynchronizerCrypto(participant2.crypto, staticSynchronizerParameters1)
+            requestToken(daId, participant2, crypto).futureValueUS.value
+            eventually() {
+              val topology =
+                sequencer2.underlying.value.sequencer.syncCrypto.ips.currentSnapshotApproximation.futureValueUS
+              topology
+                .isParticipantActiveAndCanLoginAt(participant2.id, topology.timestamp)
+                .futureValueUS shouldBe true
+              topology
+                .signingKeys(participant2.id, SigningKeyUsage.SequencerAuthenticationOnly)
+                .futureValueUS should not be empty
+            }
+            val denied = SequencerTestHelper
+              .requestToken(
+                channel,
+                endpoint,
+                daId,
+                participant2.id,
+                crypto,
+                testedProtocolVersion,
+                loggerFactory,
+              )
+              .value
+              .futureValueUS
+            inside(denied) { case Left(status) =>
+              status.getCode shouldBe Code.PERMISSION_DENIED
+              status.getDescription should include("access is disabled")
+            }
+          } finally SequencerTestHelper.closeChannel(channel, logger, getClass.getSimpleName)
       }
     }
 
@@ -495,6 +561,59 @@ trait AuthenticationTokenIntegrationTest
           )
           participant1.synchronizers.reconnect_all()
           participant1.health.ping(participant1)
+      }
+
+      "allow a locally allowed participant to authenticate but still reject submissions after loginAfter" in {
+        implicit env =>
+          import env.*
+
+          if (!participant2.synchronizers.is_connected(daId))
+            participant2.synchronizers.connect_local(sequencer1, alias = daName)
+          val crypto = SynchronizerCrypto(participant2.crypto, staticSynchronizerParameters1)
+          val farInTheFuture = env.environment.clock.now.add(java.time.Duration.ofDays(10000))
+          synchronizerOwners1.foreach { owner =>
+            owner.topology.participant_synchronizer_permissions.propose(
+              synchronizerId = daId,
+              participantId = participant2.id,
+              permission = ParticipantPermission.Submission,
+              loginAfter = Some(farInTheFuture),
+              change = TopologyChangeOp.Replace,
+            )
+          }
+
+          sequencer1.topology.synchronisation.await_idle()
+          eventually() {
+            sequencer1.topology.participant_synchronizer_permissions
+              .find(daId, participant2.id)
+              .flatMap(_.item.loginAfter) shouldBe Some(farInTheFuture)
+          }
+
+          try {
+            val token = requestToken(daId, participant2, crypto).futureValueUS.value
+            loggerFactory.assertLogs(
+              inside(sendSubmissionUsingToken(daId, participant2, token).failed.futureValue) {
+                case error: StatusRuntimeException =>
+                  error.getStatus.getCode shouldBe SubmissionRequestRefused.category.grpcCode.value
+                  error.getStatus.getDescription should include(
+                    "is not active or login is disabled"
+                  )
+              },
+              _.warningMessage should (include(participant2.id.toString) and include(
+                "is not active or login is disabled"
+              )),
+            )
+          } finally {
+            synchronizerOwners1.foreach { owner =>
+              owner.topology.participant_synchronizer_permissions.propose(
+                synchronizerId = daId,
+                participantId = participant2.id,
+                permission = ParticipantPermission.Submission,
+                loginAfter = None,
+                change = TopologyChangeOp.Replace,
+              )
+            }
+            sequencer1.topology.synchronisation.await_idle()
+          }
       }
 
       "not be able to use the synchronizer when removed, even with a previously valid token" in {

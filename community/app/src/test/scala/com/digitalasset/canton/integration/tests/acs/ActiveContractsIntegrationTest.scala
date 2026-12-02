@@ -65,11 +65,13 @@ import monocle.macros.syntax.lens.*
 import org.scalatest.Assertion
 
 import java.util.UUID
+import scala.annotation.nowarn
 import scala.collection.concurrent.TrieMap
 import scala.jdk.CollectionConverters.*
 
 import ActiveContractsIntegrationTestBase.*
 
+@nowarn("msg=Marked as deprecated in proto file")
 abstract class ActiveContractsIntegrationTestBase(enableAllLedgerApiReassignments: Boolean = false)
     extends CommunityIntegrationTest
     with SharedEnvironment
@@ -168,7 +170,7 @@ abstract class ActiveContractsIntegrationTestBase(enableAllLedgerApiReassignment
 
     val createdEvent = createUpdate.events.head.getCreated
 
-    ContractData(contract, createdEvent)
+    ContractData(contract, createdEvent, createUpdate.recordTime.value)
 
   }
 
@@ -263,7 +265,7 @@ abstract class ActiveContractsIntegrationTestBase(enableAllLedgerApiReassignment
       Seq(repairContract),
     )
     participant1.synchronizers.reconnect_all()
-    val createdEvent = eventually() {
+    val (createdEvent, recordTime) = eventually() {
       val endOffset = participant1.ledger_api.state.end()
 
       if (participant1.config.parameters.enableAllLedgerApiReassignments) {
@@ -274,22 +276,26 @@ abstract class ActiveContractsIntegrationTestBase(enableAllLedgerApiReassignment
             beginOffsetExclusive = startOffset,
             endOffsetInclusive = Some(endOffset),
           )
-          .map(_.createEvents)
-      } else {
-        val updates = participant1.ledger_api.updates.transactions(
-          partyIds = Set(signatory),
-          completeAfter = Int.MaxValue,
-          beginOffsetExclusive = startOffset,
-          endOffsetInclusive = Some(endOffset),
-        )
-        updates.map(_.createEvents)
-      }
-    }.flatten.loneElement
+          .map(reassignment =>
+            reassignment.createEvents.toList.loneElement -> reassignment.reassignment.recordTime.value
+          )
+      } else
+        participant1.ledger_api.updates
+          .transactions(
+            partyIds = Set(signatory),
+            completeAfter = Int.MaxValue,
+            beginOffsetExclusive = startOffset,
+            endOffsetInclusive = Some(endOffset),
+          )
+          .map(transaction =>
+            transaction.createEvents.toList.loneElement -> transaction.transaction.recordTime.value
+          )
+    }.loneElement
     val contract = Iou.Contract.fromCreatedEvent(
       createdEventFromProto(toJavaProto(createdEvent)),
       UnknownTrailingFieldPolicy.STRICT,
     )
-    ContractData(contract, createdEvent)
+    ContractData(contract, createdEvent, recordTime)
   }
 
   private def submitAssignments(
@@ -319,14 +325,17 @@ abstract class ActiveContractsIntegrationTestBase(enableAllLedgerApiReassignment
   private def buildExpectedActiveContractsFromCreate(
       party: Party
   )(
-      contracts: Seq[(CreatedEvent, SynchronizerId, ReassignmentCounter)]
+      contracts: Seq[
+        (CreatedEvent, SynchronizerId, ReassignmentCounter, com.google.protobuf.timestamp.Timestamp)
+      ]
   ): Seq[WrappedContractEntry] =
     contracts
-      .map { case (createdEvent, synchronizerId, reassignmentCounter) =>
+      .map { case (createdEvent, synchronizerId, reassignmentCounter, recordTime) =>
         proto.state_service.ActiveContract(
           createdEvent = Some(normalizeEvent(createdEvent, party)),
           synchronizerId = synchronizerId.toProtoPrimitive,
           reassignmentCounter = reassignmentCounter.v,
+          recordTime = Some(recordTime),
         )
       }
       .map(proto.state_service.GetActiveContractsResponse.ContractEntry.ActiveContract.apply)
@@ -337,19 +346,18 @@ abstract class ActiveContractsIntegrationTestBase(enableAllLedgerApiReassignment
   )(
       activationFromAssigned: Seq[AssignedWrapper]
   ): Seq[WrappedContractEntry] =
-    activationFromAssigned.flatMap(
-      _.events
-        .map { assignedEvent =>
-          WrappedContractEntry(
-            proto.state_service.GetActiveContractsResponse.ContractEntry.ActiveContract(
-              proto.state_service.ActiveContract(
-                createdEvent = Some(normalizeEvent(assignedEvent.getCreatedEvent, party)),
-                synchronizerId = assignedEvent.target,
-                reassignmentCounter = assignedEvent.reassignmentCounter,
-              )
-            )
-          )
-        }
+    for {
+      assignedWrapper <- activationFromAssigned
+      assignedEvent <- assignedWrapper.events
+    } yield WrappedContractEntry(
+      proto.state_service.GetActiveContractsResponse.ContractEntry.ActiveContract(
+        proto.state_service.ActiveContract(
+          createdEvent = Some(normalizeEvent(assignedEvent.getCreatedEvent, party)),
+          synchronizerId = assignedEvent.target,
+          reassignmentCounter = assignedEvent.reassignmentCounter,
+          recordTime = assignedWrapper.reassignment.recordTime,
+        )
+      )
     )
 
   private def buildExpectedIncompletesUnassigned(party: Party)(
@@ -367,6 +375,8 @@ abstract class ActiveContractsIntegrationTestBase(enableAllLedgerApiReassignment
       val expectedIncompleteUnassignment = proto.state_service.IncompleteUnassigned(
         createdEvent = Some(expectedCreatedEvent),
         unassignedEvent = Some(expectedUnassigned),
+        synchronizerId = unassigned.reassignment.synchronizerId,
+        recordTime = unassigned.reassignment.recordTime,
       )
 
       val incompleteUnassigned = proto.state_service.GetActiveContractsResponse.ContractEntry
@@ -376,7 +386,9 @@ abstract class ActiveContractsIntegrationTestBase(enableAllLedgerApiReassignment
     }
 
   private def buildExpectedResponse(party: Party)(
-      activationFromCreate: Seq[(CreatedEvent, SynchronizerId, ReassignmentCounter)],
+      activationFromCreate: Seq[
+        (CreatedEvent, SynchronizerId, ReassignmentCounter, com.google.protobuf.timestamp.Timestamp)
+      ],
       activationFromAssigned: Seq[AssignedWrapper],
       incompletesUnassigned: Seq[
         (ContractData, UnassignedWrapper)
@@ -418,7 +430,14 @@ abstract class ActiveContractsIntegrationTestBase(enableAllLedgerApiReassignment
 
       // Utility method to check ACS
       def checkACS(participant: LocalParticipantReference, ledgerEnd: Long)(
-          activationFromCreate: Seq[(CreatedEvent, SynchronizerId, ReassignmentCounter)],
+          activationFromCreate: Seq[
+            (
+                CreatedEvent,
+                SynchronizerId,
+                ReassignmentCounter,
+                com.google.protobuf.timestamp.Timestamp,
+            )
+          ],
           activationFromAssigned: Seq[AssignedWrapper],
           incompletesUnassigned: Seq[Int], // References contracts in the TrieMap
       ): Assertion = {
@@ -451,9 +470,14 @@ abstract class ActiveContractsIntegrationTestBase(enableAllLedgerApiReassignment
       // All contracts should be active
       checkACS(participant1, participant1.ledger_api.state.end())(
         activationFromCreate = Seq(
-          (contract1.createdEvent, daId, ReassignmentCounter(0)),
-          (contract2.createdEvent, repairSynchronizerId, ReassignmentCounter(0)),
-          (contract3.createdEvent, acmeId, ReassignmentCounter(0)),
+          (contract1.createdEvent, daId, ReassignmentCounter(0), contract1.recordTime),
+          (
+            contract2.createdEvent,
+            repairSynchronizerId,
+            ReassignmentCounter(0),
+            contract2.recordTime,
+          ),
+          (contract3.createdEvent, acmeId, ReassignmentCounter(0), contract3.recordTime),
         ),
         activationFromAssigned = Nil,
         incompletesUnassigned = Nil,
@@ -477,8 +501,13 @@ abstract class ActiveContractsIntegrationTestBase(enableAllLedgerApiReassignment
 
       checkACS(participant1, unassignment1.reassignment.offset)(
         activationFromCreate = Seq(
-          (contract2.createdEvent, repairSynchronizerId, ReassignmentCounter(0)),
-          (contract3.createdEvent, acmeId, ReassignmentCounter(0)),
+          (
+            contract2.createdEvent,
+            repairSynchronizerId,
+            ReassignmentCounter(0),
+            contract2.recordTime,
+          ),
+          (contract3.createdEvent, acmeId, ReassignmentCounter(0), contract3.recordTime),
         ),
         activationFromAssigned = Nil,
         incompletesUnassigned = Seq(1),
@@ -502,7 +531,8 @@ abstract class ActiveContractsIntegrationTestBase(enableAllLedgerApiReassignment
       unassignmentData.put(2, (contract2, unassignment2))
 
       checkACS(participant1, unassignment2.reassignment.offset)(
-        activationFromCreate = Seq((contract3.createdEvent, acmeId, ReassignmentCounter(0))),
+        activationFromCreate =
+          Seq((contract3.createdEvent, acmeId, ReassignmentCounter(0), contract3.recordTime)),
         activationFromAssigned = Nil,
         incompletesUnassigned = Seq(1, 2),
       )
@@ -517,7 +547,8 @@ abstract class ActiveContractsIntegrationTestBase(enableAllLedgerApiReassignment
       val (assignment1, _) = submitAssignments(unassignment1, observer, Some(participant2))
 
       checkACS(participant2, assignment1.reassignment.offset)(
-        activationFromCreate = Seq((contract3.createdEvent, acmeId, ReassignmentCounter(0))),
+        activationFromCreate =
+          Seq((contract3.createdEvent, acmeId, ReassignmentCounter(0), contract3.recordTime)),
         activationFromAssigned = Seq(assignment1),
         incompletesUnassigned = Seq(2),
       )
@@ -532,7 +563,7 @@ abstract class ActiveContractsIntegrationTestBase(enableAllLedgerApiReassignment
       // Reassignments should not be incomplete anymore
       checkACS(participant2, assignment2.reassignment.offset)(
         activationFromCreate = Seq(
-          (contract3.createdEvent, acmeId, ReassignmentCounter(0))
+          (contract3.createdEvent, acmeId, ReassignmentCounter(0), contract3.recordTime)
         ),
         activationFromAssigned = Seq(assignment1, assignment2),
         incompletesUnassigned = Nil,
@@ -558,7 +589,14 @@ abstract class ActiveContractsIntegrationTestBase(enableAllLedgerApiReassignment
 
       // Utility method to check ACS
       def checkACS(
-          activationFromCreate: Seq[(CreatedEvent, SynchronizerId, ReassignmentCounter)]
+          activationFromCreate: Seq[
+            (
+                CreatedEvent,
+                SynchronizerId,
+                ReassignmentCounter,
+                com.google.protobuf.timestamp.Timestamp,
+            )
+          ]
       ): Assertion =
         forEvery(Seq(signatory)) { party =>
           val expectedResponse = buildExpectedResponse(
@@ -587,9 +625,14 @@ abstract class ActiveContractsIntegrationTestBase(enableAllLedgerApiReassignment
       // All contracts should be active
       checkACS(
         Seq(
-          (contract1.createdEvent, daId, ReassignmentCounter(0)),
-          (contract2.createdEvent, repairSynchronizerId, ReassignmentCounter(0)),
-          (contract3.createdEvent, acmeId, ReassignmentCounter(0)),
+          (contract1.createdEvent, daId, ReassignmentCounter(0), contract1.recordTime),
+          (
+            contract2.createdEvent,
+            repairSynchronizerId,
+            ReassignmentCounter(0),
+            contract2.recordTime,
+          ),
+          (contract3.createdEvent, acmeId, ReassignmentCounter(0), contract3.recordTime),
         )
       )
 
@@ -1121,7 +1164,11 @@ abstract class ActiveContractsIntegrationTestBase(enableAllLedgerApiReassignment
 }
 
 private object ActiveContractsIntegrationTestBase {
-  final case class ContractData(contract: Iou.Contract, createdEvent: CreatedEvent) {
+  final case class ContractData(
+      contract: Iou.Contract,
+      createdEvent: CreatedEvent,
+      recordTime: com.google.protobuf.timestamp.Timestamp,
+  ) {
     val cid: LfContractId = contract.id.toLf
   }
 }

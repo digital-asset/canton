@@ -39,9 +39,11 @@ import com.google.protobuf.ByteString
 import org.scalatest.Inside.inside
 
 import java.util.UUID
+import scala.annotation.nowarn
 import scala.concurrent.{ExecutionContext, Future}
 import scala.jdk.CollectionConverters.*
 
+@nowarn("msg=Marked as deprecated in proto file")
 class UpdateServiceStreamsIT(testDars: TestDars) extends LedgerTestSuite {
   import testDars.companionImplicits.*
   import UpdateServiceStreamsIT.*

@@ -21,8 +21,11 @@ import com.digitalasset.canton.protocol.LfContractId
 import com.digitalasset.canton.topology.transaction.ParticipantPermission
 import monocle.Monocle.toAppliedFocusOps
 
+import scala.annotation.nowarn
+
 /** This test ensures that reassignment counter is not discarded upon ACS import.
   */
+@nowarn("msg=Marked as deprecated in proto file")
 sealed trait AcsImportReassignmentCounterIntegrationTest
     extends CommunityIntegrationTest
     with SharedEnvironment {

@@ -69,6 +69,7 @@ import org.slf4j.event.Level
 
 import java.util
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
+import scala.annotation.nowarn
 import scala.concurrent.duration.DurationInt
 import scala.jdk.CollectionConverters.*
 import scala.util.{Failure, Success}
@@ -1423,6 +1424,7 @@ abstract sealed class LedgerConsistencyIntegrationTest
     ) -> metadata
   }
 
+  @nowarn("msg=Marked as deprecated in proto file")
   private def assignNonExistentContract(
       maintainer: PartyId = defaultMaintainer,
       keyText: String = "dummyKey",

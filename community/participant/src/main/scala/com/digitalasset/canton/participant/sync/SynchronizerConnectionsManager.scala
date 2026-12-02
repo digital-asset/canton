@@ -1563,12 +1563,14 @@ private[sync] class SynchronizerConnectionsManager(
       )
 
       successorPsid <- EitherT.fromEither[FutureUnlessShutdown](
-        synchronizerSuccessor.psid.parseAsPhysical.leftMap(err =>
-          // Internal error because preconditions of the method have been violated
-          LsuError.Internal.Error(
-            OpaquePhysicalSynchronizerId.unparseablePSIdMessage(synchronizerSuccessor, err)
+        synchronizerSuccessor.psid
+          .parseAsPhysical()
+          .leftMap(err =>
+            // Internal error because preconditions of the method have been violated
+            LsuError.Internal.Error(
+              OpaquePhysicalSynchronizerId.unparseablePSIdMessage(synchronizerSuccessor, err)
+            )
           )
-        )
       )
 
       upgrader = new AutomaticLogicalSynchronizerUpgrade(
@@ -1615,6 +1617,14 @@ private[sync] class SynchronizerConnectionsManager(
       request: LateLsuRequest
   )(implicit traceContext: TraceContext): EitherT[FutureUnlessShutdown, LsuError, Unit] =
     for {
+      // Leftover successor state can hold outdated topology, which the late LSU would then use.
+      leftover <- EitherT.right[LsuError](
+        syncPersistentStateManager.hasStateWithoutConnectionConfig(request.successorPsid)
+      )
+      _ <- EitherTUtil.condUnitET[FutureUnlessShutdown](
+        !leftover,
+        LsuError.LeftoverSuccessorState.Error(request.successorPsid): LsuError,
+      )
       _ <- validateSequencerConnection(
         request.successorConfig,
         request.successorConnectionValidation,

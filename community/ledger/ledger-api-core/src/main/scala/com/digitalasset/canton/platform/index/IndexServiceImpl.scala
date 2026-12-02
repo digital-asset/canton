@@ -97,6 +97,7 @@ import org.apache.pekko.NotUsed
 import org.apache.pekko.stream.Materializer
 import org.apache.pekko.stream.scaladsl.{Flow, Sink, Source}
 
+import scala.annotation.nowarn
 import scala.collection.concurrent.TrieMap
 import scala.concurrent.duration.DurationInt
 import scala.concurrent.{ExecutionContext, Future}
@@ -245,6 +246,7 @@ private[index] class IndexServiceImpl(
     }
   }
 
+  @nowarn("msg=Marked as deprecated in proto file")
   override def acs(
       synchronizerId: SynchronizerId,
       activeAt: Offset,
