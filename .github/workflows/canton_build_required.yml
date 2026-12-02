@@ -665,7 +665,7 @@ jobs:
       ${{
         case(
           github.repository == 'DACH-NY/canton', 'dach-ny-canton',
-          github.repository == 'digital-asset/canton', 'digital-asset-canton',
+          github.repository == 'digital-asset/canton', '3.30usd-48cpu-180gb-beta',
           'ubuntu-latest'
         )
       }}
