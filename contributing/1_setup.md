@@ -127,7 +127,7 @@ Additionally:
   * Go to Project. Select the JDK you have determined in the previous step, it should be visible from the SDK dropdown menu with the exact same version.
     * If there is no SDK visible, double check that you have the Scala plugin enable, or restart IntelliJ.
   * Go to SDKs. Add the JDK you have determined in the previous step if it has not been done automatically.
-* More info about runtime versions [here](https://github.com/DACH-NY/canton/blob/main/contributing/runtime-versions.md)
+* More info about runtime versions [here](runtime-versions.md)
 ## SBT Configuration
 
 Firstly, configure the version of `sbt` that is used by IntelliJ:
