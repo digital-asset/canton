@@ -19,8 +19,10 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.Bft
   P2PNetworkConfig,
   P2PServerConfig,
 }
+import com.digitalasset.canton.sequencing.protocol.SequencerErrors
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.output.time.BftTime
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.topology.SequencingParameters
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.SequencerNode
 import org.scalatest.wordspec.AnyWordSpec
 
 class BftBlockOrdererTest extends AnyWordSpec with BaseTest {
@@ -98,6 +100,34 @@ class BftBlockOrdererTest extends AnyWordSpec with BaseTest {
           config
         ) shouldBe Some(expectedServerToClientAuthenticationEndpoint)
       }
+    }
+  }
+
+  "Mempool rejection mapping" should {
+    "keep transient causes on overload / unavailable" in {
+      BftBlockOrderer
+        .mapMempoolRejection(SequencerNode.RequestRejected.P2PNotReady(1, 2))
+        .code
+        .id shouldBe SequencerErrors.Unavailable.id
+      BftBlockOrderer
+        .mapMempoolRejection(SequencerNode.RequestRejected.QueueFull(10))
+        .code
+        .id shouldBe SequencerErrors.Overloaded.id
+      BftBlockOrderer
+        .mapMempoolRejection(SequencerNode.RequestRejected.Blacklisted)
+        .code
+        .id shouldBe SequencerErrors.Overloaded.id
+    }
+
+    "refuse permanent request properties instead of labelling them overload" in {
+      BftBlockOrderer
+        .mapMempoolRejection(SequencerNode.RequestRejected.InvalidTag("bad-tag"))
+        .code
+        .id shouldBe SequencerErrors.SubmissionRequestRefused.id
+      BftBlockOrderer
+        .mapMempoolRejection(SequencerNode.RequestRejected.MaxRequestSizeExceeded(100, 50))
+        .code
+        .id shouldBe SequencerErrors.SubmissionRequestRefused.id
     }
   }
 }

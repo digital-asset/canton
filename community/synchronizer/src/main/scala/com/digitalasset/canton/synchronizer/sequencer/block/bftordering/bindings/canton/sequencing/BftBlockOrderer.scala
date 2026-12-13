@@ -1038,16 +1038,8 @@ final class BftBlockOrderer(
     )
     EitherT(replyPromise.future.map {
       case SequencerNode.RequestAccepted => Either.unit
-      case SequencerNode.RequestRejected(
-            reason @ SequencerNode.RequestRejected.P2PNotReady(_, _)
-          ) =>
-        Left(SequencerErrors.Unavailable(reason.rejectionMessage))
-      // We map any other error to Overloaded to preserve backwards-compatibility.
-      // This is convenient because Overloaded is retried immediately in the
-      // sequencer client.  In the long term, we should extend SequencerErrors to
-      // include the other cases.
       case SequencerNode.RequestRejected(reason) =>
-        Left(SequencerErrors.Overloaded(reason.rejectionMessage))
+        Left(BftBlockOrderer.mapMempoolRejection(reason))
       case _ => Left(SequencerErrors.Internal("wrong response"))
     })
   }
@@ -1114,6 +1106,27 @@ object BftBlockOrderer {
         } else false
       }
   }
+
+  /** Map mempool rejections to sequencer deliver errors.
+    *
+    * `QueueFull` and `Blacklisted` stay on `SEQUENCER_OVERLOADED` so the sequencer client keeps
+    * amplifying / retrying. Permanent request properties (`InvalidTag`, `MaxRequestSizeExceeded`)
+    * use `SEQUENCER_SUBMISSION_REQUEST_REFUSED` so clients abort instead of walking the
+    * amplification set and penalising healthy connections. `P2PNotReady` stays unavailable.
+    */
+  @VisibleForTesting
+  private[sequencing] def mapMempoolRejection(
+      reason: SequencerNode.RequestRejected.Reason
+  ): SequencerDeliverError =
+    reason match {
+      case _: SequencerNode.RequestRejected.P2PNotReady =>
+        SequencerErrors.Unavailable(reason.rejectionMessage)
+      case SequencerNode.RequestRejected.QueueFull(_) | SequencerNode.RequestRejected.Blacklisted =>
+        SequencerErrors.Overloaded(reason.rejectionMessage)
+      case SequencerNode.RequestRejected.InvalidTag(_) |
+          SequencerNode.RequestRejected.MaxRequestSizeExceeded(_, _) =>
+        SequencerErrors.SubmissionRequestRefused(reason.rejectionMessage)
+    }
 
   @VisibleForTesting
   private[sequencing] def getServerToClientAuthenticationEndpoint(
