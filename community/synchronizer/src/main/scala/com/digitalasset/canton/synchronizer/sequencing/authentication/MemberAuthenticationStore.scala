@@ -3,6 +3,8 @@
 
 package com.digitalasset.canton.synchronizer.sequencing.authentication
 
+import cats.Eq
+import cats.syntax.eq.*
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.crypto.{Fingerprint, Nonce}
 import com.digitalasset.canton.data.CantonTimestamp
@@ -33,6 +35,8 @@ final case class StoredNonce(
 ) extends HasExpiry
 
 object StoredNonce {
+  implicit val eqStoredNonce: Eq[StoredNonce] = Eq.fromUniversalEquals
+
   def apply(
       member: Member,
       nonce: Nonce,
@@ -68,24 +72,28 @@ class MemberAuthenticationStore(
   // NONCE OPERATIONS
   // ==============================================================================================
 
-  /** If a nonce exists for the member, return it. If not, generate it using the passed generation
-    * logic in the by-name parameter.
+  /** If a valid nonce exists for the member, return it. If not, generate it using the passed
+    * generation logic in the by-name parameter.
     */
-  def fetchOrGenerateNonce(member: Member, freshNonce: => StoredNonce): StoredNonce =
+  def fetchOrGenerateNonce(
+      member: Member,
+      now: CantonTimestamp,
+      freshNonce: => StoredNonce,
+  ): StoredNonce =
     nonces.get().get(member) match {
-      case Some(existing) => existing
+      case Some(existing) if existing.expireAt > now => existing
       // case where the member doesn't exist as a key in the map
-      case None =>
+      case _ =>
         // The nonce is generated only if it doesn't already exist
         val generated = freshNonce
 
         val finalMap = nonces.updateAndGet { currentMap =>
-          // Check again if the member exists as a key in the map.
+          // Check again if a valid, non-expired nonce exists for the member.
           // This prevents race conditions between threads calling the
           // method concurrently, by ensuring the insertion is done
           // only once by the winning thread.
-          if (currentMap.contains(member)) currentMap
-          // Insert the nonce only if the member is not in the current map
+          if (currentMap.get(member).exists(_.expireAt > now)) currentMap
+          // Insert or replace the nonce if missing or expired
           else currentMap + (member -> generated)
         }
 
@@ -95,7 +103,7 @@ class MemberAuthenticationStore(
         // The additional check is to mitigate race conditions
         // if another thread generated and saved a nonce before this one, in which
         // case we just take the existing, active nonce and discard the generated one.
-        if (activeNonce == generated) {
+        if (activeNonce === generated) {
           expiryQueue.put(generated)
         }
 
@@ -110,7 +118,7 @@ class MemberAuthenticationStore(
       traceContext: TraceContext
   ): Option[StoredNonce] =
     nonces.get().get(member) match {
-      case Some(storedNonce) if storedNonce.nonce == nonce =>
+      case Some(storedNonce) if storedNonce.nonce === nonce =>
         Some(storedNonce)
       case Some(storedNonce) =>
         logger.info(s"Received the wrong nonce $nonce for member $member. Stored: $storedNonce")
@@ -126,14 +134,14 @@ class MemberAuthenticationStore(
   def removeNonceIfMatches(member: Member, expectedNonce: Nonce): Boolean = {
     val oldMap = nonces.getAndUpdate(_.updatedWith(member) {
       // remove the nonce from the store if it exists
-      case Some(stored) if stored.nonce == expectedNonce => None
+      case Some(stored) if stored.nonce === expectedNonce => None
       // no match, leave as is
       case existing => existing
     })
 
     // Inspect the old snapshot to see if the present thread did the removing
     // return true if the nonce was removed, false otherwise
-    oldMap.get(member).exists(_.nonce == expectedNonce)
+    oldMap.get(member).exists(_.nonce === expectedNonce)
   }
 
   // ==============================================================================================
@@ -173,7 +181,7 @@ class MemberAuthenticationStore(
       token: AuthenticationToken,
       timestamp: CantonTimestamp,
   ): Option[StoredAuthenticationToken] =
-    tokenLookup.get(token).filter(stored => stored.member == member && stored.expireAt > timestamp)
+    tokenLookup.get(token).filter(stored => stored.member === member && stored.expireAt > timestamp)
 
   def fetchMemberOfTokenForInvalidation(token: AuthenticationToken): Option[Member] =
     tokenLookup.get(token).map(_.member)
@@ -226,13 +234,13 @@ class MemberAuthenticationStore(
 
   def invalidateTokensByFingerprint(fingerprint: Fingerprint): Unit = {
     val tokensForFingerprint =
-      tokenLookup.values.filter(_.signingKeyFingerprint == fingerprint).toList
+      tokenLookup.values.filter(_.signingKeyFingerprint === fingerprint).toList
     tokensForFingerprint.foreach { stored =>
       tokenLookup.remove(stored.token).discard
       tokens
         .updateWith(stored.member) {
           case Some(memberTokens) =>
-            noneIfEmpty(memberTokens.filterNot(_.token == stored.token))
+            noneIfEmpty(memberTokens.filterNot(_.token === stored.token))
           case None => None
         }
         .discard
@@ -273,7 +281,7 @@ class MemberAuthenticationStore(
     // (covers race conditions where another thread have modified the map in the meanwhile)
     val activeNonce = finalNonceMap.getOrElse(nonce.member, nonce)
 
-    if (activeNonce == nonce) {
+    if (activeNonce === nonce) {
       // fine to add subsequently. we only need this to avoid doing a full-pass
       // over all tokens when we clean them up, so we eventually remove older tokens from memory
       expiryQueue.put(nonce)

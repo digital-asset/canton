@@ -4,6 +4,7 @@
 package com.digitalasset.canton.participant.protocol.party
 
 import cats.implicits.toTraverseOps
+import cats.syntax.eq.*
 import com.digitalasset.canton.data.ContractReassignment
 import com.digitalasset.canton.participant.admin.data.{ActiveContract, RepairContract}
 import com.digitalasset.canton.protocol.ContractInstance
@@ -21,7 +22,7 @@ private[party] object ReceivedContractValidation {
         for {
           repairContract <- RepairContract.fromLapiActiveContract(activeContract.contract)
           _ <- Either.cond(
-            repairContract.synchronizerId == synchronizerId,
+            repairContract.synchronizerId === synchronizerId,
             (),
             s"Received contract ${repairContract.contractId} has unexpected synchronizer ${repairContract.synchronizerId}",
           )

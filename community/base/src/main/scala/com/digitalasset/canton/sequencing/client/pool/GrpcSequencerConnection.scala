@@ -5,6 +5,7 @@ package com.digitalasset.canton.sequencing.client.pool
 
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
@@ -24,7 +25,7 @@ import com.digitalasset.canton.networking.grpc.{CantonGrpcUtil, GrpcError}
 import com.digitalasset.canton.sequencing.MaybeCompressedSequencedEventHandler
 import com.digitalasset.canton.sequencing.client.SendAsyncClientError.SendAsyncClientResponseError
 import com.digitalasset.canton.sequencing.client.pool.Connection.{ConnectionConfig, ConnectionError}
-import com.digitalasset.canton.sequencing.client.pool.SequencerPenalties.Penalty
+import com.digitalasset.canton.sequencing.client.pool.SequencerPenalties.PenaltyKind
 import com.digitalasset.canton.sequencing.client.transports.{
   GrpcClientTransportHelpers,
   GrpcSequencerClientAuth,
@@ -50,6 +51,7 @@ import com.digitalasset.canton.sequencing.protocol.{
   TopologyStateForInitResponse,
 }
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.EqInstances.eqGrpcStatusCode
 import io.grpc.Status
 import org.apache.pekko.NotUsed
 import org.apache.pekko.stream.scaladsl.Source
@@ -88,10 +90,10 @@ class GrpcSequencerConnection(
   override def fatal(reason: String)(implicit traceContext: TraceContext): Unit =
     underlying.fatal(reason)
 
-  override def increasePenalty(amount: Penalty, reason: String)(implicit
+  override def increasePenalty(kind: PenaltyKind, reason: String)(implicit
       traceContext: TraceContext
   ): Unit =
-    penaltyModifier.increase(amount, reason)
+    penaltyModifier.increase(kind, reason)
 
   override def onClosed(): Unit =
     LifeCycle.close(clientAuth)(logger)
@@ -226,7 +228,7 @@ class GrpcSequencerConnection(
       .recover {
         // if sequencer is not available, we'll return false
         case SequencerConnectionStubError.ConnectionError(ConnectionError.TransportError(x))
-            if x.status == io.grpc.Status.UNAVAILABLE =>
+            if x.status.getCode === io.grpc.Status.Code.UNAVAILABLE =>
           false
       }
       .leftMap(_.toString)

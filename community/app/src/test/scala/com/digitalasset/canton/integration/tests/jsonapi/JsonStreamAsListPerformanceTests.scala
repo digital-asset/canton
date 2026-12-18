@@ -74,7 +74,7 @@ class JsonStreamAsListPerformanceTests
                         )
                       ),
                       verbose = false,
-                      filtersByContractId = Seq.empty,
+                      filtersByContractId = None,
                     )
                   ),
                   streamContinuationToken = None,

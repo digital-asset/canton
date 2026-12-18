@@ -4,8 +4,8 @@
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.availability
 
 import com.daml.metrics.api.MetricsContext
-import com.digitalasset.canton.crypto.Signature.noSignature
-import com.digitalasset.canton.crypto.{Hash, Signature}
+import com.digitalasset.canton.crypto.TestSignatures.noSignature
+import com.digitalasset.canton.crypto.{Hash, TestSignatures}
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.logging.SuppressionRule
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.integration.canton.crypto.CryptoProvider
@@ -25,7 +25,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.availability.*
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.availability.DisseminationStatus.TimestampedSend
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.topology.{
-  Membership,
+  MembershipForTesting,
   SequencingParameters,
 }
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.{
@@ -273,7 +273,7 @@ class AvailabilityModuleConsensusProposalRequestTest
               batchesReadyForOrderingRange.map(n =>
                 batchIds(n) -> DisseminationStatus
                   .InProgress(
-                    Membership.forTesting(Node0, OrderingTopologyNode0),
+                    MembershipForTesting(Node0, OrderingTopologyNode0),
                     Traced(batchIds(n)),
                     acks = ProofOfAvailabilityNode0AckNode0InTopology
                       .copy(batchId = batchIds(n))
@@ -370,7 +370,7 @@ class AvailabilityModuleConsensusProposalRequestTest
             (0 until numberOfBatchesReadyForOrdering).map(n =>
               batchIds(n) -> DisseminationStatus
                 .InProgress(
-                  Membership.forTesting(Node0, OrderingTopologyNode0),
+                  MembershipForTesting(Node0, OrderingTopologyNode0),
                   Traced(batchIds(n)),
                   acks = ProofOfAvailabilityNode0AckNode0InTopology
                     .copy(batchId = batchIds(n))
@@ -481,7 +481,7 @@ class AvailabilityModuleConsensusProposalRequestTest
           (0 until numberOfBatches).map(n =>
             batchIds(n) -> DisseminationStatus
               .InProgress(
-                Membership.forTesting(Node0, OrderingTopologyNode0),
+                MembershipForTesting(Node0, OrderingTopologyNode0),
                 Traced(batchIds(n)),
                 acks = ProofOfAvailabilityNode0AckNode0InTopology
                   .copy(batchId = batchIds(n))
@@ -569,6 +569,7 @@ class AvailabilityModuleConsensusProposalRequestTest
               batchIdsWithDisseminationCompletions
             )
             val cryptoProvider = mock[CryptoProvider[ProgrammableUnitTestEnv]]
+            when(cryptoProvider.psid).thenReturn(testPsid)
             val availability = createAndStartAvailability[ProgrammableUnitTestEnv](
               disseminationProtocolState = disseminationProtocolState,
               consensus = fakeCellModule(consensusCell),
@@ -598,7 +599,14 @@ class AvailabilityModuleConsensusProposalRequestTest
             def applyAck(msg: RemoteDissemination.RemoteBatchAcknowledged): Unit = {
               availability.receive(msg)
               verify(cryptoProvider).verifySignature(
-                AvailabilityAck.hashFor(msg.batchId, anEpochNumber, msg.from, metrics),
+                AvailabilityAck.hashFor(
+                  msg.batchId,
+                  anEpochNumber,
+                  msg.from,
+                  metrics,
+                  testPsid,
+                  synchronizerProtocolVersion,
+                ),
                 msg.from,
                 msg.signature,
                 operationId = "availability-signature-verify-ack",
@@ -618,7 +626,7 @@ class AvailabilityModuleConsensusProposalRequestTest
             val msg2 = RemoteDissemination.RemoteBatchAcknowledged.create(
               ANonEmptyBatchId,
               from = node(1),
-              Signature.noSignature,
+              TestSignatures.noSignature,
             )
 
             // with the second ack, we reach the max batches per proposal
@@ -670,7 +678,7 @@ class AvailabilityModuleConsensusProposalRequestTest
 
             val poa =
               ADisseminationProgressNode0To6WithNonQuorumVotes
-                .copy(membership = Membership.forTesting(Node0, OrderingTopologyNodes0To3))
+                .copy(membership = MembershipForTesting(Node0, OrderingTopologyNodes0To3))
                 .update()
                 .toEither
                 .getOrElse(fail("PoA should be ready in new topology but isn't"))
@@ -892,7 +900,8 @@ class AvailabilityModuleConsensusProposalRequestTest
               .toEither
               .getOrElse(fail("Batch should be complete with the given metadata"))
           )
-          val newMembership = Membership.forTesting(Node0, Node0To6.filterNot(_ == "node6"))
+          val newMembership =
+            MembershipForTesting(Node0, Node0To6.filterNot(_ == "node6"))
           availability.receive(
             Availability.Consensus
               .CreateProposal(
@@ -953,7 +962,7 @@ class AvailabilityModuleConsensusProposalRequestTest
               consensus = fakeRecordingModule(consensusBuffer),
             )
           val newMembership =
-            Membership.forTesting(
+            MembershipForTesting(
               Node0,
               OrderingTopologyNodes0To6.copy(
                 nodesTopologyInfo =
@@ -1050,7 +1059,7 @@ class AvailabilityModuleConsensusProposalRequestTest
               cryptoProvider = spiedNoSignatureCryptoProvider,
             )
           val newMembership =
-            Membership.forTesting(
+            MembershipForTesting(
               Node0,
               OrderingTopologyNodes0To6.copy(
                 nodesTopologyInfo =
@@ -1153,7 +1162,7 @@ class AvailabilityModuleConsensusProposalRequestTest
           )(anyTraceContext, any[MetricsContext])
           val remoteMessage =
             P2PNetworkOut.BftOrderingNetworkMessage.AvailabilityMessage(
-              SignedMessage(disseminationMessage, noSignature)
+              SignedMessage.create(disseminationMessage, noSignature)(testedProtocolVersion)
             )
           p2pNetworkOutBuffer should contain only
             P2PNetworkOut
@@ -1199,7 +1208,7 @@ class AvailabilityModuleConsensusProposalRequestTest
           def batchIdWithMetadata(batchId: BatchId, epochNumber: EpochNumber) =
             batchId -> DisseminationStatus
               .InProgress(
-                Membership.forTesting(Node0, OrderingTopologyNode0),
+                MembershipForTesting(Node0, OrderingTopologyNode0),
                 Traced(batchId),
                 acks =
                   ProofOfAvailabilityNode0AckNode0InTopology.copy(batchId = batchId).acks.toSet,
@@ -1278,9 +1287,9 @@ class AvailabilityModuleConsensusProposalRequestTest
         {
           def batchIdWithMetadata(batchId: BatchId, epochNumber: EpochNumber) =
             batchId -> DisseminationStatus.InProgress(
-              Membership.forTesting(Node0, OrderingTopologyNodes0To3),
+              MembershipForTesting(Node0, OrderingTopologyNodes0To3),
               Traced(batchId),
-              acks = Set(AvailabilityAck(Node0, Signature.noSignature)),
+              acks = Set(AvailabilityAck(Node0, TestSignatures.noSignature)),
               epochNumber = epochNumber,
               stats = OrderingRequestBatchStats.ForTesting,
             )
@@ -1434,8 +1443,8 @@ class AvailabilityModuleConsensusProposalRequestTest
                 membership = MembershipNodes0To3,
                 Traced(AnotherBatchId),
                 acks = Set(
-                  AvailabilityAck(from = Node0, Signature.noSignature),
-                  AvailabilityAck(from = Node1, Signature.noSignature),
+                  AvailabilityAck(from = Node0, TestSignatures.noSignature),
+                  AvailabilityAck(from = Node1, TestSignatures.noSignature),
                 ),
                 epochNumber = anEpochNumber,
                 stats = ABatch.stats,
@@ -1513,8 +1522,8 @@ class AvailabilityModuleConsensusProposalRequestTest
                 membership = MembershipNodes0To3,
                 Traced(AnotherBatchId),
                 acks = Set(
-                  AvailabilityAck(from = Node0, Signature.noSignature),
-                  AvailabilityAck(from = Node1, Signature.noSignature),
+                  AvailabilityAck(from = Node0, TestSignatures.noSignature),
+                  AvailabilityAck(from = Node1, TestSignatures.noSignature),
                 ),
                 epochNumber = anEpochNumber,
                 stats = ABatch.stats,
@@ -1585,7 +1594,7 @@ class AvailabilityModuleConsensusProposalRequestTest
             consensus = fakeIgnoringModule,
           )
         val membership = availability.getActiveMembership
-        val newMembership = Membership.forTesting(
+        val newMembership = MembershipForTesting(
           Node0,
           OrderingTopologyNode0.copy(
             nodesTopologyInfo =
@@ -1615,7 +1624,7 @@ class AvailabilityModuleConsensusProposalRequestTest
                 Traced(ABatchId),
                 ABatch,
                 membership,
-                signature = Some(Signature.noSignature),
+                signature = Some(TestSignatures.noSignature),
               )
             )
           )

@@ -137,7 +137,7 @@ class CommandServiceClient(
                 .toMap,
               filtersForAnyParty = None,
               verbose = true,
-              filtersByContractId = Seq.empty,
+              filtersByContractId = None,
             )
           ),
           transactionShape = transactionShape,

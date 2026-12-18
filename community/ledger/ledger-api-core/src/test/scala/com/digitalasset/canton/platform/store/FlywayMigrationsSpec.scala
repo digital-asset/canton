@@ -3,8 +3,8 @@
 
 package com.digitalasset.canton.platform.store
 
-import com.daml.crypto.MessageDigestPrototype
 import com.digitalasset.canton.platform.store.FlywayMigrationsSpec.*
+import com.digitalasset.daml.lf.data.support.crypto.MessageDigestPrototype
 import org.apache.commons.io.IOUtils
 import org.flywaydb.core.Flyway
 import org.flywaydb.core.api.configuration.FluentConfiguration

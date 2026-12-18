@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.output.time
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.CompleteBlockData
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.bfttime.CanonicalCommitSet
@@ -65,7 +66,7 @@ object BftTime {
   ): CantonTimestamp = {
     val epochLastBlockTxCount =
       epochLastBlockData.batches.map(_._2.requests.size).sum
-    if (epochLastBlockTxCount == 0) epochLastBlockBftTime
+    if (epochLastBlockTxCount === 0) epochLastBlockBftTime
     else
       requestBftTime(
         epochLastBlockBftTime,

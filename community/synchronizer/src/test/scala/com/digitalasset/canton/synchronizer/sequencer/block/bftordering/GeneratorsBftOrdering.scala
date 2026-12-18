@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering
 
+import com.digitalasset.base.validation.StringValidator
 import com.digitalasset.canton.Generators.*
 import com.digitalasset.canton.config.GeneratorsConfig.*
 import com.digitalasset.canton.config.NonNegativeFiniteDuration
@@ -216,8 +217,8 @@ final class GeneratorsBftOrdering(
 
   implicit val orderingRequestArb: Arbitrary[OrderingRequest] = Arbitrary(
     for {
-      tag <- Arbitrary.arbitrary[String]
-      messageId <- Arbitrary.arbitrary[String]
+      tag <- Arbitrary.arbitrary[String].suchThat(StringValidator.validate(_).isRight)
+      messageId <- Arbitrary.arbitrary[String].suchThat(StringValidator.validate(_).isRight)
       payload <- Arbitrary.arbitrary[ByteString]
       orderingStartInstant <- Gen.option(Arbitrary.arbitrary[Instant])
     } yield OrderingRequest(tag, messageId, payload, orderingStartInstant)
@@ -321,7 +322,7 @@ final class GeneratorsBftOrdering(
     for {
       message <- arb.arbitrary
       signature <- Arbitrary.arbitrary[Signature]
-    } yield SignedMessage(message, signature)
+    } yield SignedMessage.create(message, signature)(protocolVersion)
   )
 
   implicit val blockMetadataArb: Arbitrary[BlockMetadata] = Arbitrary(

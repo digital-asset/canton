@@ -5,6 +5,7 @@ package com.digitalasset.canton.synchronizer.sequencing.service
 
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.crypto.SynchronizerCryptoClient
@@ -50,7 +51,12 @@ import com.digitalasset.canton.tracing.{TraceContext, TraceContextGrpc}
 import com.digitalasset.canton.util.ShowUtil.*
 import com.digitalasset.canton.util.{EitherTUtil, EitherUtil, OptionUtil}
 import com.digitalasset.canton.validation.{ProtoUnvalidatedSeq, ProtoValidation, ValidationParam}
-import com.digitalasset.canton.version.{ProtoVersion, ProtocolVersion, ProtocolVersionValidation}
+import com.digitalasset.canton.version.{
+  ProtoVersion,
+  ProtocolVersion,
+  ProtocolVersionValidation,
+  ReleaseVersion,
+}
 import com.google.common.annotations.VisibleForTesting
 import io.grpc.{Status, StatusRuntimeException}
 
@@ -71,6 +77,7 @@ class GrpcSequencerConnectService(
     sequencerLimits: SequencerLimits,
     sanitizePublicErrorMessages: Boolean,
     disableReleaseVersionHandshakeCheck: Boolean,
+    minimumClientBinaryVersion: Map[ProtocolVersion, ReleaseVersion],
     metrics: SequencerMetrics,
     protected val loggerFactory: NamedLoggerFactory,
 )(implicit ec: ExecutionContext)
@@ -186,6 +193,7 @@ class GrpcSequencerConnectService(
             request.minimumProtocolVersion,
             OptionUtil.emptyStringAsNone(clientVersion),
             disableReleaseVersionHandshakeCheck,
+            minimumClientBinaryVersion,
           )
           .tap(reportHandshakeStatus)
           .map { _ =>
@@ -314,7 +322,7 @@ class GrpcSequencerConnectService(
             SignedTopologyTransaction.fromProtoV30(
               pvv,
               TopologyTransactionDeserializationContext(
-                staticSynchronizerParameters.synchronizerLimits.topologyLimits
+                staticSynchronizerParameters.synchronizerLimits.topologyLimitsView
               ),
               tx,
             )
@@ -332,14 +340,14 @@ class GrpcSequencerConnectService(
 
     val expectedMappings = TopologyStore.initialParticipantDispatchingSet.forgetNE
     val stcCount = transactions.count(
-      _.mapping.code == TopologyMapping.Code.SynchronizerTrustCertificate
+      _.mapping.code === TopologyMapping.Code.SynchronizerTrustCertificate
     )
     val otks = transactions.flatMap(_.mapping.select[OwnerToKeyMapping])
 
     for {
       // 1. Participants must have exactly 1 STC
       _ <- EitherUtil.condUnit(
-        stcCount == 1,
+        stcCount === 1,
         invalidArgument(
           s"Exactly one SynchronizerTrustCertificate is required for Participants. Found: $stcCount"
         ),
@@ -393,7 +401,7 @@ class GrpcSequencerConnectService(
 
       // 6. check for removals. if any is found, reject the request
       _ <- {
-        val firstRemoval = transactions.find(_.operation.equals(Remove))
+        val firstRemoval = transactions.find(_.operation === Remove)
         EitherUtil.condUnit(
           firstRemoval.isEmpty,
           invalidArgument(
@@ -404,7 +412,7 @@ class GrpcSequencerConnectService(
 
       // 7. check for unexpected UIDs
       _ <- {
-        val firstBadUidTx = transactions.find(_.mapping.maybeUid.exists(_ != participantId.uid))
+        val firstBadUidTx = transactions.find(_.mapping.maybeUid.exists(_ =!= participantId.uid))
         EitherUtil.condUnit(
           firstBadUidTx.isEmpty,
           invalidArgument(
@@ -416,7 +424,7 @@ class GrpcSequencerConnectService(
       // 8. check for unexpected namespaces
       _ <- {
         val firstUnexpectedNamespace =
-          transactions.find(_.mapping.namespace != participantId.namespace)
+          transactions.find(_.mapping.namespace =!= participantId.namespace)
         EitherUtil.condUnit(
           firstUnexpectedNamespace.isEmpty,
           invalidArgument(

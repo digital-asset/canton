@@ -4,6 +4,7 @@
 package com.digitalasset.canton.resource
 
 import cats.data.EitherT
+import cats.syntax.eq.*
 import cats.syntax.option.*
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.config.{DbConfig, ProcessingTimeout, QueryCostMonitoringConfig}
@@ -125,7 +126,7 @@ final class DbStorageSingle private (
           false
       })).map { active =>
         val old = isActiveRef.getAndSet(active)
-        val changed = old != active
+        val changed = old =!= active
         if (changed)
           logger.info(s"Changed db storage instance to ${if (active) "active" else "passive"}.")
       }

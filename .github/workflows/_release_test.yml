@@ -14,6 +14,11 @@ on:
         description: 'Whether the workflow is triggered as part of a nightly workflow or not'
         required: true
         type: boolean
+      failed_only_rerun:
+        description: Whether to rerun failed test classes once on refs where the rerun policy allows it.
+        required: false
+        type: boolean
+        default: true
     secrets:
       DATADOG_API_KEY:
         required: true
@@ -80,7 +85,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
         with:
-          fetch-depth: 0
+          fetch-depth: 1
 
       - name: Obtain Release Suffix
         id: release_suffix
@@ -132,6 +137,7 @@ jobs:
           shard_index: "0"
           num_test_buckets: "0"
           execution_context_size: "1"
+          failed_only_rerun: ${{ inputs.failed_only_rerun }}
           release_path: ${{ env.TMP_WORKSPACE }}
           test_file: test-full-class-names.log
           timings_file: ${{ github.job }}/.timings/timings.json
@@ -150,5 +156,4 @@ jobs:
     with:
       caller_job: release_test
       shard_job_result: ${{ needs.release_test.result }}
-      runner: ${{ inputs.runner }}
       protocol_version: ""

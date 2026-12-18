@@ -4,6 +4,7 @@
 package com.digitalasset.daml.lf.speedy
 
 import com.digitalasset.canton.logging.{LoggerNameFromClass, NamedLoggingContext}
+import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.daml.lf.data.Ref.Location
 import org.apache.commons.text.StringEscapeUtils
 import org.slf4j.event.Level
@@ -36,7 +37,7 @@ private[lf] object MachineLogger {
       def trace(message: String, location: Option[Location])(implicit
           loggerName: LoggerNameFromClass
       ): Unit = {
-        implicit val traceContext = loggingContext.traceContext
+        implicit val traceContext: TraceContext = loggingContext.traceContext
         val logger = loggingContext.tracedLogger
         if (traceFilter(message)) {
           lazy val prettyLocation = Pretty.prettyLoc(location).renderWideStream.mkString

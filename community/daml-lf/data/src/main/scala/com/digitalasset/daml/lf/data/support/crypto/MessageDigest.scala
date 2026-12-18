@@ -4,8 +4,6 @@
 package com.digitalasset.daml.lf.data
 package support.crypto
 
-import com.daml.crypto.MessageDigestPrototype
-
 object MessageDigest {
   def digest(message: Ref.HexString): Ref.HexString = {
     val digest = MessageDigestPrototype.KecCak256.newDigest

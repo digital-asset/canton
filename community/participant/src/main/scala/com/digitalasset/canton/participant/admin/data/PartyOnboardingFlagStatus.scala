@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.admin.data
 
+import cats.Eq
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.logging.pretty.{
   Pretty,
@@ -39,6 +40,8 @@ object FlagSet extends PrettyPrintingCompanion[FlagSet] {
 }
 
 object PartyOnboardingFlagStatus {
+
+  implicit val eqPartyOnboardingFlagStatus: Eq[PartyOnboardingFlagStatus] = Eq.fromUniversalEquals
 
   def toProtoV30(
       status: PartyOnboardingFlagStatus

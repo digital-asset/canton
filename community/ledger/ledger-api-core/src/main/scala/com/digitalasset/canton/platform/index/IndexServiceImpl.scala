@@ -3,8 +3,6 @@
 
 package com.digitalasset.canton.platform.index
 
-import cats.instances.option.*
-import cats.syntax.all.*
 import com.daml.ledger.api.v2.command_completion_service.{
   CompletionStreamResponse,
   GetCompletionByHashResponse,
@@ -25,12 +23,17 @@ import com.digitalasset.canton.config.CantonRequireTypes.String185
 import com.digitalasset.canton.config.NonNegativeFiniteDuration
 import com.digitalasset.canton.data.{CantonTimestamp, Offset}
 import com.digitalasset.canton.health.HealthStatus
+import com.digitalasset.canton.ledger.api
 import com.digitalasset.canton.ledger.api.messages.state.AcsRangeInfo
 import com.digitalasset.canton.ledger.api.messages.update.{GetUpdatesPageRequest, UpdatesPageToken}
 import com.digitalasset.canton.ledger.api.util.PageTokenUtils
 import com.digitalasset.canton.ledger.api.{
+  ContractIdUpdateFormat,
   CumulativeFilter,
   EventFormat,
+  FilterType,
+  TemplatePartyFilter,
+  TemplatePartyUpdateFormat,
   TraceIdentifiers,
   UpdateFormat,
 }
@@ -63,6 +66,7 @@ import com.digitalasset.canton.platform.config.{
 }
 import com.digitalasset.canton.platform.index.IndexServiceImpl.*
 import com.digitalasset.canton.platform.index.IndexServiceOwner.GetPackagePreferenceForViewsUpgrading
+import com.digitalasset.canton.platform.store.LedgerApiContractStore
 import com.digitalasset.canton.platform.store.backend.LedgerEnd
 import com.digitalasset.canton.platform.store.backend.common.UpdatePointwiseQueries.LookupKey
 import com.digitalasset.canton.platform.store.cache.{LedgerEndCache, OffsetCheckpoint}
@@ -79,7 +83,6 @@ import com.digitalasset.canton.platform.{
   InternalUpdateFormat,
   Party,
   PruneBuffers,
-  TemplatePartiesFilter,
   *,
 }
 import com.digitalasset.canton.protocol.LfContractId
@@ -88,7 +91,7 @@ import com.digitalasset.canton.store.packagemeta.PackageMetadata.PackageResoluti
 import com.digitalasset.canton.topology.SynchronizerId
 import com.digitalasset.canton.util.HexString
 import com.digitalasset.canton.util.PekkoUtil.syntax.*
-import com.digitalasset.canton.{ReassignmentCounter, config}
+import com.digitalasset.canton.{ReassignmentCounter, config, platform}
 import com.digitalasset.daml.lf.data.Ref
 import com.digitalasset.daml.lf.data.Ref.{FullIdentifier, Identifier, NameTypeConRef, PackageId}
 import com.google.protobuf.ByteString
@@ -98,6 +101,7 @@ import org.apache.pekko.NotUsed
 import org.apache.pekko.stream.Materializer
 import org.apache.pekko.stream.scaladsl.{Flow, Sink, Source}
 
+import scala.annotation.nowarn
 import scala.collection.concurrent.TrieMap
 import scala.concurrent.duration.DurationInt
 import scala.concurrent.{ExecutionContext, Future}
@@ -124,6 +128,7 @@ private[index] class IndexServiceImpl(
     updateServiceConfig: UpdateServiceConfig,
     maxRejectedCompletionsByHash: Int,
     acsFilteringParallelism: Int,
+    lapiContractStore: LedgerApiContractStore,
 ) extends IndexService
     with NamedLogging {
 
@@ -144,7 +149,7 @@ private[index] class IndexServiceImpl(
   override def updates(
       startExclusive: Option[Offset],
       endInclusive: Option[Offset],
-      updateFormat: UpdateFormat,
+      updateFormat: UpdateFormat[FilterType],
       descendingOrder: Boolean,
       skipPruningChecks: Boolean,
   )(implicit loggingContext: LoggingContextWithTrace): Source[UpdatesResponse, NotUsed] = {
@@ -167,15 +172,20 @@ private[index] class IndexServiceImpl(
           .startingAt(
             startExclusive = from,
             subSource = RangeSource {
-              val memoInternalUpdateFormat =
-                memoizedInternalUpdateFormat(
-                  getPackageMetadataSnapshot = getPackageMetadataSnapshot,
-                  updateFormat = updateFormat,
-                  interfaceViewPackageUpgrade,
+              val memoInternalUpdateFormat = buildInternalUpdateFormat(
+                updateFormat,
+                interfaceViewPackageUpgrade,
+                lapiContractStore,
+              )(executionContext, contextualizedErrorLogger).map(fun =>
+                memoizedInternalUpdateFormat(getPackageMetadataSnapshot, fun)(
+                  contextualizedErrorLogger
                 )
+              )(executionContext)
               (startInclusive, endInclusive) =>
                 val baseSource =
-                  Source(memoInternalUpdateFormat().toList)
+                  Source
+                    .future(memoInternalUpdateFormat)
+                    .mapConcat(_().toList)
                     .flatMapConcat { internalUpdateFormat =>
                       updatesReader
                         .getUpdates(
@@ -242,6 +252,7 @@ private[index] class IndexServiceImpl(
     }
   }
 
+  @nowarn("msg=Marked as deprecated in proto file")
   override def acs(
       synchronizerId: SynchronizerId,
       activeAt: Offset,
@@ -252,14 +263,15 @@ private[index] class IndexServiceImpl(
   )(implicit
       loggingContext: LoggingContextWithTrace
   ): Source[InternalIndexService.ActiveContract, NotUsed] = {
-    val eventFormat =
+    val eventFormat = // TODO (#36902) implement contract id filter for ACS
       EventFormat(
-        filtersByParty =
-          stakeholders1.view.map(_ -> CumulativeFilter.templateWildcardFilter()).toMap,
-        filtersForAnyParty =
-          Option.when(stakeholders1.isEmpty)(CumulativeFilter.templateWildcardFilter()),
+        filter = TemplatePartyFilter(
+          filtersByParty =
+            stakeholders1.view.map(_ -> CumulativeFilter.templateWildcardFilter()).toMap,
+          filtersForAnyParty =
+            Option.when(stakeholders1.isEmpty)(CumulativeFilter.templateWildcardFilter()),
+        ),
         verbose = false,
-        filtersByContractId = Seq.empty, // TODO (#36902) implement contract id filter for ACS
       )
     val synchronizerIdString = synchronizerId.toProtoPrimitive
 
@@ -403,7 +415,7 @@ private[index] class IndexServiceImpl(
       }(executionContext)
 
   override def getActiveContracts(
-      eventFormat: EventFormat,
+      eventFormat: EventFormat[api.TemplatePartyFilter],
       activeAt: Option[Offset],
       rangeInfo: AcsRangeInfo,
       configOverrides: Option[ActiveContractsServiceStreamsConfigOverrides],
@@ -426,22 +438,23 @@ private[index] class IndexServiceImpl(
       } yield {
         val activeContractsSource =
           Source(
-            eventFormatProjection(
+            templatePartyEventFormatProjection(
               eventFormat,
               currentPackageMetadata,
               interfaceViewPackageUpgrade,
             ).toList
-          ).flatMapConcat { case InternalEventFormat(templateFilter, eventProjectionProperties) =>
-            ledgerDao.updateReader
-              .getActiveContracts(
-                activeAt = activeAt,
-                filter = templateFilter,
-                eventProjectionProperties = eventProjectionProperties,
-                rangeInfo = rangeInfo,
-                configOverrides = configOverrides,
-                includeIncompleteReassignments = includeIncompleteReassignments,
-              )
-          }
+          )
+            .flatMapConcat { case InternalEventFormat(templateFilter, eventProjectionProperties) =>
+              ledgerDao.updateReader
+                .getActiveContracts(
+                  activeAt = activeAt,
+                  filter = templateFilter,
+                  eventProjectionProperties = eventProjectionProperties,
+                  rangeInfo = rangeInfo,
+                  configOverrides = configOverrides,
+                  includeIncompleteReassignments = includeIncompleteReassignments,
+                )
+            }
         activeContractsSource
           .buffered(metrics.index.activeContractsBufferSize, LedgerApiStreamsBufferSize)
       }
@@ -458,7 +471,7 @@ private[index] class IndexServiceImpl(
 
   override def getUpdateBy(
       lookupKey: LookupKey,
-      updateFormat: UpdateFormat,
+      updateFormat: UpdateFormat[api.TemplatePartyFilter],
   )(implicit loggingContext: LoggingContextWithTrace): Future[Option[GetUpdateResponse]] = {
     val interfaceViewPackageUpgrade = createViewUpgradeMemoized
     val currentPackageMetadata = getPackageMetadataSnapshot(implicitly)
@@ -467,14 +480,9 @@ private[index] class IndexServiceImpl(
       .fold(
         Future.failed,
         _ => {
-          // even though memoization is not needed here, we are re-using the function
-          val internalUpdateFormatO = memoizedInternalUpdateFormat(
-            getPackageMetadataSnapshot = getPackageMetadataSnapshot,
-            updateFormat = updateFormat,
-            interfaceViewPackageUpgrade = interfaceViewPackageUpgrade,
-          ).apply()
-
-          internalUpdateFormatO match {
+          buildInternalUpdateFormat(updateFormat, interfaceViewPackageUpgrade)(
+            currentPackageMetadata
+          ) match {
             case Some(internalUpdateFormat) =>
               updatesReader.lookupUpdateBy(lookupKey, internalUpdateFormat)
             case None => Future.successful(None)
@@ -485,7 +493,7 @@ private[index] class IndexServiceImpl(
 
   override def getEventsByContractId(
       contractId: ContractId,
-      eventFormat: EventFormat,
+      eventFormat: EventFormat[api.TemplatePartyFilter],
   )(implicit loggingContext: LoggingContextWithTrace): Future[GetEventsByContractIdResponse] = {
     val interfaceViewPackageUpgrade = createViewUpgradeMemoized
     val currentPackageMetadata = getPackageMetadataSnapshot(implicitly)
@@ -496,7 +504,7 @@ private[index] class IndexServiceImpl(
         _ =>
           ledgerDao.eventsReader.getEventsByContractId(
             contractId = contractId,
-            internalEventFormatO = eventFormatProjection(
+            internalEventFormatO = templatePartyEventFormatProjection(
               eventFormat,
               currentPackageMetadata,
               interfaceViewPackageUpgrade,
@@ -504,22 +512,6 @@ private[index] class IndexServiceImpl(
           ),
       )
   }
-
-  // TODO(i16065): Re-enable getEventsByContractKey tests
-//  override def getEventsByContractKey(
-//      contractKey: com.digitalasset.daml.lf.value.Value,
-//      templateId: Ref.Identifier,
-//      requestingParties: Set[Ref.Party],
-//      endExclusiveSeqId: Option[Long],
-//  )(implicit loggingContext: LoggingContextWithTrace): Future[GetEventsByContractKeyResponse] = {
-//    ledgerDao.eventsReader.getEventsByContractKey(
-//      contractKey,
-//      templateId,
-//      requestingParties,
-//      endExclusiveSeqId,
-//      maxIterations = 1000,
-//    )
-//  }
 
   override def getParties(parties: Seq[Ref.Party])(implicit
       loggingContext: LoggingContextWithTrace
@@ -769,28 +761,38 @@ private[index] class IndexServiceImpl(
       getPackageMetadataSnapshot(contextualizedErrorLogger),
     )(
       (
-        calculatedEndInclusive.filter(_ >= beginInclusive),
-        memoizedInternalUpdateFormat(
-          getPackageMetadataSnapshot = getPackageMetadataSnapshot,
-          updateFormat = getUpdatesPageRequest.updateFormat,
-          interfaceViewPackageUpgrade,
-        )(contextualizedErrorLogger)(),
-      ).tupled match {
-        case None => Future.successful(Seq.empty)
-        case Some((endInclusive, internalUpdateFormat)) =>
-          Spans.setCurrentSpanAttribute(SpanAttribute.OffsetFrom, beginInclusive.toDecimalString)
-          Spans.setCurrentSpanAttribute(SpanAttribute.OffsetTo, endInclusive.toDecimalString)
-          updatesReader
-            .getUpdates(
-              offsetRange = OffsetRange(beginInclusive, endInclusive),
-              internalUpdateFormat = internalUpdateFormat,
-              descendingOrder = getUpdatesPageRequest.descendingOrder,
-              skipPruningChecks = skipPruningChecks,
-              limit = Some(limit),
-            )
-            .collect { case (_, ProtoUpdate(Some(response), _)) => response }
-            .runWith(Sink.seq)(materializer)
-      }
+        calculatedEndInclusive.filter(_ >= beginInclusive) match {
+          case None => Future.successful(Seq.empty)
+          case Some(endInclusive) =>
+            Spans.setCurrentSpanAttribute(SpanAttribute.OffsetFrom, beginInclusive.toDecimalString)
+            Spans.setCurrentSpanAttribute(SpanAttribute.OffsetTo, endInclusive.toDecimalString)
+            Source
+              .future(
+                buildInternalUpdateFormat(
+                  getUpdatesPageRequest.updateFormat,
+                  interfaceViewPackageUpgrade,
+                  lapiContractStore,
+                )(executionContext, errorLoggingContext)
+              )
+              .mapConcat(
+                _(getPackageMetadataSnapshot(contextualizedErrorLogger))(
+                  contextualizedErrorLogger
+                ).toList
+              )
+              .flatMapConcat(format =>
+                updatesReader
+                  .getUpdates(
+                    offsetRange = OffsetRange(beginInclusive, endInclusive),
+                    internalUpdateFormat = format,
+                    descendingOrder = getUpdatesPageRequest.descendingOrder,
+                    skipPruningChecks = skipPruningChecks,
+                    limit = Some(limit),
+                  )
+              )
+              .collect { case (_, ProtoUpdate(Some(response), _)) => response }
+              .runWith(Sink.seq)(materializer)
+        }
+      )
     )
   }
 
@@ -933,7 +935,7 @@ object IndexServiceImpl {
   }
 
   private[index] def checkUnknownIdentifiers(
-      apiEventFormat: EventFormat,
+      apiEventFormat: EventFormat[FilterType],
       metadata: PackageMetadata,
   )(implicit
       contextualizedErrorLogger: ErrorLoggingContext
@@ -961,23 +963,37 @@ object IndexServiceImpl {
       }
     }
 
-    val cumulativeFilters = apiEventFormat.filtersByParty.iterator.map(
-      _._2
-    ) ++ apiEventFormat.filtersForAnyParty.iterator
+    apiEventFormat.filter match {
+      case TemplatePartyFilter(filtersByParty, filtersForAnyParty) => {
+        val cumulativeFilters = filtersByParty.iterator.map(
+          _._2
+        ) ++ filtersForAnyParty.iterator
 
-    cumulativeFilters.foreach {
-      case CumulativeFilter(templateFilters, interfaceFilters, _wildcardFilters) =>
-        templateFilters.iterator
-          .map(_.templateTypeRef)
-          .foreach(
-            checkNameTypeConRef(
-              metadata.templates,
-              packageNamesWithNoTemplatesForQualifiedNameBuilder += _,
-              unknownPackageNames += _,
-            )
-          )
-        interfaceFilters.iterator
-          .map(_.interfaceTypeRef)
+        cumulativeFilters.foreach {
+          case CumulativeFilter(templateFilters, interfaceFilters, _wildcardFilters) =>
+            templateFilters.iterator
+              .map(_.templateTypeRef)
+              .foreach(
+                checkNameTypeConRef(
+                  metadata.templates,
+                  packageNamesWithNoTemplatesForQualifiedNameBuilder += _,
+                  unknownPackageNames += _,
+                )
+              )
+            interfaceFilters.iterator
+              .map(_.interfaceTypeRef)
+              .foreach(
+                checkNameTypeConRef(
+                  metadata.interfaces,
+                  packageNamesWithNoInterfacesForQualifiedNameBuilder += _,
+                  unknownPackageNames += _,
+                )
+              )
+        }
+
+      }
+      case api.ContractIdFilter(_, _, _, includeInterfaceViews) =>
+        includeInterfaceViews
           .foreach(
             checkNameTypeConRef(
               metadata.interfaces,
@@ -985,6 +1001,7 @@ object IndexServiceImpl {
               unknownPackageNames += _,
             )
           )
+
     }
 
     val packageNames = unknownPackageNames.result()
@@ -1017,7 +1034,7 @@ object IndexServiceImpl {
   }
 
   private[index] def checkUnknownIdentifiers(
-      apiUpdateFormat: UpdateFormat,
+      apiUpdateFormat: UpdateFormat[FilterType],
       metadata: PackageMetadata,
   )(implicit
       contextualizedErrorLogger: ErrorLoggingContext
@@ -1035,14 +1052,14 @@ object IndexServiceImpl {
   ): Source[A, NotUsed] = either.fold(Source.failed, identity)
 
   private[index] def validateUpdateFormat(
-      apiUpdateFormat: UpdateFormat,
+      apiUpdateFormat: UpdateFormat[FilterType],
       metadata: PackageMetadata,
   )(implicit errorLogger: ErrorLoggingContext): Either[StatusRuntimeException, Unit] =
     checkUnknownIdentifiers(apiUpdateFormat, metadata)(errorLogger).left
       .map(_.asGrpcError)
 
   private[index] def withValidatedUpdateFormatSource[T](
-      apiUpdateFormat: UpdateFormat,
+      apiUpdateFormat: UpdateFormat[FilterType],
       metadata: PackageMetadata,
   )(
       source: => Source[T, NotUsed]
@@ -1054,7 +1071,7 @@ object IndexServiceImpl {
     )
 
   private[index] def withValidatedUpdateFormatFuture[T](
-      apiUpdateFormat: UpdateFormat,
+      apiUpdateFormat: UpdateFormat[FilterType],
       metadata: PackageMetadata,
   )(
       future: => Future[T]
@@ -1078,74 +1095,205 @@ object IndexServiceImpl {
         )
         .asGrpcError,
     )
+
   @SuppressWarnings(Array("org.wartremover.warts.Null", "org.wartremover.warts.Var"))
   private[index] def memoizedInternalUpdateFormat(
       getPackageMetadataSnapshot: ErrorLoggingContext => PackageMetadata,
-      updateFormat: UpdateFormat,
-      interfaceViewPackageUpgrade: InterfaceViewPackageUpgrade,
+      calculateInternalUpdateFormat: PackageMetadata => ErrorLoggingContext => Option[
+        InternalUpdateFormat
+      ],
   )(implicit
       contextualizedErrorLogger: ErrorLoggingContext
   ): () => Option[InternalUpdateFormat] = {
     @volatile var metadata: PackageMetadata = null
-    @volatile var internalTransactionFormat: Option[InternalTransactionFormat] = None
-    @volatile var reassignmentsInternalEventFormat: Option[InternalEventFormat] = None
+    @volatile var internalUpdateFormat: Option[InternalUpdateFormat] = None
+
     () =>
       val currentMetadata = getPackageMetadataSnapshot(contextualizedErrorLogger)
       if (metadata ne currentMetadata) {
         metadata = currentMetadata
-        internalTransactionFormat = updateFormat.includeTransactions.flatMap(transactionFormat =>
-          eventFormatProjection(
-            eventFormat = transactionFormat.eventFormat,
-            metadata = metadata,
-            interfaceViewPackageUpgrade = interfaceViewPackageUpgrade,
-          ).map(internalEventFormat =>
-            InternalTransactionFormat(
-              internalEventFormat = internalEventFormat,
-              transactionShape = transactionFormat.transactionShape,
-            )
-          )
-        )
-        reassignmentsInternalEventFormat = updateFormat.includeReassignments.flatMap(eventFormat =>
-          eventFormatProjection(
-            eventFormat = eventFormat,
-            metadata = metadata,
-            interfaceViewPackageUpgrade = interfaceViewPackageUpgrade,
-          )
-        )
+        internalUpdateFormat = calculateInternalUpdateFormat(metadata)(contextualizedErrorLogger)
       }
+      internalUpdateFormat
+  }
 
-      val topologyEvents = updateFormat.includeTopologyEvents
-
-      if (
-        internalTransactionFormat.isEmpty &&
-        reassignmentsInternalEventFormat.isEmpty &&
-        topologyEvents.isEmpty &&
-        updateFormat.includeAcsCommitments.isEmpty
-      )
-        None
-      else
-        Some(
-          InternalUpdateFormat(
-            includeTransactions = internalTransactionFormat,
-            includeReassignments = reassignmentsInternalEventFormat,
-            includeTopologyEvents = topologyEvents,
-            includeAcsCommitments = updateFormat.includeAcsCommitments,
-          )
+  private def buildInternalUpdateFormat(
+      updateFormat: UpdateFormat[api.TemplatePartyFilter],
+      interfaceViewPackageUpgrade: InterfaceViewPackageUpgrade,
+  )(
+      metadata: PackageMetadata
+  )(implicit
+      contextualizedErrorLogger: ErrorLoggingContext
+  ): Option[InternalUpdateFormat] = {
+    val internalTransactionFormat = updateFormat.includeTransactions.flatMap(transactionFormat =>
+      templatePartyEventFormatProjection(
+        eventFormat = transactionFormat.eventFormat,
+        metadata = metadata,
+        interfaceViewPackageUpgrade = interfaceViewPackageUpgrade,
+      ).map(internalEventFormat =>
+        InternalTransactionFormat(
+          internalEventFormat = internalEventFormat,
+          transactionShape = transactionFormat.transactionShape,
         )
+      )
+    )
+    val reassignmentsInternalEventFormat = updateFormat.includeReassignments.flatMap(eventFormat =>
+      templatePartyEventFormatProjection(
+        eventFormat = eventFormat,
+        metadata = metadata,
+        interfaceViewPackageUpgrade = interfaceViewPackageUpgrade,
+      )
+    )
+
+    val topologyEvents = updateFormat.includeTopologyEvents
+
+    if (
+      (internalTransactionFormat.isEmpty &&
+      reassignmentsInternalEventFormat.isEmpty &&
+      topologyEvents.isEmpty &&
+      updateFormat.includeAcsCommitments.isEmpty)
+    )
+      None
+    else
+      Some(
+        InternalUpdateFormat(
+          includeTransactions = internalTransactionFormat,
+          includeReassignments = reassignmentsInternalEventFormat,
+          includeTopologyEvents = topologyEvents,
+          includeAcsCommitments = updateFormat.includeAcsCommitments,
+        )
+      )
+  }
+
+  private def buildInternalUpdateFormat(
+      updateFormat: UpdateFormat[FilterType],
+      interfaceViewPackageUpgrade: InterfaceViewPackageUpgrade,
+      contractStore: LedgerApiContractStore,
+  )(implicit
+      executionContext: ExecutionContext,
+      errorLoggingContext: ErrorLoggingContext,
+  ): Future[PackageMetadata => ErrorLoggingContext => Option[InternalUpdateFormat]] =
+    lookupInternalContractIds(updateFormat, contractStore).map(
+      updateFormatProjection(updateFormat, interfaceViewPackageUpgrade, _)
+    )
+
+  /** The only asynchronous step of computing the internal formats: resolves all the contract ids of
+    * the contract filters of the given event formats with a single lookup.
+    */
+  private def lookupInternalContractIds(
+      updateFormat: UpdateFormat[FilterType],
+      lapiContractStore: LedgerApiContractStore,
+  )(implicit contextualizedErrorLogger: ErrorLoggingContext): Future[Map[ContractId, Long]] = {
+
+    val contractIds = updateFormat match {
+      case contractIdFormat: ContractIdUpdateFormat =>
+        (contractIdFormat.includeTransactions.map(_.eventFormat).toList ++
+          contractIdFormat.includeReassignments.toList)
+          .flatMap(_.filter.contractIds)
+          .toSet
+      case _: TemplatePartyUpdateFormat => Set.empty[ContractId]
+    }
+    if (contractIds.isEmpty) Future.successful(Map.empty)
+    else
+      lapiContractStore.lookupBatchedInternalIdsNonReadThrough(contractIds)(
+        contextualizedErrorLogger.traceContext
+      )
   }
 
   private def eventFormatProjection(
-      eventFormat: EventFormat,
+      eventFormat: EventFormat[FilterType],
+      metadata: PackageMetadata,
+      interfaceViewPackageUpgrade: InterfaceViewPackageUpgrade,
+      internalContractIds: Map[ContractId, Long],
+  )(implicit contextualizedErrorLogger: ErrorLoggingContext): Option[InternalEventFormat] =
+    eventFormat.filter match {
+      case (templatePatyFilter: api.TemplatePartyFilter) =>
+        templatePartyEventFormatProjection(
+          EventFormat(templatePatyFilter, eventFormat.verbose),
+          metadata,
+          interfaceViewPackageUpgrade,
+        )
+      case (contractIdFilter: api.ContractIdFilter) =>
+        contractIdEventFormatProjection(
+          EventFormat(contractIdFilter, eventFormat.verbose),
+          metadata,
+          interfaceViewPackageUpgrade,
+          internalContractIds,
+        )
+    }
+
+  private[index] def updateFormatProjection(
+      updateFormat: UpdateFormat[FilterType],
+      interfaceViewPackageUpgrade: InterfaceViewPackageUpgrade,
+      contractIds: Map[ContractId, Long],
+  )(
+      metadata: PackageMetadata
+  )(contextualizedErrorLogger: ErrorLoggingContext): Option[InternalUpdateFormat] = {
+    implicit val errorLogger: ErrorLoggingContext = contextualizedErrorLogger
+    lazy val internalTransactionFormat =
+      updateFormat.includeTransactions.flatMap(transactionFormat =>
+        eventFormatProjection(
+          eventFormat = transactionFormat.eventFormat,
+          metadata = metadata,
+          interfaceViewPackageUpgrade = interfaceViewPackageUpgrade,
+          contractIds,
+        ).map(internalEventFormat =>
+          InternalTransactionFormat(
+            internalEventFormat = internalEventFormat,
+            transactionShape = transactionFormat.transactionShape,
+          )
+        )
+      )
+    lazy val reassignmentsInternalEventFormat =
+      updateFormat.includeReassignments.flatMap(eventFormat =>
+        eventFormatProjection(
+          eventFormat = eventFormat,
+          metadata = metadata,
+          interfaceViewPackageUpgrade = interfaceViewPackageUpgrade,
+          contractIds,
+        )
+      )
+
+    val topologyEvents = updateFormat.includeTopologyEvents
+    val noContractIdResolved = updateFormat match {
+      case contractIdFormat: api.ContractIdUpdateFormat =>
+        (contractIdFormat.includeTransactions.nonEmpty ||
+          contractIdFormat.includeReassignments.nonEmpty) && contractIds.isEmpty
+      case _: TemplatePartyUpdateFormat => false
+    }
+    if (
+      noContractIdResolved ||
+      (internalTransactionFormat.isEmpty &&
+        reassignmentsInternalEventFormat.isEmpty &&
+        topologyEvents.isEmpty &&
+        updateFormat.includeAcsCommitments.isEmpty)
+    )
+      None
+    else
+      Some(
+        InternalUpdateFormat(
+          includeTransactions = internalTransactionFormat,
+          includeReassignments = reassignmentsInternalEventFormat,
+          includeTopologyEvents = topologyEvents,
+          includeAcsCommitments = updateFormat.includeAcsCommitments,
+        )
+      )
+  }
+
+  private def templatePartyEventFormatProjection(
+      eventFormat: EventFormat[TemplatePartyFilter],
       metadata: PackageMetadata,
       interfaceViewPackageUpgrade: InterfaceViewPackageUpgrade,
   )(implicit contextualizedErrorLogger: ErrorLoggingContext): Option[InternalEventFormat] = {
     val templateFilter: Map[NameTypeConRef, Option[Set[Party]]] =
-      IndexServiceImpl.templateFilter(metadata, eventFormat)
-
+      IndexServiceImpl.templateFilter(metadata, eventFormat.filter)
     val templateWildcardFilter: Option[Set[Party]] =
-      IndexServiceImpl.wildcardFilter(eventFormat)
-
-    if (templateFilter.isEmpty && templateWildcardFilter.fold(false)(_.isEmpty)) {
+      IndexServiceImpl.wildcardFilter(eventFormat.filter)
+    if (
+      templateFilter.isEmpty && templateWildcardFilter.fold(false)(
+        _.isEmpty
+      )
+    ) {
       None
     } else {
       val eventProjectionProperties = EventProjectionProperties(
@@ -1157,7 +1305,7 @@ object IndexServiceImpl {
       )
       Some(
         InternalEventFormat(
-          templatePartiesFilter = TemplatePartiesFilter(
+          eventFilter = platform.TemplatePartyFilter(
             relation = templateFilter,
             templateWildcardParties = templateWildcardFilter,
           ),
@@ -1165,6 +1313,34 @@ object IndexServiceImpl {
         )
       )
     }
+  }
+
+  private def contractIdEventFormatProjection(
+      eventFormat: EventFormat[api.ContractIdFilter],
+      metadata: PackageMetadata,
+      interfaceViewPackageUpgrade: InterfaceViewPackageUpgrade,
+      internalContractIds: Map[ContractId, Long],
+  )(implicit contextualizedErrorLogger: ErrorLoggingContext): Option[InternalEventFormat] = {
+    val eventProjectionProperties = EventProjectionProperties(
+      eventFormat = eventFormat,
+      interfaceImplementedBy =
+        interfaceId => interfacesImplementedByWithUpgrades(metadata, interfaceId),
+      resolveTypeConRef = metadata.resolveTypeConRef,
+      interfaceViewPackageUpgrade = interfaceViewPackageUpgrade,
+    )
+    val contractIdFilter = ContractIdEventFilter(
+      contractIds = internalContractIds.view
+        .filterKeys(eventFormat.filter.contractIds)
+        .toSet
+        .toMap,
+      readAsParty = eventFormat.filter.readAsParty.map(_.toSet),
+    )
+    Some(
+      InternalEventFormat(
+        eventFilter = contractIdFilter,
+        eventProjectionProperties = eventProjectionProperties,
+      )
+    )
   }
 
   // TODO(#25385): Unit test coverage
@@ -1216,7 +1392,7 @@ object IndexServiceImpl {
 
   private[index] def templateFilter(
       metadata: PackageMetadata,
-      eventFormat: EventFormat,
+      eventFormat: TemplatePartyFilter,
   )(implicit
       contextualizedErrorLogger: ErrorLoggingContext
   ): Map[NameTypeConRef, Option[Set[Party]]] = {
@@ -1244,7 +1420,7 @@ object IndexServiceImpl {
 
   // template-wildcard for the parties or party-wildcards of the filter given
   private[index] def wildcardFilter(
-      eventFormat: EventFormat
+      eventFormat: TemplatePartyFilter
   ): Option[Set[Party]] = {
     val emptyFiltersMessage =
       "Found transaction filter with both template and interface filters being empty, but the" +

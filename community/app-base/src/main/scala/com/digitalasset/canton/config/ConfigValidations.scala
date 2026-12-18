@@ -10,10 +10,12 @@ import cats.syntax.functor.*
 import cats.syntax.functorFilter.*
 import com.digitalasset.canton.config.CantonRequireTypes.InstanceName
 import com.digitalasset.canton.config.RequireTypes.{Port, PositiveInt}
+import com.digitalasset.canton.crypto.SigningKeySpec
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.networking.grpc.ClientChannelParams
+import com.digitalasset.canton.networking.grpc.ratelimiting.IpCidr
 import com.digitalasset.canton.participant.config.{
-  AlphaAcsReplicationConfig,
+  AcsReplicationConfig,
   ExtensionServiceConfig,
   ParticipantNodeConfig,
 }
@@ -29,6 +31,7 @@ import com.google.common.annotations.VisibleForTesting
 
 import java.net.URI
 import scala.concurrent.duration.Duration
+import scala.util.Try
 import scala.util.chaining.scalaUtilChainingOps
 
 object ConfigValidations extends NamedLogging {
@@ -86,12 +89,14 @@ object ConfigValidations extends NamedLogging {
       adminTokenSafetyCheckParticipants,
       adminTokenConfigsMatchOnParticipants,
       topologyAwarePackageSelectionCheckParticipants,
+      defaultTrackingTimeoutMustBeLeqMaxTrackingTimeout,
       eitherUserListsOrPrivilegedTokensOnParticipants,
       engineExtensionApiVersionPathSegmentsParticipants,
       engineExtensionTargetPortsParticipants,
       engineExtensionRetryDelaysParticipants,
       validateSelectedSchemes,
       sessionSigningKeysOnlyWithKmsAndSchemesAreSupported,
+      mlDsaDefaultSigningKeyNotWithEncryptedPrivateStore,
       sessionSigningKeysParamsValidation,
       distinctScopesAndAudiencesOnAuthServices,
       scopeOnlyJwtRequiresDeprecatedFeatureFlag,
@@ -108,8 +113,10 @@ object ConfigValidations extends NamedLogging {
       validateLegacyContractsV11Enabled,
       serverConfigOnlyOneGrpcControlFlowMode,
       jwksCacheMinRefreshInterval,
+      rateLimitingNeedsClientIpHeaders,
+      rateLimitingOverridesCanMatch,
       clientChannelParamsOnlyOneGrpcControlFlowMode,
-      sequencerChannelsRequireNonStandardConfig,
+      enforceSequencerChannelConstraints,
       enforceAcsReplicationSupportConstraints,
       onlinePartyReplicationRequiresNonStandardConfig,
     ) ++ (if (ensurePortsSet) List(portsArtSet) else Nil)
@@ -411,6 +418,20 @@ object ConfigValidations extends NamedLogging {
     toValidated(errors)
   }
 
+  private def defaultTrackingTimeoutMustBeLeqMaxTrackingTimeout(
+      config: CantonConfig
+  ): Validated[NonEmpty[Seq[String]], Unit] = {
+    val errors = config.participants.toSeq.mapFilter { case (name, participantConfig) =>
+      val commandService = participantConfig.ledgerApi.commandService
+      Option.when(
+        commandService.defaultTrackingTimeout.duration > commandService.maxTrackingTimeout.duration
+      )(
+        s"For participant ${name.unwrap}, ledger-api.command-service.default-tracking-timeout (${commandService.defaultTrackingTimeout}) must be less than or equal to max-tracking-timeout (${commandService.maxTrackingTimeout})"
+      )
+    }
+    toValidated(errors)
+  }
+
   private def engineExperimentalExecutionConductorParticipants(
       config: CantonConfig
   ): Validated[NonEmpty[Seq[String]], Unit] = {
@@ -595,6 +616,24 @@ object ConfigValidations extends NamedLogging {
           encryptionAlgoCheck ++ encryptionKeyCheck ++ encryptionKeySpecRelationCheck ++ encryptionAlgoSpecRelationCheck
 
       prefixErrors(allChecksForNode)
+    }
+    toValidated(errors)
+  }
+
+  private def mlDsaDefaultSigningKeyNotWithEncryptedPrivateStore(
+      config: CantonConfig
+  ): Validated[NonEmpty[Seq[String]], Unit] = {
+    val errors: Seq[String] = config.allLocalNodes.toSeq.flatMap { case (nodeName, nodeConfig) =>
+      val cryptoConfig = nodeConfig.crypto
+      Option.when(
+        cryptoConfig.privateKeyStore.encryption.exists(!_.reverted) &&
+          cryptoConfig.signing.keys.default.contains(SigningKeySpec.MlDsa65)
+      )(
+        s"${nodeConfig.nodeTypeName} $nodeName: The default signing key specification " +
+          s"${SigningKeySpec.MlDsa65} is not supported with an encrypted private key store: its private " +
+          "keys exceed the 4096 bytes that the KMS can encrypt. To use ML-DSA-65 with a KMS, store the keys " +
+          "in the KMS (`crypto.provider = kms`) instead."
+      )
     }
     toValidated(errors)
   }
@@ -1061,6 +1100,92 @@ object ConfigValidations extends NamedLogging {
       ).flatten
     })
 
+  /** An api configured with rate limits but without a header to read the client IP from would limit
+    * every client of a proxy as one, which is unlikely to be what the operator meant, so the node
+    * refuses to start instead of silently rate limiting the proxy.
+    */
+  private def rateLimitingNeedsClientIpHeaders(
+      config: CantonConfig
+  ): Validated[NonEmpty[Seq[String]], Unit] =
+    toValidated {
+      val errors = Seq.newBuilder[String]
+
+      // the sequencer public api is the only api offering the section, see PublicServerConfig
+      config.sequencers.foreach { case (nodeName, sequencer) =>
+        sequencer.publicApi.rateLimiting.foreach { rateLimiting =>
+          if (rateLimiting.clientIpHeaders.forall(_.trim.isEmpty))
+            errors.addOne(
+              s"gRPC server config ('$nodeName', ${sequencer.publicApi.name}) configures " +
+                "rate-limiting with an empty client-ip-headers, which would fall back to the " +
+                "proxy's TCP socket IP and make all clients share a single per-IP limit. " +
+                "Name the proxy's client IP headers, omit client-ip-headers to use the " +
+                "defaults, or remove the rate-limiting section to disable rate limiting."
+            )
+        }
+      }
+
+      errors.result()
+    }
+
+  /** A rate limit override is keyed by an IP network (`attribute-overrides`), and an unusable key
+    * is worth rejecting at startup for two reasons.
+    *
+    * A malformed key is only parsed when the limiter it belongs to is built, which for `default`
+    * and for an entry of `rate-limiters` happens on the first request to the method it limits, and
+    * the resulting exception is not caught, so the method stays broken for every later request too.
+    *
+    * An IPv6 key more specific than a `/64` can never match, because
+    * [[com.digitalasset.canton.networking.grpc.ratelimiting.IpAwareRateLimitInterceptor.rateLimitKey]]
+    * collapses a client IPv6 address to its `/64` so that a client cannot rotate interface ids to
+    * get a fresh budget. Such an override would silently apply the limit it was meant to replace.
+    */
+  private def rateLimitingOverridesCanMatch(
+      config: CantonConfig
+  ): Validated[NonEmpty[Seq[String]], Unit] =
+    toValidated {
+      val errors = Seq.newBuilder[String]
+
+      config.sequencers.foreach { case (nodeName, sequencer) =>
+        sequencer.publicApi.rateLimiting.foreach { rateLimiting =>
+          val limiters = Seq(
+            "global" -> rateLimiting.global,
+            "default" -> rateLimiting.default,
+          ) ++ rateLimiting.rateLimiters.toSeq.map { case (method, limiter) =>
+            s"rate-limiters.'$method'" -> limiter
+          }
+
+          limiters.foreach { case (path, limiter) =>
+            limiter.perClientIp.attributeOverrides.keys.foreach { network =>
+              def error(problem: String): Unit =
+                errors.addOne(
+                  s"gRPC server config ('$nodeName', ${sequencer.publicApi.name}) configures " +
+                    s"rate-limiting with $path.per-client-ip.attribute-overrides key " +
+                    s"'$network', which $problem"
+                )
+
+              // `IpCidr.parse` throws rather than returning `None` on an IPv6 scope id naming an
+              // interface that does not exist on this host, such as `fe80::1%eth999`, so the
+              // throw is turned into one more validation error instead of an uncaught exception
+              // at node startup
+              Try(IpCidr.parse(network)).toOption.flatten match {
+                case None =>
+                  error("is not an IP address or network in CIDR notation.")
+                case Some(parsed) if parsed.addressBits == 128 && parsed.prefixLength > 64 =>
+                  error(
+                    "is more specific than a /64. Clients are rate limited per IPv6 /64, so " +
+                      "this override can never match. Use a /64 or a wider network. Note that " +
+                      "a bare IPv6 address denotes a /128."
+                  )
+                case Some(_) => ()
+              }
+            }
+          }
+        }
+      }
+
+      errors.result()
+    }
+
   def clientChannelParamsOnlyOneGrpcControlFlowMode(
       config: CantonConfig
   ): Validated[NonEmpty[Seq[String]], Unit] =
@@ -1168,31 +1293,18 @@ object ConfigValidations extends NamedLogging {
       errors.result()
     }
 
-  def sequencerChannelsRequireNonStandardConfig(
+  def enforceSequencerChannelConstraints(
       config: CantonConfig
-  ): Validated[NonEmpty[Seq[String]], Unit] = if (config.parameters.nonStandardConfig)
-    Validated.Valid(())
-  else
-    toValidated {
-      val errors = Seq.newBuilder[String]
-
-      config.sequencers.foreach { case (name, config) =>
-        if (config.parameters.alphaSequencerChannelSupport.nonEmpty) {
-          errors.addOne(
-            s"Sequencer node $name can only enable sequencer channels in non-standard config"
-          )
-        }
+  ): Validated[NonEmpty[Seq[String]], Unit] = toValidated {
+    config.sequencers.toSeq.flatMap { case (name, config) =>
+      config.parameters.sequencerChannelSupport.toList.collect {
+        case channels
+            if channels.maxActiveSequencerChannelsPerMember.value >=
+              channels.maxActiveSequencerChannels.value =>
+          s"Sequencer node $name sequencer channels: max-active-sequencer-channels-per-member must be below max-active-sequencer-channels, so that one member always leaves room for a channel between two others"
       }
-
-      config.participants.foreach { case (name, config) =>
-        if (config.parameters.alphaAcsReplicationSupport.nonEmpty) {
-          errors.addOne(
-            s"Participant node $name can only enable ACS replication in non-standard config"
-          )
-        }
-      }
-      errors.result()
     }
+  }
 
   def enforceAcsReplicationSupportConstraints(
       config: CantonConfig
@@ -1201,16 +1313,16 @@ object ConfigValidations extends NamedLogging {
 
     config.participants.foreach { case (name, config) =>
       if (
-        config.parameters.alphaOnlinePartyReplicationSupport.nonEmpty && config.parameters.alphaAcsReplicationSupport.isEmpty
+        config.parameters.alphaOnlinePartyReplicationSupport.nonEmpty && config.parameters.acsReplicationSupport.isEmpty
       ) {
         errors.addOne(
           s"Participant node $name can only enable online party replication along with ACS replication"
         )
       }
 
-      config.parameters.alphaAcsReplicationSupport match {
+      config.parameters.acsReplicationSupport match {
         case None =>
-        case Some(AlphaAcsReplicationConfig(source, _, _)) =>
+        case Some(AcsReplicationConfig(source, _, _)) =>
           if (source.acsBatchSize > source.acsReaderMaxQueueSize) {
             errors.addOne(
               s"Participant node $name ACS replication source ACS reader max queue size must be at least the ACS batch size"

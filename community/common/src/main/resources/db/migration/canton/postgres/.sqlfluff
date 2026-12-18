@@ -1,0 +1,7 @@
+[sqlfluff]
+dialect = postgres
+
+exclude_rules = ambiguous.column_count,
+  structure.column_order,
+  references.keywords,
+  postgres.excessive_locks

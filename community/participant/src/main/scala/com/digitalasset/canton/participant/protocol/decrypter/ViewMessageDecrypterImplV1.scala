@@ -5,6 +5,7 @@ package com.digitalasset.canton.participant.protocol.decrypter
 
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.checked
 import com.digitalasset.canton.concurrent.FutureSupervisor
 import com.digitalasset.canton.crypto.{
@@ -225,7 +226,7 @@ private[decrypter] class ViewMessageDecrypterImplV1(
       // so a mismatch is a malformed message.
       _ <- EitherT.cond[FutureUnlessShutdown](
         protocolVersion <= ProtocolVersion.v37 ||
-          viewTrees.sizeCompare(encryptedViewMessage.viewHashes) == 0,
+          viewTrees.sizeCompare(encryptedViewMessage.viewHashes) === 0,
         (),
         EncryptedViewMessageError.ViewHashesLengthMismatch(
           numViewTrees = viewTrees.size,
@@ -264,7 +265,7 @@ private[decrypter] class ViewMessageDecrypterImplV1(
     val isNew = promise.outcome(randomness)
     if (!isNew) {
       promise.unwrap.future.value match {
-        case Some(Success(Outcome(existingRandomness))) if existingRandomness != randomness =>
+        case Some(Success(Outcome(existingRandomness))) if existingRandomness =!= randomness =>
           ErrorUtil.internalError(
             new IllegalArgumentException(
               s"View $viewHash has multiple encryption keys associated with it"

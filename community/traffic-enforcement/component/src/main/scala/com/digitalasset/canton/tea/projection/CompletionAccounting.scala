@@ -45,13 +45,38 @@ object CompletionAccounting {
         case None => uncharged(UnchargedReason.MissingCorrelation)
         case Some(CorrelationAccount.NoAccountSelected) =>
           uncharged(UnchargedReason.NoAccountSelected)
-        case Some(CorrelationAccount.Account(accountId))
+        case Some(CorrelationAccount.Account(accountId, _))
             if record.accepted || policy.debitRejectedCompletions =>
           CompletionDecision.Debit(
             AccountDelta(accountId, TrafficDelta.debitBalanceDelta(record.paidTrafficCost.value))
           )
-        case Some(CorrelationAccount.Account(_)) =>
+        case Some(CorrelationAccount.Account(_, _)) =>
           uncharged(UnchargedReason.RejectedCompletionChargingDisabled)
       }
   }
+
+  /** Whether the projection deletes the correlation found for this completion.
+    *
+    * The participant releases undelivered sends right away so projection lag doesn't hold the
+    * user's balance. A client can then retry with the same change id and submission id before the
+    * projection reads the zero-cost rejection. The lookup finds the retry's row, and deleting it
+    * would leave the retry uncharged.
+    *
+    * We keep the row if the completion costs 0 and its record time is before the row's max
+    * sequencing time. This holds for a retry, but not for the original send's timeout rejection. If
+    * the release fails, the row blocks the submission id until pruning.
+    *
+    * No-account markers have no max sequencing time, so a stale rejection can delete a retry's
+    * marker. This only turns a skipped completion into a missing correlation.
+    */
+  def removesCorrelation(
+      event: ProjectionEvent.Completion,
+      correlation: SubmissionCorrelation,
+  ): Boolean =
+    event.record.paidTrafficCost.value > 0L || (correlation.account match {
+      case CorrelationAccount.Account(_, reservation) =>
+        // An overflow is past every representable expiry.
+        event.timestamp.safeAdd(SendReservation.margin).forall(_ >= reservation.expiresAt)
+      case CorrelationAccount.NoAccountSelected => true
+    })
 }

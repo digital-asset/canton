@@ -25,6 +25,7 @@ import com.digitalasset.canton.platform.store.backend.Conversions.{
   participantPermissionInt,
 }
 import com.digitalasset.canton.platform.store.dao.events.*
+import com.digitalasset.canton.platform.store.interning.StringInternalizingBuilderForIndexing
 import com.digitalasset.canton.protocol.UpdateId
 import com.digitalasset.canton.topology.SynchronizerId
 import com.digitalasset.canton.tracing.SerializableTraceContext
@@ -43,72 +44,75 @@ object UpdateToDbDto {
       translation: LfValueSerialization,
       compressionStrategy: CompressionStrategy,
       metrics: LedgerApiServerMetrics,
-  )(implicit mc: MetricsContext): Offset => Update => Iterator[DbDto] = { offset => tracedUpdate =>
-    val serializedTraceContext = SerializableTraceContext(
-      tracedUpdate.traceContext
-    ).toSerializedDamlProto
-    tracedUpdate match {
-      case u: CommandRejected =>
-        commandRejectedToDbDto(
-          metrics = metrics,
-          offset = offset,
-          serializedTraceContext = serializedTraceContext,
-          commandRejected = u,
-          isTransaction = u.isTransaction,
-        )
+  )(implicit
+      mc: MetricsContext
+  ): StringInternalizingBuilderForIndexing => Offset => Update => Iterator[DbDto] = {
+    implicit builder => offset => tracedUpdate =>
+      val serializedTraceContext = SerializableTraceContext(
+        tracedUpdate.traceContext
+      ).toSerializedDamlProto
+      tracedUpdate match {
+        case u: CommandRejected =>
+          commandRejectedToDbDto(
+            metrics = metrics,
+            offset = offset,
+            serializedTraceContext = serializedTraceContext,
+            commandRejected = u,
+            isTransaction = u.isTransaction,
+          )
 
-      case u: TopologyTransactionEffective =>
-        topologyTransactionToDbDto(
-          metrics = metrics,
-          offset = offset,
-          serializedTraceContext = serializedTraceContext,
-          topologyTransaction = u,
-        )
+        case u: TopologyTransactionEffective =>
+          topologyTransactionToDbDto(
+            metrics = metrics,
+            offset = offset,
+            serializedTraceContext = serializedTraceContext,
+            topologyTransaction = u,
+          )
 
-      case u: TransactionAccepted =>
-        transactionAcceptedToDbDto(
-          translation = translation,
-          compressionStrategy = compressionStrategy,
-          metrics = metrics,
-          offset = offset,
-          serializedTraceContext = serializedTraceContext,
-          transactionAccepted = u,
-        )
+        case u: TransactionAccepted =>
+          transactionAcceptedToDbDto(
+            translation = translation,
+            compressionStrategy = compressionStrategy,
+            metrics = metrics,
+            offset = offset,
+            serializedTraceContext = serializedTraceContext,
+            transactionAccepted = u,
+          )
 
-      case u: ReassignmentAccepted =>
-        reassignmentAcceptedToDbDto(
-          metrics = metrics,
-          offset = offset,
-          serializedTraceContext = serializedTraceContext,
-          reassignmentAccepted = u,
-        )
+        case u: ReassignmentAccepted =>
+          reassignmentAcceptedToDbDto(
+            metrics = metrics,
+            offset = offset,
+            serializedTraceContext = serializedTraceContext,
+            reassignmentAccepted = u,
+          )
 
-      case u: ParticipantEventUpdate =>
-        participantEventUpdateToDbDto(
-          metrics = metrics,
-          offset = offset,
-          serializedTraceContext = serializedTraceContext,
-          participantEventUpdate = u,
-        )
+        case u: ParticipantEventUpdate =>
+          participantEventUpdateToDbDto(
+            metrics = metrics,
+            offset = offset,
+            serializedTraceContext = serializedTraceContext,
+            participantEventUpdate = u,
+          )
 
-      case u: SequencerIndexMoved =>
-        // nothing to persist, this is only a synthetic DbDto to facilitate updating the StringInterning
-        Iterator(DbDto.SequencerIndexMoved(u.synchronizerId))
+        case u: SequencerIndexMoved =>
+          // nothing to persist, this is only a synthetic DbDto to facilitate updating the StringInterning
+          Iterator(DbDto.SequencerIndexMoved(u.synchronizerId, builder))
 
-      case _: EmptyAcsPublicationRequired => Iterator.empty
-      case _: LsuTimeReached => Iterator.empty
+        case _: EmptyAcsPublicationRequired => Iterator.empty
+        case _: LsuTimeReached => Iterator.empty
 
-      case _: CommitRepair =>
-        Iterator.empty
+        case _: CommitRepair =>
+          Iterator.empty
 
-      case u: ReceivedAcsCommitment =>
-        receivedAcsCommitmentToDbDto(
-          metrics = metrics,
-          offset = offset,
-          serializedTraceContext = serializedTraceContext,
-          receivedAcsCommitment = u,
-        )
-    }
+        case u: ReceivedAcsCommitment =>
+          receivedAcsCommitmentToDbDto(
+            metrics = metrics,
+            offset = offset,
+            serializedTraceContext = serializedTraceContext,
+            receivedAcsCommitment = u,
+          )
+      }
   }
 
   private def commandRejectedToDbDto(
@@ -117,7 +121,10 @@ object UpdateToDbDto {
       serializedTraceContext: Array[Byte],
       commandRejected: CommandRejected,
       isTransaction: Boolean,
-  )(implicit mc: MetricsContext): Iterator[DbDto] = {
+  )(implicit
+      mc: MetricsContext,
+      builder: StringInternalizingBuilderForIndexing,
+  ): Iterator[DbDto] = {
     withExtraMetricLabels(
       IndexerMetrics.Labels.grpcCode -> Status
         .fromCodeValue(commandRejected.reasonTemplate.code)
@@ -160,7 +167,10 @@ object UpdateToDbDto {
       offset: Offset,
       serializedTraceContext: Array[Byte],
       topologyTransaction: TopologyTransactionEffective,
-  )(implicit mc: MetricsContext): Iterator[DbDto] = {
+  )(implicit
+      mc: MetricsContext,
+      builder: StringInternalizingBuilderForIndexing,
+  ): Iterator[DbDto] = {
     incrementCounterForEvent(
       metrics.indexer,
       IndexerMetrics.Labels.eventType.topologyTransaction,
@@ -176,6 +186,7 @@ object UpdateToDbDto {
       event_sequential_id_first = 0, // this is filled later
       event_sequential_id_last = 0, // this is filled later
       transaction_hash = None,
+      builder = builder,
     )
 
     val events = topologyTransaction.events.iterator.flatMap {
@@ -192,6 +203,7 @@ object UpdateToDbDto {
             synchronizer_id = topologyTransaction.synchronizerId,
             record_time = topologyTransaction.recordTime.toMicros,
             trace_context = serializedTraceContext,
+            builder = builder,
           )
         )
         eventPartyToParticipant
@@ -208,6 +220,7 @@ object UpdateToDbDto {
           event_type = PersistentEventType.SynchronizerParameters.asInt,
           payload = payload.toByteArray,
           trace_context = serializedTraceContext,
+          builder = builder,
         )
     }
 
@@ -223,7 +236,10 @@ object UpdateToDbDto {
       receivedAcsCommitment: ReceivedAcsCommitment,
       offset: Offset,
       serializedTraceContext: Array[Byte],
-  )(implicit mc: MetricsContext): Iterator[DbDto] = {
+  )(implicit
+      mc: MetricsContext,
+      builder: StringInternalizingBuilderForIndexing,
+  ): Iterator[DbDto] = {
     incrementCounterForEvent(
       metrics.indexer,
       IndexerMetrics.Labels.eventType.acsCommitment,
@@ -241,6 +257,7 @@ object UpdateToDbDto {
       event_sequential_id_first = 0, // this is filled later
       event_sequential_id_last = 0, // this is filled later
       transaction_hash = None,
+      builder = builder,
     )
 
     val acsCommitment =
@@ -252,6 +269,7 @@ object UpdateToDbDto {
         record_time = receivedAcsCommitment.recordTime.toMicros,
         payload = receivedAcsCommitment.payload.toByteArray,
         trace_context = serializedTraceContext,
+        builder = builder,
       )
 
     Iterator(acsCommitment, transactionMeta)
@@ -264,7 +282,10 @@ object UpdateToDbDto {
       offset: Offset,
       serializedTraceContext: Array[Byte],
       transactionAccepted: TransactionAccepted,
-  )(implicit mc: MetricsContext): Iterator[DbDto] = {
+  )(implicit
+      mc: MetricsContext,
+      builder: StringInternalizingBuilderForIndexing,
+  ): Iterator[DbDto] = {
     withOptionalMetricLabels(
       IndexerMetrics.Labels.userId -> transactionAccepted.completionInfoO.map(
         _.userId
@@ -286,6 +307,7 @@ object UpdateToDbDto {
       event_sequential_id_first = 0, // this is filled later
       event_sequential_id_last = 0, // this is filled later
       transaction_hash = transactionAccepted.transactionHash.map(_.unwrap.toByteArray),
+      builder = builder,
     )
 
     val events: Iterator[DbDto] = transactionAccepted.transactionInfo.executionOrder.iterator
@@ -361,7 +383,7 @@ object UpdateToDbDto {
       transactionAccepted: TransactionAccepted,
       nodeId: NodeId,
       create: Create,
-  ): Iterator[DbDto] = {
+  )(implicit builder: StringInternalizingBuilderForIndexing): Iterator[DbDto] = {
     val templateId = templateIdWithPackageName(create)
     val contractInfo = transactionAccepted.contractInfos
       .getOrElse(
@@ -437,7 +459,7 @@ object UpdateToDbDto {
       nodeId: NodeId,
       exercise: Exercise,
       lastDescendantNodeId: NodeId,
-  ): Iterator[DbDto] = {
+  )(implicit builder: StringInternalizingBuilderForIndexing): Iterator[DbDto] = {
     val (exerciseArgument, exerciseResult, _) =
       translation.serialize(exercise)
     val templateId = templateIdWithPackageName(exercise)
@@ -531,7 +553,10 @@ object UpdateToDbDto {
       offset: Offset,
       serializedTraceContext: Array[Byte],
       reassignmentAccepted: ReassignmentAccepted,
-  )(implicit mc: MetricsContext): Iterator[DbDto] = {
+  )(implicit
+      mc: MetricsContext,
+      builder: StringInternalizingBuilderForIndexing,
+  ): Iterator[DbDto] = {
     withOptionalMetricLabels(
       IndexerMetrics.Labels.userId -> reassignmentAccepted.optCompletionInfo.map(
         _.userId
@@ -586,6 +611,7 @@ object UpdateToDbDto {
       event_sequential_id_first = 0, // this is filled later
       event_sequential_id_last = 0, // this is filled later
       transaction_hash = None,
+      builder = builder,
     )
 
     // TransactionMeta DTO must come last in this sequence
@@ -600,7 +626,7 @@ object UpdateToDbDto {
       serializedTraceContext: Array[Byte],
       reassignmentAccepted: ReassignmentAccepted,
       unassign: Reassignment.Unassign,
-  ): Iterator[DbDto] =
+  )(implicit builder: StringInternalizingBuilderForIndexing): Iterator[DbDto] =
     DbDto.unassignDbDtos(
       event_offset = offset.unwrap,
       update_id = reassignmentAccepted.updateId.toProtoPrimitive.toByteArray,
@@ -631,7 +657,7 @@ object UpdateToDbDto {
       serializedTraceContext: Array[Byte],
       reassignmentAccepted: ReassignmentAccepted,
       assign: Reassignment.Assign,
-  ): Iterator[DbDto] =
+  )(implicit builder: StringInternalizingBuilderForIndexing): Iterator[DbDto] =
     DbDto.assignDbDtos(
       event_offset = offset.unwrap,
       update_id = reassignmentAccepted.updateId.toProtoPrimitive.toByteArray,
@@ -662,7 +688,10 @@ object UpdateToDbDto {
       offset: Offset,
       serializedTraceContext: Array[Byte],
       participantEventUpdate: ParticipantEventUpdate,
-  )(implicit mc: MetricsContext): Iterator[DbDto] = {
+  )(implicit
+      mc: MetricsContext,
+      builder: StringInternalizingBuilderForIndexing,
+  ): Iterator[DbDto] = {
     incrementCounterForEvent(
       metrics.indexer,
       IndexerMetrics.Labels.eventType.participantEventContractUpdate,
@@ -677,6 +706,7 @@ object UpdateToDbDto {
       event_sequential_id_first = 0, // this is filled later
       event_sequential_id_last = 0, // this is filled later
       transaction_hash = None,
+      builder = builder,
     )
     participantEventUpdate.events.iterator.flatMap {
       case a: ParticipantEvent.Added =>
@@ -762,7 +792,7 @@ object UpdateToDbDto {
       isTransaction: Boolean,
       serializedTraceContext: Array[Byte],
       transactionHash: Option[Hash],
-  ): DbDto.CommandCompletion = {
+  )(implicit builder: StringInternalizingBuilderForIndexing): DbDto.CommandCompletion = {
     val (deduplicationOffset, deduplicationDurationSeconds, deduplicationDurationNanos) =
       completionInfo.optDeduplicationPeriod
         .map {
@@ -798,6 +828,7 @@ object UpdateToDbDto {
       trace_context = serializedTraceContext,
       traffic_cost = completionInfo.paidTrafficCost.value,
       transaction_hash = transactionHash.map(_.unwrap.toByteArray),
+      builder = builder,
     )
   }
 }

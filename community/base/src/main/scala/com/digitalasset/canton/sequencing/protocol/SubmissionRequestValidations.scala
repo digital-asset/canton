@@ -4,12 +4,16 @@
 package com.digitalasset.canton.sequencing.protocol
 
 import cats.data.EitherT
+import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
+import com.digitalasset.canton.protocol.SynchronizerParameters.MaxRequestSize
 import com.digitalasset.canton.sequencing.client.SendAsyncClientError
 import com.digitalasset.canton.topology.Member
 import com.digitalasset.canton.topology.client.TopologySnapshot
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.version.ProtocolVersion
 import com.digitalasset.nonempty.NonEmpty
 
 import scala.concurrent.ExecutionContext
@@ -53,7 +57,7 @@ object SubmissionRequestValidations {
           registeredMembers <- snapshot.areMembersKnown(allMembers)
         } yield {
           Either.cond(
-            registeredMembers.sizeCompare(allMembers) == 0,
+            registeredMembers.sizeCompare(allMembers) === 0,
             (), {
               val unregisteredRecipients = allRecipients.diff(registeredMembers)
               val unregisteredSenders = senders.diff(registeredMembers)
@@ -71,6 +75,20 @@ object SubmissionRequestValidations {
     */
   def checkToAtMostOneMediator(submissionRequest: SubmissionRequest): Boolean =
     submissionRequest.batch.allMediatorRecipients.sizeIs <= 1
+
+  /** Checks that the decompressed sizes that the envelopes of the submission request declare sum to
+    * at most `maxRequestSize`.
+    */
+  def checkDeclaredDecompressedSize(
+      submissionRequest: SubmissionRequest,
+      maxRequestSize: MaxRequestSize,
+      protocolVersion: ProtocolVersion,
+  ): Either[String, Unit] =
+    if (protocolVersion < ProtocolVersion.declaredViewDecompressedSize) Either.unit
+    else
+      maxRequestSize
+        .checkSum(submissionRequest.batch.envelopes.map(_.decompressedSize))
+        .leftMap(error => s"The envelopes declare $error.")
 
   sealed trait MemberCheckError {
     def toSequencerDeliverError: SequencerDeliverError

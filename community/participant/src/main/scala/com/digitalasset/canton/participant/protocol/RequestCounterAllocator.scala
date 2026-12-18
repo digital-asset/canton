@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.protocol
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.{ErrorUtil, Mutex}
@@ -111,7 +112,7 @@ class RequestCounterAllocatorImpl(
         )
 
         val boundSC = boundSequenceCounter
-        if (sc == boundSC - 1) {
+        if (sc === boundSC - 1) {
           logger.debug(
             s"Repeated call to allocate request counter for sequencer counter $sc. Re-used request counter ${nextRc - 1}"
           )
@@ -139,7 +140,7 @@ class RequestCounterAllocatorImpl(
         s"No more request counters can be allocated because the request counters have reached ${RequestCounter.MaxValue - 1}.",
       )
       ErrorUtil.requireArgument(
-        rc == nextRequestCounter,
+        rc === nextRequestCounter,
         s"Cannot skip request counter $rc other than the next request counter $nextRc",
       )
 

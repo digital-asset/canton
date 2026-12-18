@@ -5,6 +5,7 @@ package com.digitalasset.canton.util.retry
 
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.flatMap.*
 import com.digitalasset.canton.concurrent.Threading
 import com.digitalasset.canton.lifecycle.{CloseContext, UnlessShutdown}
@@ -82,7 +83,8 @@ object RetryEither {
                       s"Operation $operationName failed, retrying in ${waitInMs}ms: $err",
                     )
                     Threading.sleep(waitInMs)
-                    val nextRetry = if (retryCount == Int.MaxValue) Int.MaxValue else retryCount - 1
+                    val nextRetry =
+                      if (retryCount === Int.MaxValue) Int.MaxValue else retryCount - 1
                     Right(Left(nextRetry))
                   }
                 }

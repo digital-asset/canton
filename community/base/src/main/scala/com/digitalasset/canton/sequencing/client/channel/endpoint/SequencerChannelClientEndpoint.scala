@@ -4,9 +4,10 @@
 package com.digitalasset.canton.sequencing.client.channel.endpoint
 
 import cats.data.EitherT
+import cats.syntax.either.*
 import com.digitalasset.canton.config.ProcessingTimeout
+import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
 import com.digitalasset.canton.crypto.*
-import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.lifecycle.{FutureUnlessShutdown, HasRunOnClosing}
 import com.digitalasset.canton.logging.NamedLoggerFactory
@@ -15,6 +16,7 @@ import com.digitalasset.canton.sequencing.channel.ConnectToSequencerChannelReque
 import com.digitalasset.canton.sequencing.channel.ConnectToSequencerChannelRequest.Payload
 import com.digitalasset.canton.sequencing.client.SubscriptionCloseReason
 import com.digitalasset.canton.sequencing.client.channel.SequencerChannelProtocolProcessor
+import com.digitalasset.canton.sequencing.client.channel.SequencerChannelProtocolProcessor.SendPayloadError
 import com.digitalasset.canton.sequencing.client.channel.endpoint.SequencerChannelClientEndpoint.{
   OnSentMessageForTesting,
   versionedResponseTraceContext,
@@ -49,10 +51,10 @@ import scala.concurrent.ExecutionContext
   *   1. the SequencerChannelProtocolProcessor provided by the SequencerChannelClient caller
   *
   * To that end, this channel endpoint transitions through several stages: Bootstrapping the channel
-  * which establishes unsecured member-to-member communication (the connected stage), followed by
-  * setting up a session key to secure it (the securely connected stage). Next, the sequencer
-  * channel client user such as the Online Party Replication can start exchanging their messages
-  * transparently and securely through the sequencer channel protocol processor.
+  * which establishes unsecured member-to-member communication, followed by setting up a session key
+  * to secure it (the securely connected stage). Next, the sequencer channel client user such as the
+  * Online Party Replication can start exchanging their messages transparently and securely through
+  * the sequencer channel protocol processor.
   *
   * @param channelId
   *   Unique channel identifier known to both channel endpoints.
@@ -66,14 +68,12 @@ import scala.concurrent.ExecutionContext
   * @param isSessionKeyOwner
   *   Whether this endpoint is responsible for generating the session key.
   * @param synchronizerCryptoApi
-  *   Provides the crypto API for symmetric and asymmetric encryption operations.
+  *   Provides the crypto API for symmetric and asymmetric encryption and for signing.
   * @param protocolVersion
   *   Used for the proto messages versioning.
   * @param maxBytesToDecompress
   *   Upper bound on the decompressed size of payloads received via the channel, derived from the
   *   synchronizer `maxRequestSize` parameter.
-  * @param timestamp
-  *   Determines the public key for asymmetric encryption.
   * @param onSentMessage
   *   Message notification for testing purposes only; None for production.
   */
@@ -84,7 +84,6 @@ private[channel] final class SequencerChannelClientEndpoint(
     processor: SequencerChannelProtocolProcessor,
     val synchronizerCryptoApi: SynchronizerCryptoClient,
     isSessionKeyOwner: Boolean,
-    timestamp: CantonTimestamp,
     protocolVersion: ProtocolVersion,
     maxBytesToDecompress: MaxBytesToDecompress,
     context: CancellableContext,
@@ -102,14 +101,20 @@ private[channel] final class SequencerChannelClientEndpoint(
   override protected def useManualFlowControl: Boolean = false
 
   private val security: SequencerChannelSecurity =
-    new SequencerChannelSecurity(synchronizerCryptoApi, protocolVersion, timestamp)
+    new SequencerChannelSecurity(
+      synchronizerCryptoApi,
+      protocolVersion,
+      channelId,
+      member,
+      connectTo,
+    )
 
   /** Keeps track of this endpoint's channel stage. */
   private val stage: AtomicReference[ChannelStage] = {
     val initialStage = new ChannelStageBootstrap(
       isSessionKeyOwner,
-      connectTo,
       ChannelStage.InternalData(
+        channelId,
         security,
         protocolVersion,
         processor,
@@ -123,6 +128,7 @@ private[channel] final class SequencerChannelClientEndpoint(
   private val requestObserver =
     new SingleUseCell[StreamObserver[v30.ConnectToSequencerChannelRequest]]
 
+  @SuppressWarnings(Array("org.wartremover.warts.Equals"))
   private def trySetRequestObserver(
       observer: StreamObserver[v30.ConnectToSequencerChannelRequest]
   )(implicit traceContext: TraceContext): Unit =
@@ -130,7 +136,7 @@ private[channel] final class SequencerChannelClientEndpoint(
       .putIfAbsent(observer)
       .foreach(observerAlreadySet =>
         ErrorUtil.requireState(
-          observerAlreadySet == observer,
+          observerAlreadySet eq observer,
           "Request observer already set to a different observer - coding bug",
         )
       )
@@ -188,6 +194,7 @@ private[channel] final class SequencerChannelClientEndpoint(
     * This method is assumed to be thread-safe, meaning it is invoked once per message and completes
     * fully. State that gets mutated through this method alone is supposed to be safe.
     */
+  @SuppressWarnings(Array("org.wartremover.warts.Equals"))
   override protected def callHandler: Traced[v30.ConnectToSequencerChannelResponse] => EitherT[
     FutureUnlessShutdown,
     String,
@@ -205,7 +212,7 @@ private[channel] final class SequencerChannelClientEndpoint(
 
       _ = stage.set(newStage)
 
-      _ <- EitherTUtil.ifThenET(currentStage != newStage)(newStage.initialization())
+      _ <- EitherTUtil.ifThenET(currentStage ne newStage)(newStage.initialization())
 
     } yield ()
   }
@@ -221,8 +228,11 @@ private[channel] final class SequencerChannelClientEndpoint(
         logger.warn(err)
         EitherT.leftT[FutureUnlessShutdown, Unit](err)
 
-      case (Some(_), currentStage: ChannelStageConnected)
-          if message.request.isInstanceOf[Payload] =>
+      case (
+            Some(_),
+            currentStage @ (_: ChannelStageAwaitingSessionKey |
+            _: ChannelStageAwaitingSessionKeyAck),
+          ) if message.request.isInstanceOf[Payload] =>
         val err =
           s"Attempt to send $operation before channel is ready while in stage $currentStage}"
         logger.warn(err)
@@ -236,40 +246,69 @@ private[channel] final class SequencerChannelClientEndpoint(
         EitherTUtil.unitUS[String]
     }
 
+  private def securelyConnectedStage: Option[ChannelStageSecurelyConnected] =
+    stage.get() match {
+      case securelyConnected: ChannelStageSecurelyConnected => Some(securelyConnected)
+      case _ => None
+    }
+
+  /** Largest payload that the channel accepts whatever its content, or None before the members have
+    * been securely connected.
+    */
+  private[channel] def maxPayloadSize: Option[NonNegativeInt] =
+    securelyConnectedStage.map(connected =>
+      SequencerChannelClientEndpoint.maxPayloadSize(
+        connected.sequencerMaxRequestSize,
+        maxBytesToDecompress,
+      )
+    )
+
   /** Sends payloads to channel.
     *
     * This method is intended to be used by the sequencer channel client user through the processor.
+    * Rejects a payload that the receiving member would not decompress, or whose request the
+    * sequencer would not accept.
     */
   private[channel] def sendPayload(operation: String, payload: ByteString)(implicit
       traceContext: TraceContext
-  ): EitherT[FutureUnlessShutdown, String, Unit] = {
-    val isSecurelyConnected = stage.get() match {
-      case _: ChannelStageSecurelyConnected => true
-      case _ => false
-    }
+  ): EitherT[FutureUnlessShutdown, SendPayloadError, Unit] =
     for {
-      _ <- EitherT.cond[FutureUnlessShutdown](
-        isSecurelyConnected,
-        (), {
+      securelyConnected <- EitherT.fromOption[FutureUnlessShutdown](
+        securelyConnectedStage, {
           val err =
             s"Attempt to send payload with $operation before members have been securely connected"
           logger.warn(err)
-          err
+          SendPayloadError.Failed(err): SendPayloadError
         },
+      )
+      _ <- EitherT.cond[FutureUnlessShutdown](
+        payload.size <= maxBytesToDecompress.limit.unwrap,
+        (),
+        SendPayloadError.PayloadTooLarge(
+          s"Payload with $operation has ${payload.size} bytes, above the limit of " +
+            s"${maxBytesToDecompress.limit} bytes that the receiving member decompresses"
+        ): SendPayloadError,
       )
       message = new HasToByteString {
         override def toByteString: ByteString = ByteStringUtil.compressZstd(payload)
       }
-      encrypted <- security.encrypt(message).leftMap(_.toString)
-      _ <- sendMessage(
-        operation,
-        ConnectToSequencerChannelRequest.payload(
-          encrypted.ciphertext,
-          protocolVersion,
-        ),
+      encrypted <- EitherT.fromEither[FutureUnlessShutdown](
+        security
+          .encrypt(message)
+          .leftMap(error => SendPayloadError.Failed(error.toString): SendPayloadError)
       )
+      request = ConnectToSequencerChannelRequest.payload(encrypted.ciphertext, protocolVersion)
+      requestSize = request.toProtoV30.serializedSize
+      _ <- EitherT.cond[FutureUnlessShutdown](
+        requestSize <= securelyConnected.sequencerMaxRequestSize.unwrap,
+        (),
+        SendPayloadError.PayloadTooLarge(
+          s"Payload with $operation needs a request of $requestSize bytes, above the " +
+            s"sequencer's message size limit of ${securelyConnected.sequencerMaxRequestSize} bytes"
+        ): SendPayloadError,
+      )
+      _ <- sendMessage(operation, request).leftMap(SendPayloadError.Failed(_): SendPayloadError)
     } yield ()
-  }
 
   /** Sends channel completion */
   private[channel] def sendCompleted(status: String)(implicit
@@ -314,4 +353,21 @@ private[channel] object SequencerChannelClientEndpoint {
     (value: v30.ConnectToSequencerChannelResponse) => value.traceContext
 
   type OnSentMessageForTesting = ConnectToSequencerChannelRequest => Unit
+
+  /** Upper bound on what encryption and the request add to a compressed payload. */
+  private val RequestOverheadBytes: Long = 1024L
+
+  /** Largest payload whose request stays within the sequencer's limit even if compression does not
+    * shrink it: zstd adds at most 1/256 of the payload plus a constant that the overhead covers.
+    */
+  private[endpoint] def maxPayloadSize(
+      sequencerMaxRequestSize: NonNegativeInt,
+      maxBytesToDecompress: MaxBytesToDecompress,
+  ): NonNegativeInt = {
+    val withinSequencerLimit =
+      (sequencerMaxRequestSize.unwrap.toLong - RequestOverheadBytes).max(0L) * 256L / 257L
+    NonNegativeInt.tryCreate(
+      withinSequencerLimit.min(maxBytesToDecompress.limit.unwrap.toLong).toInt
+    )
+  }
 }

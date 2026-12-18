@@ -46,19 +46,6 @@ trait StreamTracker[K, I] extends AutoCloseable {
 }
 
 object StreamTracker {
-  def withTimer[Key, Item](
-      timer: java.util.Timer,
-      itemKey: Item => Option[Key],
-      inFlightCounter: InFlight,
-      loggerFactory: NamedLoggerFactory,
-  ): StreamTracker[Key, Item] =
-    new StreamTrackerImpl(
-      new CancellableTimeoutSupportImpl(timer, loggerFactory),
-      itemKey,
-      inFlightCounter,
-      loggerFactory,
-    )
-
   def owner[Key, Item](
       trackerThreadName: String,
       itemKey: Item => Option[Key],

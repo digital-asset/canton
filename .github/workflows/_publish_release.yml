@@ -48,13 +48,13 @@ jobs:
     runs-on: ${{ inputs.runner }}
     env:
       # Needed by scripts/ci/publish-to-github.sh to detect formal release tags
-      CIRCLE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+      RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
       OCI_REGISTRY: europe-docker.pkg.dev
     steps:
       - name: Checkout
         uses: actions/checkout@v5
         with:
-          fetch-depth: 0
+          fetch-depth: 1
 
       - name: Prepare GPG home
         shell: bash
@@ -127,7 +127,7 @@ jobs:
           release_suffix: ${{ steps.release_suffix.outputs.release_suffix }}
 
       - name: Publish API artifacts to stable GAR
-        if: ${{ !inputs.is_nightly_workflow && !inputs.is_manual }}
+        if: ${{ !inputs.is_nightly_workflow && !inputs.is_manual && startsWith(github.ref, 'refs/tags/v') }}
         uses: ./.github/actions/publish/publish_api_to_gar
         with:
           gar_maven_repo_url: https://europe-maven.pkg.dev/da-images/public-maven

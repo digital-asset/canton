@@ -3,6 +3,8 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data
 
+import cats.Eq
+
 // The trick to have opaque subtypes of JVM-native types in Scala 2 is relatively simple:
 //  provide only a constraint on the type without defining it explicitly, and construct it
 //  via `asInstanceOf` from the concrete type.
@@ -14,6 +16,11 @@ package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewo
 
 @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
 object BftOrderingIdentifiers {
+
+  implicit val eqBftNodeId: Eq[BftNodeId] = Eq.fromUniversalEquals
+  implicit val eqEpochNumber: Eq[EpochNumber] = Eq.fromUniversalEquals
+  implicit val eqBlockNumber: Eq[BlockNumber] = Eq.fromUniversalEquals
+  implicit val eqViewNumber: Eq[ViewNumber] = Eq.fromUniversalEquals
 
   /** A low-overhead symbolic identifier for a BFT ordering node, treated as opaque. When we refer
     * to a whole sequencer node, we use `SequencerId` instead. `Peer` refers to a BFT ordering node
@@ -54,6 +61,7 @@ object BftOrderingIdentifiers {
   type ViewNumber <: Long
   object ViewNumber {
     val First: ViewNumber = ViewNumber(0L)
+    val Invalid: ViewNumber = ViewNumber(-1L)
     def apply(x: Long): ViewNumber = x.asInstanceOf[ViewNumber]
   }
 

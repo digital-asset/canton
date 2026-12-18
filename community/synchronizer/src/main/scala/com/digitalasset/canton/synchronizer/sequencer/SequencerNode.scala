@@ -6,6 +6,7 @@ package com.digitalasset.canton.synchronizer.sequencer
 import cats.Eval
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.daml.grpc.adapter.ExecutionSequencerFactory
 import com.digitalasset.canton.admin.sequencer.v30.SequencerStatusServiceGrpc
 import com.digitalasset.canton.auth.CantonAdminTokenDispenser
@@ -32,7 +33,10 @@ import com.digitalasset.canton.lifecycle.{
   PromiseUnlessShutdown,
 }
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
-import com.digitalasset.canton.networking.grpc.ratelimiting.ActiveRequestCounterInterceptor
+import com.digitalasset.canton.networking.grpc.ratelimiting.{
+  ActiveRequestCounterInterceptor,
+  IpAwareRateLimitInterceptor,
+}
 import com.digitalasset.canton.networking.grpc.{CantonGrpcUtil, CantonMutableHandlerRegistry}
 import com.digitalasset.canton.protocol.SynchronizerParameters.MaxRequestSize
 import com.digitalasset.canton.protocol.SynchronizerParametersLookup.SequencerSynchronizerParameters
@@ -71,6 +75,7 @@ import com.digitalasset.canton.synchronizer.sequencer.admin.grpc.{
 }
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.bindings.canton.sequencing.BftSequencerFactory
 import com.digitalasset.canton.synchronizer.sequencer.config.{
+  LsuSequencingBoundsOverride,
   SequencerNodeConfig,
   SequencerNodeParameters,
 }
@@ -133,11 +138,63 @@ import org.apache.pekko.stream.scaladsl.Source
 
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.atomic.AtomicReference
+import scala.concurrent.ExecutionContext
 import scala.util.chaining.*
 
 object SequencerNodeBootstrap {
 
   val LoggerFactoryKeyName: String = "sequencer"
+
+  private[sequencer] def validateLsuSuccessorInitialization(
+      isLsuSuccessorInit: Boolean,
+      ignoreLsuPsidCheck: Boolean,
+      boundsOverrideO: Option[LsuSequencingBoundsOverride],
+      psid: PhysicalSynchronizerId,
+      synchronizerTopologyStore: TopologyStore[SynchronizerStore],
+  )(implicit
+      traceContext: TraceContext,
+      ec: ExecutionContext,
+  ): EitherT[FutureUnlessShutdown, String, Unit] =
+    (isLsuSuccessorInit, ignoreLsuPsidCheck, boundsOverrideO) match {
+      case (true, true, None) =>
+        EitherT.leftT[FutureUnlessShutdown, Unit](
+          "Ignoring the LSU PSID check requires an LSU sequencing bounds override"
+        )
+      case (true, true, Some(boundsOverride)) =>
+        // LSU roll forward DR successor init: allow bypassing
+        //  the LSU announcement topology snapshot check.
+        LsuSequencingBounds
+          .create(boundsOverride, synchronizerTopologyStore)
+          .map(_ => ())
+      case (true, _, boundsOverrideO) =>
+        // All other LSU successor init cases require an announcement and
+        //  sequencing bounds derived for the initialized successor.
+        for {
+          _ <- synchronizerTopologyStore
+            .requireLsuAnnouncement(psid)
+            .leftSemiflatMap(err => FutureUnlessShutdown.failed(err.asGrpcError))
+          // Check the store's explicit predecessor-announcement lookup rather than inferring
+          //  announcement presence from the optional result of bounds derivation.
+          _ <- EitherT.fromOptionF(
+            synchronizerTopologyStore.findUpgradeTimeFromPredecessor(),
+            s"The topology snapshot does not contain an LSU announcement for successor $psid",
+          )
+          _ <- boundsOverrideO match {
+            case Some(_) =>
+              // This path requires an LSU announcement, so a configured override always
+              //  conflicts. Reject it before persisting initialization.
+              EitherT.leftT[FutureUnlessShutdown, Unit](
+                "LsuSequencingBoundsOverride cannot be set if an LSU announcement exists in the topology store"
+              )
+            case None =>
+              // The topology-derived bounds have already been validated above.
+              EitherT.rightT[FutureUnlessShutdown, String](())
+          }
+        } yield ()
+      case _ =>
+        // Non-LSU: skip the LSU announcement check.
+        EitherT.rightT[FutureUnlessShutdown, String](())
+    }
 }
 
 class SequencerNodeBootstrap(
@@ -203,7 +260,7 @@ class SequencerNodeBootstrap(
 
   override protected def lookupTopologyClient(
       psid: PhysicalSynchronizerId
-  ): Option[SynchronizerTopologyClient] = topologyClient.get.filter(_.psid == psid)
+  ): Option[SynchronizerTopologyClient] = topologyClient.get.filter(_.psid === psid)
 
   override protected def lookupSynchronizerTimeTracker(
       psid: PhysicalSynchronizerId
@@ -217,7 +274,7 @@ class SequencerNodeBootstrap(
     synchronizerId =>
       synchronizerTopologyManager.get
         .map(_.psid)
-        .filter(_.logical == synchronizerId)
+        .filter(_.logical === synchronizerId)
 
   private class WaitForSequencerToSynchronizerInit(
       storage: Storage,
@@ -340,6 +397,7 @@ class SequencerNodeBootstrap(
               topologyStore,
               topologyAndSequencerSnapshot = None,
               ignoreLsuPsidCheck = false,
+              isLsuSuccessorInit = false,
             )
           )
 
@@ -402,7 +460,8 @@ class SequencerNodeBootstrap(
           result.synchronizerTopologyStore,
           nonInitializedSequencerNodeServer.getAndSet(None),
           result.topologyAndSequencerSnapshot,
-          result.ignoreLsuPsidCheck,
+          ignoreLsuPsidCheck = result.ignoreLsuPsidCheck,
+          isLsuSuccessorInit = result.isLsuSuccessorInit,
           () =>
             finalizeInitialization(
               result.synchronizerTopologyStore.storeId.psid,
@@ -455,6 +514,7 @@ class SequencerNodeBootstrap(
             topologyStore,
             Some(request.topologySnapshot -> request.sequencerSnapshot),
             ignoreLsuPsidCheck = request.ignoreLsuPsidCheck,
+            isLsuSuccessorInit = request.isLsuSuccessorInit,
           )
         }.map { _ =>
           InitializeSequencerResponse(replicated = config.replication.exists(_.isEnabled))
@@ -462,6 +522,15 @@ class SequencerNodeBootstrap(
       }
   }
 
+  /** Validates and applies the initialization snapshot, then starts the sequencer runtime.
+    *
+    * Initialization is finalized only after snapshot validation and runtime setup succeed.
+    *
+    * @param ignoreLsuPsidCheck
+    *   whether to skip LSU PSID consistency validation for disaster recovery initialization.
+    * @param isLsuSuccessorInit
+    *   whether the sequencer is being initialized as an LSU successor.
+    */
   private class StartupNode(
       storage: Storage,
       indexedStringStore: IndexedStringStore,
@@ -479,6 +548,7 @@ class SequencerNodeBootstrap(
         (Source[GenericStoredTopologyTransaction, NotUsed], Option[SequencerSnapshot])
       ],
       ignoreLsuPsidCheck: Boolean,
+      isLsuSuccessorInit: Boolean,
       finalizeInitialization: () => EitherT[FutureUnlessShutdown, String, Unit],
       healthReporter: GrpcHealthReporter,
       healthService: DependenciesHealthService,
@@ -524,7 +594,7 @@ class SequencerNodeBootstrap(
                   _ <- topologySnapshotValidator.validateAndApplyInitialTopologySnapshot(
                     initialTopologyTransactions.map { stored =>
                       stored.mapping.restrictedToSynchronizer.foreach(synchronizerIdFromMapping =>
-                        if (synchronizerIdFromMapping != synchronizerId) {
+                        if (synchronizerIdFromMapping =!= synchronizerId) {
                           throw TopologyManagerError.InvalidSynchronizer
                             .Failure(synchronizerIdFromMapping)
                             .asGrpcError
@@ -534,6 +604,13 @@ class SequencerNodeBootstrap(
                     }
                   )
 
+                  _ <- SequencerNodeBootstrap.validateLsuSuccessorInitialization(
+                    isLsuSuccessorInit = isLsuSuccessorInit,
+                    ignoreLsuPsidCheck = ignoreLsuPsidCheck,
+                    config.parameters.lsuRepair.lsuSequencingBoundsOverride,
+                    psid,
+                    synchronizerTopologyStore,
+                  )
                   _ <- MonadUtil.when(config.topology.checkInitialTopologySnapshotConsistency)(
                     synchronizerTopologyStore
                       .checkConsistency(
@@ -559,7 +636,12 @@ class SequencerNodeBootstrap(
                     snapshot =>
                       val epsilon = crypto.staticSynchronizerParameters.topologyChangeDelay
                       latestSequencerEventTimestamp.flatMap(latestSequencerEventTimestampValue =>
-                        Option.when(latestSequencerEventTimestampValue + epsilon > snapshot.lastTs)(
+                        // a timestamp beyond the range lies after every snapshot timestamp
+                        Option.when(
+                          latestSequencerEventTimestampValue
+                            .safeAdd(epsilon)
+                            .forall(_ > snapshot.lastTs)
+                        )(
                           latestSequencerEventTimestampValue
                         )
                       )
@@ -720,6 +802,7 @@ class SequencerNodeBootstrap(
             parameters.batchingConfig,
             synchronizerLoggerFactory,
             topologyProcessor,
+            authConfig = config.publicApi.auth,
           )
 
           // Session signing keys are used only if they are configured in Canton's configuration file.
@@ -754,6 +837,7 @@ class SequencerNodeBootstrap(
             futureSupervisor,
             loggerFactory,
           )
+          _ = addCloseable(syncCryptoForAuthentication)
 
           authenticationConfig = SequencerAuthenticationConfig(
             config.publicApi.nonceExpirationInterval,
@@ -775,11 +859,18 @@ class SequencerNodeBootstrap(
               synchronizerLoggerFactory,
             )
 
-          sequencerChannelServiceO = parameters.alphaSequencerChannelSupport.flatMap(
-            channelsConfig =>
-              Option.when(psid.protocolVersion >= ProtocolVersion.sequencerChannel)(
+          memberAuthenticationStore = new MemberAuthenticationStore(
+            parameters.maxAuthTokensPerMember,
+            loggerFactory,
+          )
+
+          sequencerChannelServiceO = for {
+            channelsConfig <- parameters.sequencerChannelSupport
+            sequencerChannelService <-
+              Option.when(psid.protocolVersion >= ProtocolVersion.v38)(
                 GrpcSequencerChannelService(
                   authenticationConfig.check,
+                  memberAuthenticationStore,
                   clock,
                   staticSynchronizerParameters.protocolVersion,
                   parameters.processingTimeouts,
@@ -787,17 +878,14 @@ class SequencerNodeBootstrap(
                   loggerFactory,
                 )
               )
-          )
+          } yield sequencerChannelService
 
           sequencerServiceCell = new SingleUseCell[GrpcSequencerService]
 
           authenticationServices = {
             val authenticationService = memberAuthServiceFactory.createAndSubscribe(
               syncCryptoForAuthentication,
-              new MemberAuthenticationStore(
-                parameters.maxAuthTokensPerMember,
-                loggerFactory,
-              ),
+              memberAuthenticationStore,
               // closing the subscription when the token expires will force the client to try to reconnect
               // immediately and notice it is unauthenticated, which will cause it to also start re-authenticating
               // it's important to disconnect the member AFTER we expired the token, as otherwise, the member
@@ -819,6 +907,7 @@ class SequencerNodeBootstrap(
                 staticSynchronizerParameters.protocolVersion,
                 disableReleaseVersionHandshakeCheck =
                   parameters.disableReleaseVersionHandshakeCheck,
+                minimumClientBinaryVersion = parameters.minimumClientBinaryVersion,
                 sequencerLimits = config.sequencerLimits,
                 loggerFactory,
               )
@@ -869,68 +958,70 @@ class SequencerNodeBootstrap(
             topologyStateForInitializationService,
             loggerFactory,
             config.acknowledgementsConflateWindow,
+            futureSupervisor,
           )
           _ = sequencerServiceCell.putIfAbsent(sequencerService)
 
-          directPool = new DirectSequencerConnectionPool(
-            sequencer,
-            psid,
-            sequencerId,
-            staticSynchronizerParameters,
-            parameters.processingTimeouts,
-            loggerFactory,
-          )
-
           _ = addCloseable(sequencedEventStore)
-          sequencerClient = new SequencerClientImplPekko[
-            DirectSequencerConnection.SubscriptionError
-          ](
-            psid,
-            sequencerId,
-            SequencerClient.wrapConnection(directPool.directConnection),
-            SequencerClient.SequencerTransports.default,
-            connectionPool = directPool,
-            parameters.sequencerClient,
-            synchronizerParamsLookup,
-            parameters.processingTimeouts,
-            // The sequencer trusts its own events (already size-checked), so we skip validation.
-            // The decompression limit is just an unused fallback (see `validatePekko`).
-            SequencedEventValidatorFactory.noValidation(
+          sequencerClient = {
+            val directPool = new DirectSequencerConnectionPool(
+              sequencer,
               psid,
-              implicit traceContext =>
-                if (psid.protocolVersion > ProtocolVersion.v37)
-                  synchronizerParamsLookup
-                    .getApproximateOrDefaultValue(warnOnUsingDefaults = false)
-                    .map(parameters =>
-                      DecompressionPolicy.Cumulative(
-                        MaxBytesToDecompress(parameters.maxRequestSize.value)
-                      )
-                    )
-                else FutureUnlessShutdown.pure(DecompressionPolicy.MaxValueUnsafe),
-              warn = false,
-            ),
-            clock,
-            RequestSigner(syncCryptoWithOptionalSessionKeys, loggerFactory),
-            sequencedEventStore,
-            new SendTracker(
-              Map(),
-              SendTrackerStore(),
-              arguments.metrics.sequencerClient,
+              sequencerId,
+              staticSynchronizerParameters,
+              parameters.processingTimeouts,
               loggerFactory,
-              timeouts,
+            )
+            new SequencerClientImplPekko[
+              DirectSequencerConnection.SubscriptionError
+            ](
+              psid,
+              sequencerId,
+              SequencerClient.wrapConnection(directPool.directConnection),
+              SequencerClient.SequencerTransports.default,
+              connectionPool = directPool,
+              parameters.sequencerClient,
+              synchronizerParamsLookup,
+              parameters.processingTimeouts,
+              // The sequencer trusts its own events (already size-checked), so we skip validation.
+              // The decompression limit is just an unused fallback (see `validatePekko`).
+              SequencedEventValidatorFactory.noValidation(
+                psid,
+                implicit traceContext =>
+                  if (psid.protocolVersion > ProtocolVersion.v37)
+                    synchronizerParamsLookup
+                      .getApproximateOrDefaultValue(warnOnUsingDefaults = false)
+                      .map(parameters =>
+                        DecompressionPolicy.Cumulative(
+                          MaxBytesToDecompress(parameters.maxRequestSize.value)
+                        )
+                      )
+                  else FutureUnlessShutdown.pure(DecompressionPolicy.MaxValueUnsafe),
+                warn = false,
+              ),
+              clock,
+              RequestSigner(syncCryptoWithOptionalSessionKeys, loggerFactory),
+              sequencedEventStore,
+              new SendTracker(
+                Map(),
+                SendTrackerStore(),
+                arguments.metrics.sequencerClient,
+                loggerFactory,
+                timeouts,
+                None,
+              ),
+              arguments.metrics.sequencerClient,
               None,
-            ),
-            arguments.metrics.sequencerClient,
-            None,
-            replayEnabled = false,
-            syncCryptoWithOptionalSessionKeys,
-            new BftTopologyForInitDownloader(loggerFactory),
-            parameters.loggingConfig,
-            None,
-            parameters.exitOnFatalFailures,
-            loggerFactory,
-            futureSupervisor,
-          )
+              replayEnabled = false,
+              syncCryptoWithOptionalSessionKeys,
+              new BftTopologyForInitDownloader(loggerFactory),
+              parameters.loggingConfig,
+              None,
+              parameters.exitOnFatalFailures,
+              loggerFactory,
+              futureSupervisor,
+            )
+          }
           timeTracker = SynchronizerTimeTracker(
             config.timeTracker,
             clock,
@@ -953,7 +1044,7 @@ class SequencerNodeBootstrap(
             parameters.batchingConfig.topologyCacheAggregator,
             topologyConfig = config.topology,
             store = synchronizerTopologyStore,
-            outboxQueue = new SynchronizerOutboxQueue(timeouts, synchronizerLoggerFactory),
+            outboxQueue = new SynchronizerOutboxQueueImpl(timeouts, synchronizerLoggerFactory),
             dispatchQueueBackpressureLimit =
               parameters.topologyConfig.dispatchQueueBackpressureLimit,
             disableOptionalTopologyChecks = config.topology.disableOptionalTopologyChecks,
@@ -961,23 +1052,6 @@ class SequencerNodeBootstrap(
             timeouts = timeouts,
             futureSupervisor = futureSupervisor,
             loggerFactory = loggerFactory,
-          )
-
-          synchronizerOutbox = new SynchronizerOutboxFactory(
-            sequencerId,
-            authorizedTopologyManager,
-            crypto,
-            config.topology,
-            timeouts,
-            arguments.futureSupervisor,
-            loggerFactory,
-          ).create(
-            synchronizerTopologyManager,
-            topologyClient,
-            sequencerClient,
-            timeTracker,
-            clock,
-            synchronizerLoggerFactory,
           )
           _ = SequencerNodeBootstrap.this.synchronizerTopologyManager.putIfAbsent(
             synchronizerTopologyManager
@@ -1009,7 +1083,22 @@ class SequencerNodeBootstrap(
             authenticationServices,
             sequencerService,
             sequencerChannelServiceO,
-            synchronizerOutbox,
+            synchronizerOutbox = new SynchronizerOutboxFactory(
+              sequencerId,
+              authorizedTopologyManager,
+              crypto,
+              config.topology,
+              timeouts,
+              arguments.futureSupervisor,
+              loggerFactory,
+            ).create(
+              synchronizerTopologyManager,
+              topologyClient,
+              sequencerClient,
+              timeTracker,
+              clock,
+              synchronizerLoggerFactory,
+            ),
             synchronizerLoggerFactory,
             runtimeReadyPromise,
           )
@@ -1057,6 +1146,7 @@ class SequencerNodeBootstrap(
         (Source[GenericStoredTopologyTransaction, NotUsed], Option[SequencerSnapshot])
       ],
       ignoreLsuPsidCheck: Boolean,
+      isLsuSuccessorInit: Boolean,
   )
 
   // Deferred health component for the sequencer health, created during initialization
@@ -1128,6 +1218,7 @@ class SequencerNodeBootstrap(
       arguments.parameterConfig,
       config.publicApi,
       arguments.metrics.grpcMetrics,
+      arguments.metrics.openTelemetryMetricsFactory,
       grpcHealthReporter,
       sequencerPublicApiHealthService,
     )
@@ -1190,6 +1281,9 @@ class SequencerNode(
   @VisibleForTesting
   def activeRequestCounter: Option[ActiveRequestCounterInterceptor] =
     sequencerNodeServer.activeRequestCounter
+
+  @VisibleForTesting
+  def rateLimiter: Option[IpAwareRateLimitInterceptor] = sequencerNodeServer.rateLimiter
 
   override type Status = SequencerNodeStatus
 

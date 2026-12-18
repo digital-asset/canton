@@ -72,6 +72,8 @@ object CryptoValidator {
         Right(SigningAlgorithmSpec.EcDsaSha256)
       case crypto.SigningAlgorithmSpec.SIGNING_ALGORITHM_SPEC_EC_DSA_SHA_384 =>
         Right(SigningAlgorithmSpec.EcDsaSha384)
+      case crypto.SigningAlgorithmSpec.SIGNING_ALGORITHM_SPEC_ML_DSA_65 =>
+        Right(SigningAlgorithmSpec.MlDsa65)
       case other =>
         Left(invalidField(fieldName, message = s"Signing algorithm spec $other not supported"))
     }

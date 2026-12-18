@@ -276,7 +276,7 @@ final case class SynchronizerCommitmentState(
   override def name: String = s"commitment-state-$synchronizerId"
   override protected def initialHealthState: ComponentHealthState =
     AcsCommitmentHealthState.NotInitialized.componentHealthState
-  override protected def associatedHasRunOnClosing: HasRunOnClosing =
+  override protected lazy val associatedHasRunOnClosing: HasRunOnClosing =
     new OnShutdownRunner.PureOnShutdownRunner(logger)
 }
 

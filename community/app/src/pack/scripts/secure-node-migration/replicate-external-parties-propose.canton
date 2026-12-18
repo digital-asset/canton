@@ -1,0 +1,95 @@
+// Copyright (c) 2026 Digital Asset (Switzerland) GmbH and/or its affiliates. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+//
+// First of the two scripts to migrate external parties from an old participant to a new one: the new participant
+// hosts them as well (offline party replication), as in the documented procedure, with Confirmation permission.
+// This script proposes the hosting. replicate-external-parties-complete.canton then makes it effective, once the key
+// of each party has signed the proposal.
+//
+// The parties must be external, in a namespace of their own. The old participant can't authorize anything for them:
+// the key of the party signs the hosting offline, wherever it is. For local parties, in the namespace of the old
+// participant, use replicate-local-parties.canton.
+//
+// Before you run it:
+//   - the new participant must be connected to SYNCHRONIZER_ALIAS, as the old one is, and to no other synchronizer,
+//     and no other registered synchronizer may be one that it reconnects to by itself: replicate-external-parties-complete.canton
+//     needs that, and this script checks it early
+//   - keep replication_common.sc in the same directory: this script imports it
+//
+// Checks, before it changes anything:
+//   - the parameters, and that both participants can be used from this console
+//   - that every party can be replicated: a refused party means that no proposal is made. A party that the new
+//     participant hosts already is refused, so that it is never replicated twice
+//
+// What it does, for every party:
+//   The new participant proposes to host it, with the onboarding flag. The script writes the proposal to
+//   <party>.replication.tx, with its hash in <party>.replication.hash, in WORK_DIR. In the file names, <party> is the
+//   party id with "::" replaced by "__". The proposal is not effective: no node is disconnected and nothing is turned
+//   off, so the parties can wait for their signatures as long as needed. If you run the script again, it rewrites the
+//   files: when the hosting of a party changed in the meantime, the earlier signature no longer matches, and the party
+//   has to sign again.
+//
+// What to do next:
+//   Sign each transaction with the key of its party using sign-topology-transaction.sh (see README.md), and assemble
+//   it with assemble-signed-transaction.sh --proposal into <party>.replication.signed in WORK_DIR. Then run
+//   replicate-external-parties-complete.canton. Do not load the signed transaction yourself: only that script does it,
+//   with the new participant disconnected, as the ACS can't be imported if the new participant is connected when the
+//   hosting takes effect.
+//
+// Runs on:   the consoles of the old and the new participant
+// Changes:   the topology of the synchronizer, where each proposal waits for the signature of its party, and WORK_DIR.
+//
+// Parameters (environment variables):
+//   OLD_NODE            console name of the old participant
+//   NEW_NODE            console name of the new participant
+//   SYNCHRONIZER_ALIAS  alias of the synchronizer, to which both are connected
+//   PARTIES             comma separated party ids to replicate
+//   WORK_DIR            where the transactions to sign are written
+//
+// Usage (remote console config of both participants):
+//
+//   export OLD_NODE=participant1 NEW_NODE=participant2 SYNCHRONIZER_ALIAS=mysync
+//   export PARTIES="alice::1220...,bob::1220..."
+//   export WORK_DIR=/secure/tmp
+//   ./bin/canton run replicate-external-parties-propose.canton -c remote-old.conf -c remote-new.conf --log-level-stdout=INFO
+
+import $file.replication_common, replication_common._
+import $file.script_support, script_support._
+import com.digitalasset.canton.topology.PartyId
+
+val r = new Replication()
+import r.{newNode, oldNode, psid}
+
+val parties = requiredPartyList("PARTIES")
+
+// The new participant proposes the hosting, which the key of the party must sign
+def proposeExternal(party: PartyId): Unit = {
+  val proposal = newNode.topology.party_to_participant_mappings.propose_delta(
+    party = party,
+    adds = Seq(newNode.id -> r.newNodePermission),
+    store = psid,
+    requiresPartyToBeOnboarded = true,
+  )
+  r.txFileOf(party).writeByteArray(proposal.transaction.getCryptographicEvidence.toByteArray)
+  r.hashFileOf(party)
+    .write(hex(proposal.transaction.hash.hash.getCryptographicEvidence.toByteArray) + "\n")
+}
+
+// Nothing is changed before all of this is known to work
+r.requireExternal(parties)
+parties.foreach(r.requireReplicable(_))
+r.requireNewNodeConnected()
+
+r.workDir.createDirectories()
+parties.foreach { party =>
+  proposeExternal(party)
+  progress(
+    s"${newNode.name} proposed to host the external party $party: ${oldNode.name} can't authorize it"
+  )
+  logger.info(s"    transaction to sign with the key of the party: ${r.txFileOf(party)}")
+  logger.info(s"    its hash: ${r.hashFileOf(party).contentAsString.trim}")
+  logger.info(s"    write the signed transaction to ${r.signedFileOf(party)}")
+}
+progress(
+  s"Once the keys of the parties have signed, run replicate-external-parties-complete.canton for ${parties.map(_.toProtoPrimitive).mkString(",")}"
+)

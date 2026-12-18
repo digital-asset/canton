@@ -1,0 +1,105 @@
+name: Deployment Smoke
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: GitHub Actions runner label
+        required: true
+        type: string
+    secrets:
+      SLACK_BOT_QA_NOTIFICATIONS:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  deployment_smoke_latest_snapshot:
+    name: Deployment Smoke on Latest Snapshot
+    runs-on: ${{ inputs.runner }}
+    if: github.repository == 'DACH-NY/canton'
+    timeout-minutes: 60
+    outputs:
+      stale_snapshot: ${{ steps.smoke.outputs.stale_snapshot }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4.2.0
+        with:
+          driver: docker
+
+      - name: Deployment smoke (incl. PQS) on latest snapshot images
+        id: smoke
+        shell: bash
+        run: |
+          rc=0
+          .ci/nix-exec ./docker/canton/tests/ping/run_latest_snapshot.sh || rc=$?
+          # STALE_EXIT_CODE in latest_snapshot_tag.py
+          if [ "$rc" -eq 75 ]; then
+            echo "stale_snapshot=true" >> "$GITHUB_OUTPUT"
+          fi
+          exit "$rc"
+
+      - name: Store artifact
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: deployment-smoke-logs
+          path: docker/canton/tests/ping/ci-artifacts/compose-logs
+
+  # Failures DM the smoke owners, not the rota, so the nightly's notify job leaves the smoke out.
+  notify_owners:
+    name: Notify on Failure
+    needs: deployment_smoke_latest_snapshot
+    # A timed-out smoke job is reported as cancelled, without the run being cancelled.
+    # Only the first attempt alerts: rerun_failed_jobs_in_workflow.yml reruns a failed nightly
+    # once, and a smoke that fails again would send a second DM.
+    if: >-
+      !cancelled() && github.repository == 'DACH-NY/canton' && github.run_attempt == 1 &&
+      github.actor == 'github-actions[bot]' &&
+      (needs.deployment_smoke_latest_snapshot.result == 'failure' ||
+      needs.deployment_smoke_latest_snapshot.result == 'cancelled')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci
+
+      - name: Send Slack DMs
+        env:
+          SLACK_BOT_QA_NOTIFICATIONS: ${{ secrets.SLACK_BOT_QA_NOTIFICATIONS }}
+          # Thibault Bene and Michal Pierscinski
+          OWNER_SLACK_IDS: U0AHRL04HPV U0CA1EAP7SR
+          REF_NAME: ${{ github.ref_name }}
+          STALE_SNAPSHOT: ${{ needs.deployment_smoke_latest_snapshot.outputs.stale_snapshot }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os
+          import sys
+
+          sys.path.insert(0, "scripts/ci")
+          from select_rota import send_dm
+
+          if os.environ["STALE_SNAPSHOT"] == "true":
+              text = (
+                  f":red_circle: Deployment smoke did not run in the `{os.environ['REF_NAME']}` nightly:"
+                  " newest snapshot images are older than 10 days, publishing may have stalled:"
+                  f" {os.environ['RUN_URL']}"
+              )
+          else:
+              text = (
+                  f":red_circle: Deployment smoke failed in the `{os.environ['REF_NAME']}` nightly:"
+                  f" {os.environ['RUN_URL']}"
+              )
+          for owner in os.environ["OWNER_SLACK_IDS"].split():
+              send_dm(os.environ["SLACK_BOT_QA_NOTIFICATIONS"], owner, text)
+          PY

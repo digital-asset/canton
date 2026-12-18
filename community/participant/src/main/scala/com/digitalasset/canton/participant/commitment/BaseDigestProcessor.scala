@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.commitment
 
+import cats.syntax.eq.*
 import cats.syntax.functor.*
 import cats.{Applicative, Functor}
 import com.digitalasset.canton.config.ProcessingTimeout
@@ -526,7 +527,7 @@ object BaseDigestProcessor {
         val hostedParties = partyHostings.keySet
 
         ErrorUtil.requireArgument(
-          allStakeholders == hostedParties,
+          allStakeholders === hostedParties,
           s"""Not all stakeholders are hosted or not all hosted parties are stakeholders:
            |all stakeholders = $allStakeholders
            |hosted parties = $hostedParties

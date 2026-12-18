@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.output.data
 
+import cats.Eq
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.logging.NamedLoggerFactory
@@ -156,6 +157,12 @@ trait OutputMetadataStore[E <: Env[E]] extends AutoCloseable {
 }
 
 object OutputMetadataStore {
+
+  implicit val eqOutputBlockMetadata: Eq[OutputBlockMetadata] = Eq.fromUniversalEquals
+
+  implicit val eqOutputEpochMetadata: Eq[OutputEpochMetadata] = Eq.fromUniversalEquals
+
+  implicit val eqLowerBound: Eq[LowerBound] = Eq.fromUniversalEquals
 
   final case class OutputBlockMetadata(
       epochNumber: EpochNumber,

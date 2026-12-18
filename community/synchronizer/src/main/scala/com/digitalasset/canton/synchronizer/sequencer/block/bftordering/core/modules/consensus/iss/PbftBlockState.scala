@@ -3,11 +3,14 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss
 
+import cats.syntax.eq.*
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.crypto.Hash
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.synchronizer.metrics.BftOrderingMetrics
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.IssConsensusModuleMetrics.emitNonCompliance
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.PbftBlockState.*
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.validation.PbftMessageValidator
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.BftOrderingIdentifiers.{
   BftNodeId,
@@ -30,17 +33,6 @@ import com.digitalasset.nonempty.NonEmpty
 
 import scala.collection.mutable
 
-import IssConsensusModuleMetrics.emitNonCompliance
-import PbftBlockState.{
-  PbftBlockStateAction,
-  ProcessResult,
-  RequestMissingPrePrepare,
-  SendPbftMessage,
-  SignPbftMessage,
-  StorePrePrepare,
-  StorePrepares,
-}
-
 @SuppressWarnings(Array("org.wartremover.warts.Var"))
 final class PbftBlockState(
     membership: Membership,
@@ -55,8 +47,8 @@ final class PbftBlockState(
     extends NamedLogging {
 
   // Convenience val for various checks
-  private val isLeaderOfThisView: Boolean = membership.myId == leader
-  private val isInitialView: Boolean = view == ViewNumber.First
+  private val isLeaderOfThisView: Boolean = membership.myId === leader
+  private val isInitialView: Boolean = view === ViewNumber.First
 
   // In-memory storage for block's PBFT votes in this view
   private var prePrepare: Option[Traced[SignedMessage[PrePrepare]]] = None
@@ -78,6 +70,22 @@ final class PbftBlockState(
       },
     )
 
+  private def pbftActionWhenNotLeader(condition: TraceContext => Boolean)(
+      action: (Hash, SignedMessage[PrePrepare]) => TraceContext => Seq[ProcessResult]
+  ): PbftBlockStateAction[Unit] =
+    new PbftBlockStateAction(
+      // if we are the leader of this view, the action will fire (once) but not do anything.
+      traceContext => Option.when(condition(traceContext) || isLeaderOfThisView)(()),
+      { case (_, ppHash, pp) =>
+        traceContext =>
+          if (isLeaderOfThisView) {
+            Seq.empty[ProcessResult]
+          } else {
+            action(ppHash, pp)(traceContext)
+          }
+      },
+    )
+
   private def pbftActionOpt[ConditionResult](condition: TraceContext => Option[ConditionResult])(
       action: (
           ConditionResult,
@@ -86,6 +94,18 @@ final class PbftBlockState(
       ) => TraceContext => Seq[ProcessResult]
   ): PbftBlockStateAction[ConditionResult] =
     new PbftBlockStateAction(condition, action)
+
+  private val earlyFetchPrePrepareFromOtherLeaderAction =
+    pbftActionWhenNotLeader(_ => prePrepare.isDefined) { case (_, pp) =>
+      _ =>
+        if (isBlockComplete || pp.message.block.proofs.isEmpty) {
+          Seq.empty
+        } else {
+          Seq(
+            EarlyFetchPrePrepare(pp)
+          )
+        }
+    }
 
   private val prePrepareAction =
     pbftAction(_ => isInitialView && isLeaderOfThisView && prePrepare.isDefined) { case (_, pp) =>
@@ -145,7 +165,7 @@ final class PbftBlockState(
     def run(): Seq[ProcessResult] =
       NonEmpty.from(prepareMap.toSeq) match {
         case Some(nonEmptyPrepares)
-            if !fired && view == ViewNumber.First && prepareMap.sizeIs >= membership.orderingTopology.weakQuorum =>
+            if !fired && view === ViewNumber.First && prepareMap.sizeIs >= membership.orderingTopology.weakQuorum =>
           fired = true
           Seq(
             RequestMissingPrePrepare(
@@ -163,7 +183,7 @@ final class PbftBlockState(
     prePrepare.fold(false) { case Traced(pp) =>
       val hasReachedQuorumOfPrepares = {
         val hash = pp.message.hash
-        val (matchingHash, nonMatchingHash) = prepareMap.values.partition(_.message.hash == hash)
+        val (matchingHash, nonMatchingHash) = prepareMap.values.partition(_.message.hash === hash)
         if (nonMatchingHash.nonEmpty)
           logger.warn(
             s"Found non-matching hashes for prepare messages from (${nonMatchingHash.map(_.from)}); " +
@@ -190,9 +210,9 @@ final class PbftBlockState(
   private val sendCommitAction = pbftActionOpt(_ => commitMap.get(membership.myId)) {
     (commit, _, _) => traceContext =>
       Seq(
-        SendPbftMessage(
+        StorePreparesAndSendCommit(
           commit,
-          store = Some(StorePrepares(prepareMap.values.toSeq.sortBy(_.from))),
+          prepareMap.values.toSeq.sortBy(_.from),
           traceContext,
         )
       )
@@ -202,7 +222,7 @@ final class PbftBlockState(
     prePrepare.fold(false) { case Traced(pp) =>
       val hasReachedQuorumOfCommits = {
         val hash = pp.message.hash
-        val (matchingHash, nonMatchingHash) = commitMap.values.partition(_.message.hash == hash)
+        val (matchingHash, nonMatchingHash) = commitMap.values.partition(_.message.hash === hash)
         if (nonMatchingHash.nonEmpty)
           logger.warn(
             s"Found non-matching hashes for commit messages from (${nonMatchingHash.map(_.from)}); " +
@@ -257,6 +277,7 @@ final class PbftBlockState(
           createCommitAction,
           sendCommitAction,
           completeAction,
+          earlyFetchPrePrepareFromOtherLeaderAction,
         ).flatMap { action =>
           action.run(hash, pp)
         }
@@ -273,7 +294,7 @@ final class PbftBlockState(
     // In this case, we want to store "old" PrePrepares (from previous views and previous leaders) in this block
     // We rely on validation of the NewView message to safely bootstrap this block with a valid PrePrepare
 
-    if (pp.message.viewNumber == view && pp.from != leader) {
+    if (pp.message.viewNumber === view && pp.from =!= leader) {
       emitNonCompliance(metrics)(
         pp.from,
         metrics.security.noncompliant.labels.violationType.values.ConsensusRoleEquivocation,
@@ -297,7 +318,7 @@ final class PbftBlockState(
             false
           },
           { _ =>
-            if (pp.message.actualSender.exists(_ != pp.from))
+            if (pp.message.actualSender.exists(_ =!= pp.from))
               metrics.consensus.retransmissions.acceptedRetransmittedPrePreparesMeter.mark(1L)
             prePrepare = Some(Traced(pp))
             true
@@ -313,7 +334,7 @@ final class PbftBlockState(
       case Some(prepare) =>
         val baseLogMsg =
           s"Prepare for block ${p.message.blockMetadata.blockNumber} already exists from '${p.from}';"
-        if (prepare.message.hash != p.message.hash) {
+        if (prepare.message.hash =!= p.message.hash) {
           emitNonCompliance(metrics)(
             p.from,
             metrics.security.noncompliant.labels.violationType.values.ConsensusDataEquivocation,
@@ -335,7 +356,7 @@ final class PbftBlockState(
       case Some(commit) =>
         val baseLogMsg =
           s"Commit for block ${c.message.blockMetadata.blockNumber} already exists from '${c.from}'; "
-        if (commit.message.hash != c.message.hash) {
+        if (commit.message.hash =!= c.message.hash) {
           emitNonCompliance(metrics)(
             c.from,
             metrics.security.noncompliant.labels.violationType.values.ConsensusDataEquivocation,
@@ -380,7 +401,7 @@ final class PbftBlockState(
         .value
         .message
         .hash
-    val commitsMatchingHash = commitMap.view.values.filter(_.message.hash == hash)
+    val commitsMatchingHash = commitMap.view.values.filter(_.message.hash === hash)
     // Assumes that commits are already validated.
     // Sorting here has is not strictly needed for correctness, but it improves order stability in tests.
     commitsMatchingHash.toSeq.sorted.take(membership.orderingTopology.strongQuorum)
@@ -414,7 +435,7 @@ final class PbftBlockState(
             PrepareCertificate(
               pp,
               prepareMap.values
-                .filter(_.message.hash == pp.message.hash)
+                .filter(_.message.hash === pp.message.hash)
                 .toSeq
                 .sortBy(_.message.from)
                 .take(membership.orderingTopology.strongQuorum),
@@ -460,7 +481,7 @@ final class PbftBlockState(
       .zip(remoteHasIt)
       .flatMap { case (node, hasMsg) =>
         if (hasMsg) None
-        else if (membership.myId == node) {
+        else if (membership.myId === node) {
           if (canIncludeLocalMessage) myMessages.get(node) else None
         } else myMessages.get(node)
       }
@@ -488,9 +509,15 @@ object PbftBlockState {
       prePrepares: Seq[Either[PrePrepare, SignedMessage[PrePrepare]]],
   ) extends ProcessResult
 
+  final case class EarlyFetchPrePrepare(prePrepare: SignedMessage[PrePrepare]) extends ProcessResult
   final case class SendPbftMessage[MessageT <: PbftNetworkMessage](
       pbftMessage: SignedMessage[MessageT],
       store: Option[StoreResult],
+      traceContext: TraceContext,
+  ) extends ProcessResult
+  final case class StorePreparesAndSendCommit(
+      commit: SignedMessage[Commit],
+      prepares: Seq[SignedMessage[Prepare]],
       traceContext: TraceContext,
   ) extends ProcessResult
   final case class CompletedBlock(
@@ -517,7 +544,6 @@ object PbftBlockState {
 
   sealed trait StoreResult extends Product with Serializable
   final case class StorePrePrepare(prePrepare: SignedMessage[PrePrepare]) extends StoreResult
-  final case class StorePrepares(prepares: Seq[SignedMessage[Prepare]]) extends StoreResult
   final case class StoreViewChangeMessage[M <: PbftViewChangeMessage](
       viewChangeMessage: SignedMessage[M]
   ) extends StoreResult

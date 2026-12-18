@@ -4,6 +4,7 @@
 package com.digitalasset.canton.protocol.messages
 
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.base.error.utils.DecodedCantonError
 import com.digitalasset.canton.LfPartyId
 import com.digitalasset.canton.ProtoDeserializationError.{InvariantViolation, OtherError}
@@ -100,7 +101,7 @@ object Verdict
     override def prettyCompanion: PrettyPrintingCompanion[MediatorReject] = MediatorReject
 
     override def isTimeoutDeterminedByMediator: Boolean =
-      DecodedCantonError.fromGrpcStatus(reason).exists(_.code.id == MediatorError.Timeout.id)
+      DecodedCantonError.fromGrpcStatus(reason).exists(_.code.id === MediatorError.Timeout.id)
 
     def errorDetails: ErrorDetails = ErrorDetails(reason, isMalformed)
   }
@@ -131,7 +132,7 @@ object Verdict
         rpv: RepresentativeProtocolVersion[Verdict.type]
     ): ParsingResult[MediatorReject] =
       Either.cond(
-        status.code != com.google.rpc.Code.OK_VALUE,
+        status.code =!= com.google.rpc.Code.OK_VALUE,
         MediatorReject(status, isMalformed)(rpv),
         InvariantViolation(None, "Rejection must not use status code OK"),
       )

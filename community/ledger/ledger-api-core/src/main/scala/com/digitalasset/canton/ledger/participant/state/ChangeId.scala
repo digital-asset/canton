@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.ledger.participant.state
 
+import cats.Eq
 import com.digitalasset.daml.lf.crypto.Hash
 import com.digitalasset.daml.lf.data.Ref
 
@@ -31,4 +32,8 @@ final case class ChangeId(
   }
 
   override def hashCode(): Int = hash.hashCode()
+}
+
+object ChangeId {
+  implicit val eqChangeId: Eq[ChangeId] = Eq.fromUniversalEquals
 }

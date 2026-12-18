@@ -10,6 +10,7 @@ import com.digitalasset.daml.lf.crypto.{Hash, SValueHash}
 import com.digitalasset.daml.lf.data.*
 import com.digitalasset.daml.lf.interpretation.Error as IError
 import com.digitalasset.daml.lf.language.Ast
+import com.digitalasset.daml.lf.speedy.CostModel.CostModelV0
 import com.digitalasset.daml.lf.speedy.Speedy.*
 import com.digitalasset.daml.lf.speedy.metrics.MetricPlugins
 import com.digitalasset.daml.lf.transaction.*
@@ -104,6 +105,7 @@ private[lf] final class TransactionConductor(
         profile = profile,
         onThrow = () => captureThrowContext(),
         onCatch = () => clearThrowContext(),
+        costModel = CostModelV0,
       )
     driveCmdMachine(nested)
   }
@@ -388,6 +390,7 @@ private[lf] final class TransactionConductor(
         SExpr.SEApp(SExpr.SEVal(defRef), args),
         logger,
         iterationsBetweenInterruptions,
+        costModel = CostModelV0,
       )
 
     @scala.annotation.nowarn("msg=dead code following this construct")
@@ -1424,6 +1427,7 @@ private[lf] final class TransactionConductor(
           compiledPackages,
           SExpr.SEApp(SExpr.SEVal(SExpr.ExceptionMessageDefRef(excTyp)), ArraySeq(svalue)),
           logger,
+          costModel = CostModelV0,
         )
         .runPure() match {
         case Right(value) =>

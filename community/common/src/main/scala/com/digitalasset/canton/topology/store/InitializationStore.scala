@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.topology.store
 
+import cats.syntax.eq.*
 import com.daml.nameof.NameOf.functionFullName
 import com.digitalasset.canton.config.CantonRequireTypes.String185
 import com.digitalasset.canton.config.ProcessingTimeout
@@ -57,7 +58,7 @@ class InMemoryInitializationStore(override protected val loggerFactory: NamedLog
     // once we get to this branch, we know that the id is already set (so the logic used here is safe)
     else
       ErrorUtil.requireArgumentAsyncShutdown(
-        myId.get().contains(id),
+        myId.get().exists(_ === id),
         s"Unique id of node is already defined as ${myId.get().map(_.toString).getOrElse("")} and can't be changed to $id!",
       )
 
@@ -101,7 +102,7 @@ class DbInitializationStore(
               val data = storedData(0)
               val prevNodeId = UniqueIdentifier.tryCreate(data._1.unwrap, Namespace(data._2))
               ErrorUtil.requireArgument(
-                prevNodeId == id,
+                prevNodeId === id,
                 s"Unique id of node is already defined as $prevNodeId and can't be changed to $id!",
               )
               DbStorage.DbAction.unit

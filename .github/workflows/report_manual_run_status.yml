@@ -1,0 +1,83 @@
+# Shows manual workflow runs in the PR checks list.
+# GitHub lists a workflow_dispatch run only in the Actions tab. This workflow posts a commit
+# status on the dispatched commit when a manual run starts and when it ends.
+# Add the `name:` of every new manual_*.yml workflow to the list below.
+# scripts/ci/check_manual_workflows_report_status.py fails CI when the list drifts.
+# GitHub runs a workflow_run workflow from the default branch, so a change here
+# takes effect only after it is merged.
+name: Report Manual Run Status
+
+on:
+  workflow_run:
+    workflows:
+      - "Manual Benchmark Transaction Snapshot"
+      - "Manual Blackduck Scan"
+      - "Manual CN Topology Snapshot Test"
+      - "Manual External Party Tests"
+      - "Manual Generate Data Continuity Dumps"
+      - "Manual KMS Tests"
+      - "Manual Ledger API Compatibility Test"
+      - "Manual Model Based Test"
+      - "Manual Nightly Integration Test"
+      - "Manual Nightly Test Upgrades Matrix And Check"
+      - "Manual Open Source Code Drop"
+      - "Manual Performance Runner Test"
+      - "Manual Protocol Continuity Tests"
+      - "Manual Release Test"
+      - "Manual Sequential Test"
+      - "Manual Smoke Test"
+      - "Manual Snapshot Release"
+      - "Manual Stability Crash Recovery Test"
+      - "Manual Stability Test"
+      - "Manual Start Release Process"
+      - "Manual Test Many Times"
+      - "Manual Test With ML-DSA Default Signing"
+      - "Manual Test Ping Windows and ARM"
+      - "Manual Test"
+      - "Manual Test Scala 3"
+      - "Manually test Slack notifications to #team-qa-bot-tests"
+      - "Manual Topology Chaos Test"
+      - "Manual Unstable Test"
+      - "Manual Update Query Stats Postgres Image"
+      - "Manual Variations Test"
+    types:
+      - requested
+      - completed
+
+permissions:
+  statuses: write
+
+jobs:
+  report:
+    name: Report manual run status
+    # Manual workflows run on branches other than main. The repository check matches theirs.
+    if: |
+      contains(fromJSON('["DACH-NY/canton", "digital-asset/canton"]'), github.repository) &&
+      github.event.workflow_run.head_branch != 'main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Post commit status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTION: ${{ github.event.action }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          # The run title is the workflow name plus the protocol version, when the workflow has
+          # one. Two dispatches on one commit with different versions get two statuses.
+          # It can hold user input, so it only reaches the script through env.
+          RUN_TITLE: ${{ github.event.workflow_run.display_title }}
+        run: |
+          if [ "$ACTION" = requested ]; then
+            state=pending
+          elif [ "$CONCLUSION" = success ] || [ "$CONCLUSION" = skipped ]; then
+            state=success
+          else
+            state=failure
+          fi
+          title=$(echo "$RUN_TITLE" | xargs)
+          gh api "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" \
+            -f state="$state" \
+            -f context="manual/${title}" \
+            -f description="Manual workflow run" \
+            -f target_url="$RUN_URL"

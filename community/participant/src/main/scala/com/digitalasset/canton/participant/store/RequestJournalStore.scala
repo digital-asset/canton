@@ -4,6 +4,8 @@
 package com.digitalasset.canton.participant.store
 
 import cats.data.{EitherT, OptionT}
+import cats.syntax.eq.*
+import cats.syntax.traverse.*
 import com.digitalasset.canton.RequestCounter
 import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
 import com.digitalasset.canton.data.CantonTimestamp
@@ -14,6 +16,7 @@ import com.digitalasset.canton.logging.NamedLogging
 import com.digitalasset.canton.participant.protocol.RequestJournal.{RequestData, RequestState}
 import com.digitalasset.canton.participant.util.TimeOfRequest
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.ErrorUtil
 
 import scala.concurrent.ExecutionContext
 
@@ -150,15 +153,19 @@ trait RequestJournalStore { this: NamedLogging =>
             res.map(_.requestTimestamp).orElse(Some(timestamp)).map { ts =>
               // If the only processed requests so far are repair requests, it can happen that `ts == CantonTimestamp.MinValue`.
               // Taking the predecessor throws an exception.
-              if (ts == CantonTimestamp.MinValue) ts else ts.immediatePredecessor
+              if (ts === CantonTimestamp.MinValue) ts else ts.immediatePredecessor
             }
           }
       }
 
       // TODO(i21246): Note for unifying crashRecoveryPruningBoundInclusive and startingPoints: This minimum building is not needed anymore, as the request timestamp is also smaller than the sequencer timestamp.
-      cleanSequencerIndexTs = cleanSynchronizerIndexO
+      cleanSequencerIndexTs <- cleanSynchronizerIndexO
         .flatMap(_.sequencerIndex)
-        .map(_.immediatePredecessor)
+        .traverse(sequencerIndexTs =>
+          ErrorUtil.invalidStateOnLeftAsyncShutdown(sequencerIndexTs.safeImmediatePredecessor)(
+            "Cannot determine the time before the clean sequencer index"
+          )
+        )
     } yield Ordering[Option[CantonTimestamp]].min(requestReplayTs, cleanSequencerIndexTs)
 
 }

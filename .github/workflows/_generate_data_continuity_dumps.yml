@@ -14,6 +14,10 @@ on:
         description: 'Whether the workflow is a manual workflow'
         required: true
         type: boolean
+      failed_only_rerun:
+        description: 'Whether to rerun failed test classes'
+        default: true
+        type: boolean
     secrets:
       DATADOG_API_KEY:
         required: true
@@ -64,6 +68,8 @@ jobs:
     needs: resolve_timings
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 180
+    outputs:
+      should_skip: ${{ steps.guards.outputs.result }}
     env:
       DATADOG_API_KEY: ${{ secrets.DATADOG_API_KEY }}
       GCLOUD_SERVICE_KEY: ${{ secrets.GCLOUD_SERVICE_KEY }}
@@ -79,7 +85,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
         with:
-          fetch-depth: 0
+          fetch-depth: 1
 
       - name: Prepare test inputs and timings
         uses: ./.github/actions/test/prepare_test_inputs_with_timings
@@ -168,6 +174,7 @@ jobs:
           shard_index: "0"
           execution_context_size: "8"
           num_parallel_tasks: "8"
+          failed_only_rerun: ${{ inputs.failed_only_rerun }}
           timeout: '60m'
           test_file: test-full-class-names.log
           timings_file: ${{ github.job }}/.timings/timings.json
@@ -189,10 +196,11 @@ jobs:
   aggregate_shard_outputs:
     name: Aggregate Shard Outputs
     needs: generate_data_continuity_dumps
-    if: always()
+    if: >-
+      ${{ always() && !(needs.generate_data_continuity_dumps.result == 'success' &&
+        needs.generate_data_continuity_dumps.outputs.should_skip == 'true') }}
     uses: ./.github/workflows/_aggregate_test_shard_outputs.yml
     with:
       caller_job: generate_data_continuity_dumps
       shard_job_result: ${{ needs.generate_data_continuity_dumps.result }}
-      runner: ${{ inputs.runner }}
       protocol_version: ''

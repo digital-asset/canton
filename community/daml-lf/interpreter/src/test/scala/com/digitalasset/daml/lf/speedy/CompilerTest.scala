@@ -20,8 +20,10 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.prop.TableDrivenPropertyChecks
 import org.scalatest.wordspec.AnyWordSpec
 
+import scala.annotation.nowarn
 import scala.collection.immutable.ArraySeq
 
+@nowarn("msg=match may not be exhaustive")
 class CompilerTest
     extends AnyWordSpec
     with TableDrivenPropertyChecks

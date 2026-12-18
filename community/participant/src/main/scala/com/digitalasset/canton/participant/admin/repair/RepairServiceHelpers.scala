@@ -14,7 +14,6 @@ import com.digitalasset.canton.ledger.participant.state.RepairUpdate
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.lifecycle.{FlagCloseable, FutureUnlessShutdown, HasCloseContext}
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
-import com.digitalasset.canton.networking.grpc.CantonGrpcUtil.GrpcErrors
 import com.digitalasset.canton.participant.ParticipantNodeParameters
 import com.digitalasset.canton.participant.event.RecordTime
 import com.digitalasset.canton.participant.ledger.api.LedgerApiIndexer
@@ -41,7 +40,9 @@ import scala.concurrent.{ExecutionContext, Future}
 
 /** Common helpers to [[RepairService]] and [[RepairServiceContractsImporter]]
   */
-private[repair] final class RepairServiceHelpers(
+private[repair] final class RepairServiceHelpers[
+    Q <: SimpleExecutionQueueWithHandle with Singleton
+](
     participantId: ParticipantId,
     packageMetadataView: PackageMetadataView,
     ledgerApiIndexer: Eval[LedgerApiIndexer],
@@ -49,7 +50,7 @@ private[repair] final class RepairServiceHelpers(
     syncPersistentStateLookup: SyncPersistentStateLookup,
     connectedSynchronizersLookup: ConnectedSynchronizersLookup,
     @VisibleForTesting
-    private[canton] val executionQueue: SimpleExecutionQueue,
+    private[canton] val executionQueue: Q,
     protected val loggerFactory: NamedLoggerFactory,
 )(implicit ec: ExecutionContext)
     extends NamedLogging
@@ -288,33 +289,28 @@ private[repair] final class RepairServiceHelpers(
       )
     } yield dp
 
-  def runConsecutiveAndAwaitUS[B](
-      description: String,
-      code: => EitherT[FutureUnlessShutdown, String, B],
-  )(implicit
-      traceContext: TraceContext
-  ): Either[String, B] = {
-    logger.info(s"Queuing $description")
-
-    // repair commands can take an unbounded amount of time
-    parameters.processingTimeouts.unbounded.awaitUS(description) {
-      logger.info(s"Queuing $description")
-      executionQueue.executeEUS(code, description).value
-    }
-  }.onShutdown(throw GrpcErrors.AbortedDueToShutdown.Error().asGrpcError)
-
   def runConsecutive[B](
       description: String,
-      code: => EitherT[FutureUnlessShutdown, String, B],
+      code: executionQueue.ExecutionHandle => EitherT[FutureUnlessShutdown, String, B],
   )(implicit
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, String, B] = {
     logger.info(s"Queuing $description")
-    executionQueue.executeEUS(code, description)
+
+    /*
+     We don't want to fail the queue if the operation fails:
+     clean up of the stores will be done upon next reconnect to synchronizer.
+     */
+    executionQueue.executeEUS(code, description, forceRecoverOnFailure = true)
   }
 
+  /** Switches the indexer to repair mode after verifying no synchronizers are connected. Requires
+    * an [[executionQueue.ExecutionHandle]] to guarantee at compile time that callers run on
+    * [[executionQueue]], preventing concurrent synchronizer connections or repairs.
+    */
   def withRepairIndexer(code: FutureQueue[RepairUpdate] => EitherT[Future, String, Unit])(implicit
-      traceContext: TraceContext
+      traceContext: TraceContext,
+      @unused executionHandle: executionQueue.ExecutionHandle,
   ): EitherT[FutureUnlessShutdown, String, Unit] =
     if (connectedSynchronizersLookup.isConnectedToAny) {
       EitherT.leftT[FutureUnlessShutdown, Unit](

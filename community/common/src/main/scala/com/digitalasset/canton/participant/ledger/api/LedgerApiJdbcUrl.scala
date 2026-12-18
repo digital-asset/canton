@@ -3,8 +3,10 @@
 
 package com.digitalasset.canton.participant.ledger.api
 
+import cats.syntax.eq.*
 import cats.syntax.functor.*
 import com.digitalasset.canton.config.DbConfig
+import com.digitalasset.canton.util.EqInstances.eqConfigValueType
 import com.typesafe.config.{Config, ConfigObject, ConfigValueType}
 
 import java.net.URLEncoder
@@ -109,7 +111,7 @@ object LedgerApiJdbcUrl {
             .foldLeft(Map.empty[String, String]) {
               // All properties should be string anyways, but to avoid bad surprises, filter for them here
               case (parametersMap, configEntry)
-                  if configEntry.getValue.valueType() == ConfigValueType.STRING =>
+                  if configEntry.getValue.valueType() === ConfigValueType.STRING =>
                 parametersMap.updated(configEntry.getKey, configEntry.getValue.unwrapped.toString)
               case (parametersMap, _) => parametersMap
             }

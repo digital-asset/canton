@@ -5,6 +5,7 @@ package com.digitalasset.canton.resource
 
 import cats.data.{Chain, EitherT, OptionT}
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.{Eval, Functor, Monad}
 import com.daml.nameof.NameOf.functionFullName
 import com.digitalasset.canton.config.*
@@ -19,7 +20,11 @@ import com.digitalasset.canton.health.{
 }
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.lifecycle.{FutureUnlessShutdown, *}
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.logging.{
   ErrorLoggingContext,
   NamedLoggerFactory,
@@ -256,18 +261,18 @@ trait DbStorage extends Storage { self: NamedLogging =>
     }
 
     private def blobToBytes(blob: Blob): Array[Byte] =
-      if (blob.length() == 0) Array[Byte]() else blob.getBytes(1, blob.length().toInt)
+      if (blob.length() === 0) Array[Byte]() else blob.getBytes(1, blob.length().toInt)
 
     @SuppressWarnings(Array("org.wartremover.warts.Null"))
     private def bytesToBlob(bytes: Array[Byte]): SerialBlob =
-      if (bytes != null) new SerialBlob(bytes) else null
+      if (Option(bytes).isDefined) new SerialBlob(bytes) else null
   }
 
   /** Returns database specific limit [offset] clause. Safe to use in a select slick query with
     * #$... interpolation
     */
   def limit(numberOfItems: Int, skipItems: Long = 0L): String = profile match {
-    case _ => s"limit $numberOfItems" + (if (skipItems != 0L) s" offset $skipItems" else "")
+    case _ => s"limit $numberOfItems" + (if (skipItems =!= 0L) s" offset $skipItems" else "")
   }
 
   /** Automatically performs #$ interpolation for a call to `limit` */
@@ -459,7 +464,7 @@ object DbStorage {
   final case class NoConnectionAvailable()
       extends SQLTransientException("No free connection available")
 
-  sealed trait Profile extends Product with Serializable with PrettyPrinting {
+  sealed trait Profile extends Product with Serializable with PrettyPrintingFromCompanion {
     def jdbc: JdbcProfile
 
     object DbStorageAPI extends Aliases {
@@ -482,10 +487,18 @@ object DbStorage {
 
   object Profile {
     final case class H2(jdbc: H2Profile) extends Profile {
-      override protected def pretty: Pretty[H2] = prettyOfObject[H2]
+      override def prettyCompanion: PrettyPrintingCompanion[H2] = H2
+    }
+
+    object H2 extends PrettyPrintingCompanion[H2] {
+      override protected val pretty: Pretty[H2] = prettyOfObject[H2]
     }
     final case class Postgres(jdbc: PostgresProfile) extends Profile with DbLockSupport {
-      override protected def pretty: Pretty[Postgres] = prettyOfObject[Postgres]
+      override def prettyCompanion: PrettyPrintingCompanion[Postgres] = Postgres
+    }
+
+    object Postgres extends PrettyPrintingCompanion[Postgres] {
+      override protected val pretty: Pretty[Postgres] = prettyOfObject[Postgres]
     }
   }
 
@@ -749,7 +762,7 @@ object DbStorage {
           source match {
             case source: HikariCPJdbcDataSource =>
               val globalOpenTelemetry = GlobalOpenTelemetry.get()
-              if (globalOpenTelemetry == null) {
+              if (Option(globalOpenTelemetry).isEmpty) {
                 logger.warn(
                   "Not initializing HikariCP metrics because OpenTelemetry is not available"
                 )
@@ -806,7 +819,7 @@ object DbStorage {
     import com.digitalasset.canton.util.retry.ErrorKind
 
     val isFatal =
-      DbExceptionRetryPolicy.determineExceptionErrorKind(ex, logger) == ErrorKind.FatalErrorKind
+      DbExceptionRetryPolicy.determineExceptionErrorKind(ex, logger) === ErrorKind.FatalErrorKind
   }
 
   /** Construct a bulk operation (e.g., insertion, deletion). The operation must not return a result
@@ -847,12 +860,12 @@ object DbStorage {
           }
           val updateCounts = preparedStatement.executeBatch()
           ErrorUtil.requireState(
-            values.sizeIs == updateCounts.length,
+            values.sizeCompare(updateCounts.length) === 0,
             s"executeBatch returned ${updateCounts.length} update counts for ${values.size} rows. " +
               s"${updateCounts.mkString("Array(", ", ", ")")}",
           )
           ErrorUtil.requireState(
-            updateCounts.forall(x => x == Statement.SUCCESS_NO_INFO || x >= 0),
+            updateCounts.forall(x => x === Statement.SUCCESS_NO_INFO || x >= 0),
             show"Batch operation update counts must be either ${Statement.SUCCESS_NO_INFO} or non-negative. " +
               show"Actual results were ${updateCounts.mkString("Array(", ", ", ")")}",
           )

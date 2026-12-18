@@ -133,7 +133,7 @@ class TopologyTransactionProcessor(
       effective: EffectiveTime,
       approximate: ApproximateTime,
   )(implicit traceContext: TraceContext): Unit = {
-    logger.debug(
+    logger.trace(
       s"Updating listener heads to $effective and $approximate."
     )
     listeners
@@ -152,18 +152,26 @@ class TopologyTransactionProcessor(
       !initialised.getAndSet(true),
       "topology processor is already initialised",
     )
-    subscriptionTimestamp(start).foreach { sequenced =>
-      // Push the known topology time forward with the subscription time. This closes the gap
-      // between the known timestamps in the topology store and the timestamp this node
-      // uses as the subscription starting point.
-      listenersUpdateHeadWithoutTopologyChanges(
-        sequenced,
-        EffectiveTime(sequenced.value + staticSynchronizerParameters.topologyChangeDelay),
-        sequenced.toApproximate,
-      )
+    subscriptionTimestamp(start) match {
+      case None => FutureUnlessShutdown.unit
+      case Some(sequenced) =>
+        sequenced.value.safeAdd(staticSynchronizerParameters.topologyChangeDelay) match {
+          case Left(err) =>
+            ErrorUtil.invalidStateAsyncShutdown(
+              s"Effective time of the subscription start $sequenced is out of range: $err"
+            )
+          case Right(effective) =>
+            // Push the known topology time forward with the subscription time. This closes the gap
+            // between the known timestamps in the topology store and the timestamp this node
+            // uses as the subscription starting point.
+            listenersUpdateHeadWithoutTopologyChanges(
+              sequenced,
+              EffectiveTime(effective),
+              sequenced.toApproximate,
+            )
+            FutureUnlessShutdown.unit
+        }
     }
-
-    FutureUnlessShutdown.unit
   }
 
   /** process envelopes mostly asynchronously (used by participant)
@@ -199,21 +207,25 @@ class TopologyTransactionProcessor(
         serializer.executeUS(
           {
             val hasTransactions = txs.nonEmpty
-            val effectiveTime =
-              EffectiveTime(
-                sequencedTime.value.plus(
-                  pureCrypto.staticSynchronizerParameters.topologyChangeDelay.unwrap
+            sequencedTime.value
+              .safeAdd(pureCrypto.staticSynchronizerParameters.topologyChangeDelay)
+              .map(EffectiveTime(_)) match {
+              case Left(err) =>
+                ErrorUtil.invalidStateAsyncShutdown(
+                  s"Effective time of topology transactions sequenced at $sequencedTime " +
+                    s"is out of range: $err"
                 )
-              )
-            if (hasTransactions) {
-              // we need to inform the acs commitment processor about the incoming change
-              // this is safe to do here, as the acs commitment processor `publish` method will only be
-              // invoked long after the outer future here has finished processing
-              acsCommitmentScheduleEffectiveTime(Traced(effectiveTime))
+              case Right(effectiveTime) =>
+                if (hasTransactions) {
+                  // we need to inform the acs commitment processor about the incoming change
+                  // this is safe to do here, as the acs commitment processor `publish` method will
+                  // only be invoked long after the outer future here has finished processing
+                  acsCommitmentScheduleEffectiveTime(Traced(effectiveTime))
 
-              process(sequencedTime, effectiveTime, sc, txs)
-            } else {
-              tickleListeners(sequencedTime, effectiveTime)
+                  process(sequencedTime, effectiveTime, sc, txs)
+                } else {
+                  tickleListeners(sequencedTime, effectiveTime)
+                }
             }
           },
           "processing topology transactions",
@@ -403,7 +415,7 @@ class TopologyTransactionProcessor(
 
       _ <- synchronizeWithClosing("notify-topology-transaction-observers")(
         MonadUtil.sequentialTraverse(listeners.get()) { listenerGroup =>
-          logger.debug(
+          logger.trace(
             s"Notifying listener group (${listenerGroup.head1.executionOrder}) of $sequencingTimestamp, $effectiveTimestamp and SC $sc"
           )
           listenerGroup.forgetNE.parTraverse_(

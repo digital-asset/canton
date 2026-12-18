@@ -23,6 +23,9 @@ source "$ABSDIR/propose-common.sh"
 # shellcheck source=./scripts/daml.sh
 source "$ABSDIR/../scripts/daml.sh"
 
+# CircleCI sets CIRCLE_TAG on tag builds. Keep it as a fallback for the release lines that run there.
+RELEASE_TAG="${RELEASE_TAG:-${CIRCLE_TAG:-}}"
+
 ensure_workspace_clean() {
   # allow short circuiting this test for dev locally on propose.sh
   if [[ -n "$SKIP_CLEAN_WORKSPACE_CHECK" ]]; then
@@ -286,6 +289,8 @@ create_release_pr() {
   local -r sha=$("$_GIT" log -1 --format=format:%H)
   info "Committed release notes for [$release_version] release with SHA [$sha]"
 
+  update_continuity_tests_version_cap "$release_version"
+
   create_checksums_commit "$release_version"
   create_release_commit "$release_version"
 
@@ -342,41 +347,137 @@ sync_db_migrations_from_tag() {
   fi
 }
 
-# Port relevant changes to main
+# For the passed release_version, updates table in ContinuityTestsVersionCap
+# - Ensure release_version is a major.minor.patch
+# - Sets the continuity tests cap of major.minor to major.minor.patch
+# - Commit on the current branch
+update_continuity_tests_version_cap() {
+  local -r release_version=$1
+  local -r cap_file="$REPO_ROOT/community/app/src/test/scala/com/digitalasset/canton/ContinuityTestsVersionCap.scala"
+
+  if [[ ! "$release_version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+    err "Release version [$release_version] is not of the form major.minor.patch"
+    exit 1
+  fi
+  local -r major="${BASH_REMATCH[1]}"
+  local -r minor="${BASH_REMATCH[2]}"
+  local -r patch="${BASH_REMATCH[3]}"
+
+  # From now on, we don't fail to avoid interrupting the release process.
+  # The tests using the cap should ensure that the cap is not lagging behind too much.
+
+  local -r entry_regex="^([[:space:]]*\\(${major}, ${minor}\\) -> ReleaseVersion\\()[0-9]+, [0-9]+, [0-9]+(\\),?)\$"
+  if grep -qE "$entry_regex" "$cap_file" 2>/dev/null; then
+    sed -E -i "s/${entry_regex}/\\1${major}, ${minor}, ${patch}\\2/" "$cap_file" \
+      || { warn "Unable to update continuity tests cap in [$cap_file]"; return 0; }
+  else
+    info "No continuity tests cap entry for ($major.$minor), creating it"
+    local -r map_start_regex="^([[:space:]]*)val majorMinorCap:.*Map\\($"
+    if ! grep -qE "$map_start_regex" "$cap_file" 2>/dev/null; then
+      warn "Unable to find majorMinorCap in [$cap_file], skipping update"
+      return 0
+    fi
+    sed -E -i "/${map_start_regex}/a\\    ($major, $minor) -> ReleaseVersion($major, $minor, $patch)," "$cap_file" \
+      || { warn "Unable to add continuity tests cap in [$cap_file]"; return 0; }
+  fi
+
+  if [[ -z $("$_GIT" status --porcelain -- "$cap_file") ]]; then
+    info "Continuity tests cap for ($major.$minor) already at [$release_version]"
+    return 0
+  fi
+
+  run "Stage continuity tests version cap" "$_GIT" add "$cap_file"
+  run "Commit continuity tests version cap" "$_GIT" commit -m "Update continuity tests version cap to $release_version for $major.$minor"
+}
+
+# Port relevant changes to main, then to each newer existing release line
 #  - release notes
 #  - DB migrations (SQL + checksums from the release tag)
+#  - Update cap for continuity tests
 finish_release_process() {
-  if [[ -z "$CIRCLE_TAG" ]]; then
-    err "Unable to read tag from env var CIRCLE_TAG"
+  if [[ -z "$RELEASE_TAG" ]]; then
+    err "Unable to read tag from env var RELEASE_TAG"
     exit 1
   fi
 
-  local -r release_version=$(echo "$CIRCLE_TAG" | sed -E "s/^v//")
+  local -r release_version=$(echo "$RELEASE_TAG" | sed -E "s/^v//")
   info "Release version is ${release_version}"
 
+  if [[ ! "$release_version" =~ ^([0-9]+)\.([0-9]+)\.[0-9]+$ ]]; then
+    err "Release version [$release_version] is not of the form major.minor.patch"
+    exit 1
+  fi
+  local -r target_major="${BASH_REMATCH[1]}"
+  local -i target_minor="${BASH_REMATCH[2]}"
+
+  finish_release_process_for_branch "main" true
+
+  # Iterate on subsequent minors of the same major
+  while true; do
+    target_minor=$(( target_minor + 1 ))
+    local target_branch="release-line-${target_major}.${target_minor}"
+    if ! "$_GIT" ls-remote --exit-code --heads "$REMOTE" "$target_branch" >/dev/null 2>&1; then
+      info "Branch [$target_branch] does not exist, stopping"
+      break
+    fi
+
+    # Do not copy DB migrations from to the release lines (as it would not work with flyway)
+    finish_release_process_for_branch "$target_branch" false
+  done
+}
+
+# Perform relevant changes to main or a release line)
+#  - release notes
+#  - DB migrations (SQL + checksums from the release tag)
+#  - Update cap for continuity tests
+#
+# Parameters:
+#  - target_branch (main, release-line-x.y)
+#  - copyDbMigrations (true to sync DB migrations from the release tag, false to skip)
+finish_release_process_for_branch() {
+  local -r target_branch=$1
+  local -r copyDbMigrations=$2
+
+  if ! "$_GIT" ls-remote --exit-code --heads "$REMOTE" "$target_branch" >/dev/null 2>&1; then
+    err "Branch [$target_branch] does not exist on remote [$REMOTE]"
+    exit 1
+  fi
+
+  if [[ -z "$RELEASE_TAG" ]]; then
+    err "Unable to read tag from env var RELEASE_TAG"
+    exit 1
+  fi
+
+  local -r release_version=$(echo "$RELEASE_TAG" | sed -E "s/^v//")
+  info "Changes following release ${release_version} on ${target_branch}"
+
   # Update main
-  update_branch="update-main-for-${release_version}"
+  update_branch="update-${target_branch}-for-${release_version}"
 
   if "$_GIT" ls-remote --exit-code --heads "$REMOTE" "$update_branch" >/dev/null 2>&1; then
     info "Remote branch [$update_branch] already exists, reusing it"
     run "Checkout existing update branch" "$_GIT" checkout -B "$update_branch" "$REMOTE/$update_branch"
   else
-    info "Creating new update branch [$update_branch] from remote main"
-    run "Checking out update branch" "$_GIT" checkout -b "$update_branch" "$REMOTE/main"
+    info "Creating new update branch [$update_branch] from remote ${target_branch}"
+    run "Checking out update branch" "$_GIT" checkout -b "$update_branch" "$REMOTE/${target_branch}"
   fi
-  copy_release_notes_to_main_update_branch "$release_version" "$update_branch"
+  copy_release_notes_to_branch "$release_version" "$update_branch" "$target_branch"
 
-  # Sync both SQL and checksums directly from the tag
-  sync_db_migrations_from_tag "$release_version"
+  if [[ "$copyDbMigrations" == "true" ]]; then
+    # Sync both SQL and checksums directly from the tag
+    sync_db_migrations_from_tag "$release_version"
+  fi
+
+  update_continuity_tests_version_cap "$release_version"
 
   push_to_remote "$update_branch"
 
-  # Create final update PR targeting main
+  # Create final update PR targeting target_branch
   if [[ ! -z "$CI" ]]; then
     if pr_exists_for_branch "$update_branch"; then
       info "Open PR for [$update_branch] already exists, skipping duplicate PR creation"
     else
-      create_update_pr_on_main "$release_version" "$update_branch"
+      create_update_pr "$release_version" "$update_branch" "$target_branch"
     fi
   fi
 }
@@ -424,20 +525,34 @@ snapshot_release() {
   create_snapshot_pull_request "$release_version"  "$release_branch"
 }
 
-copy_release_notes_to_main_update_branch() {
+# Copy the release notes to a branch
+#
+# Parameters:
+#  - release_version Version being released
+#  - update_branch Branch containing the changes
+#  - target_branch (main, release-line-x.y)
+copy_release_notes_to_branch() {
   local -r release_version=$1
   local -r update_branch=$2
+  local -r target_branch=$3
+
   local -r notes="${REPO_ROOT}/release-notes/${release_version}.md"
-  info "Copying release notes from tag [$CIRCLE_TAG] to main via branch [$update_branch]"
 
-  run "Checking out the update branch" "$_GIT" checkout "$update_branch"
-
-  if ! "$_GIT" cat-file -e "${CIRCLE_TAG}:release-notes/${release_version}.md" 2>/dev/null; then
-    err "Release notes file release-notes/${release_version}.md not found in tag [$CIRCLE_TAG]"
+  if ! "$_GIT" ls-remote --exit-code --heads "$REMOTE" "$target_branch" >/dev/null 2>&1; then
+    err "Branch [$target_branch] does not exist on remote [$REMOTE]"
     exit 1
   fi
 
-  "$_GIT" show "${CIRCLE_TAG}:release-notes/${release_version}.md" > "$notes"
+  info "Copying release notes from tag [$RELEASE_TAG] to ${target_branch} via branch [$update_branch]"
+
+  run "Checking out the update branch" "$_GIT" checkout "$update_branch"
+
+  if ! "$_GIT" cat-file -e "${RELEASE_TAG}:release-notes/${release_version}.md" 2>/dev/null; then
+    err "Release notes file release-notes/${release_version}.md not found in tag [$RELEASE_TAG]"
+    exit 1
+  fi
+
+  "$_GIT" show "${RELEASE_TAG}:release-notes/${release_version}.md" > "$notes"
 
   if [[ -n $("$_GIT" status --porcelain -- "$notes") ]]; then
     "$_GIT" add "$notes"

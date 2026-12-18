@@ -10,7 +10,7 @@ import com.digitalasset.canton.concurrent.Threading
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, PositiveDouble, PositiveInt}
 import com.digitalasset.canton.config.{PositiveFiniteDuration, ProcessingTimeout}
 import com.digitalasset.canton.crypto.topology.TopologyStateHash
-import com.digitalasset.canton.crypto.{Hash, Signature, SynchronizerCryptoClient}
+import com.digitalasset.canton.crypto.{Hash, SynchronizerCryptoClient, TestSignatures}
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.logging.SuppressionRule.Level
@@ -47,7 +47,11 @@ import com.digitalasset.canton.topology.store.{
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.{EitherTUtil, MaxBytesToDecompress, MonadUtil, PekkoUtil}
 import com.digitalasset.canton.validation.ProtoUnvalidated.syntax.*
-import com.digitalasset.canton.version.{ProtocolVersion, VersionedMessage}
+import com.digitalasset.canton.version.{
+  ProtocolVersion,
+  ProtocolVersionValidation,
+  VersionedMessage,
+}
 import com.digitalasset.canton.{
   BaseTest,
   HasActorSystem,
@@ -106,11 +110,23 @@ final class GrpcSequencerServiceTest
     when(checkMemberActive(any[Member], any[TraceContext]))
       .thenReturn(FutureUnlessShutdown.pure(true))
 
-    private val confirmationRequestsMaxRate = NonNegativeInt.tryCreate(5)
+    // A low rate keeps the limiter saturated for ~1s after an approved request. With a higher rate, a
+    // request delayed by a few hundred ms on a loaded CI runner would find the limiter recovered.
+    private val confirmationRequestsMaxRate = NonNegativeInt.tryCreate(1)
     private val maxRequestSize = NonNegativeInt.tryCreate(1000)
     val sequencerSubscriptionFactory = mock[DirectSequencerSubscriptionFactory]
     private val topologyClient = mock[SynchronizerTopologyClient]
-    private val mockTopologySnapshot = mock[TopologySnapshot]
+    val mockTopologySnapshot = mock[TopologySnapshot]
+    val headTopologySnapshot = mock[TopologySnapshot]
+    when(topologyClient.headSnapshot(anyTraceContext)).thenReturn(headTopologySnapshot)
+    Seq(mockTopologySnapshot, headTopologySnapshot).foreach { snapshot =>
+      when(snapshot.timestamp).thenReturn(CantonTimestamp.Epoch)
+      when(
+        snapshot.isParticipantActiveAndCanLoginAt(any[ParticipantId], any[CantonTimestamp])(
+          anyTraceContext
+        )
+      ).thenReturn(FutureUnlessShutdown.pure(true))
+    }
     when(topologyClient.getSynchronizerLimits)
       .thenReturn(testedSynchronizerLimits)
     when(topologyClient.currentSnapshotApproximation(any[TraceContext]))
@@ -170,7 +186,7 @@ final class GrpcSequencerServiceTest
             materializer: Materializer,
             traceContext: TraceContext,
         ): FutureUnlessShutdown[Hash] = FutureUnlessShutdown.pure(
-          TopologyStateHash.build().finish().hash
+          TopologyStateHash.build().finish()
         )
       }
 
@@ -194,6 +210,7 @@ final class GrpcSequencerServiceTest
         BaseTest.testedProtocolVersion,
         maxItemsInTopologyResponse = PositiveInt.tryCreate(maxItemsInTopologyBatch),
         acknowledgementsConflateWindow = Some(acknowledgementsConflateWindow),
+        futureSupervisor = futureSupervisor,
       )
   }
 
@@ -223,7 +240,7 @@ final class GrpcSequencerServiceTest
   private def signedContent(bytes: ByteString): SignedContent[BytestringWithCryptographicEvidence] =
     SignedContent(
       BytestringWithCryptographicEvidence(bytes),
-      Signature.noSignature,
+      TestSignatures.noSignature,
       None,
       testedProtocolVersion,
     )
@@ -234,7 +251,7 @@ final class GrpcSequencerServiceTest
   private def withTwoSignatures(bytes: ByteString): ByteString =
     AggregatedSignedContent(
       BytestringWithCryptographicEvidence(bytes),
-      NonEmpty(Seq, Signature.noSignature, Signature.noSignature),
+      NonEmpty(Seq, TestSignatures.noSignature, TestSignatures.noSignature),
       testedProtocolVersion,
     ).toByteString
 
@@ -342,16 +359,17 @@ final class GrpcSequencerServiceTest
       )
     }
 
-    "reject a request with several signatures" in { implicit env =>
-      loggerFactory.assertLogs(
-        sendProtoAndCheckError(
-          withTwoSignatures(defaultRequest.toByteString),
-          { case ex: StatusRuntimeException =>
-            ex.getMessage should include("exceeding the maximum of 1")
-          },
-        ),
-        _.warningMessage should include("exceeding the maximum of 1"),
-      )
+    "reject a request with several signatures" onlyRunLessThan ProtocolVersion.signedContentProtobuf in {
+      implicit env =>
+        loggerFactory.assertLogs(
+          sendProtoAndCheckError(
+            withTwoSignatures(defaultRequest.toByteString),
+            { case ex: StatusRuntimeException =>
+              ex.getMessage should include("exceeding the maximum of 1")
+            },
+          ),
+          _.warningMessage should include("exceeding the maximum of 1"),
+        )
     }
 
     "reject envelopes with empty content" in { implicit env =>
@@ -360,14 +378,17 @@ final class GrpcSequencerServiceTest
         .modify(_.map {
           case closedEnvelope: ClosedEnvelope =>
             val compressed = closedEnvelope.toClosedCompressedEnvelope
-            ClosedCompressedEnvelope.create(
-              ByteString.empty,
-              compressed.recipients,
-            )(
-              DecompressionBudget(MaxBytesToDecompress.HardcodedDefault),
-              testedProtocolVersionValidation,
-              maxSignaturesPerEnvelope = PositiveInt.MaxValue,
-            )
+            ClosedCompressedEnvelope
+              .create(
+                ByteString.empty,
+                compressed.recipients,
+                compressed.decompressedSize,
+              )(
+                DecompressionBudget(MaxBytesToDecompress.HardcodedDefault),
+                testedProtocolVersionValidation,
+                maxSignaturesPerEnvelope = PositiveInt.MaxValue,
+              )
+              .value
 
           case other => other // Won't happen, but is required for the match to be exhaustive
         })
@@ -434,6 +455,35 @@ final class GrpcSequencerServiceTest
           _ shouldBe alarmMsg,
         ),
       )
+    }
+
+    "reject declared decompressed sizes that sum to more than maxRequestSize" onlyRunWithOrGreaterThan ProtocolVersion.declaredViewDecompressedSize in {
+      implicit env =>
+        def envelope(declaredSize: Int) =
+          ClosedUncompressedEnvelope
+            .create(
+              content,
+              Recipients.cc(DefaultTestIdentities.participant2),
+              Seq.empty,
+              NonNegativeInt.tryCreate(declaredSize),
+              ProtocolVersionValidation.PV(testedProtocolVersion),
+            )
+            .value
+        val request = defaultRequest
+          .focus(_.batch.envelopes)
+          .replace(List(envelope(500), envelope(501)))
+        val alarmMsg =
+          "The envelopes declare a decompressed size of 1001 bytes, which exceeds the maximum request size of 1000 bytes."
+
+        loggerFactory.assertLogs(
+          sendAndCheckError(request) { case ex: StatusRuntimeException =>
+            ex.getMessage should include(alarmMsg)
+          },
+          _.shouldBeCantonError(
+            SequencerError.MaxRequestSizeExceeded,
+            _ shouldBe alarmMsg,
+          ),
+        )
     }
 
     "reject invalid aggregation rules" in { implicit env =>
@@ -518,6 +568,89 @@ final class GrpcSequencerServiceTest
       )
     }
 
+    "reject submissions restricted by topology even when the authentication policy allows login" in {
+      implicit env =>
+        when(
+          env.mockTopologySnapshot
+            .isParticipantActiveAndCanLoginAt(any[ParticipantId], any[CantonTimestamp])(
+              anyTraceContext
+            )
+        )
+          .thenReturn(FutureUnlessShutdown.pure(false))
+
+        loggerFactory.assertLogs(
+          sendAndCheckError(defaultRequest) { case ex: StatusRuntimeException =>
+            ex.getMessage should include("SEQUENCER_SUBMISSION_REQUEST_REFUSED")
+            Mockito
+              .verify(env.sequencer, Mockito.never())
+              .sendAsyncSigned(any[SignedContent[SubmissionRequest]])(anyTraceContext)
+            Mockito.verifyNoInteractions(env.checkMemberActive)
+            succeed
+          },
+          _.warningMessage should include("is not active or login is disabled"),
+        )
+    }
+
+    "reject submissions restricted by head topology even when current topology allows login" in {
+      implicit env =>
+        when(
+          env.headTopologySnapshot
+            .isParticipantActiveAndCanLoginAt(any[ParticipantId], any[CantonTimestamp])(
+              anyTraceContext
+            )
+        ).thenReturn(FutureUnlessShutdown.pure(false))
+
+        loggerFactory.assertLogs(
+          sendAndCheckError(defaultRequest) { case ex: StatusRuntimeException =>
+            ex.getMessage should include("SEQUENCER_SUBMISSION_REQUEST_REFUSED")
+            Mockito
+              .verify(env.sequencer, Mockito.never())
+              .sendAsyncSigned(any[SignedContent[SubmissionRequest]])(anyTraceContext)
+            succeed
+          },
+          _.warningMessage should include("is not active or login is disabled"),
+        )
+    }
+
+    "admit submissions permitted by topology regardless of the authentication override" in {
+      implicit env =>
+        when(env.checkMemberActive(any[Member], any[TraceContext]))
+          .thenReturn(FutureUnlessShutdown.pure(false))
+
+        send(defaultRequest).map { _ =>
+          Mockito.verifyNoInteractions(env.checkMemberActive)
+          Mockito
+            .verify(env.sequencer)
+            .sendAsyncSigned(any[SignedContent[SubmissionRequest]])(anyTraceContext)
+          succeed
+        }
+    }
+
+    "admit submissions once the member's login is allowed again" in { implicit env =>
+      when(
+        env.mockTopologySnapshot
+          .isParticipantActiveAndCanLoginAt(any[ParticipantId], any[CantonTimestamp])(
+            anyTraceContext
+          )
+      )
+        .thenReturn(FutureUnlessShutdown.pure(false), FutureUnlessShutdown.pure(true))
+
+      for {
+        _ <- loggerFactory.assertLogs(
+          sendAndCheckError(defaultRequest) { case ex: StatusRuntimeException =>
+            ex.getMessage should include("SEQUENCER_SUBMISSION_REQUEST_REFUSED")
+          },
+          _.warningMessage should include("is not active or login is disabled"),
+        )
+        _ <- send(defaultRequest)
+      } yield {
+        Mockito
+          .verify(env.sequencer)
+          .sendAsyncSigned(any[SignedContent[SubmissionRequest]])(anyTraceContext)
+        succeed
+      }
+    }
+
     "reject on confirmation rate excess" in { implicit env =>
       def expectSuccess(): Future[Assertion] =
         sendAndCheckSucceed(defaultConfirmationRequest)
@@ -535,7 +668,7 @@ final class GrpcSequencerServiceTest
             error match {
               case ex: StatusRuntimeException =>
                 ex.getMessage should include(SequencerErrors.Overloaded.id)
-                ex.getMessage should endWith("Submission rate exceeds rate limit of 5/s.")
+                ex.getMessage should endWith("Submission rate exceeds rate limit of 1/s.")
               case wrongError =>
                 fail(s"Unexpected error: $wrongError, expected Overloaded error instead")
             }
@@ -553,9 +686,9 @@ final class GrpcSequencerServiceTest
       for {
         _ <- expectSuccess() // push us beyond the max rate
         // Don't submit as we don't know when the current cycle ends
-        _ = Threading.sleep(1000) // recover
+        _ = Threading.sleep(1200) // recover (1 approved task decays within 1s at 1/s)
         _ <- expectOneSuccessOneOverloaded()
-        _ = Threading.sleep(1000)
+        _ = Threading.sleep(1200)
         _ <- expectOneSuccessOneOverloaded()
       } yield succeed
     }
@@ -889,14 +1022,15 @@ final class GrpcSequencerServiceTest
       performAcknowledgeRequest(env)(defaultAcknowledgedRequest).map(_ => succeed)
     }
 
-    "reject an acknowledgement with several signatures" in { implicit env =>
-      val signedRequest = withTwoSignatures(
-        VersionedMessage(defaultAcknowledgedRequest.toProtoV30.toByteString, 30).toByteString
-      )
-      env.service
-        .acknowledgeSigned(v30.AcknowledgeSignedRequest(signedRequest))
-        .failed
-        .map(_.getMessage should include("exceeding the maximum of 1"))
+    "reject an acknowledgement with several signatures" onlyRunLessThan ProtocolVersion.signedContentProtobuf in {
+      implicit env =>
+        val signedRequest = withTwoSignatures(
+          VersionedMessage(defaultAcknowledgedRequest.toProtoV30.toByteString, 30).toByteString
+        )
+        env.service
+          .acknowledgeSigned(v30.AcknowledgeSignedRequest(signedRequest))
+          .failed
+          .map(_.getMessage should include("exceeding the maximum of 1"))
     }
 
     "conflate acknowledgements within the conflate window" in { implicit env =>
@@ -932,7 +1066,7 @@ final class GrpcSequencerServiceTest
             1 // stream complete
         )
       env.service.downloadTopologyStateForInit(
-        TopologyStateForInitRequest(participant, testedProtocolVersion).toProtoV30,
+        TopologyStateForInitRequest(participant).toProtoV30,
         observer,
       )
 

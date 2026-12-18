@@ -14,7 +14,6 @@ import scala.concurrent.{ExecutionContext, Future}
 import scala.util.{Success, Try}
 
 private[testtool] object RaceConditionTests {
-  val DefaultRepetitionsNumber: Int = 3
   private val WaitBeforeGettingTransactions: FiniteDuration = 500.millis
 
   def executeRepeatedlyWithRandomDelay[T](

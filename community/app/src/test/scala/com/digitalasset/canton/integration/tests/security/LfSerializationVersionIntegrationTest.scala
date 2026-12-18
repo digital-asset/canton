@@ -146,7 +146,7 @@ sealed abstract class LfSerializationVersionIntegrationTest
   }
 }
 
-final class ReferenceTransactionVersionIntegrationTestPostgres
+final class TransactionVersionIntegrationTestPostgres
     extends LfSerializationVersionIntegrationTest {
   registerPlugin(new UsePostgres(loggerFactory))
   registerPlugin(new UseBftSequencer(loggerFactory))

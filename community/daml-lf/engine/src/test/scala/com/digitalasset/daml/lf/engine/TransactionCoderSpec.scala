@@ -43,7 +43,9 @@ import org.scalatest.wordspec.AnyWordSpec
 import org.scalatestplus.scalacheck.ScalaCheckPropertyChecks
 
 import scala.Ordering.Implicits.infixOrderingOps
+import scala.annotation.nowarn
 
+@nowarn("msg=match may not be exhaustive")
 final class TransactionCoderSpec
     extends AnyWordSpec
     with Matchers

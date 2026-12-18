@@ -5,7 +5,11 @@ package com.digitalasset.canton.ledger.participant.state
 
 import com.digitalasset.canton.data.LedgerTimeBoundaries
 import com.digitalasset.canton.logging.pretty.PrettyInstances.prettyTimeBoundaries
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.daml.lf.crypto
 import com.digitalasset.daml.lf.data.{ImmArray, Ref, Time}
 import com.digitalasset.daml.lf.transaction.NodeId
@@ -50,9 +54,12 @@ final case class TransactionMeta(
     optUsedPackages: Option[Set[Ref.PackageId]],
     optNodeSeeds: Option[ImmArray[(NodeId, crypto.Hash)]],
     optByKeyNodes: Option[ImmArray[NodeId]],
-) extends PrettyPrinting {
+) extends PrettyPrintingFromCompanion {
+  override def prettyCompanion: PrettyPrintingCompanion[TransactionMeta] = TransactionMeta
+}
 
-  override protected def pretty: Pretty[TransactionMeta.this.type] = prettyOfClass(
+object TransactionMeta extends PrettyPrintingCompanion[TransactionMeta] {
+  override protected val pretty: Pretty[TransactionMeta] = prettyOfClass(
     param("ledgerEffectiveTime", _.ledgerEffectiveTime),
     paramIfDefined("workflowId", _.workflowId),
     param("preparationTime", _.preparationTime),

@@ -14,14 +14,7 @@ import com.digitalasset.canton.version.*
   * @param member
   *   the member subscribing to the sequencer
   */
-final case class TopologyStateForInitRequest(member: Member)(
-    override val representativeProtocolVersion: RepresentativeProtocolVersion[
-      TopologyStateForInitRequest.type
-    ]
-) extends HasProtocolVersionedWrapper[TopologyStateForInitRequest] {
-
-  @transient override protected lazy val companionObj: TopologyStateForInitRequest.type =
-    TopologyStateForInitRequest
+final case class TopologyStateForInitRequest(member: Member) {
 
   def toProtoV30: v30.DownloadTopologyStateForInitRequest =
     v30.DownloadTopologyStateForInitRequest(member.toProtoPrimitive)
@@ -30,24 +23,7 @@ final case class TopologyStateForInitRequest(member: Member)(
     v30.DownloadTopologyStateForInitHashRequest(member.toProtoPrimitive)
 }
 
-object TopologyStateForInitRequest extends VersioningCompanion[TopologyStateForInitRequest] {
-  override val name: String = "TopologyStateForInitRequest"
-
-  val versioningTable: VersioningTable = VersioningTable(
-    ProtoVersion(30) -> VersionedProtoCodec(ProtocolVersion.minimum)(
-      v30.DownloadTopologyStateForInitRequest
-    )(
-      supportedProtoVersionPVV(_)(fromProtoV30),
-      _.toProtoV30,
-    )
-  )
-
-  def apply(
-      member: Member,
-      protocolVersion: ProtocolVersion,
-  ): TopologyStateForInitRequest =
-    TopologyStateForInitRequest(member)(protocolVersionRepresentativeFor(protocolVersion))
-
+object TopologyStateForInitRequest {
   def fromProtoV30(
       pvv: ProtocolVersionValidation,
       topologyStateForInitRequestP: v30.DownloadTopologyStateForInitRequest,
@@ -57,21 +33,19 @@ object TopologyStateForInitRequest extends VersioningCompanion[TopologyStateForI
       member <- ProtoValidation.validateThen(memberP, "member", pvv)(
         Member.fromProtoPrimitive
       )
-      rpv <- protocolVersionRepresentativeFor(ProtoVersion(30))
-    } yield TopologyStateForInitRequest(member)(rpv)
+    } yield TopologyStateForInitRequest(member)
   }
 
   def fromProtoV30(
       pvv: ProtocolVersionValidation,
       topologyStateForInitRequestP: v30.DownloadTopologyStateForInitHashRequest,
   ): ParsingResult[TopologyStateForInitRequest] = {
-    val v30.DownloadTopologyStateForInitHashRequest(memberP) = topologyStateForInitRequestP
+    val v30.DownloadTopologyStateForInitHashRequest(memberP) =
+      topologyStateForInitRequestP
     for {
       member <- ProtoValidation.validateThen(memberP, "member", pvv)(
         Member.fromProtoPrimitive
       )
-      rpv <- protocolVersionRepresentativeFor(ProtoVersion(30))
-    } yield TopologyStateForInitRequest(member)(rpv)
+    } yield TopologyStateForInitRequest(member)
   }
-
 }

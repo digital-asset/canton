@@ -4,23 +4,21 @@
 package com.digitalasset.canton.platform.store.dao.events
 
 import com.daml.testing.utils.PekkoBeforeAndAfterAll
-import com.digitalasset.canton.BaseTest
 import com.digitalasset.canton.concurrent.Threading
 import com.digitalasset.canton.logging.LoggingContextWithTrace
+import com.digitalasset.canton.{BaseTest, HasExecutionContext}
 import org.apache.pekko.stream.scaladsl.Source
 import org.scalatest.flatspec.AsyncFlatSpec
 
 import java.util.concurrent.atomic.AtomicInteger
-import scala.concurrent.{ExecutionContext, Future}
+import scala.concurrent.Future
 import scala.util.{Failure, Success, Try}
 
 class PekkoStreamParallelBatchedLoaderSpec
     extends AsyncFlatSpec
     with BaseTest
-    with PekkoBeforeAndAfterAll {
-
-  // AsyncFlatSpec is with serial execution context
-  private implicit val ec: ExecutionContext = system.dispatcher
+    with PekkoBeforeAndAfterAll
+    with HasExecutionContext {
 
   private implicit val loggingContext: LoggingContextWithTrace = LoggingContextWithTrace.empty
 

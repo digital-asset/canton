@@ -3,7 +3,7 @@
 
 package com.digitalasset.canton.platform.store.interning
 
-import com.digitalasset.canton.logging.NamedLoggerFactory
+import com.digitalasset.canton.tracing.TraceContext
 import org.openjdk.jmh.annotations.{
   Benchmark,
   BenchmarkMode,
@@ -21,11 +21,9 @@ import scala.concurrent.Await
 
 class InitializationTimeBenchmark extends BenchmarkState {
 
-  private val loggerFactory = NamedLoggerFactory.root
-
   @Setup(Level.Invocation)
   def setupIteration(): Unit =
-    interning = new StringInterningView(loggerFactory)
+    interning = newStringInterning()
 
   @Benchmark
   @BenchmarkMode(Array(Mode.AverageTime))
@@ -35,8 +33,7 @@ class InitializationTimeBenchmark extends BenchmarkState {
   @Measurement(iterations = 5)
   def run(): Unit =
     Await.result(
-      interning
-        .update(Some(stringCount))(BenchmarkState.loadStringInterningEntries(entries)),
+      interning.update(Some(stringCount))(TraceContext.empty),
       perfTestTimeout,
     )
 }

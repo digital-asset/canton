@@ -3,10 +3,16 @@
 
 package com.digitalasset.canton.version
 
+import cats.Eq
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.ProtoDeserializationError.ValueDeserializationError
 import com.digitalasset.canton.buildinfo.BuildInfo
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.util.VersionUtil
 import io.circe.Encoder
@@ -15,7 +21,7 @@ import scala.annotation.tailrec
 import scala.util.Try
 
 /** Trait that represents how a version in Canton is modelled. */
-sealed trait CantonVersion extends Ordered[CantonVersion] with PrettyPrinting {
+sealed trait CantonVersion extends Ordered[CantonVersion] with PrettyPrintingFromCompanion {
 
   def major: Int
   def minor: Int
@@ -26,7 +32,7 @@ sealed trait CantonVersion extends Ordered[CantonVersion] with PrettyPrinting {
   def isStable: Boolean = optSuffix.isEmpty
   def fullVersion: String = s"$major.$minor.$patch${optSuffix.map("-" + _).getOrElse("")}"
 
-  override protected def pretty: Pretty[CantonVersion] = prettyOfString(_ => fullVersion)
+  override def prettyCompanion: PrettyPrintingCompanion[CantonVersion] = CantonVersion
   def toProtoPrimitive: String = fullVersion
 
   def raw: (Int, Int, Int, Option[String]) = (major, minor, patch, optSuffix)
@@ -34,9 +40,9 @@ sealed trait CantonVersion extends Ordered[CantonVersion] with PrettyPrinting {
   /* Compared according to the SemVer specification: https://semver.org/#spec-item-11
   (implementation was only tested when specifying a pre-release suffix, see `CantonVersionTest`, but not e.g. with a metadata suffix). */
   override def compare(that: CantonVersion): Int =
-    if (this.major != that.major) this.major compare that.major
-    else if (this.minor != that.minor) this.minor compare that.minor
-    else if (this.patch != that.patch) this.patch compare that.patch
+    if (this.major =!= that.major) this.major compare that.major
+    else if (this.minor =!= that.minor) this.minor compare that.minor
+    else if (this.patch =!= that.patch) this.patch compare that.patch
     else suffixComparison(this.optSuffix, that.optSuffix)
 
   def suffixComparison(maybeSuffix1: Option[String], maybeSuffix2: Option[String]): Int =
@@ -79,12 +85,16 @@ sealed trait CantonVersion extends Ordered[CantonVersion] with PrettyPrinting {
         case (Some(_), None) => 1
         case (Some(suffix1), Some(suffix2)) =>
           val res = comparePreReleases(toPreRelease(suffix1), toPreRelease(suffix2))
-          if (res != 0) res
+          if (res =!= 0) res
           else go(tail1.headOption, tail2.headOption, tail1.drop(1), tail2.drop(1))
       }
 
     go(suffixes1.headOption, suffixes2.headOption, suffixes1.drop(1), suffixes2.drop(1))
   }
+}
+
+object CantonVersion extends PrettyPrintingCompanion[CantonVersion] {
+  override protected val pretty: Pretty[CantonVersion] = prettyOfString(_.fullVersion)
 }
 
 /** This class represent a release version. Please refer to the
@@ -102,7 +112,7 @@ final case class ReleaseVersion(
   def majorMinorPatch: (Int, Int, Int) = (major, minor, patch)
 
   def majorMinorMatches(other: ReleaseVersion): Boolean =
-    major == other.major && minor == other.minor
+    major === other.major && minor === other.minor
 
 }
 
@@ -120,6 +130,8 @@ object ReleaseVersion {
 
   implicit val releaseVersionEncoder: Encoder[ReleaseVersion] =
     Encoder.encodeString.contramap[ReleaseVersion](_.fullVersion)
+  implicit val eqReleaseVersion: Eq[ReleaseVersion] =
+    Eq.by(v => (v.major, v.minor, v.patch, v.optSuffix))
 
   def fromProtoPrimitive(proto: String, fieldName: String): ParsingResult[ReleaseVersion] =
     create(proto).leftMap(ValueDeserializationError(_, fieldName))

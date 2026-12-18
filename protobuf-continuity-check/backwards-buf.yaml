@@ -8,7 +8,7 @@ breaking:
     - FILE_SAME_PACKAGE
     - ENUM_VALUE_NO_DELETE
     - FIELD_NO_DELETE
-   # - RPC_NO_DELETE only difference to `forwards-buf.yaml`
+    # - RPC_NO_DELETE only difference to `forwards-buf.yaml`
     - ONEOF_NO_DELETE
     - FIELD_SAME_JAVA_UTF8_VALIDATION
     - FIELD_SAME_TYPE
@@ -22,6 +22,8 @@ breaking:
     - RPC_SAME_SERVER_STREAMING
     - RPC_SAME_IDEMPOTENCY_LEVEL
   ignore:
+    # TEA API is internal and doesn't need compatibility guarantees
+    - com/digitalasset/canton/tea/
     # ignore topology admin api in backwards test, as an attacker can't use it to break transparency
     - com/digitalasset/canton/topology/admin/v30/
     # Ignore messages created by the mediator, because a malicious mediator can't break transparency

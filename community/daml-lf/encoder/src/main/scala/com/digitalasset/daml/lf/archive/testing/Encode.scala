@@ -4,10 +4,10 @@
 package com.digitalasset.daml.lf
 package archive.testing
 
-import com.daml.crypto.MessageDigestPrototype
 import com.digitalasset.daml.SafeProto
 import com.digitalasset.daml.lf.archive.DamlLf as PLF
 import com.digitalasset.daml.lf.data.Ref.PackageId
+import com.digitalasset.daml.lf.data.support.crypto.MessageDigestPrototype
 import com.digitalasset.daml.lf.language.Ast.Package
 import com.digitalasset.daml.lf.language.LanguageVersion
 

@@ -4,7 +4,7 @@
 package com.digitalasset.canton.protocol.messages
 
 import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
-import com.digitalasset.canton.crypto.Signature
+import com.digitalasset.canton.crypto.TestSignatures
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.protocol.{SynchronizerLimits, v32}
 import com.digitalasset.canton.serialization.ProtoConverter
@@ -304,7 +304,7 @@ class AcsCommitmentLimitsTest extends AnyWordSpec with BaseTest with AcsCommitme
 
 sealed trait AcsCommitmentLimitsFixtures { this: BaseTest =>
 
-  protected def limitsEnforced = testedProtocolVersion >= ProtocolVersion.newBoundsOnPV37
+  protected def limitsEnforced = testedProtocolVersion >= ProtocolVersion.v37
   protected def pvv = ProtocolVersionValidation(testedProtocolVersion)
   protected def psidDomain = physicalSynchronizerId.copy(protocolVersion = testedProtocolVersion)
   protected def psidPrimitive = psidDomain.toProtoPrimitive
@@ -321,7 +321,7 @@ sealed trait AcsCommitmentLimitsFixtures { this: BaseTest =>
   protected val defaultMaxAddressedCounterparticipants =
     testLimits.acsCommitmentLimits.maxAddressedCounterparticipants
 
-  protected val dummySignature = Signature.noSignature
+  protected val dummySignature = TestSignatures.noSignature
   protected val validDigest = ByteString.copyFrom(new Array[Byte](32))
   protected val oversizedDigestBytes =
     ByteString.copyFrom(new Array[Byte](AcsCommitment.MaxDigestSizeBytes + 1))

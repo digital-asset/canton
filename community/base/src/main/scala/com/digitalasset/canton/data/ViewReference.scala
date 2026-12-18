@@ -22,7 +22,7 @@ import com.google.protobuf.ByteString
 sealed trait ViewReference extends PrettyPrintingFromCompanion with Product with Serializable
 
 /** A transaction view identifier composed of the hash of the transaction view. This reference type
-  * is used for PV35-.
+  * is used for PV`transparency`<.
   *
   * @param viewHash
   *   Hash of the transaction view.
@@ -42,7 +42,7 @@ object ByViewHash extends PrettyPrintingCompanion[ByViewHash] {
 }
 
 /** A transaction view identifier composed of a ciphertext hash and a subview index relative to the
-  * encrypted list. This reference type is used for PV36+.
+  * encrypted list. This reference type is used for PV`transparency+`.
   *
   * @param ciphertextId
   *   Hash of the ciphertext containing the subview.

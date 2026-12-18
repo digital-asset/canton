@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.protocol.conflictdetection
 
+import cats.syntax.eq.*
 import cats.syntax.functor.*
 import cats.syntax.parallel.*
 import com.digitalasset.canton.RequestCounter
@@ -513,7 +514,7 @@ private[conflictdetection] class LockableStates[
           val pending = if (selectorActiveness(data).contains(id)) 1 else 0
           count + pending
         }
-        if (pendingActivenessCheckCount != requestCount)
+        if (requestCount =!= pendingActivenessCheckCount)
           throw IllegalConflictDetectionStateException(
             show"${lockableStatus.kind.unquoted} $id with $requestCount pending requests has $pendingActivenessCheckCount pending requests marked."
           )
@@ -555,7 +556,7 @@ private[conflictdetection] class LockableStates[
       states.foreach { case (id, state) =>
         val lockCount = state.lock
         val requests = lockedSnapshot.filter(kv => kv._2.contains(id)).keySet
-        if (requests.sizeCompare(lockCount) != 0)
+        if (requests.sizeCompare(lockCount) =!= 0)
           throw IllegalConflictDetectionStateException(
             show"${lockableStatus.kind.unquoted} $id is locked $lockCount times, but only by ${requests.size} requests:\n$requests"
           )
@@ -579,7 +580,7 @@ private[conflictdetection] class LockableStates[
         val pendingEvictionsCount = countPending(pendingEvictions, selectorPending) +
           countPending(pendingReplicatedContractEvictions, identity[Seq[Key]])
 
-        if (pendingEvictionsCount != pendingWritesCount)
+        if (pendingEvictionsCount =!= pendingWritesCount)
           throw IllegalConflictDetectionStateException(
             show"${lockableStatus.kind.unquoted} $id with $pendingEvictionsCount pending evictions has $pendingWritesCount pending writes marked."
           )
@@ -632,7 +633,7 @@ private[conflictdetection] class LockableStates[
               withoutPendingWrites.foreach { case (id, state) =>
                 val storedState = storeSnapshot.get(id)
                 state.versionedState.foreach { versionedState =>
-                  if (versionedState != storedState) {
+                  if (versionedState =!= storedState) {
                     val mayHaveBeenPruned = pruningStatusO.exists(pruningTime =>
                       versionedState
                         .exists(vs => vs.timestamp <= pruningTime.timestamp && vs.status.prunable)

@@ -3,8 +3,9 @@
 
 package com.digitalasset.canton.crypto
 
-import cats.Order
 import cats.syntax.either.*
+import cats.syntax.eq.*
+import cats.{Eq, Order}
 import com.digitalasset.canton.ProtoDeserializationError
 import com.digitalasset.canton.ProtoDeserializationError.CryptoDeserializationError
 import com.digitalasset.canton.config.CantonRequireTypes.String68
@@ -22,6 +23,8 @@ import com.digitalasset.canton.serialization.{
 }
 import com.digitalasset.canton.store.db.DbDeserializationException
 import com.digitalasset.canton.util.HexString
+import com.digitalasset.canton.validation.{ProtoUnvalidatedByteString, ProtoValidation}
+import com.digitalasset.canton.version.ProtocolVersionValidation
 import com.google.protobuf.ByteString
 import slick.jdbc.{GetResult, SetParameter}
 
@@ -68,13 +71,14 @@ object HashAlgorithm extends PrettyPrintingCompanion[HashAlgorithm] {
     override private[crypto] def internalBlockSizeInBytes: Int = 64
 
     override def experimental: Boolean = false
+    override def pqc: Boolean = false
   }
 
   def lookup(index: Long, length: Long): Either[String, HashAlgorithm] =
     for {
       algo <- algorithms.get(index).toRight(s"Unknown hash algorithm for index: $index")
       _ <- Either.cond(
-        algo.length == length,
+        algo.length === length,
         (),
         s"Mismatch of lengths for ${algo.name}: given $length, expected ${algo.length}",
       )
@@ -102,7 +106,7 @@ final case class Hash private (
 
   require(!hash.isEmpty, "Hash must not be empty")
   require(
-    hash.size() == algorithm.length,
+    hash.size().toLong === algorithm.length,
     s"Hash size ${hash.size()} must match hash algorithm length ${algorithm.length}",
   )
 
@@ -130,6 +134,8 @@ final case class Hash private (
 }
 
 object Hash extends PrettyPrintingCompanion[Hash] {
+  implicit val eqHash: Eq[Hash] = Eq.fromUniversalEquals
+
   override protected val pretty: Pretty[Hash] = prettyOfString(hash =>
     s"${hash.algorithm.name}:${HexString.toHexString(hash.hash).readableHash}"
   )
@@ -162,7 +168,7 @@ object Hash extends PrettyPrintingCompanion[Hash] {
 
   private[crypto] def create(hash: ByteString, algorithm: HashAlgorithm): Either[String, Hash] =
     Either.cond(
-      hash.size() == algorithm.length,
+      hash.size().toLong === algorithm.length,
       new Hash(hash, algorithm),
       s"Size of given hash ${hash.size()} does not match expected size ${algorithm.length} for ${algorithm.name}",
     )
@@ -180,8 +186,29 @@ object Hash extends PrettyPrintingCompanion[Hash] {
     // as we're immediately calling `finish`.
     build(purpose, algorithm).addWithoutLengthPrefix(bytes).finish()
 
+  def fromProtoPrimitive(
+      pvv: ProtocolVersionValidation,
+      unvalidated: ProtoUnvalidatedByteString,
+      field: String = "hash",
+  ): ParsingResult[Hash] =
+    for {
+      validatedBytes <- ProtoValidation.validateLength(
+        unvalidated,
+        field,
+        pvv,
+        CryptoLimits.MaxHashSizeBytes,
+      )
+      hash <- fromByteString(validatedBytes).leftMap(CryptoDeserializationError.apply)
+    } yield hash
+
+  // TODO(#37595): Remove backwards-compatibility bridge once downstream callers thread pvv
+  @SuppressWarnings(Array("com.digitalasset.canton.NoProtocolVersionValidation"))
   def fromProtoPrimitive(bytes: ByteString): ParsingResult[Hash] =
-    fromByteString(bytes).leftMap(CryptoDeserializationError.apply)
+    fromProtoPrimitive(
+      ProtocolVersionValidation.NoValidation,
+      ProtoUnvalidatedByteString(bytes),
+      "hash",
+    )
 
   def fromProtoPrimitiveOption(bytes: ByteString): ParsingResult[Option[Hash]] =
     fromByteStringOption(bytes).leftMap(CryptoDeserializationError.apply)

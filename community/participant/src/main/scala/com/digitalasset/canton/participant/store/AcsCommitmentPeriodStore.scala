@@ -4,6 +4,7 @@
 package com.digitalasset.canton.participant.store
 
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.concurrent.FutureSupervisor
 import com.digitalasset.canton.data.{CantonTimestamp, Offset}
 import com.digitalasset.canton.discard.Implicits.*
@@ -23,6 +24,7 @@ import com.digitalasset.canton.platform.store.interning.StringInterning
 import com.digitalasset.canton.protocol.messages.CommitmentPeriod
 import com.digitalasset.canton.store.{PrunableByTime, Purgeable}
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.EqInstances.eqByteString
 import com.digitalasset.canton.util.collection.IterableUtil
 import com.digitalasset.canton.util.{
   DisjointIntervals,
@@ -208,7 +210,7 @@ trait AcsCommitmentPeriodStore extends PrunableByTime with AutoCloseable with Pu
         ),
       )
       ErrorUtil.requireArgument(
-        deletePeriods == insertPeriods,
+        deletePeriods === insertPeriods,
         s"Periods to delete and insert do not match for ${participantId(participant)}. To delete = $deletePeriods, to insert = $insertPeriods",
       )
     }
@@ -244,7 +246,7 @@ trait AcsCommitmentPeriodStore extends PrunableByTime with AutoCloseable with Pu
       overlappingNE.tail1
         .foldLeft(overlappingNE.head1) { (prev, next) =>
           ErrorUtil.requireArgument(
-            prev.toInclusive == next.fromExclusive,
+            prev.toInclusive === next.fromExclusive,
             s"Inserted $namePeriod period is not covered by deleted $nameOverlaps periods for ${participantId(period.participant)}: $period",
           )
           next
@@ -279,7 +281,7 @@ trait AcsCommitmentPeriodStore extends PrunableByTime with AutoCloseable with Pu
       val overlapping = deleteOutstandingDI.overlappingWith(period)
       overlapping.foreach { overlap =>
         ErrorUtil.requireArgument(
-          overlap.hashedDigest == period.hashedDigest,
+          overlap.hashedDigest === period.hashedDigest,
           s"Overlapping deleted and inserted outstanding periods have different digests for ${participantId(participant)}: $overlap vs. $period",
         )
       }
@@ -306,7 +308,7 @@ trait AcsCommitmentPeriodStore extends PrunableByTime with AutoCloseable with Pu
         case Some(expected) =>
           overlapOutstanding.foreach { overlap =>
             ErrorUtil.requireArgument(
-              overlap.hashedDigest == expected,
+              overlap.hashedDigest === expected,
               s"Overlapping deleted outstanding and inserted mismatched periods have different digests for ${participantId(participant)}: $overlap vs. $period",
             )
           }
@@ -316,7 +318,7 @@ trait AcsCommitmentPeriodStore extends PrunableByTime with AutoCloseable with Pu
               s"Overlapping deleted and inserted mismatched periods have different digests for ${participantId(participant)}: $overlap vs $period",
             )
             ErrorUtil.requireArgument(
-              overlap.offset == period.offset,
+              overlap.offset === period.offset,
               s"Overlapping deleted and inserted mismatched periods have different offsets for ${participantId(participant)}: $overlap vs $period",
             )
           }

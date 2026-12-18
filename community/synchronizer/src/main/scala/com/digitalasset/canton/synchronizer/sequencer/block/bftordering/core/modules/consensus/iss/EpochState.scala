@@ -3,6 +3,8 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss
 
+import cats.Eq
+import cats.syntax.eq.*
 import cats.syntax.traverse.*
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.config.ProcessingTimeout
@@ -10,6 +12,7 @@ import com.digitalasset.canton.lifecycle.FlagCloseable
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.synchronizer.metrics.BftOrderingMetrics
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.BftBlockOrdererConfig
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.EpochState.Epoch
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.EpochState.Epoch.{
   blockToLeaderFromSegments,
   computeSegments,
@@ -36,6 +39,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   ConsensusSegment,
   ConsensusStatus,
 }
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.FairBoundedQueue.BudgetProvider
 import com.digitalasset.canton.time.Clock
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.version.ProtocolVersion
@@ -44,8 +48,6 @@ import com.google.common.annotations.VisibleForTesting
 
 import java.time.Instant
 import scala.collection.immutable.ListMap
-
-import EpochState.Epoch
 
 class EpochState[E <: Env[E]](
     val epoch: Epoch,
@@ -94,6 +96,13 @@ class EpochState[E <: Env[E]](
     commitCertificates.toList.sequence
       .fold[EpochState.EpochCompletionStatus](EpochState.Incomplete)(EpochState.Complete(_))
 
+  // All segments share the same budget provider for future view messages, so that we can enforce a
+  // global limit on the total size of all future view messages across all segments.
+  // If the limit was local a malicious node could send a lot of future view messages and fill all
+  // segments' queues, causing the node to run out of memory.
+  private val sharedBudgetProviderForFutureViewMessages =
+    BudgetProvider(config.consensusQueueMaxTotalItemSizePerNodeQuota)
+
   // Segment module references are lazy so that the segment module factory is not triggered on object creation
   private lazy val segmentModules: Map[BftNodeId, E#ModuleRefT[ConsensusSegment.Message]] =
     ListMap.from(epoch.segments.zipWithIndex.view.map { case (segment, segmentIndex) =>
@@ -107,15 +116,16 @@ class EpochState[E <: Env[E]](
           abort,
           metrics,
           loggerFactory,
+          budgetProviderForFutureViewMessages = sharedBudgetProviderForFutureViewMessages,
         ),
         metricsAccumulator,
       )
     })
 
   private lazy val mySegmentModule = segmentModules.get(epoch.currentMembership.myId)
-  private val mySegment = epoch.segments.find(_.originalLeader == epoch.currentMembership.myId)
+  private val mySegment = epoch.segments.find(_.originalLeader === epoch.currentMembership.myId)
   private lazy val otherSegmentModules = segmentModules.collect {
-    case (leader, module) if leader != epoch.currentMembership.myId => module
+    case (leader, module) if leader =!= epoch.currentMembership.myId => module
   }
 
   private lazy val blockToSegmentModule: Map[BlockNumber, E#ModuleRefT[ConsensusSegment.Message]] =
@@ -225,7 +235,7 @@ class EpochState[E <: Env[E]](
     val blockIndex = epoch.info.relativeBlockIndex(blockNumber)
     commitCertificates(blockIndex) = Some(commitCertificate)
 
-    if (blockNumber == epoch.info.lastBlockNumber)
+    if (blockNumber === epoch.info.lastBlockNumber)
       lastBlockCommitMessagesOption = Some(commitCertificate.commits)
   }
 
@@ -332,7 +342,7 @@ object EpochState {
   ) {
     def relativeBlockIndex(blockNumber: BlockNumber): Int = slotNumbers.indexOf(blockNumber)
     def firstBlockNumber: BlockNumber = slotNumbers.head1
-    def isFirstInSegment(blockNumber: BlockNumber): Boolean = relativeBlockIndex(blockNumber) == 0
+    def isFirstInSegment(blockNumber: BlockNumber): Boolean = relativeBlockIndex(blockNumber) === 0
     def previousBlockNumberInSegment(currentBlockNumber: BlockNumber): Option[BlockNumber] =
       // `lift` is just like `get`
       slotNumbers.lift(slotNumbers.indexOf(currentBlockNumber) - 1)
@@ -341,6 +351,11 @@ object EpochState {
   sealed trait EpochCompletionStatus {
     def isComplete: Boolean
   }
+
+  object EpochCompletionStatus {
+    implicit val eqEpochCompletionStatus: Eq[EpochCompletionStatus] = Eq.fromUniversalEquals
+  }
+
   final case class Complete(commitCertificates: Seq[CommitCertificate])
       extends EpochCompletionStatus {
     override def isComplete: Boolean = true

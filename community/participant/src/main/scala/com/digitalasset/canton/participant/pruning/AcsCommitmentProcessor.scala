@@ -3,9 +3,11 @@
 
 package com.digitalasset.canton.participant.pruning
 
+import cats.Eq
 import cats.data.{EitherT, NonEmptyList, ValidatedNec}
 import cats.syntax.alternative.*
 import cats.syntax.contravariantSemigroupal.*
+import cats.syntax.eq.*
 import cats.syntax.foldable.*
 import cats.syntax.functor.*
 import cats.syntax.traverse.*
@@ -58,7 +60,6 @@ import com.digitalasset.canton.lifecycle.UnlessShutdown.{AbortedDueToShutdown, O
 import com.digitalasset.canton.logging.*
 import com.digitalasset.canton.logging.pretty.{
   Pretty,
-  PrettyPrinting,
   PrettyPrintingCompanion,
   PrettyPrintingFromCompanion,
 }
@@ -107,6 +108,7 @@ import com.digitalasset.canton.topology.{ParticipantId, PhysicalSynchronizerId, 
 import com.digitalasset.canton.tracing.{TraceContext, Traced}
 import com.digitalasset.canton.util.*
 import com.digitalasset.canton.util.EitherUtil.RichEither
+import com.digitalasset.canton.util.EqInstances.eqByteString
 import com.digitalasset.canton.util.ShowUtil.*
 import com.digitalasset.canton.util.collection.{IterableUtil, MapsUtil}
 import com.digitalasset.canton.util.retry.NoExceptionRetryPolicy
@@ -529,7 +531,7 @@ class AcsCommitmentProcessor private (
     } yield config.exists(cfg =>
       sortedReconciliationIntervals.intervals.headOption match {
         case Some(interval) =>
-          (timestamp.getEpochSecond % (cfg.catchUpIntervalSkip.value * interval.intervalLength.duration.getSeconds) == 0) && timestamp <= catchUpToTs
+          (timestamp.getEpochSecond % (cfg.catchUpIntervalSkip.value * interval.intervalLength.duration.getSeconds) === 0) && timestamp <= catchUpToTs
         case None =>
           throw new IllegalStateException(
             s"Cannot determine catch-up boundary: No valid reconciliation interval at time $timestamp"
@@ -623,7 +625,7 @@ class AcsCommitmentProcessor private (
         case Some(previousCounter) =>
           // we have a prior deactivation for the same cid that was not cleared by a previous activation (otherwise it
           // wouldn't be in deactivations)
-          if (previousCounter.reassignmentCounter == stakeholdersAndCounter.reassignmentCounter) {
+          if (previousCounter.reassignmentCounter === stakeholdersAndCounter.reassignmentCounter) {
             // the prior uncleared deactivation is cleared by this later activation
             // shouldn't happen in a well-formed list of activations and deactivations (for non-transient contracts?), but
             // we'll accept it, because we do see it in party replication
@@ -712,22 +714,29 @@ class AcsCommitmentProcessor private (
           _.intervalLength.duration.toSeconds
         )
       } yield {
-        if (prevIntervalBoundary == CantonTimestamp.MinValue) {
+        if (prevIntervalBoundary === CantonTimestamp.MinValue) {
           reconIntervalLength.foreach(len =>
             prevIntervalBoundary = previousBoundary(firstAcsChangeTimestamp, len)
           )
         }
         val crossesCheckpoint =
+          // a boundary beyond the timestamp range is never crossed
           if (
-            toc.timestamp > prevCheckpointBoundary
-              .plusSeconds(commitmentCheckpointInterval.duration.toSeconds)
+            prevCheckpointBoundary
+              .safeAdd(commitmentCheckpointInterval.asJava)
+              .exists(toc.timestamp > _)
           ) {
             prevCheckpointBoundary =
               previousBoundary(toc.timestamp, commitmentCheckpointInterval.duration.toSeconds)
             true
           } else false
         val crossesInterval = reconIntervalLength.exists { len =>
-          if (toc.timestamp > prevIntervalBoundary.plusSeconds(len)) {
+          // a boundary beyond the timestamp range is never crossed
+          if (
+            prevIntervalBoundary
+              .safeAdd(java.time.Duration.ofSeconds(len))
+              .exists(toc.timestamp > _)
+          ) {
             prevIntervalBoundary = previousBoundary(toc.timestamp, len)
             true
           } else false
@@ -1002,7 +1011,7 @@ class AcsCommitmentProcessor private (
         _ = if (catchingUpInProgress && healthComponent.isOk) {
           metrics.catchupModeEnabled.mark()
           logger.info(s"Entered catch-up mode with config ${config.toString}")
-          if (config.exists(cfg => cfg.catchUpIntervalSkip.value == 1))
+          if (config.exists(cfg => cfg.catchUpIntervalSkip.value === 1))
             healthComponent.degradationOccurred(
               DegradationError.AcsCommitmentDegradationWithIneffectiveConfig.Report()
             )
@@ -1154,10 +1163,11 @@ class AcsCommitmentProcessor private (
       for {
         // store running commitments for checkpointing
         _ <-
+          // a checkpoint boundary beyond the timestamp range is never crossed
           if (
-            toc.timestamp > lastCheckpointTs.plusSeconds(
-              commitmentCheckpointInterval.duration.toSeconds
-            )
+            lastCheckpointTs
+              .safeAdd(commitmentCheckpointInterval.asJava)
+              .exists(toc.timestamp > _)
           ) {
             val checkpointTs = checkpointBefore(toc.timestamp)
             // snapshot still needs to run on the publish queue, so it needs to be taken here, not lower
@@ -1382,7 +1392,7 @@ class AcsCommitmentProcessor private (
       batch: Seq[OpenEnvelope[SignedProtocolMessage[LegacyAcsCommitment]]],
   )(implicit traceContext: TraceContext, closeContext: CloseContext): HandlerResult = {
 
-    if (batch.sizeIs != 1) {
+    if (batch.size =!= 1) {
       Errors.InternalError
         .MultipleCommitmentsInBatch(psid.logical, timestamp, batch.length)
         .discard
@@ -1459,7 +1469,7 @@ class AcsCommitmentProcessor private (
       reconIntervals.intervals.headOption.fold(1L)(_.intervalLength.duration.toMillis * 1000)
 
     val threshold = thresholds
-      .find(cfg => cfg.synchronizerId == psid.logical)
+      .find(cfg => cfg.synchronizerId === psid.logical)
       .getOrElse(
         // we use a default value of 0 for threshold if no config have been provided
         ConfigForSynchronizerThresholds(
@@ -1475,10 +1485,10 @@ class AcsCommitmentProcessor private (
     val configuredParticipants = counterParticipantLastMessage
       .map { case (participantId, cts) =>
         val cfg = slowConfigs
-          .find(cfg => cfg.participantId == participantId)
+          .find(cfg => cfg.participantId === participantId)
           .fold(
             slowConfigs
-              .find(cfg => cfg.synchronizerId == psid.logical)
+              .find(cfg => cfg.synchronizerId === psid.logical)
               .map(default => default.copy(isDistinguished = false, isAddedToMetrics = false))
           )(Some(_))
         (
@@ -1495,7 +1505,7 @@ class AcsCommitmentProcessor private (
       configuredParticipants
         .filter { case (participantId, timeDiff, isDistinguished, isAddedToMetrics) =>
           !isDistinguished && !isAddedToMetrics && !noWaits.exists(noWait =>
-            noWait.participantId == participantId
+            noWait.participantId === participantId
           ) && timeDiff > defaultMax
         }
         .maxByOption { case (_, timeDiff, _, _) => timeDiff },
@@ -1531,13 +1541,13 @@ class AcsCommitmentProcessor private (
       case Some((_, timeDiff, _, _)) =>
         if (
           // this means that either, the slowest participant is falling further behind, or he is catching up and somebody new is the slowest
-          timeDiff != currentValue
+          timeDiff =!= currentValue
         ) {
           update(timeDiff)
         }
       case None =>
         // this means all participants have caught up
-        if (currentValue != 0)
+        if (currentValue =!= 0)
           update(0)
     }
 
@@ -1552,12 +1562,12 @@ class AcsCommitmentProcessor private (
       if (valid) ().validNec else error.invalidNec
 
     val validRecipients = validate(
-      envelope.recipients == Recipients.cc(participantId),
+      envelope.recipients === Recipients.cc(participantId),
       s"At $timestamp, (purportedly) ${payload.sender} sent an ACS commitment to me, but addressed the message to ${envelope.recipients}",
     )
 
     val validCounterParticipant = validate(
-      payload.counterParticipant == participantId,
+      payload.counterParticipant === participantId,
       s"At $timestamp, (purportedly) ${payload.sender} sent an ACS commitment to me, but the commitment lists ${payload.counterParticipant} as the counterparticipant",
     )
 
@@ -1630,7 +1640,7 @@ class AcsCommitmentProcessor private (
     } yield {
       val response = possibleCatchUpCmts.nonEmpty &&
         possibleCatchUpCmts.forall { case (_period, commitment) =>
-          commitment == AcsCommitmentProcessor.hashedEmptyCommitment
+          commitment === AcsCommitmentProcessor.hashedEmptyCommitment
         }
       logger.debug(
         s"Period $period is a catch-up period $response with the computed catch-up commitments $possibleCatchUpCmts"
@@ -1775,7 +1785,7 @@ class AcsCommitmentProcessor private (
 
     updated match {
       case Some(newTimestamp) =>
-        if (newTimestamp != timestamp) {
+        if (newTimestamp =!= timestamp) {
           logger.debug(
             s"out of order timestamps when updating ready for remote in the commitment processor: $newTimestamp and $timestamp. Ready-for-remote remains at $newTimestamp"
           )
@@ -1793,7 +1803,7 @@ class AcsCommitmentProcessor private (
     for {
       toProcessInclusive <- store.queue.peekThrough(timestamp.forgetRefinement)
       toProcess =
-        if (endExclusive) toProcessInclusive.filterNot(c => c.period.toInclusive == timestamp)
+        if (endExclusive) toProcessInclusive.filterNot(c => c.period.toInclusive === timestamp)
         else toProcessInclusive
       _ <- checkMatchAndMarkSafe(toProcess)
     } yield {
@@ -1823,7 +1833,7 @@ class AcsCommitmentProcessor private (
         // It could, however, happen that a counter-participant, perhaps maliciously, sends a commitment despite
         // not having received a commitment from us; in this case, we simply reply with an empty commitment, but we
         // issue a mismatch only if the counter-commitment was not empty
-        if (remote.commitment != hashedEmptyCommitment)
+        if (remote.commitment =!= hashedEmptyCommitment)
           Errors.MismatchError.NoSharedContracts.Mismatch(psid.logical, remote).report()
 
         // Due to the condition of this branch, in catch-up mode we don't reply with an empty commitment in between
@@ -1846,7 +1856,7 @@ class AcsCommitmentProcessor private (
       }
       false
     } else {
-      local.filter(_._2 != remote.commitment) match {
+      local.filter(_._2 =!= remote.commitment) match {
         case Nil =>
           lazy val logMsg: String =
             s"Commitment correct for sender ${remote.sender} and period ${remote.period}"
@@ -2182,7 +2192,7 @@ class AcsCommitmentProcessor private (
            defaultMinDelay,
            defaultMaxDelay,
          ) * intervalMillis
-       } else if (maxDelayFraction == minDelayFraction) {
+       } else if (maxDelayFraction === minDelayFraction) {
          minDelayFraction * intervalMillis
        } else
          rand.between(
@@ -2210,7 +2220,7 @@ class AcsCommitmentProcessor private (
     ): FutureUnlessShutdown[Either[CommitmentSendState, Unit]] =
       filterByActiveParticipants().map { msgsRetry =>
         val action =
-          if (msgsRetry != msgsFiltered) {
+          if (msgsRetry =!= msgsFiltered) {
             logger.info(
               s"Failed sequencing commitments for period $period. Error=[$errString]. " +
                 s"The active counter-participants changed, so sending will be retried automatically."
@@ -2227,7 +2237,7 @@ class AcsCommitmentProcessor private (
           }
 
         Either.cond(
-          action == CommitmentSendState.StopRetrying,
+          action === CommitmentSendState.StopRetrying,
           (),
           CommitmentSendState.Retry,
         )
@@ -2338,7 +2348,7 @@ class AcsCommitmentProcessor private (
       FutureUnlessShutdownUtil
         .logOnFailureUnlessShutdown(
           clock
-            .scheduleAtCancelledOnShutdown(
+            .scheduleAt(
               _ => stubbornSendUnlessClosing(),
               s"${getClass.getName}: sending commitment message",
               at,
@@ -2381,14 +2391,14 @@ class AcsCommitmentProcessor private (
         s"No active snapshots for catchupInterval [$fromExclusive, $toInclusive], but there should be"
       )
 
-    if (runningCmtSnapshotsForCatchUp.nonEmpty && fromExclusiveSeconds == toInclusiveSeconds)
+    if (runningCmtSnapshotsForCatchUp.nonEmpty && fromExclusiveSeconds === toInclusiveSeconds)
       throw new IllegalStateException(
         s"Active snapshots $runningCmtSnapshotsForCatchUp for catchupInterval [$fromExclusive, $toInclusive], but there shouldn't be"
       )
 
     val sortedPeriods = runningCmtSnapshotsForCatchUp.keySet.toList.sortBy(c => c.toInclusive)
     sortedPeriods.headOption.fold(()) { c =>
-      if (c.fromExclusive != fromExclusiveSeconds)
+      if (c.fromExclusive =!= fromExclusiveSeconds)
         throw new IllegalStateException(
           s"Wrong fromExclusive ${c.fromExclusive} in the active commitment snapshots, should be $fromExclusiveSeconds"
         )
@@ -2396,7 +2406,7 @@ class AcsCommitmentProcessor private (
     }
 
     sortedPeriods.lastOption.fold(()) { c =>
-      if (c.toInclusive != toInclusiveSeconds)
+      if (c.toInclusive =!= toInclusiveSeconds)
         throw new IllegalStateException(
           s"Wrong toInclusive ${c.toInclusive} in the active commitment snapshots, should be $toInclusiveSeconds"
         )
@@ -2405,7 +2415,7 @@ class AcsCommitmentProcessor private (
 
     sortedPeriods.sliding(2).foreach {
       case Seq(prev, next) =>
-        if (prev.toInclusive != next.fromExclusive)
+        if (prev.toInclusive =!= next.fromExclusive)
           throw new IllegalStateException(
             s"Periods in active snapshots $runningCmtSnapshotsForCatchUp are not consecutive"
           )
@@ -2722,7 +2732,7 @@ class AcsCommitmentProcessor private (
         )
       } yield {
         val acsCommitments = rc.snapshot().active
-        if (acsCommitments != runningCommitments) {
+        if (acsCommitments =!= runningCommitments) {
           namedLoggingContext.info(s"In the last period we activated $lastIntervalActivations")
           namedLoggingContext.info(s"In the last period we deactivated $lastIntervalDeactivations")
           namedLoggingContext.info(
@@ -2778,7 +2788,7 @@ class AcsCommitmentProcessor private (
     if (enableAdditionalConsistencyChecks) {
       val rcSize = runningCommitments.size.toLong
       ErrorUtil.requireState(
-        rcSize == newValue,
+        rcSize === newValue,
         s"The number of active stakeholder groups in the running commitments ($rcSize) differs from the maintained count of active stakeholder groups ($newValue)",
       )
     }
@@ -3024,19 +3034,30 @@ object AcsCommitmentProcessor extends HasLoggerName {
     * @param deleted
     *   Stakeholder sets whose ACS has gone to empty since the last snapshot (no longer active)
     */
-  final case class CommitmentSnapshot[T: Pretty](
+  final case class CommitmentSnapshot[T](
       recordTime: RecordTime,
       active: Map[SortedSet[T], Digest.DigestType],
       delta: Map[SortedSet[T], Digest.DigestType],
       deleted: Set[SortedSet[T]],
       groupCountDelta: Long,
-  ) extends PrettyPrinting {
-    override protected def pretty: Pretty[CommitmentSnapshot[T]] = prettyOfClass(
-      param("record time", _.recordTime),
-      param("active", _.active, _.active.sizeCompare(20) < 0),
-      param("delta (parties)", _.delta.keySet, _.delta.sizeCompare(20) < 0),
-      param("deleted", _.deleted, _.deleted.sizeCompare(20) < 0),
-    )
+  )(implicit val prettyT: Pretty[T])
+      extends PrettyPrintingFromCompanion {
+    override def prettyCompanion: PrettyPrintingCompanion[CommitmentSnapshot[?]] =
+      CommitmentSnapshot
+  }
+
+  object CommitmentSnapshot extends PrettyPrintingCompanion[CommitmentSnapshot[?]] {
+    // The evidence for `T` is only available on the instance
+    override protected val pretty: Pretty[CommitmentSnapshot[?]] = {
+      case snapshot: CommitmentSnapshot[t] =>
+        implicit val prettyT: Pretty[t] = snapshot.prettyT
+        prettyOfClass[CommitmentSnapshot[t]](
+          param("record time", _.recordTime),
+          param("active", _.active, _.active.sizeCompare(20) < 0),
+          param("delta (parties)", _.delta.keySet, _.delta.sizeCompare(20) < 0),
+          param("deleted", _.deleted, _.deleted.sizeCompare(20) < 0),
+        ).treeOf(snapshot)
+    }
   }
 
   /** Compute the ACS commitments at the given timestamp.
@@ -3207,7 +3228,7 @@ object AcsCommitmentProcessor extends HasLoggerName {
         cachedCommitments
           .computeCmtFromCached(p, hashes)
           .getOrElse(
-            commitmentsFromStkhdCmts(hashes.values.toSeq.filter(_ != emptyCommitment))
+            commitmentsFromStkhdCmts(hashes.values.toSeq.filter(_ =!= emptyCommitment))
           ),
       )
     }
@@ -3554,11 +3575,11 @@ object AcsCommitmentProcessor extends HasLoggerName {
     val rc = runningCommitmentFromAcsChange(acsChangeToCmp, toc)
     val recomputedCommitment = Map(
       counterParticipant -> commitmentsFromStkhdCmts(
-        rc.snapshot().active.values.toSeq.filter(_ != emptyCommitment)
+        rc.snapshot().active.values.toSeq.filter(_ =!= emptyCommitment)
       )
     )
 
-    commitment == Digest.hashDigest(
+    commitment === Digest.hashDigest(
       recomputedCommitment.getOrElse(counterParticipant, emptyCommitment)
     )
   }
@@ -3566,6 +3587,7 @@ object AcsCommitmentProcessor extends HasLoggerName {
   private sealed trait CommitmentSendState extends Product with Serializable
 
   private object CommitmentSendState {
+    implicit val eqCommitmentSendState: Eq[CommitmentSendState] = Eq.fromUniversalEquals
     case object Retry extends CommitmentSendState
     case object StopRetrying extends CommitmentSendState
   }

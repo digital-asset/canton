@@ -5,6 +5,7 @@ package com.digitalasset.canton.participant.protocol.submission.routing
 
 import cats.data.EitherT
 import cats.syntax.alternative.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.LfPartyId
 import com.digitalasset.canton.error.TransactionRoutingError
 import com.digitalasset.canton.ledger.participant.state.{RoutingSynchronizerState, SynchronizerRank}
@@ -217,7 +218,7 @@ private[routing] class SynchronizerSelector(
       inputContractsSynchronizerIdO match {
         case Some(inputContractsSynchronizerId) =>
           EitherTUtil.condUnitET(
-            inputContractsSynchronizerId == psid,
+            inputContractsSynchronizerId === psid,
             TransactionRoutingError.ConfigurationErrors.InvalidPrescribedSynchronizerId
               .InputContractsNotOnSynchronizer(psid, inputContractsSynchronizerId),
           )

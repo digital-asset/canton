@@ -8,10 +8,12 @@ import com.daml.test.evidence.tag.Security.Attack
 import com.digitalasset.canton.integration.plugins.UseKms
 import com.digitalasset.canton.integration.{
   CommunityIntegrationTest,
+  ConfigTransforms,
   EnvironmentDefinition,
   SharedEnvironment,
 }
 import com.digitalasset.canton.util.ResourceUtil.withResource
+import monocle.macros.syntax.lens.*
 
 trait MigrationClearToEncryptedStoreIntegrationTest
     extends CommunityIntegrationTest
@@ -23,10 +25,17 @@ trait MigrationClearToEncryptedStoreIntegrationTest
   protected val protectedNodes: Set[String] = Set("participant1")
 
   override lazy val environmentDefinition: EnvironmentDefinition =
-    EnvironmentDefinition.P2_S1M1.withSetup { implicit env =>
-      import env.*
-      participants.all.synchronizers.connect_local(sequencer1, alias = daName)
-    }
+    EnvironmentDefinition.P2_S1M1
+      // The migration encrypts the existing keys, and ML-DSA-65 private keys exceed the KMS limit
+      .addConfigTransforms(protectedNodes.toSeq.map { nodeName =>
+        ConfigTransforms.updateParticipantConfig(nodeName)(
+          _.focus(_.crypto).modify(ConfigTransforms.dropMlDsaDefaultSigningScheme)
+        )
+      }*)
+      .withSetup { implicit env =>
+        import env.*
+        participants.all.synchronizers.connect_local(sequencer1, alias = daName)
+      }
 
   "after migrating to an encrypted private key store, keys remain encrypted and are the same as the initial keys" taggedAs
     securityAsset.setAttack(

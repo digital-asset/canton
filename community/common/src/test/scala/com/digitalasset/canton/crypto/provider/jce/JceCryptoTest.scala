@@ -38,7 +38,6 @@ import org.bouncycastle.crypto.generators.{
 import org.bouncycastle.crypto.macs.HMac
 import org.bouncycastle.crypto.modes.SICBlockCipher
 import org.bouncycastle.crypto.params.{
-  AsymmetricKeyParameter,
   ECKeyGenerationParameters,
   ECPublicKeyParameters,
   IESWithCipherParameters,
@@ -98,8 +97,8 @@ class JceCryptoTest
     lazy val jceCryptoF: FutureUnlessShutdown[Crypto] = jceCrypto()
 
     behave like migrationTest(
-      // No legacy keys for secp256k1
-      Jce.signingKeys.supported.filterNot(_ == EcSecp256k1),
+      // No legacy keys for secp256k1 and ML-DSA
+      Jce.signingKeys.supported.filterNot(Set(EcSecp256k1, MlDsa65).contains),
       Jce.encryptionKeys.supported,
       jceCrypto(),
     )
@@ -288,11 +287,10 @@ class JceCryptoTest
           ),
           new EphemeralKeyPairGenerator(
             keyPairGenerator,
-            (ephemeralKey: AsymmetricKeyParameter) =>
-              ephemeralKey match {
-                case ecKey: ECPublicKeyParameters => ecKey.getQ.getEncoded(false)
-                case other => fail(s"Unexpected ephemeral public key $other")
-              },
+            {
+              case ecKey: ECPublicKeyParameters => ecKey.getQ.getEncoded(false)
+              case other => fail(s"Unexpected ephemeral public key $other")
+            },
           ),
         )
         // one byte longer than an AES block, so not block aligned
@@ -401,8 +399,8 @@ class JceCryptoTest
     )
 
     behave like jwksProvider(
-      supportedSigningKeySpecs = Jce.signingKeys.supported.filter(_ != MlDsa65),
-      unsupportedSigningKeySpecs = Set(MlDsa65),
+      supportedSigningKeySpecs = Jce.signingKeys.supported,
+      unsupportedSigningKeySpecs = Set.empty,
       newCrypto = jceCrypto(),
     )
   }

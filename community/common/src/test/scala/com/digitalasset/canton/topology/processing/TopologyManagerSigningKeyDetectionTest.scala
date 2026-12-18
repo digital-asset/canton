@@ -123,7 +123,7 @@ class TopologyManagerSigningKeyDetectionTest
           Seq(
             (
               _.warningMessage should include(
-                s"The following target keys of namespace $ns1 are dangling: ${List(SigningKeys.key3.fingerprint)}"
+                s"The following target keys of namespace $ns1 are dangling: [${SigningKeys.key3.fingerprint}]"
               ),
               "dangling NSD for key3",
             )

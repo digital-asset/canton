@@ -8,15 +8,16 @@ import com.digitalasset.canton.synchronizer.sequencing.sequencer.bftordering.v30
   OrderingBlock as ProtoOrderingBlock,
   ProofOfAvailability as ProtoProofOfAvailability,
 }
+import com.digitalasset.canton.validation.ProtoUnvalidated.syntax.*
 
 final case class OrderingBlock(proofs: Seq[ProofOfAvailability]) {
-  def toProto: ProtoOrderingBlock =
+  def toProtoV30: ProtoOrderingBlock =
     ProtoOrderingBlock.of(proofs.map { proof =>
       ProtoProofOfAvailability(
         proof.batchId.hash.getCryptographicEvidence,
         proof.acks.map { ack =>
           ProtoAvailabilityAck(
-            ack.from,
+            ack.from.toProtoUnvalidated,
             Some(ack.signature.toProtoV30),
           )
         },

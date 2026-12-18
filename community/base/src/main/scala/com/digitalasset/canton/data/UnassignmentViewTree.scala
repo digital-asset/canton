@@ -4,7 +4,7 @@
 package com.digitalasset.canton.data
 
 import cats.syntax.either.*
-import cats.syntax.functor.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.ProtoDeserializationError.{InvariantViolation, OtherError}
 import com.digitalasset.canton.crypto.{CryptoPureApi, HashOps, HashPurpose, Salt, Signature}
 import com.digitalasset.canton.data.MerkleTree.RevealSubtree
@@ -15,7 +15,11 @@ import com.digitalasset.canton.protocol.{RootHash, Stakeholders, ViewHash, v30, 
 import com.digitalasset.canton.sequencing.protocol.MediatorGroupRecipient
 import com.digitalasset.canton.serialization.ProtoConverter
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
-import com.digitalasset.canton.topology.{ParticipantId, PhysicalSynchronizerId}
+import com.digitalasset.canton.topology.{
+  OpaquePhysicalSynchronizerId,
+  ParticipantId,
+  PhysicalSynchronizerId,
+}
 import com.digitalasset.canton.util.ReassignmentTag.{Source, Target}
 import com.digitalasset.canton.validation.ProtoUnvalidated.syntax.*
 import com.digitalasset.canton.validation.{
@@ -52,7 +56,6 @@ final case class UnassignmentViewTree(
       UnassignmentCommonData,
       UnassignmentView,
       UnassignmentViewTree,
-      UnassignmentMediatorMessage,
     ](commonData, view)(hashOps)
     with HasProtocolVersionedWrapper[UnassignmentViewTree]
     with ReassignmentViewTree {
@@ -65,7 +68,7 @@ final case class UnassignmentViewTree(
       optimizedBlindingPolicy.applyOrElse(
         commonData.rootHash,
         (_: RootHash) => RevealSubtree,
-      ) != RevealSubtree
+      ) =!= RevealSubtree
     )
       throw new IllegalArgumentException("Blinding of common data is not supported.")
 
@@ -75,12 +78,17 @@ final case class UnassignmentViewTree(
     )(representativeProtocolVersion, hashOps)
   }
 
-  protected[this] override def createMediatorMessage(
-      blindedTree: UnassignmentViewTree,
+  /** Creates the mediator message for the unassignment: the `commonData` remains revealed and the
+    * `view` is blinded.
+    */
+  def mediatorMessage(
       submittingParticipantSignature: Signature,
       protocolVersion: ProtocolVersion,
   ): UnassignmentMediatorMessage =
-    UnassignmentMediatorMessage(blindedTree, submittingParticipantSignature)(
+    UnassignmentMediatorMessage(
+      UnassignmentViewTree(commonData, view.blindFully)(representativeProtocolVersion, hashOps),
+      submittingParticipantSignature,
+    )(
       UnassignmentMediatorMessage.protocolVersionRepresentativeFor(protocolVersion)
     )
 
@@ -419,15 +427,16 @@ object UnassignmentCommonData
   * @param contracts
   *   The contracts being reassigned
   * @param targetSynchronizerId
-  *   The synchronizer to which the contract is reassigned.
-  * @param targetTimestamp
-  *   The timestamp of the topology on the target synchronizer to use for validations.
+  *   The synchronizer to which the contract is reassigned. Its protocol version is not validated,
+  *   as participants that are not connected to it may not support it.
+  * @param submitterTargetTimestamp
+  *   The timestamp of the topology on the target synchronizer that the submitter picked.
   */
 final case class UnassignmentView private (
     override val salt: Salt,
     contracts: ContractsReassignmentBatch,
-    targetSynchronizerId: Target[PhysicalSynchronizerId],
-    targetTimestamp: Target[CantonTimestamp],
+    targetSynchronizerId: Target[OpaquePhysicalSynchronizerId],
+    submitterTargetTimestamp: Target[CantonTimestamp],
 )(
     hashOps: HashOps,
     override val representativeProtocolVersion: RepresentativeProtocolVersion[
@@ -449,7 +458,7 @@ final case class UnassignmentView private (
     v30.UnassignmentView(
       salt = Some(salt.toProtoV30),
       targetPhysicalSynchronizerId = targetSynchronizerId.unwrap.toProtoPrimitive,
-      targetTimestamp = targetTimestamp.unwrap.toProtoPrimitive,
+      targetTimestamp = submitterTargetTimestamp.unwrap.toProtoPrimitive,
       contracts = contracts.contracts.map(_.toProtoV30),
     )
 
@@ -457,7 +466,7 @@ final case class UnassignmentView private (
     v31.UnassignmentView(
       salt = Some(salt.toProtoV30),
       targetPhysicalSynchronizerId = targetSynchronizerId.unwrap.toProtoPrimitive,
-      targetTimestamp = targetTimestamp.unwrap.toProtoPrimitive,
+      targetTimestamp = submitterTargetTimestamp.unwrap.toProtoPrimitive,
       contracts = contracts.contracts.map(_.toProtoV31),
     )
 
@@ -472,7 +481,7 @@ object UnassignmentView
   override protected val pretty: Pretty[UnassignmentView] = prettyOfClass(
     param("template ids", _.contracts.contracts.map(_.templateId).toSet),
     param("target synchronizer id", _.targetSynchronizerId),
-    param("target timestamp", _.targetTimestamp),
+    param("submitter target timestamp", _.submitterTargetTimestamp),
     param(
       "contracts",
       _.contracts.contractIds,
@@ -494,15 +503,15 @@ object UnassignmentView
   def create(hashOps: HashOps)(
       salt: Salt,
       contracts: ContractsReassignmentBatch,
-      targetSynchronizer: Target[PhysicalSynchronizerId],
-      targetTimestamp: Target[CantonTimestamp],
+      targetSynchronizer: Target[OpaquePhysicalSynchronizerId],
+      submitterTargetTimestamp: Target[CantonTimestamp],
       sourceProtocolVersion: Source[ProtocolVersion],
   ): UnassignmentView =
     UnassignmentView(
       salt,
       contracts,
       targetSynchronizer,
-      targetTimestamp,
+      submitterTargetTimestamp,
     )(hashOps, protocolVersionRepresentativeFor(sourceProtocolVersion.unwrap), None)
 
   private[this] def fromProto[P](
@@ -521,9 +530,9 @@ object UnassignmentView
       salt <- ProtoConverter.parseRequired(Salt.fromProtoV30, "salt", saltP)
       targetSynchronizerId <- ProtoValidation.validateThen(
         targetSynchronizerIdP,
-        "targetPhysicalSynchronizerId",
+        "target_physical_synchronizer_id",
         pvv,
-      )(PhysicalSynchronizerId.fromProtoPrimitive)
+      )(OpaquePhysicalSynchronizerId.fromProtoPrimitive)
       targetTimestamp <- CantonTimestamp.fromProtoPrimitive(targetTimestampP)
       contracts <- ProtoValidation
         .validateLengthThen(contractsP, "contracts", pvv, ProtoValidation.MaxCollectionSize) {
@@ -599,11 +608,10 @@ final case class FullUnassignmentTree(tree: UnassignmentViewTree)
   override def reassignmentRef: ContractIdRef = ContractIdRef(contracts.contractIds.toSet)
 
   // Synchronizers
-  override def psid: PhysicalSynchronizerId = commonData.sourceSynchronizerId.unwrap
-  override def sourceSynchronizer: Source[PhysicalSynchronizerId] = commonData.sourceSynchronizerId
-  override def targetSynchronizer: Target[PhysicalSynchronizerId] = view.targetSynchronizerId
-  def targetTimestamp: Target[CantonTimestamp] = view.targetTimestamp
-  def targetProtocolVersion: Target[ProtocolVersion] = targetSynchronizer.map(_.protocolVersion)
+  override def psid: OpaquePhysicalSynchronizerId = commonData.sourceSynchronizerId.unwrap.opaque
+  def sourceSynchronizer: Source[PhysicalSynchronizerId] = commonData.sourceSynchronizerId
+  def targetSynchronizer: Target[OpaquePhysicalSynchronizerId] = view.targetSynchronizerId
+  def submitterTargetTimestamp: Target[CantonTimestamp] = view.submitterTargetTimestamp
 
   def mediatorMessage(
       submittingParticipantSignature: Signature,

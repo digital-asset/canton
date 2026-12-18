@@ -3,11 +3,11 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.bindings.canton.topology
 
-import com.digitalasset.canton.crypto.{Fingerprint, Signature}
+import com.digitalasset.canton.crypto.{Fingerprint, TestSignatures}
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.BftSequencerBaseTest
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.bindings.canton.crypto.FingerprintKeyId
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.BftOrderingIdentifiers.BftNodeId
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.topology.OrderingTopology
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.topology.OrderingTopologyForTesting
 import org.scalatest.wordspec.AnyWordSpec
 
 class OrderingTopologyTest extends AnyWordSpec with BftSequencerBaseTest {
@@ -17,10 +17,10 @@ class OrderingTopologyTest extends AnyWordSpec with BftSequencerBaseTest {
     "consider a node and key authorized" when {
       "both the node and the key are in the topology" in {
 
-        val topology = OrderingTopology.forTesting(Set(aNode))
+        val topology = OrderingTopologyForTesting(Set(aNode))
         topology.isAuthorized(
           aNode,
-          FingerprintKeyId.toBftKeyId(Signature.noSignature.authorizingLongTermKey),
+          FingerprintKeyId.toBftKeyId(TestSignatures.noSignature.authorizingLongTermKey),
         ) shouldBe true
       }
     }
@@ -31,16 +31,16 @@ class OrderingTopologyTest extends AnyWordSpec with BftSequencerBaseTest {
 
       "the node is not in the topology" in {
 
-        val topology = OrderingTopology.forTesting(Set())
+        val topology = OrderingTopologyForTesting(Set())
         topology.isAuthorized(
           aNode,
-          FingerprintKeyId.toBftKeyId(Signature.noSignature.authorizingLongTermKey),
+          FingerprintKeyId.toBftKeyId(TestSignatures.noSignature.authorizingLongTermKey),
         ) shouldBe false
       }
 
       "the node is in the topology but the key is not" in {
 
-        val topology = OrderingTopology.forTesting(Set(aNode))
+        val topology = OrderingTopologyForTesting(Set(aNode))
         topology.isAuthorized(
           aNode,
           FingerprintKeyId.toBftKeyId(Fingerprint.tryFromString("not-in-topology")),

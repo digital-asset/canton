@@ -5,6 +5,7 @@ package com.digitalasset.canton.config
 
 import cats.Order
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.option.*
 import cats.syntax.traverse.*
 import com.digitalasset.canton.ProtoDeserializationError.InvariantViolation as ProtoInvariantViolation
@@ -12,7 +13,11 @@ import com.digitalasset.canton.checked
 import com.digitalasset.canton.config.CantonRequireTypes.InstanceName.InvalidInstanceName
 import com.digitalasset.canton.config.CantonRequireTypes.LengthLimitedString.InvalidLengthString
 import com.digitalasset.canton.config.RequireTypes.{InvariantViolation, NonNegativeInt, PositiveInt}
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.resource.ToDbPrimitive
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.store.db.DbDeserializationException
@@ -98,8 +103,8 @@ object CantonRequireTypes {
     override def equals(that: Any): Boolean =
       that match {
         case that: AbstractLengthLimitedString =>
-          that.canEqual(this) && this.str == that.str && this.maxLength == that.maxLength
-        case that: String => that.canEqual(this) && this.str == that
+          that.canEqual(this) && this.str === that.str && this.maxLength === that.maxLength
+        case that: String => that.canEqual(this) && this.str === that
         case _ => false
       }
 
@@ -335,6 +340,30 @@ object CantonRequireTypes {
       new String300(str)(name)
   }
 
+  final case class String500 private (str: String)(override val name: Option[String])
+      extends LengthLimitedString {
+    override def maxLength: PositiveInt = String500.maxLength
+  }
+
+  object String500 extends LengthLimitedStringCompanion[String500] {
+    override def maxLength = PositiveInt.tryCreate(500)
+
+    override protected def factoryMethod(str: String)(name: Option[String]): String500 =
+      new String500(str)(name)
+  }
+
+  final case class String1000 private (str: String)(override val name: Option[String])
+      extends LengthLimitedString {
+    override def maxLength: PositiveInt = String1000.maxLength
+  }
+
+  object String1000 extends LengthLimitedStringCompanion[String1000] {
+    override def maxLength = PositiveInt.tryCreate(1000)
+
+    override protected def factoryMethod(str: String)(name: Option[String]): String1000 =
+      new String1000(str)(name)
+  }
+
   /** Length limitation for an [[com.digitalasset.canton.protocol.LfTemplateId]]. A
     * [[com.digitalasset.canton.protocol.LfTemplateId]] consists of
     *   - The module name ([[com.digitalasset.daml.lf.data.Ref.DottedName]])
@@ -355,6 +384,18 @@ object CantonRequireTypes {
 
     override protected def factoryMethod(str: String)(name: Option[String]): String2066 =
       new String2066(str)(name)
+  }
+
+  final case class String4096 private (str: String)(override val name: Option[String])
+      extends LengthLimitedString {
+    override def maxLength: PositiveInt = String4096.maxLength
+  }
+
+  object String4096 extends LengthLimitedStringCompanion[String4096] {
+    override def maxLength = PositiveInt.tryCreate(4096)
+
+    override protected def factoryMethod(str: String)(name: Option[String]): String4096 =
+      new String4096(str)(name)
   }
 
   /** Length limitation of a `TEXT` or unbounded `VARCHAR` field in postgres.
@@ -476,11 +517,12 @@ object CantonRequireTypes {
     def canEqual(a: Any): Boolean =
       a.isInstanceOf[LengthLimitedStringWrapper] || a.isInstanceOf[String]
 
+    @SuppressWarnings(Array("org.wartremover.warts.Equals"))
     override def equals(that: Any): Boolean =
       that match {
         case that: LengthLimitedStringWrapper =>
-          that.canEqual(this) && this.getClass == that.getClass && this.str == that.str
-        case that: String => that.canEqual(this) && this.unwrap == that
+          that.canEqual(this) && (this.getClass eq that.getClass) && this.str === that.str
+        case that: String => that.canEqual(this) && this.unwrap === that
         case _ => false
       }
 
@@ -547,7 +589,9 @@ object CantonRequireTypes {
     def empty: Wrapper = tryCreate("")
   }
 
-  final case class InstanceName private (unwrap: String) extends NoCopy with PrettyPrinting {
+  final case class InstanceName private (unwrap: String)
+      extends NoCopy
+      with PrettyPrintingFromCompanion {
 
     if (!unwrap.matches("^[a-zA-Z0-9_-]*$")) {
       throw InvalidInstanceName(
@@ -571,10 +615,13 @@ object CantonRequireTypes {
 
     def toProtoPrimitive: String = unwrap
 
-    override protected def pretty: Pretty[InstanceName] = prettyOfParam(_.unwrap.unquoted)
+    override def prettyCompanion: PrettyPrintingCompanion[InstanceName] = InstanceName
   }
 
-  object InstanceName {
+  object InstanceName extends PrettyPrintingCompanion[InstanceName] {
+
+    override protected val pretty: Pretty[InstanceName] = prettyOfParam(_.unwrap.unquoted)
+
     val maxLength: Int = 30
 
     def create(str: String): Either[InvalidInstanceName, InstanceName] = Either

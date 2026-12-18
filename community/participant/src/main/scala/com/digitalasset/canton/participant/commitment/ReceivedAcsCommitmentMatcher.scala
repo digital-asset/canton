@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.commitment
 
+import cats.syntax.eq.*
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.data.{CantonTimestamp, Offset}
@@ -20,6 +21,7 @@ import com.digitalasset.canton.participant.store.AcsCommitmentPeriodStore.{
 import com.digitalasset.canton.platform.store.interning.StringInterning
 import com.digitalasset.canton.protocol.messages.{AcsCommitmentProtocolMessage, CommitmentPeriod}
 import com.digitalasset.canton.tracing.{TraceContext, Traced, TracedMany}
+import com.digitalasset.canton.util.EqInstances.eqByteString
 import com.digitalasset.canton.util.PekkoUtil.syntax.*
 import com.digitalasset.canton.util.{
   GarbageCollectedShardedSequentialProcessingQueue,
@@ -79,7 +81,7 @@ class ReceivedAcsCommitmentMatcher(
           case Right(commitments) =>
             val lastIndex = commitments.messages.size - 1
             commitments.messages.view.zipWithIndex.map { case (envelope, index) =>
-              AcsCommitmentMessageContainer(envelope, timepoint, index == lastIndex)
+              AcsCommitmentMessageContainer(envelope, timepoint, index === lastIndex)
             }.toSeq
           case Left(err) =>
             logger.warn(
@@ -176,7 +178,7 @@ class ReceivedAcsCommitmentMatcher(
             val (outstandingOutside, outstandingInside) = partition(outstanding)
             val (mismatchOutside, mismatchToMatch) = partition(matchesMismatched)
             val (outstandingToMatch, outstandingToMismatch) =
-              outstandingInside.partition(_.hashedDigest == digest)
+              outstandingInside.partition(_.hashedDigest === digest)
             val outstandingMatchesToInsert = toMatched(outstandingToMatch)
             val mismatchedMatchesToInsert = toMatched(mismatchToMatch)
             val outstandingMismatchesToInsert = outstandingToMismatch.map { interval =>
@@ -234,7 +236,7 @@ class ReceivedAcsCommitmentMatcher(
                   // only update the metrics if this period after the previously reported period,
                   periodEndMetric.getValue < period.toInclusive.toMicros ||
                   // or the same period was previously reported as not  matched and gets updated now
-                  (periodEndMetric.getValue == period.toInclusive.toMicros && statusMetric.getValue != CommitmentMetrics.MatchingStatusValues.Matched)
+                  (periodEndMetric.getValue === period.toInclusive.toMicros && statusMetric.getValue =!= CommitmentMetrics.MatchingStatusValues.Matched)
                 ) {
                   periodEndMetric.updateValue(period.toInclusive.toMicros)
 
@@ -347,7 +349,7 @@ object ReceivedAcsCommitmentMatcher {
         container => {
           val offset = container.offset.unwrap
           val out =
-            if (container.acsUpdate.isEmpty && lastOffset == offset) Seq.empty
+            if (container.acsUpdate.isEmpty && lastOffset === offset) Seq.empty
             else Seq(container)
           lastOffset = offset
           out

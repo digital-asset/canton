@@ -67,14 +67,6 @@ message Informee {
   int32 weight = 2; // optional: only set if party is confirming
 }
 
-// EncryptedViewMessage
-
-message ViewParticipantMessage {
-  option deprecated = true;
-}
-
-// InformeeMessage
-
 message InformeeMessage {
   option (scalapb.message).companion_extends = "com.digitalasset.canton.version.StableProtoVersion";
 

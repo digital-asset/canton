@@ -24,6 +24,7 @@ import com.digitalasset.canton.http.json.v2.JsSchema.{
   JsReassignmentEvent,
   JsTransaction,
 }
+import com.digitalasset.canton.http.json.v2.PreparedJson.prepare
 import com.digitalasset.canton.serialization.ProtoConverter
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.FutureInstances.parallelFuture
@@ -32,12 +33,12 @@ import com.digitalasset.daml.lf.crypto.Hash
 import com.digitalasset.daml.lf.data.Ref
 import com.google.protobuf.ByteString
 import com.google.rpc.Code
+import io.circe.{Json, parser}
 import io.scalaland.chimney.Transformer
 import io.scalaland.chimney.dsl.*
-import ujson.circe.CirceJson
 
+import scala.annotation.nowarn
 import scala.concurrent.{ExecutionContext, Future}
-import scala.language.implicitConversions
 
 trait ConversionErrorSupport {
 
@@ -95,13 +96,6 @@ class ProtocolConverters(
   ], com.google.protobuf.timestamp.Timestamp] =
     _.getOrElse(com.google.protobuf.timestamp.Timestamp.defaultInstance)
 
-  // We are doing safe conversion from Circe to ujson on input
-  implicit def fromCirce(js: io.circe.Json): ujson.Value =
-    CirceToUJson.transform(js)
-
-  // Responses are converted using default mechanism -> no need for extra safety here
-  implicit def toCirce(js: ujson.Value): io.circe.Json = CirceJson(js)
-
   object Command {
 
     def fromJson(jsObj: JsCommand.Command, decodingPackageId: String)(implicit
@@ -117,7 +111,7 @@ class ProtocolConverters(
               schemaProcessors
                 .contractArgFromJsonToProto(
                   template = template_id.withDecodingPackageId,
-                  jsonArgsValue = create_arguments,
+                  jsonArgsValue = prepare(create_arguments),
                 )
           } yield lapi.commands.Command.Command.Create(
             lapi.commands.CreateCommand(
@@ -132,7 +126,7 @@ class ProtocolConverters(
               schemaProcessors.choiceArgsFromJsonToProto(
                 template = template_id.withDecodingPackageId,
                 choiceName = lfChoiceName,
-                jsonArgsValue = choice_argument,
+                jsonArgsValue = prepare(choice_argument),
               )
           } yield lapi.commands.Command.Command.Exercise(
             lapi.commands.ExerciseCommand(
@@ -149,12 +143,12 @@ class ProtocolConverters(
               schemaProcessors.choiceArgsFromJsonToProto(
                 template = cmd.templateId.withDecodingPackageId,
                 choiceName = Ref.ChoiceName.assertFromString(cmd.choice),
-                jsonArgsValue = cmd.choiceArgument,
+                jsonArgsValue = prepare(cmd.choiceArgument),
               )
             contractKey <-
               schemaProcessors.keyArgFromJsonToProto(
                 template = cmd.templateId.withDecodingPackageId,
-                jsonArgsValue = cmd.contractKey,
+                jsonArgsValue = prepare(cmd.contractKey),
               )
           } yield lapi.commands.Command.Command.ExerciseByKey(
             lapi.commands.ExerciseByKeyCommand(
@@ -170,13 +164,13 @@ class ProtocolConverters(
               schemaProcessors
                 .contractArgFromJsonToProto(
                   template = cmd.templateId.withDecodingPackageId,
-                  jsonArgsValue = cmd.createArguments,
+                  jsonArgsValue = prepare(cmd.createArguments),
                 )
             choiceArgs <-
               schemaProcessors.choiceArgsFromJsonToProto(
                 template = cmd.templateId.withDecodingPackageId,
                 choiceName = Ref.ChoiceName.assertFromString(cmd.choice),
-                jsonArgsValue = cmd.choiceArgument,
+                jsonArgsValue = prepare(cmd.choiceArgument),
               )
           } yield lapi.commands.Command.Command.CreateAndExercise(
             lapi.commands.CreateAndExerciseCommand(
@@ -357,7 +351,7 @@ class ProtocolConverters(
           schemaProcessors
             .contractArgFromJsonToProto(
               iview.interfaceId,
-              viewValue,
+              prepare(viewValue),
             )
             .map(_.getRecord)
             .map(Some(_))
@@ -642,8 +636,8 @@ class ProtocolConverters(
       } yield created
         .into[JsEvent.CreatedEvent]
         .withFieldConst(_.interfaceViews, interfaceViews)
-        .withFieldConst(_.contractKey, contractKey.map(toCirce(_)))
-        .withFieldConst(_.createArgument, createdArgs.map(toCirce(_)))
+        .withFieldConst(_.contractKey, contractKey)
+        .withFieldConst(_.createArgument, createdArgs)
         .transform
     }
 
@@ -655,14 +649,14 @@ class ProtocolConverters(
         contractKey <- createdEvent.contractKey
           .map(key =>
             schemaProcessors
-              .keyArgFromJsonToProto(templateId, key)
+              .keyArgFromJsonToProto(templateId, prepare(key))
           )
           .sequence
 
         createArgs <- createdEvent.createArgument
           .map(args =>
             schemaProcessors
-              .contractArgFromJsonToProto(templateId, args)
+              .contractArgFromJsonToProto(templateId, prepare(args))
           )
           .sequence
 
@@ -700,8 +694,8 @@ class ProtocolConverters(
       } yield {
         exercised
           .into[JsEvent.ExercisedEvent]
-          .withFieldConst(_.exerciseResult, toCirce(exerciseResult))
-          .withFieldConst(_.choiceArgument, toCirce(choiceArgs))
+          .withFieldConst(_.exerciseResult, exerciseResult)
+          .withFieldConst(_.choiceArgument, choiceArgs)
           .transform
       }
 
@@ -713,14 +707,14 @@ class ProtocolConverters(
           schemaProcessors.choiceArgsFromJsonToProto(
             exercisedEvent.interfaceId.getOrElse(exercisedEvent.templateId),
             Ref.ChoiceName.assertFromString(exercisedEvent.choice),
-            exercisedEvent.choiceArgument,
+            prepare(exercisedEvent.choiceArgument),
           )
         exerciseResult <-
           schemaProcessors
             .exerciseResultFromJsonToProto(
               exercisedEvent.interfaceId.getOrElse(exercisedEvent.templateId),
               Ref.ChoiceName.assertFromString(exercisedEvent.choice),
-              exercisedEvent.exerciseResult,
+              prepare(exercisedEvent.exerciseResult),
             )
       } yield exercisedEvent
         .into[lapi.event.ExercisedEvent]
@@ -735,6 +729,7 @@ class ProtocolConverters(
         JsAssignedEvent,
       ] {
 
+    @nowarn("msg=Marked as deprecated in proto file")
     def toJson(v: lapi.reassignment.AssignedEvent)(implicit
         traceContext: TraceContext
     ): Future[JsAssignedEvent] =
@@ -761,6 +756,7 @@ class ProtocolConverters(
         lapi.state_service.GetActiveContractsResponse.ContractEntry,
         JsContractEntry,
       ] {
+    @nowarn("msg=Marked as deprecated in proto file")
     def toJson(
         v: lapi.state_service.GetActiveContractsResponse.ContractEntry
     )(implicit
@@ -793,7 +789,9 @@ class ProtocolConverters(
             .toJson(value.getAssignedEvent)
             .map(ae =>
               JsContractEntry.JsIncompleteAssigned(
-                ae
+                assignedEvent = ae,
+                synchronizerId = value.synchronizerId,
+                recordTime = value.recordTime,
               )
             )
       }
@@ -805,31 +803,45 @@ class ProtocolConverters(
     ): Future[lapi.state_service.GetActiveContractsResponse.ContractEntry] = jsContractEntry match {
       case JsContractEntry.JsEmpty =>
         Future(lapi.state_service.GetActiveContractsResponse.ContractEntry.Empty)
-      case JsContractEntry.JsIncompleteAssigned(assigned_event) =>
+      case JsContractEntry.JsIncompleteAssigned(assigned_event, synchronizerId, recordTime) =>
         for {
           createdEvent <- CreatedEvent.fromJson(assigned_event.createdEvent)
         } yield lapi.state_service.GetActiveContractsResponse.ContractEntry.IncompleteAssigned(
           lapi.state_service.IncompleteAssigned(
-            Some(
+            assignedEvent = Some(
               assigned_event
                 .into[lapi.reassignment.AssignedEvent]
                 .withFieldConst(_.createdEvent, Some(createdEvent))
                 .transform
-            )
+            ),
+            synchronizerId = synchronizerId,
+            recordTime = recordTime,
           )
         )
 
-      case JsContractEntry.JsIncompleteUnassigned(created_event, unassigned_event) =>
+      case JsContractEntry.JsIncompleteUnassigned(
+            created_event,
+            unassigned_event,
+            synchronizerId,
+            recordTime,
+          ) =>
         for {
           created <- CreatedEvent.fromJson(created_event)
         } yield lapi.state_service.GetActiveContractsResponse.ContractEntry.IncompleteUnassigned(
           lapi.state_service.IncompleteUnassigned(
             createdEvent = Some(created),
             unassignedEvent = Some(unassigned_event),
+            synchronizerId = synchronizerId,
+            recordTime = recordTime,
           )
         )
 
-      case JsContractEntry.JsActiveContract(created_event, synchronizer_id, reassignment_counter) =>
+      case JsContractEntry.JsActiveContract(
+            created_event,
+            synchronizer_id,
+            reassignment_counter,
+            recordTime,
+          ) =>
         CreatedEvent
           .fromJson(created_event)
           .map(ce =>
@@ -838,6 +850,7 @@ class ProtocolConverters(
                 createdEvent = Some(ce),
                 synchronizerId = synchronizer_id,
                 reassignmentCounter = reassignment_counter,
+                recordTime = recordTime,
               )
             )
           )
@@ -909,6 +922,7 @@ class ProtocolConverters(
 
   object ReassignmentEvent
       extends ProtocolConverter[lapi.reassignment.ReassignmentEvent.Event, JsReassignmentEvent] {
+    @nowarn("msg=Marked as deprecated in proto file")
     def toJson(v: lapi.reassignment.ReassignmentEvent.Event)(implicit
         traceContext: TraceContext
     ): Future[JsReassignmentEvent] =
@@ -1319,7 +1333,7 @@ class ProtocolConverters(
         traceContext: TraceContext
     ): Future[lapi.commands.PrefetchContractKey] =
       schemaProcessors
-        .keyArgFromJsonToProto(obj.templateId, obj.contractKey)
+        .keyArgFromJsonToProto(obj.templateId, prepare(obj.contractKey))
         .map(contractKey =>
           obj
             .into[lapi.commands.PrefetchContractKey]
@@ -1340,7 +1354,7 @@ class ProtocolConverters(
 
     } yield obj
       .into[js.PrefetchContractKey]
-      .withFieldConst(_.contractKey, toCirce(contractKey.getOrElse(ujson.Null)))
+      .withFieldConst(_.contractKey, contractKey.getOrElse(Json.Null))
       .withFieldConst(_.limit, obj.limit)
       .transform
   }
@@ -1374,7 +1388,7 @@ class ProtocolConverters(
     def toJson(response: lapi.jose_service.GetJwksResponse)(implicit
         traceContext: TraceContext
     ): Future[JsJoseService.GetJwksResponse] =
-      response.keys.traverse(io.circe.parser.parse(_)) match {
+      response.keys.traverse(parser.parse) match {
         case Left(err) => jsFail(s"Invalid JWK: could not parse JSON: $err")
         case Right(keys) => Future.successful(JsJoseService.GetJwksResponse(keys.toList))
       }
@@ -1384,7 +1398,7 @@ class ProtocolConverters(
     ): Future[lapi.jose_service.GetJwksResponse] =
       Future(
         lapi.jose_service.GetJwksResponse(
-          response.keys.map(jwk => CirceToUJson.transform(jwk).toString).toSeq
+          response.keys.map(jwk => prepare(jwk).value.noSpaces)
         )
       )
   }

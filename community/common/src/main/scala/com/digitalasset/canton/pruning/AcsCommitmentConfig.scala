@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.pruning
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.admin.participant.v30 as partV30
 import com.digitalasset.canton.admin.pruning.v30 as prunV30
 import com.digitalasset.canton.config.RequireTypes.NonNegativeLong
@@ -92,8 +93,8 @@ object ConfigForSlowCounterParticipants {
       } yield ConfigForSlowCounterParticipants(
         synchronizerId,
         participantId,
-        config.distinguishedParticipantUids.contains(participantIdAsString),
-        config.participantUidsMetrics.contains(participantIdAsString),
+        config.distinguishedParticipantUids.exists(_ === participantIdAsString),
+        config.participantUidsMetrics.exists(_ === participantIdAsString),
       )
     }
 }

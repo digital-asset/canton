@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.sync
 
+import cats.syntax.eq.*
 import com.daml.ledger.api.v2.admin.command_inspection_service.{
   CommandState,
   CommandUpdates,
@@ -121,7 +122,7 @@ class CommandProgressTrackerImpl(
         // only update timing if the timing made sense. in some cases we might
         // not run conflict detection (as there is nothing to detect) and so we don't
         // want our stats to be distorted
-        if (prevStage.ord + 1 == stage.ord) {
+        if (prevStage.ord + 1 === stage.ord) {
           val cmd = status.get()
           val context =
             cmd.synchronizerId.map(c => ("synchronizer" -> c.uid.identifier.str)).toList ++ Seq(

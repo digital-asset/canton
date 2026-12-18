@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.statetransfer
 
+import cats.syntax.eq.*
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.discard.Implicits.DiscardOps
@@ -44,7 +45,10 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   PureFun,
 }
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.FairBoundedQueue
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.FairBoundedQueue.EnqueueResult
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.FairBoundedQueue.{
+  BudgetProvider,
+  EnqueueResult,
+}
 import com.digitalasset.canton.time.Clock
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.collection.BoundedQueue.DropStrategy
@@ -112,12 +116,23 @@ final class StateTransferBehavior[E <: Env[E]](
 
   private var cancelledSegments = 0
 
+  private def itemSizeOfConsensusMessage(message: Consensus.Message[E]): Int =
+    message match {
+      case Consensus.ConsensusMessage.PbftUnverifiedNetworkMessage(underlyingMessage) =>
+        underlyingMessage.toProtoV30.serializedSize
+      case Consensus.ConsensusMessage.PbftVerifiedNetworkMessage(underlyingMessage) =>
+        underlyingMessage.toProtoV30.serializedSize
+      case _ => 0
+    }
+
   @VisibleForTesting
   private[iss] val postponedConsensusMessages: FairBoundedQueue[Consensus.Message[E]] =
     new FairBoundedQueue(
       config.consensusQueueMaxSize,
       config.consensusQueuePerNodeQuota,
       DropStrategy.DropNewest, // To ensure continuity of messages (and resort to another catch-up if necessary).
+      budgetProvider = BudgetProvider(config.consensusQueueMaxTotalItemSizePerNodeQuota),
+      itemSizeOf = itemSizeOfConsensusMessage,
       maxSizeGauge = Some(metrics.consensus.stateTransfer.postponedMessagesQueueMaxSize),
       metrics = Some(metrics),
       sizeGauge = Some(metrics.consensus.stateTransfer.postponedMessagesQueueSize),
@@ -178,7 +193,7 @@ final class StateTransferBehavior[E <: Env[E]](
         logger.info(
           s"$messageType: received segment cancellation $cancelledSegments out of $numberOfSegments"
         )
-        if (numberOfSegments == cancelledSegments) {
+        if (numberOfSegments === cancelledSegments) {
           if (stateTransferManager.inStateTransfer) {
             abort(
               s"$messageType: $stateTransferType state transfer cannot be already in progress during another state transfer"
@@ -209,7 +224,7 @@ final class StateTransferBehavior[E <: Env[E]](
         val currentEpochNumber = currentEpochInfo.number
         val newEpochNumber = newEpochMembershipMessage.epochNumber
 
-        if (newEpochNumber == currentEpochNumber + 1) {
+        if (newEpochNumber === EpochNumber(currentEpochNumber + 1)) {
           stateTransferManager.emitEpochTransferLatency(currentEpochNumber)
           maybeLastReceivedEpochTopology = Some(newEpochMembershipMessage)
 
@@ -251,7 +266,7 @@ final class StateTransferBehavior[E <: Env[E]](
           ) =>
         // Mainly so that the onboarding state transfer start epoch is not set as the latest completed epoch initially.
         // A new event can be introduced to avoid branching.
-        if (newEpochInfo != epochState.epoch.info) {
+        if (newEpochInfo =!= epochState.epoch.info) {
           logger.info(
             s"$messageType: setting new epoch ${newEpochInfo.number} during $stateTransferType state transfer"
           )
@@ -284,7 +299,7 @@ final class StateTransferBehavior[E <: Env[E]](
               s"$messageType: internal inconsistency, actualSender needs to be provided for network messages"
             )
           )
-        if (underlyingMessage.from == actualSender) {
+        if (underlyingMessage.from === actualSender) {
           catchupDetector
             .updateLatestKnownNodeEpoch(
               actualSender,
@@ -315,8 +330,6 @@ final class StateTransferBehavior[E <: Env[E]](
               s"Successfully postponed a message without an originating node (`$messageType`, " +
                 s"likely a late internal message)"
             )
-          case FairBoundedQueue.EnqueueResult.Duplicate(_) =>
-            abort("Deduplication is disabled")
         }
     }
   }
@@ -461,7 +474,7 @@ final class StateTransferBehavior[E <: Env[E]](
   private def enqueuePbftNetworkMessage(
       message: Consensus.Message[E],
       from: BftNodeId,
-  )(implicit context: E#ActorContextT[Consensus.Message[E]], traceContext: TraceContext): Unit =
+  )(implicit traceContext: TraceContext): Unit =
     postponedConsensusMessages.enqueue(from, message) match {
       case EnqueueResult.PerNodeQuotaExceeded(nodeId) =>
         logger.trace(s"Node `$nodeId` exceeded its postponed message queue quota")
@@ -469,8 +482,6 @@ final class StateTransferBehavior[E <: Env[E]](
         logger.trace("Postponed message queue total capacity has been exceeded")
       case EnqueueResult.Success =>
         logger.trace("Successfully postponed a message")
-      case FairBoundedQueue.EnqueueResult.Duplicate(_) =>
-        abort("Deduplication is disabled")
     }
 
   private def cleanUpConsensusPostponedMessageQueue(): Unit = {

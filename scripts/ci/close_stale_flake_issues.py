@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Close flaky-test GitHub issues that have not recorded a failure in the last STALE_DAYS days."""
+"""Close flaky-test GitHub issues that have not recorded a failure in the last N days."""
 
+import argparse
 import json
 import re
 import subprocess
@@ -11,7 +12,9 @@ from datetime import datetime, timedelta, timezone
 from todo_refs import has_todo_reference
 
 REPO = "DACH-NY/canton"
-STALE_DAYS = 30
+DEFAULT_STALE_DAYS = 30
+MIN_STALE_DAYS = 7
+MAX_STALE_DAYS = 5 * 365
 SKIP_LABELS = frozenset({"ignored", "disabled"})
 _TRANSIENT_HTTP_CODES = frozenset({"502", "503", "504"})
 _RETRY_ATTEMPTS = 3
@@ -84,7 +87,9 @@ def last_flake_date(body: str | None) -> datetime | None:
     return max(parsed)
 
 
-def close_issue(number: int, last_date: datetime, assignees: list[str], dry_run: bool) -> None:
+def close_issue(
+    number: int, last_date: datetime, assignees: list[str], stale_days: int, dry_run: bool
+) -> None:
     mention = ""
     if assignees:
         handles = " ".join(f"@{a}" for a in assignees)
@@ -93,7 +98,7 @@ def close_issue(number: int, last_date: datetime, assignees: list[str], dry_run:
             f"If you are still investigating, feel free to reopen it.) "
         )
     comment = (
-        f"Closing automatically: no flake recorded in the last {STALE_DAYS} days "
+        f"Closing automatically: no flake recorded in the last {stale_days} days "
         f"(last failure: {last_date.date()}). {mention}"
         f"If this test flakes again it will be reopened by the CI system."
     )
@@ -112,13 +117,23 @@ def close_issue(number: int, last_date: datetime, assignees: list[str], dry_run:
             "--remove-assignee",
             ",".join(assignees),
         )
-    run_gh("issue", "close", str(number), "--repo", REPO, "--comment", comment)
+    run_gh(
+        "issue",
+        "close",
+        str(number),
+        "--repo",
+        REPO,
+        "--reason",
+        "not planned",
+        "--comment",
+        comment,
+    )
 
 
-def main(dry_run: bool) -> None:
-    cutoff = datetime.now(tz=timezone.utc) - timedelta(days=STALE_DAYS)
+def main(stale_days: int, dry_run: bool) -> None:
+    cutoff = datetime.now(tz=timezone.utc) - timedelta(days=stale_days)
     issues = list_open_flake_issues()
-    print(f"{len(issues)} open flake issues. Cutoff: {cutoff.date()} ({STALE_DAYS} days ago).")
+    print(f"{len(issues)} open flake issues. Cutoff: {cutoff.date()} ({stale_days} days ago).")
 
     closed: list[str] = []
     skipped_label: list[str] = []
@@ -155,7 +170,7 @@ def main(dry_run: bool) -> None:
                 print(
                     f"  #{number} {title}: last flake {last_date.date()} ({age}d ago) → closing{assignee_note}"
                 )
-                close_issue(number, last_date, assignees, dry_run)
+                close_issue(number, last_date, assignees, stale_days, dry_run)
                 closed.append(
                     f"#{number} {title} (last flake {last_date.date()}, {age}d ago){assignee_note}"
                 )
@@ -182,5 +197,93 @@ def main(dry_run: bool) -> None:
     print_section("Skipped: active TODO reference", skipped_todo)
 
 
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--stale-days",
+        type=int,
+        default=DEFAULT_STALE_DAYS,
+        help=f"close issues with no failure in this many days, between {MIN_STALE_DAYS} and {MAX_STALE_DAYS} "
+        "(default: %(default)s)",
+    )
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args(argv)
+    if not MIN_STALE_DAYS <= args.stale_days <= MAX_STALE_DAYS:
+        parser.error(f"--stale-days must be between {MIN_STALE_DAYS} and {MAX_STALE_DAYS}")
+    return args
+
+
+def _issue(number: int, last_flake: datetime) -> dict:
+    row = f"| {last_flake:%Y-%m-%d %H:%M:%S} | job | node | build | commit |"
+    # Fail here, not in a confusing assertion later, if the table format drifts from the parser.
+    assert last_flake_date(row) is not None
+    return {
+        "title": "T",
+        "number": number,
+        "body": row,
+        "labels": {"nodes": []},
+        "assignees": {"nodes": []},
+    }
+
+
+def _run_main(monkeypatch, stale_days: int, days_since_flake: int) -> None:
+    last_flake = datetime.now(tz=timezone.utc) - timedelta(days=days_since_flake)
+    monkeypatch.setattr(
+        sys.modules[__name__], "list_open_flake_issues", lambda: [_issue(1, last_flake)]
+    )
+    monkeypatch.setattr(sys.modules[__name__], "has_todo_reference", lambda _n: False)
+
+    def no_gh(*_args, **_kwargs):
+        raise AssertionError("dry run must not call gh")
+
+    monkeypatch.setattr(sys.modules[__name__], "run_gh", no_gh)
+    main(stale_days=stale_days, dry_run=True)
+
+
+def test_default_is_30_days():
+    assert parse_args([]).stale_days == 30
+
+
+def test_stale_days_flag_is_parsed():
+    assert parse_args(["--stale-days", "14"]).stale_days == 14
+
+
+def test_stale_days_below_minimum_is_rejected():
+    # A tiny threshold would mass-close issues that are still flaking.
+    import pytest
+
+    with pytest.raises(SystemExit):
+        parse_args(["--stale-days", str(MIN_STALE_DAYS - 1)])
+
+
+def test_stale_days_above_maximum_is_rejected():
+    # A huge value can overflow timedelta and is never a real threshold.
+    import pytest
+
+    with pytest.raises(SystemExit):
+        parse_args(["--stale-days", str(MAX_STALE_DAYS + 1)])
+
+
+def test_non_integer_stale_days_is_rejected():
+    import pytest
+
+    with pytest.raises(SystemExit):
+        parse_args(["--stale-days", "7.5"])
+
+
+def test_cutoff_follows_stale_days(monkeypatch, capsys):
+    # Last flake 20 days ago: stale at a 14 day threshold, still active at 30.
+    _run_main(monkeypatch, stale_days=14, days_since_flake=20)
+    assert "Would close 1/1" in capsys.readouterr().out
+    _run_main(monkeypatch, stale_days=30, days_since_flake=20)
+    assert "Would close 0/1" in capsys.readouterr().out
+
+
+def test_closing_comment_states_the_threshold_used(monkeypatch, capsys):
+    _run_main(monkeypatch, stale_days=14, days_since_flake=20)
+    assert "no flake recorded in the last 14 days" in capsys.readouterr().out
+
+
 if __name__ == "__main__":
-    main(dry_run="--dry-run" in sys.argv)
+    args = parse_args()
+    main(stale_days=args.stale_days, dry_run=args.dry_run)

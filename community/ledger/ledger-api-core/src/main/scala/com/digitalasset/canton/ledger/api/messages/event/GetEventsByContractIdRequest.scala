@@ -3,10 +3,10 @@
 
 package com.digitalasset.canton.ledger.api.messages.event
 
-import com.digitalasset.canton.ledger.api.EventFormat
+import com.digitalasset.canton.ledger.api
 import com.digitalasset.daml.lf.value.Value.ContractId
 
 final case class GetEventsByContractIdRequest(
     contractId: ContractId,
-    eventFormat: EventFormat,
+    eventFormat: api.EventFormat[api.TemplatePartyFilter],
 )

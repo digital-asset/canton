@@ -81,6 +81,7 @@ final class TimeAwaiter(
   def notifyAwaitedFutures(
       upToInclusive: CantonTimestamp
   )(implicit traceContext: TraceContext): Unit = {
+    @SuppressWarnings(Array("org.wartremover.warts.Equals"))
     @tailrec def go(): Unit = Option(awaitTimestampFutures.peek()) match {
       case Some(peeked @ (timestamp, awaiter)) if timestamp <= upToInclusive =>
         val polled = awaitTimestampFutures.poll()

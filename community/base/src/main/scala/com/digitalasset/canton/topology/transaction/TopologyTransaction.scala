@@ -3,10 +3,12 @@
 
 package com.digitalasset.canton.topology.transaction
 
+import cats.Eq
 import cats.syntax.either.*
 import com.digitalasset.canton.ProtoDeserializationError.*
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.crypto.*
+import com.digitalasset.canton.crypto.Hash.tryFromByteString
 import com.digitalasset.canton.logging.ErrorLoggingContext
 import com.digitalasset.canton.logging.pretty.PrettyInstances.*
 import com.digitalasset.canton.logging.pretty.{
@@ -14,7 +16,7 @@ import com.digitalasset.canton.logging.pretty.{
   PrettyPrintingCompanion,
   PrettyPrintingFromCompanion,
 }
-import com.digitalasset.canton.protocol.{TopologyLimits, v30, v31}
+import com.digitalasset.canton.protocol.{TopologyLimitsView, v30, v31}
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.serialization.{ProtoConverter, ProtocolVersionedMemoizedEvidence}
 import com.digitalasset.canton.topology.TopologyManagerError
@@ -25,8 +27,9 @@ import com.digitalasset.canton.version.*
 import com.digitalasset.canton.{ProtoDeserializationError, checked}
 import com.google.common.annotations.VisibleForTesting
 import com.google.protobuf.ByteString
-import slick.jdbc.SetParameter
+import slick.jdbc.{GetResult, SetParameter}
 
+import scala.math.Ordered.orderingToOrdered
 import scala.reflect.ClassTag
 
 /** Replace or Remove */
@@ -41,6 +44,7 @@ sealed trait TopologyChangeOp extends Product with Serializable with PrettyPrint
 }
 
 object TopologyChangeOp extends PrettyPrintingCompanion[TopologyChangeOp] {
+  implicit val eqTopologyChangeOp: Eq[TopologyChangeOp] = Eq.fromUniversalEquals
 
   override protected val pretty: Pretty[TopologyChangeOp] = adHocPrettyInstance
 
@@ -229,9 +233,9 @@ final case class TopologyTransaction[+Op <: TopologyChangeOp, +M <: TopologyMapp
 
 /** @param topologyLimits
   *   bounds the collections inside a mapping: the synchronizer's limits, or
-  *   [[com.digitalasset.canton.protocol.TopologyLimits.default]] where no synchronizer is known
+  *   [[com.digitalasset.canton.protocol.TopologyLimitsView.default]] where no synchronizer is known
   */
-final case class TopologyTransactionDeserializationContext(topologyLimits: TopologyLimits)
+final case class TopologyTransactionDeserializationContext(topologyLimits: TopologyLimitsView)
 
 object TopologyTransaction
     extends VersioningCompanionContextMemoizationE[
@@ -239,7 +243,17 @@ object TopologyTransaction
       TopologyTransactionDeserializationContext,
     ] {
 
+  implicit def eqTopologyTransaction[Op <: TopologyChangeOp, M <: TopologyMapping]
+      : Eq[TopologyTransaction[Op, M]] = Eq.fromUniversalEquals
+
+  implicit val eqTxHash: Eq[TxHash] = Eq.fromUniversalEquals
+
   final case class TxHash(hash: Hash) extends AnyVal
+  object TxHash {
+    implicit def getResulTxtHash(implicit getByteString: GetResult[ByteString]): GetResult[TxHash] =
+      getByteString.andThen(tryFromByteString).andThen(TxHash(_))
+
+  }
 
   override val name: String = "TopologyTransaction"
 
@@ -260,8 +274,13 @@ object TopologyTransaction
       ),
     )
 
-  override def admissibleRpvs(rpv: ProtocolVersion): Seq[ProtocolVersion] =
-    if (rpv >= ProtocolVersion.v37) Seq(ProtocolVersion.v36, rpv) else Seq(rpv)
+  private val v36Rpv = protocolVersionRepresentativeFor(ProtocolVersion.v36)
+  private val v37Rpv = protocolVersionRepresentativeFor(ProtocolVersion.v37)
+
+  override def admissibleRpvs(
+      rpv: RepresentativeProtocolVersion[this.type]
+  ): Seq[RepresentativeProtocolVersion[this.type]] =
+    if (rpv >= v37Rpv) Seq(v36Rpv, rpv) else Seq(rpv)
 
   /** The protocol version to create a topology transaction for, on a store of
     * `storeProtocolVersion`.
@@ -278,15 +297,21 @@ object TopologyTransaction
       storeProtocolVersion: ProtocolVersion,
       requested: Option[ProtocolVersion],
   ): Either[String, ProtocolVersion] =
-    requested.fold[Either[String, ProtocolVersion]](Right(storeProtocolVersion)) { pv =>
-      val admissible =
-        (admissibleRpvs(protocolVersionRepresentativeFor(storeProtocolVersion).representative) :+
-          storeProtocolVersion).filter(_ <= storeProtocolVersion).distinct
+    requested.fold[Either[String, ProtocolVersion]](Right(storeProtocolVersion)) { requestedPv =>
+      val requestedRpv = TopologyTransaction.protocolVersionRepresentativeFor(requestedPv)
+
+      val storeAdmissibleRpvs =
+        admissibleRpvs(protocolVersionRepresentativeFor(storeProtocolVersion))
+      val isRequestedRpvAdmissible = storeAdmissibleRpvs.contains(requestedRpv)
+
       Either.cond(
-        admissible.contains(pv),
-        pv,
-        s"Cannot create a topology transaction for protocol version $pv on a store of protocol version $storeProtocolVersion. Admissible protocol versions: ${admissible
-            .mkString(", ")}",
+        /*
+          The first conditional ensures that the request rpv is compatible with the one of the store.
+          The second conditional ensures that the protocol version is not higher than the one of the store.
+         */
+        isRequestedRpvAdmissible && requestedPv <= storeProtocolVersion,
+        requestedPv,
+        s"Cannot create a topology transaction for protocol version $requestedPv on a store of protocol version $storeProtocolVersion.",
       )
     }
 

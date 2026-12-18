@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.protocol
 
+import cats.Eq
 import cats.syntax.either.*
 import com.digitalasset.canton.LfPartyId
 import com.digitalasset.canton.data.CantonTimestamp
@@ -58,6 +59,8 @@ sealed trait GenContractInstance extends PrettyPrintingFromCompanion {
 }
 
 object GenContractInstance extends PrettyPrintingCompanion[GenContractInstance] {
+  implicit val eqContractInstance: Eq[ContractInstance] = Eq.fromUniversalEquals
+
   override protected val pretty: Pretty[GenContractInstance] =
     ContractInstance.prettyGenContractInstance
 }
@@ -70,7 +73,7 @@ object ContractInstance {
   ) extends GenContractInstance {
     override type InstCreatedAtTime = Time
 
-    @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
+    @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf", "org.wartremover.warts.Equals"))
     override def traverseCreatedAt[NewCreatedAtTime <: CreationTime](
         f: Time => Either[String, NewCreatedAtTime]
     ): Either[String, GenContractInstance { type InstCreatedAtTime <: NewCreatedAtTime }] =

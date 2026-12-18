@@ -3,13 +3,17 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.availability
 
-import com.digitalasset.canton.crypto.Signature
+import com.digitalasset.canton.ProtocolVersionChecksAnyWordSpec
+import com.digitalasset.canton.crypto.TestSignatures
 import com.digitalasset.canton.discard.Implicits.DiscardOps
+import com.digitalasset.canton.protocol.BftOrdererLimitsView
+import com.digitalasset.canton.synchronizer.block.BlockFormat
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.BftSequencerBaseTest.FakeSigner
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.BftBlockOrdererConfig.DefaultOutputFetchHowManyRecipients
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.availability.AvailabilityModule.FetchBatchesSingleWorkflowId
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.availability.data.AvailabilityStore
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.availability.data.AvailabilityStore.BatchIdAndEpochNumber
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.p2p.P2PNetworkInModule
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.{
   FakePipeToSelfCellUnitTestContext,
   FakePipeToSelfCellUnitTestEnv,
@@ -17,17 +21,22 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.mod
   ProgrammableUnitTestContext,
   ProgrammableUnitTestEnv,
 }
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.ModuleRef
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.BftOrderingIdentifiers.{
   BftNodeId,
   ViewNumber,
 }
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.OrderingRequestBatch
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.availability.*
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.bfttime.CanonicalCommitSet
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.ordering.{
   OrderedBlock,
   OrderedBlockForOutput,
   OrderingMode,
+}
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.{
+  CompleteBlockData,
+  OrderingRequest,
+  OrderingRequestBatch,
 }
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.*
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.Availability.LocalDissemination.LocalBatchStoredSigned
@@ -39,7 +48,10 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.{
   BftSequencerBaseTest,
   fakeCellModule,
 }
-import com.digitalasset.canton.tracing.Traced
+import com.digitalasset.canton.synchronizer.sequencing.sequencer.bftordering.v30
+import com.digitalasset.canton.tracing.{TraceContext, Traced}
+import com.digitalasset.canton.version.{ProtocolVersion, ProtocolVersionValidation}
+import com.google.protobuf.ByteString
 import org.scalatest.wordspec.AnyWordSpec
 import org.slf4j.event.Level
 
@@ -50,9 +62,102 @@ import scala.concurrent.duration.DurationInt
 class AvailabilityModuleOutputFetchTest
     extends AnyWordSpec
     with BftSequencerBaseTest
-    with AvailabilityModuleTestUtils {
+    with AvailabilityModuleTestUtils
+    with ProtocolVersionChecksAnyWordSpec {
 
   "The availability module" when {
+
+    "fetching a legacy committed batch from a remote node" should {
+      "parse the network response, verify its ID, persist it and deliver it to output" onlyRunWithOrLessThan ProtocolVersion.v38 in {
+        val pv = testedProtocolVersion
+        val batch = OrderingRequestBatch.create(
+          Seq(
+            Traced(OrderingRequest(BlockFormat.SendTag, "legacy\u0000id", ByteString.EMPTY))(
+              TraceContext.empty
+            )
+          ),
+          anEpochNumber,
+        )(pv)
+        val batchId = BatchId.from(batch, logger)(pv, TraceContext.empty)
+        val proof = ProofOfAvailability(batchId, Seq(Node1Ack), anEpochNumber)
+        val block = OrderedBlockForOutput(
+          OrderedBlock(ABlockMetadata, Seq(proof), CanonicalCommitSet(Set.empty)),
+          ViewNumber.First,
+          isLastInEpoch = false,
+          orderingMode = OrderingMode.Consensus,
+          originalLeader = Node1,
+        )
+        val storage = TrieMap.empty[BatchId, OrderingRequestBatch]
+        val store = spy(new FakeAvailabilityStore[ProgrammableUnitTestEnv](storage))
+        val output = new AtomicReference[Option[Output.Message[ProgrammableUnitTestEnv]]](None)
+        val received =
+          new AtomicReference[Option[Availability.Message[ProgrammableUnitTestEnv]]](None)
+        val state = new MainOutputFetchProtocolState()
+        val context =
+          new ProgrammableUnitTestContext[Availability.Message[ProgrammableUnitTestEnv]]
+        val availability = createAndStartAvailability[ProgrammableUnitTestEnv](
+          otherNodes = Set(Node1),
+          outputFetchProtocolState = state,
+          availabilityStore = store,
+          output = fakeCellModule(output),
+          cryptoProvider = ProgrammableUnitTestEnv.noSignatureCryptoProvider,
+        )(pv, context)
+        availability.receive(LocalOutputFetch.FetchBlockData(block))(context, traceContext)
+        context.runPipedMessagesUntilNoMorePiped(availability)
+        state.localOutputMissingBatches.keySet should contain(batchId)
+
+        val response = RemoteOutputFetch.RemoteBatchDataFetched.create(Node1, batchId, batch)(pv)
+        val wire = response.fakeSign.toProtoV30
+        val message = v30.BftOrderingMessage(
+          traceContext = "",
+          body = Some(
+            v30.BftOrderingMessageBody(
+              v30.BftOrderingMessageBody.Message.AvailabilityMessage(wire)
+            )
+          ),
+          sentBy = Node1,
+          sentAt = None,
+        )
+        val decoded = v30.BftOrderingMessage.parseFrom(message.toByteArray)
+        val network = new P2PNetworkInModule[ProgrammableUnitTestEnv](
+          metrics,
+          ProtocolVersionValidation.PV(pv),
+          BftOrdererLimitsView.default,
+          availability = fakeCellModule(received),
+          mock[ModuleRef[Consensus.Message[ProgrammableUnitTestEnv]]],
+          loggerFactory,
+          timeouts,
+        )
+        val networkContext = new ProgrammableUnitTestContext[v30.BftOrderingMessage]
+        network.receive(decoded)(networkContext, traceContext)
+        availability.receive(received.get().value)(context, traceContext)
+        context.runPipedMessagesUntilNoMorePiped(availability)
+
+        verify(store).addBatch(eqTo(batchId), any[OrderingRequestBatch])(any[TraceContext])
+        storage.get(batchId).value.requests.loneElement.value.messageId shouldBe "legacy\u0000id"
+        state.localOutputMissingBatches shouldBe empty
+        output.get() shouldBe Some(
+          Output.BlockDataFetched(CompleteBlockData(block, Seq(batchId -> batch)))
+        )
+
+        val rejected =
+          new AtomicReference[Option[Availability.Message[ProgrammableUnitTestEnv]]](None)
+        val upgradedNetwork = new P2PNetworkInModule[ProgrammableUnitTestEnv](
+          metrics,
+          ProtocolVersionValidation.PV(ProtocolVersion.almostDev),
+          BftOrdererLimitsView.default,
+          fakeCellModule(rejected),
+          mock[ModuleRef[Consensus.Message[ProgrammableUnitTestEnv]]],
+          loggerFactory,
+          timeouts,
+        )
+        assertWarns(
+          upgradedNetwork.receive(decoded)(networkContext, traceContext),
+          entry => entry.message should include("OrderingRequest.messageId"),
+        )
+        rejected.get() shouldBe None
+      }
+    }
 
     "it receives OutputFetch.FetchBatchDataFromNodes (from local store) and " +
       "it is already fetching it" should {
@@ -742,7 +847,7 @@ class AvailabilityModuleOutputFetchTest
                         Traced(ABatchId),
                         ABatch,
                         MembershipNode0,
-                        Some(Signature.noSignature),
+                        Some(TestSignatures.noSignature),
                       )
                     )
                   ),
@@ -752,7 +857,7 @@ class AvailabilityModuleOutputFetchTest
                 Availability.LocalDissemination
                   .RemoteBatchStored(ABatchId, anEpochNumber, Node0, addedToStore = true),
                 Availability.LocalDissemination
-                  .RemoteBatchStoredSigned(ABatchId, Node0, Signature.noSignature),
+                  .RemoteBatchStoredSigned(ABatchId, Node0, TestSignatures.noSignature),
                 "availability-sign-remote-batchId",
               ),
             )
@@ -769,7 +874,14 @@ class AvailabilityModuleOutputFetchTest
 
             context.runPipedMessages() shouldBe Seq(reply)
             verify(cryptoProvider).signHash(
-              AvailabilityAck.hashFor(ABatchId, anEpochNumber, Node0, metrics),
+              AvailabilityAck.hashFor(
+                ABatchId,
+                anEpochNumber,
+                Node0,
+                metrics,
+                testPsid,
+                synchronizerProtocolVersion,
+              ),
               cryptoOperationId,
             )
           }

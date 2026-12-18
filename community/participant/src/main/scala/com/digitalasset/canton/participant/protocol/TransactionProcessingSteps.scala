@@ -5,6 +5,7 @@ package com.digitalasset.canton.participant.protocol
 
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.option.*
 import cats.syntax.parallel.*
 import com.daml.metrics.api.MetricsContext
@@ -119,7 +120,7 @@ import com.google.rpc.status.Status as RpcStatus
 import monocle.PLens
 
 import scala.collection.immutable.SortedMap
-import scala.concurrent.{ExecutionContext, Future}
+import scala.concurrent.ExecutionContext
 import scala.util.{Failure, Success}
 
 /** The transaction processor that coordinates the Canton transaction protocol.
@@ -138,7 +139,7 @@ class TransactionProcessingSteps(
     metrics: TransactionProcessingMetrics,
     clock: Clock,
     transactionEnricher: TransactionEnricher,
-    createNodeEnricher: ContractEnricher,
+    contractEnricher: ContractEnricher,
     authorizationValidator: AuthorizationValidator,
     internalConsistencyChecker: InternalConsistencyChecker,
     externalCallCheck: ExternalCallCheck,
@@ -332,7 +333,7 @@ class TransactionProcessingSteps(
             DeduplicationPeriod.DeduplicationOffset(
               // Extend the reported deduplication period to include the conflicting submission,
               // as deduplication offsets are exclusive
-              Option.unless(completionOffset.unwrap - 1L == 0)(
+              Option.unless(completionOffset.unwrap - 1L === 0)(
                 Offset.tryFromLong(completionOffset.unwrap - 1L)
               )
             )
@@ -376,6 +377,7 @@ class TransactionProcessingSteps(
         SubmissionTrackingData.CauseWithTemplate(error),
         psid,
         transactionHash = submitterInfo.transactionHash,
+        maxSequencingTime = maxSequencingTime,
       )
 
     override def submissionId: Option[LedgerSubmissionId] = submitterInfo.submissionId
@@ -472,6 +474,7 @@ class TransactionProcessingSteps(
           // so no traffic cost has been charged
           submitterInfoWithDedupPeriod.toCompletionInfo(paidTrafficCost = NonNegativeLong.zero),
           transactionHash = submitterInfo.transactionHash,
+          maxSequencingTime = maxSequencingTime,
         ): PreparedBatch
       }
 
@@ -485,6 +488,7 @@ class TransactionProcessingSteps(
           rejectionCause,
           psid,
           transactionHash = submitterInfo.transactionHash,
+          maxSequencingTime = maxSequencingTime,
         )
         Success(Outcome(Left(trackingData)))
       }
@@ -510,6 +514,7 @@ class TransactionProcessingSteps(
         SubmissionTrackingData.TimeoutCause,
         psid,
         transactionHash = submitterInfo.transactionHash,
+        maxSequencingTime = maxSequencingTime,
       )
 
     override def embedInFlightSubmissionTrackerError(
@@ -559,6 +564,7 @@ class TransactionProcessingSteps(
       override val rootHash: RootHash,
       completionInfo: CompletionInfo,
       transactionHash: Option[Hash],
+      maxSequencingTime: CantonTimestamp,
   ) extends PreparedBatch {
     override def pendingSubmissionId: Unit = ()
 
@@ -585,6 +591,7 @@ class TransactionProcessingSteps(
         rejectionCause,
         psid,
         transactionHash = transactionHash,
+        maxSequencingTime = maxSequencingTime,
       )
     }
   }
@@ -681,7 +688,11 @@ class TransactionProcessingSteps(
 
     val decryptedViewsWithMetadata =
       decryptedViewsWithSignatures.map { case (decryptedView, effects) =>
-        ((decryptedView.view, decryptedView.signatureO, effects), decryptedView.ciphertextIdO)
+        (
+          (decryptedView.view, decryptedView.signatureO, effects),
+          decryptedView.referenceO,
+          decryptedView.validOnlyBelow,
+        )
       }
 
     val ToFullViewTreesResult(fullViews, incompleteLightViewTrees, duplicateLightViewTrees) =
@@ -771,6 +782,7 @@ class TransactionProcessingSteps(
       engineController: EngineController,
       decisionTimeTickRequest: SynchronizerTimeTracker.TickRequest,
       publishUpdate: PublishUpdateViaRecordOrderPublisher[SequencedEventUpdate],
+      submissionTopologySnapshotO: Option[TopologySnapshot],
   )(implicit
       traceContext: TraceContext
   ): EitherT[
@@ -856,7 +868,7 @@ class TransactionProcessingSteps(
           reInterpretedTopLevelViews,
           psid,
           transactionEnricher,
-          createNodeEnricher,
+          contractEnricher,
           logger,
           participantNodeParameters.loggingConfig.api.messagePayloads,
         )
@@ -874,7 +886,7 @@ class TransactionProcessingSteps(
         // which already commits to the ParticipantMetadata and CommonMetadata
         commonData = checked(tryCommonData(parsedRequest.rootViewTrees))
         amSubmitter = parsedRequest.submitterMetadataO.exists(
-          _.submittingParticipant == participantId
+          _.submittingParticipant === participantId
         )
 
         timeValidationE = TimeValidator.checkTimestamps(
@@ -905,6 +917,7 @@ class TransactionProcessingSteps(
             getEngineAbortStatus = () => engineController.abortStatus,
             reInterpretedTopLevelViews,
             usedAndCreated.hostedOnboardingPartiesO,
+            submissionTopologySnapshotO = submissionTopologySnapshotO,
           )
 
         internalConsistencyResultET = EitherT(
@@ -1158,8 +1171,8 @@ class TransactionProcessingSteps(
         // phase-1 hash) has already been dropped once sequencing was observed. Lookup-by-hash is
         // therefore best-effort for these rare cases; carrying the phase-1 hash end to end is
         // deferred follow-up work.
-        // TODO(#31816): decide whether to move hash computations earlier, or store
-        // the phase-1 hash to be used for these rejections.
+        // Idea for improvement: move hash computations earlier, or store the phase-1 hash to be
+        // used for these rejections.
         transactionHash = None,
         traceContext = traceContext,
       )
@@ -1442,7 +1455,7 @@ class TransactionProcessingSteps(
     } yield commitAndContractsAndEvent
 
   override def getCommitSetAndContractsToBeStoredAndEventFactory(
-      event: WithOpeningErrors[AggregatedSignedContent[Deliver[Batch[DefaultOpenEnvelope]]]],
+      resultTs: CantonTimestamp,
       verdict: Verdict,
       pendingRequestData: RequestType#PendingRequestData,
       pendingSubmissionDataO: Option[PendingSubmissionData],
@@ -1454,7 +1467,6 @@ class TransactionProcessingSteps(
     TransactionProcessorError,
     CommitAndStoreContractsAndPublishEvent,
   ] = {
-    val ts = event.event.content.timestamp
     val submitterMetaO = pendingRequestData.transactionValidationResult.submitterMetadataO
     val completionInfoO = submitterMetaO.flatMap(
       completionInfoFromSubmitterMetadataO(
@@ -1561,15 +1573,15 @@ class TransactionProcessingSteps(
       TransactionProcessorError,
       CommitAndStoreContractsAndPublishEvent,
     ] =
-      (for {
-        eventO <- EitherT.fromEither[Future](
+      for {
+        eventO <- EitherT.fromEither[FutureUnlessShutdown](
           createRejectionEvent(RejectionArgs(pendingRequestData, errorDetails))
         )
       } yield CommitAndStoreContractsAndPublishEvent(
         None,
         Seq(),
         eventO.map(event => _ => _ => event),
-      )).mapK(FutureUnlessShutdown.outcomeK)
+      )
 
     for {
       topologySnapshot <- EitherT
@@ -1582,15 +1594,18 @@ class TransactionProcessingSteps(
         .leftMap(SynchronizerParametersError(psid, _))
 
       _ <-
-        (if (ts <= maxDecisionTime) EitherT.pure[Future, TransactionProcessorError](())
-         else
-           EitherT.right[TransactionProcessorError](
-             Future.failed(new IllegalArgumentException("Timeout message after decision time"))
-           )).mapK(FutureUnlessShutdown.outcomeK)
+        if (resultTs <= maxDecisionTime)
+          EitherT.pure[FutureUnlessShutdown, TransactionProcessorError](())
+        else
+          EitherT.right[TransactionProcessorError](
+            FutureUnlessShutdown.failed[Unit](
+              new IllegalArgumentException("Timeout message after decision time")
+            )
+          )
 
       resultTopologySnapshot <- EitherT
         .right[TransactionProcessorError](
-          crypto.ips.awaitSnapshot(ts)
+          crypto.ips.awaitSnapshot(resultTs)
         )
 
       mediatorActiveAtResultTs <- EitherT
@@ -1746,7 +1761,7 @@ object TransactionProcessingSteps {
     val distinctCommonData = receivedViewTrees
       .map(v => CommonData(v.updateId, v.ledgerTime, v.preparationTime))
       .distinct
-    if (distinctCommonData.lengthCompare(1) == 0) distinctCommonData.head1
+    if (distinctCommonData.lengthCompare(1) === 0) distinctCommonData.head1
     else
       throw new IllegalArgumentException(
         s"Found several different transaction IDs, LETs or confirmation policies: $distinctCommonData"

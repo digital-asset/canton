@@ -11,7 +11,6 @@ import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.examples.java.iou.Iou
 import com.digitalasset.canton.integration.plugins.{
   UseBftSequencer,
-  UseH2,
   UsePostgres,
   UseProgrammableSequencer,
 }
@@ -46,7 +45,7 @@ import scala.jdk.CollectionConverters.*
   *     using a file with the ACS snapshot as in offline party replication
   *   - 1 mediator/sequencer each
   */
-sealed trait OnlinePartyReplicationFileBasedTest
+final class OnlinePartyReplicationFileBasedTestPostgres
     extends CommunityIntegrationTest
     with OnlinePartyReplicationTestHelpers
     with HasProgrammableSequencer
@@ -55,6 +54,7 @@ sealed trait OnlinePartyReplicationFileBasedTest
 
   registerPlugin(new UseBftSequencer(loggerFactory))
   registerPlugin(new UseProgrammableSequencer(this.getClass.toString, loggerFactory))
+  registerPlugin(new UsePostgres(loggerFactory))
 
   private var alice: PartyId = _
   private var bob: PartyId = _
@@ -255,12 +255,4 @@ sealed trait OnlinePartyReplicationFileBasedTest
         limit = numContractsInCreateBatch * 10,
       )
   }
-}
-
-class OnlinePartyReplicationFileBasedTestH2 extends OnlinePartyReplicationFileBasedTest {
-  registerPlugin(new UseH2(loggerFactory))
-}
-
-class OnlinePartyReplicationFileBasedTestPostgres extends OnlinePartyReplicationFileBasedTest {
-  registerPlugin(new UsePostgres(loggerFactory))
 }

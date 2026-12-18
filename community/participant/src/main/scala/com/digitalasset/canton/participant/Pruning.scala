@@ -5,7 +5,11 @@ package com.digitalasset.canton.participant
 
 import com.digitalasset.canton.data.{CantonTimestamp, Offset}
 import com.digitalasset.canton.participant.store.SynchronizerConnectionConfigStore
-import com.digitalasset.canton.topology.{ConfiguredPhysicalSynchronizerId, SynchronizerId}
+import com.digitalasset.canton.topology.{
+  ConfiguredPhysicalSynchronizerId,
+  PhysicalSynchronizerId,
+  SynchronizerId,
+}
 import com.digitalasset.canton.util.ShowUtil.*
 import com.digitalasset.nonempty.NonEmpty
 
@@ -27,6 +31,20 @@ object Pruning {
       extends LedgerPruningError {
     override def message =
       s"No safe-to-prune offset for synchronizer $synchronizerId."
+  }
+
+  /** The synchronizer is still registered, but has no connection config anymore, e.g. after
+    * `repair.delete_synchronizer_config` without `unregister`.
+    */
+  final case class LedgerPruningRegisteredSynchronizerWithoutConfig(
+      synchronizerId: SynchronizerId,
+      registeredPsids: Set[PhysicalSynchronizerId],
+  ) extends LedgerPruningError {
+    override def message: String =
+      s"synchronizer ${synchronizerId.toProtoPrimitive}, which is registered but has no connection " +
+        "config. If its config was deleted on purpose, remove its registration with " +
+        "`repair.delete_synchronizer_config` and `unregister = true` for the physical synchronizer id " +
+        registeredPsids.toSeq.map(_.toProtoPrimitive).sorted.mkString(", ")
   }
 
   case object LedgerPruningOffsetAfterLedgerEnd extends LedgerPruningError {

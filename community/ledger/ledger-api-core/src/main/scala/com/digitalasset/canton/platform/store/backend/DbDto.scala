@@ -5,8 +5,8 @@ package com.digitalasset.canton.platform.store.backend
 
 import com.daml.scalautil.NeverEqualsOverride
 import com.digitalasset.canton.platform.store.interning.{
-  StringInterningBuilder,
-  StringInterningProvider,
+  StringInternalizingBuilderForIndexing,
+  StringProviderForIndexing,
 }
 import com.digitalasset.canton.topology.SynchronizerId
 import com.digitalasset.daml.lf.data.Ref.{
@@ -23,7 +23,7 @@ import com.digitalasset.daml.lf.value.Value.ContractId
 
 sealed trait DbDto
     extends NeverEqualsOverride
-    with StringInterningProvider
+    with StringProviderForIndexing
     with Product
     with Serializable // to aid type inference for case class implementors
 
@@ -58,13 +58,14 @@ object DbDto {
       internal_contract_id: Long,
       create_key_hash: Option[String],
       notPersistedContractKey: Option[GlobalKey], // just needed for processing
+      builder: StringInternalizingBuilderForIndexing,
   ) extends DbDto {
-    override def provideInternedStrings(builder: StringInterningBuilder): Unit = {
-      submitters.foreach(_.foreach(builder.addParty))
-      builder.addSynchronizerId(synchronizer_id)
-      additional_witnesses.foreach(_.foreach(builder.addParty))
-      source_synchronizer_id.foreach(builder.addSynchronizerId)
-      builder.addPackageId(representative_package_id)
+    override def provideStrings(): Unit = {
+      submitters.foreach(_.foreach(builder.party.add))
+      builder.synchronizerId.add(synchronizer_id)
+      additional_witnesses.foreach(_.foreach(builder.party.add))
+      source_synchronizer_id.foreach(builder.synchronizerId.add)
+      builder.packageId.add(representative_package_id)
     }
   }
   final case class IdFilterActivateStakeholder(idFilter: IdFilter) extends IdFilterDbDto
@@ -111,18 +112,19 @@ object DbDto {
       stakeholders: Set[Party],
       ledger_effective_time: Option[Long],
       notPersistedContractKey: Option[GlobalKey], // just needed for processing
+      builder: StringInternalizingBuilderForIndexing,
   ) extends DbDto {
-    override def provideInternedStrings(builder: StringInterningBuilder): Unit = {
-      submitters.foreach(_.foreach(builder.addParty))
-      builder.addSynchronizerId(synchronizer_id)
-      additional_witnesses.foreach(_.foreach(builder.addParty))
-      exercise_choice.foreach(builder.addChoiceName)
-      exercise_choice_interface_id.foreach(builder.addInterfaceId)
-      exercise_actors.foreach(_.foreach(builder.addParty))
-      target_synchronizer_id.foreach(builder.addSynchronizerId)
-      builder.addTemplateId(template_id)
-      builder.addPackageId(package_id)
-      stakeholders.foreach(builder.addParty)
+    override def provideStrings(): Unit = {
+      submitters.foreach(_.foreach(builder.party.add))
+      builder.synchronizerId.add(synchronizer_id)
+      additional_witnesses.foreach(_.foreach(builder.party.add))
+      exercise_choice.foreach(builder.choiceName.add)
+      exercise_choice_interface_id.foreach(builder.interfaceId.add)
+      exercise_actors.foreach(_.foreach(builder.party.add))
+      target_synchronizer_id.foreach(builder.synchronizerId.add)
+      builder.templateId.add(template_id)
+      builder.packageId.add(package_id)
+      stakeholders.foreach(builder.party.add)
     }
   }
   final case class IdFilterDeactivateStakeholder(idFilter: IdFilter) extends IdFilterDbDto
@@ -163,17 +165,18 @@ object DbDto {
       template_id: Option[NameTypeConRef],
       package_id: Option[PackageId],
       ledger_effective_time: Option[Long],
+      builder: StringInternalizingBuilderForIndexing,
   ) extends DbDto {
-    override def provideInternedStrings(builder: StringInterningBuilder): Unit = {
-      submitters.foreach(_.foreach(builder.addParty))
-      builder.addSynchronizerId(synchronizer_id)
-      additional_witnesses.foreach(builder.addParty)
-      exercise_choice.foreach(builder.addChoiceName)
-      exercise_choice_interface_id.foreach(builder.addInterfaceId)
-      exercise_actors.foreach(_.foreach(builder.addParty))
-      template_id.foreach(builder.addTemplateId)
-      representative_package_id.foreach(builder.addPackageId)
-      package_id.foreach(builder.addPackageId)
+    override def provideStrings(): Unit = {
+      submitters.foreach(_.foreach(builder.party.add))
+      builder.synchronizerId.add(synchronizer_id)
+      additional_witnesses.foreach(builder.party.add)
+      exercise_choice.foreach(builder.choiceName.add)
+      exercise_choice_interface_id.foreach(builder.interfaceId.add)
+      exercise_actors.foreach(_.foreach(builder.party.add))
+      template_id.foreach(builder.templateId.add)
+      representative_package_id.foreach(builder.packageId.add)
+      package_id.foreach(builder.packageId.add)
     }
   }
   final case class IdFilterVariousWitness(idFilter: IdFilter) extends IdFilterDbDto
@@ -197,22 +200,26 @@ object DbDto {
       }
     }
 
-    override def provideInternedStrings(builder: StringInterningBuilder): Unit = {
-      builder.addTemplateId(idFilter.template_id)
-      builder.addParty(idFilter.party_id)
-    }
+    override def builder: StringInternalizingBuilderForIndexing = idFilter.builder
+    override def provideStrings(): Unit = idFilter.provideStrings()
   }
   final case class IdFilter(
       event_sequential_id: Long,
       template_id: NameTypeConRef,
       party_id: Party,
       first_per_sequential_id: Boolean,
-  ) {
+      builder: StringInternalizingBuilderForIndexing,
+  ) extends StringProviderForIndexing {
     def activateStakeholder: IdFilterActivateStakeholder = IdFilterActivateStakeholder(this)
     def activateWitness: IdFilterActivateWitness = IdFilterActivateWitness(this)
     def deactivateStakeholder: IdFilterDeactivateStakeholder = IdFilterDeactivateStakeholder(this)
     def deactivateWitness: IdFilterDeactivateWitness = IdFilterDeactivateWitness(this)
     def variousWitness: IdFilterVariousWitness = IdFilterVariousWitness(this)
+
+    override def provideStrings(): Unit = {
+      builder.templateId.add(template_id)
+      builder.party.add(party_id)
+    }
   }
 
   final case class EventPartyToParticipant(
@@ -226,11 +233,12 @@ object DbDto {
       synchronizer_id: SynchronizerId,
       record_time: Long,
       trace_context: Array[Byte],
+      builder: StringInternalizingBuilderForIndexing,
   ) extends DbDto {
-    override def provideInternedStrings(builder: StringInterningBuilder): Unit = {
-      builder.addParty(party_id)
-      builder.addParticipantId(participant_id)
-      builder.addSynchronizerId(synchronizer_id)
+    override def provideStrings(): Unit = {
+      builder.party.add(party_id)
+      builder.participantId.add(participant_id)
+      builder.synchronizerId.add(synchronizer_id)
     }
   }
 
@@ -243,9 +251,10 @@ object DbDto {
       event_type: Int,
       payload: Array[Byte],
       trace_context: Array[Byte],
+      builder: StringInternalizingBuilderForIndexing,
   ) extends DbDto {
-    override def provideInternedStrings(builder: StringInterningBuilder): Unit =
-      builder.addSynchronizerId(synchronizer_id)
+    override def provideStrings(): Unit =
+      builder.synchronizerId.add(synchronizer_id)
   }
 
   final case class CommandCompletion(
@@ -269,11 +278,12 @@ object DbDto {
       trace_context: Array[Byte],
       traffic_cost: Long,
       transaction_hash: Option[Array[Byte]] = None,
+      builder: StringInternalizingBuilderForIndexing,
   ) extends DbDto {
-    override def provideInternedStrings(builder: StringInterningBuilder): Unit = {
-      builder.addUserId(user_id)
-      submitters.foreach(builder.addParty)
-      builder.addSynchronizerId(synchronizer_id)
+    override def provideStrings(): Unit = {
+      builder.userId.add(user_id)
+      submitters.foreach(builder.party.add)
+      builder.synchronizerId.add(synchronizer_id)
     }
   }
 
@@ -281,7 +291,9 @@ object DbDto {
       internalId: Int,
       externalString: String,
   ) extends DbDto {
-    override def provideInternedStrings(builder: StringInterningBuilder): Unit = ()
+    override def builder: StringInternalizingBuilderForIndexing =
+      throw new UnsupportedOperationException()
+    override def provideStrings(): Unit = ()
   }
 
   object StringInterningDto {
@@ -298,14 +310,18 @@ object DbDto {
       event_sequential_id_first: Long,
       event_sequential_id_last: Long,
       transaction_hash: Option[Array[Byte]],
+      builder: StringInternalizingBuilderForIndexing,
   ) extends DbDto {
-    override def provideInternedStrings(builder: StringInterningBuilder): Unit =
-      builder.addSynchronizerId(synchronizer_id)
+    override def provideStrings(): Unit =
+      builder.synchronizerId.add(synchronizer_id)
   }
 
-  final case class SequencerIndexMoved(synchronizerId: SynchronizerId) extends DbDto {
-    override def provideInternedStrings(builder: StringInterningBuilder): Unit =
-      builder.addSynchronizerId(synchronizerId)
+  final case class SequencerIndexMoved(
+      synchronizerId: SynchronizerId,
+      builder: StringInternalizingBuilderForIndexing,
+  ) extends DbDto {
+    override def provideStrings(): Unit =
+      builder.synchronizerId.add(synchronizerId)
   }
 
   final case class AcsCommitment(
@@ -316,9 +332,10 @@ object DbDto {
       record_time: Long,
       payload: Array[Byte],
       trace_context: Array[Byte],
+      builder: StringInternalizingBuilderForIndexing,
   ) extends DbDto {
-    override def provideInternedStrings(builder: StringInterningBuilder): Unit =
-      builder.addSynchronizerId(synchronizer_id)
+    override def provideStrings(): Unit =
+      builder.synchronizerId.add(synchronizer_id)
   }
 
   def createDbDtos(
@@ -345,7 +362,10 @@ object DbDto {
       internal_contract_id: Long,
       create_key_hash: Option[String],
       notPersistedContractKey: Option[GlobalKey],
-  )(stakeholders: Set[Party], template_id: NameTypeConRef): Iterator[DbDto] =
+  )(
+      stakeholders: Set[Party],
+      template_id: NameTypeConRef,
+  )(implicit builder: StringInternalizingBuilderForIndexing): Iterator[DbDto] =
     Iterator(
       EventActivate(
         // update related columns
@@ -374,6 +394,7 @@ object DbDto {
         internal_contract_id = internal_contract_id,
         create_key_hash = create_key_hash,
         notPersistedContractKey = notPersistedContractKey,
+        builder = builder,
       )
     ) ++ idFilters(
       event_sequential_id = event_sequential_id,
@@ -410,7 +431,10 @@ object DbDto {
       internal_contract_id: Long,
       create_key_hash: Option[String],
       notPersistedContractKey: Option[GlobalKey],
-  )(stakeholders: Set[Party], template_id: NameTypeConRef): Iterator[DbDto] =
+  )(
+      stakeholders: Set[Party],
+      template_id: NameTypeConRef,
+  )(implicit builder: StringInternalizingBuilderForIndexing): Iterator[DbDto] =
     Iterator(
       EventActivate(
         // update related columns
@@ -439,6 +463,7 @@ object DbDto {
         internal_contract_id = internal_contract_id,
         create_key_hash = create_key_hash,
         notPersistedContractKey = notPersistedContractKey,
+        builder = builder,
       )
     ) ++ idFilters(
       event_sequential_id = event_sequential_id,
@@ -467,7 +492,9 @@ object DbDto {
       internal_contract_id: Long,
       create_key_hash: Option[String],
       notPersistedContractKey: Option[GlobalKey],
-  )(party_ids: Set[Party], template_id: NameTypeConRef): Iterator[DbDto] =
+  )(party_ids: Set[Party], template_id: NameTypeConRef)(implicit
+      builder: StringInternalizingBuilderForIndexing
+  ): Iterator[DbDto] =
     Iterator(
       EventActivate(
         // update related columns
@@ -496,6 +523,7 @@ object DbDto {
         internal_contract_id = internal_contract_id,
         create_key_hash = create_key_hash,
         notPersistedContractKey = notPersistedContractKey,
+        builder = builder,
       )
     ) ++ idFilters(
       event_sequential_id = event_sequential_id,
@@ -538,7 +566,7 @@ object DbDto {
       stakeholders: Set[Party],
       ledger_effective_time: Long,
       notPersistedContractKey: Option[GlobalKey],
-  ): Iterator[DbDto] =
+  )(implicit builder: StringInternalizingBuilderForIndexing): Iterator[DbDto] =
     Iterator(
       EventDeactivate(
         // update related columns
@@ -579,6 +607,7 @@ object DbDto {
         stakeholders = stakeholders,
         ledger_effective_time = Some(ledger_effective_time),
         notPersistedContractKey = notPersistedContractKey,
+        builder = builder,
       )
     ) ++ idFilters(
       event_sequential_id = event_sequential_id,
@@ -618,7 +647,7 @@ object DbDto {
       package_id: PackageId,
       stakeholders: Set[Party],
       notPersistedContractKey: Option[GlobalKey],
-  ): Iterator[DbDto] =
+  )(implicit builder: StringInternalizingBuilderForIndexing): Iterator[DbDto] =
     Iterator(
       EventDeactivate(
         // update related columns
@@ -659,6 +688,7 @@ object DbDto {
         stakeholders = stakeholders,
         ledger_effective_time = None,
         notPersistedContractKey = notPersistedContractKey,
+        builder = builder,
       )
     ) ++ idFilters(
       event_sequential_id = event_sequential_id,
@@ -690,7 +720,7 @@ object DbDto {
       package_id: PackageId,
       stakeholders: Set[Party],
       notPersistedContractKey: Option[GlobalKey],
-  ): Iterator[DbDto] =
+  )(implicit builder: StringInternalizingBuilderForIndexing): Iterator[DbDto] =
     Iterator(
       EventDeactivate(
         // update related columns
@@ -731,6 +761,7 @@ object DbDto {
         stakeholders = stakeholders,
         ledger_effective_time = None,
         notPersistedContractKey = notPersistedContractKey,
+        builder = builder,
       )
     ) ++ idFilters(
       event_sequential_id = event_sequential_id,
@@ -759,7 +790,9 @@ object DbDto {
 
       // contract related columns
       internal_contract_id: Long,
-  )(template_id: NameTypeConRef): Iterator[DbDto] =
+  )(template_id: NameTypeConRef)(implicit
+      builder: StringInternalizingBuilderForIndexing
+  ): Iterator[DbDto] =
     Iterator(
       EventVariousWitnessed(
         // update related columns
@@ -796,6 +829,7 @@ object DbDto {
         template_id = None,
         package_id = None,
         ledger_effective_time = None,
+        builder = builder,
       )
     ) ++ idFilters(
       event_sequential_id = event_sequential_id,
@@ -836,7 +870,7 @@ object DbDto {
       template_id: NameTypeConRef,
       package_id: PackageId,
       ledger_effective_time: Long,
-  ): Iterator[DbDto] =
+  )(implicit builder: StringInternalizingBuilderForIndexing): Iterator[DbDto] =
     Iterator(
       EventVariousWitnessed(
         // update related columns
@@ -875,6 +909,7 @@ object DbDto {
         template_id = Some(template_id),
         package_id = Some(package_id),
         ledger_effective_time = Some(ledger_effective_time),
+        builder = builder,
       )
     ) ++ idFilters(
       event_sequential_id = event_sequential_id,
@@ -886,7 +921,9 @@ object DbDto {
       party_ids: Iterator[Party],
       template_id: NameTypeConRef,
       event_sequential_id: Long,
-  )(toIdFilterDbDto: IdFilter => IdFilterDbDto): Iterator[IdFilterDbDto] =
+  )(
+      toIdFilterDbDto: IdFilter => IdFilterDbDto
+  )(implicit builder: StringInternalizingBuilderForIndexing): Iterator[IdFilterDbDto] =
     party_ids
       .take(1)
       .map(party_id =>
@@ -895,6 +932,7 @@ object DbDto {
           template_id = template_id,
           party_id = party_id,
           first_per_sequential_id = true,
+          builder = builder,
         )
       )
       .++(
@@ -904,6 +942,7 @@ object DbDto {
             template_id = template_id,
             party_id = party_id,
             first_per_sequential_id = false,
+            builder = builder,
           )
         )
       )

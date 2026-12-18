@@ -34,11 +34,14 @@ private object UserManagementIntegrationTest {
   val extraAdmin: String = "this-is-extra-admin-user" + UUID.randomUUID().toString
 }
 
-trait UserManagementIntegrationTest
+final class UserManagementBftOrderingIntegrationTestDefault
     extends CommunityIntegrationTest
     with SharedEnvironment
     with EntitySyntax {
   import UserManagementIntegrationTest.*
+
+  registerPlugin(new UseH2(loggerFactory))
+  registerPlugin(new UseBftSequencer(loggerFactory))
 
   @volatile private var alice: PartyId = _
   @volatile private var bob: PartyId = _
@@ -539,16 +542,6 @@ trait UserManagementIntegrationTest
       participant1.ledger_api.users.rights.list("admin1") shouldBe expectedWithoutDebit
     }
   }
-}
-
-class UserManagementBftOrderingIntegrationTestDefault extends UserManagementIntegrationTest {
-  registerPlugin(new UseH2(loggerFactory))
-  registerPlugin(new UseBftSequencer(loggerFactory))
-}
-
-class UserManagementBftOrderingIntegrationTestPostgres extends UserManagementIntegrationTest {
-  registerPlugin(new UsePostgres(loggerFactory))
-  registerPlugin(new UseBftSequencer(loggerFactory))
 }
 
 trait UserManagementNoExtraAdminIntegrationTest

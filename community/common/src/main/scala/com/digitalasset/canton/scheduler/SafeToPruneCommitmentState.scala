@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.scheduler
 
+import cats.Eq
 import com.digitalasset.canton.ProtoDeserializationError.UnrecognizedEnum
 import com.digitalasset.canton.admin.participant.v30
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
@@ -32,6 +33,9 @@ sealed trait SafeToPruneCommitmentState extends Product with Serializable {
 object SafeToPruneCommitmentState {
 
   sealed trait SafeToPruneCommitmentStateRequiresChecks extends SafeToPruneCommitmentState
+
+  implicit val eqSafeToPruneCommitmentStateRequiresChecks
+      : Eq[SafeToPruneCommitmentStateRequiresChecks] = Eq.fromUniversalEquals
 
   case object Match extends SafeToPruneCommitmentStateRequiresChecks {
     override val toInt = 1

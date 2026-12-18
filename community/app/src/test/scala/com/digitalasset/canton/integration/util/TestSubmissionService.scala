@@ -744,7 +744,7 @@ object TestSubmissionService {
                 .toMap,
               filtersForAnyParty = None,
               verbose = false,
-              filtersByContractId = Seq.empty,
+              filtersByContractId = None,
             )
           ),
           TRANSACTION_SHAPE_LEDGER_EFFECTS,

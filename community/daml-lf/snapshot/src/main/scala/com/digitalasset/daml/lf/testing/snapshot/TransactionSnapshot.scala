@@ -196,9 +196,9 @@ private[snapshot] object TransactionSnapshot {
       tx.foreachInExecutionOrder(
         exerciseBegin = { (_, exe) =>
           val filteringLabels = (
-            filterLabel(stepCount, stepCountFilter, "step count")
-              ++ filterLabel(txNodeCount, txNodeCountFilter, "tx node count")
-              ++ filterLabel(fetchNodeCount, fetchNodeCountFilter, "fetch node count")
+            filterLabel(stepCount, stepCountFilter, "step count").toList
+              ++ filterLabel(txNodeCount, txNodeCountFilter, "tx node count").toList
+              ++ filterLabel(fetchNodeCount, fetchNodeCountFilter, "fetch node count").toList
           ).mkString(" and ")
           val noFilterDefined =
             stepCountFilter.isEmpty

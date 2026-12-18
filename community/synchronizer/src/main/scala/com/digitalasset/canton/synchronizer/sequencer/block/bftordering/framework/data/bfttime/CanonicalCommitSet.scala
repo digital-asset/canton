@@ -4,9 +4,8 @@
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.bfttime
 
 import com.digitalasset.canton.data.CantonTimestamp
-import com.digitalasset.canton.protocol.BftOrdererLimits
+import com.digitalasset.canton.protocol.BftOrdererLimitsView
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.integration.canton.SupportedVersions
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.SignedMessage
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.ConsensusSegment.ConsensusMessage.Commit
 import com.digitalasset.canton.synchronizer.sequencing.sequencer.bftordering.v30
@@ -35,16 +34,16 @@ final case class CanonicalCommitSet(private val commits: Set[SignedMessage[Commi
 
   val timestamps: Seq[CantonTimestamp] = sortedCommits.map(_.message.localTimestamp)
 
-  def toProto: v30.CanonicalCommitSet = v30.CanonicalCommitSet(sortedCommits.map(_.toProtoV1))
+  def toProtoV30: v30.CanonicalCommitSet = v30.CanonicalCommitSet(sortedCommits.map(_.toProtoV30))
 }
 
 object CanonicalCommitSet {
 
   val empty: CanonicalCommitSet = CanonicalCommitSet(Set.empty)
 
-  def fromProto(
+  def fromProtoV30(
       pvv: ProtocolVersionValidation,
-      limits: BftOrdererLimits,
+      limits: BftOrdererLimitsView,
       canonicalCommitSet: v30.CanonicalCommitSet,
   ): ParsingResult[CanonicalCommitSet] =
     ProtoValidation
@@ -52,18 +51,10 @@ object CanonicalCommitSet {
         canonicalCommitSet.canonicalCommits,
         "canonical_commits",
         pvv,
-        ValidationParam(ProtocolVersion.nextValidationBoundPV -> limits.maxCanonicalCommits),
+        ValidationParam(ProtocolVersion.v38 -> limits.maxCanonicalCommits),
       ) { (commit, _) =>
-        SignedMessage.fromProtoWithNodeId(pvv, v30.ConsensusMessage, SupportedVersions.ProtoData30)(
-          claimedOriginator =>
-            Commit.fromProtoConsensusMessage(
-              // Since the commits in the canonical commit set are nested messages of PrePrepares,
-              //  we set their actual sender to `None` as the sender is set in the outer message
-              //  and is unused for nested messages.
-              claimedOriginatorAndActualSender = (claimedOriginator, None),
-              _,
-            )
-        )(commit)
+        // The commits in the canonical commit set are nested messages of PrePrepares.
+        SignedMessage.fromProtoV30(pvv, Commit.innerSignedMessageParser)(commit)
       }
       .map(x => CanonicalCommitSet(SortedSet.from(x)))
 }

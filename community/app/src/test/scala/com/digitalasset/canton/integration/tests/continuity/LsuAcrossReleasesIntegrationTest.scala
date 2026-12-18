@@ -198,7 +198,8 @@ final class LsuAcrossReleasesIntegrationTest
       env: TestConsoleEnvironment
   ): Unit =
     names.foreach { name =>
-      val configOverrides = alphaVersionSupport(step.protocolVersion, name)
+      val configOverrides = alphaVersionSupport(step.protocolVersion, name) ++
+        step.release.fold(Map.empty[String, String])(experimentalCrypto(_, name))
       step.release match {
         case Some(release) =>
           external.start(
@@ -321,6 +322,23 @@ final class LsuAcrossReleasesIntegrationTest
         Option.when(participants.contains(name))(
           s"canton.participants.$name.parameters.alpha-version-support" -> "true"
         )
+
+  /** Required by the nodes of the releases from 3.8 on, where ML-DSA-65 is experimental, because
+    * their default static synchronizer parameters require it and their participants reject it
+    * otherwise.
+    */
+  private def experimentalCrypto(
+      release: ReleaseVersion,
+      name: String,
+  ): Map[String, String] =
+    if (release.major == 3 && release.minor < 8) Map.empty
+    else {
+      val nodeType =
+        if (participants.contains(name)) "participants"
+        else if (sequencers.contains(name)) "sequencers"
+        else "mediators"
+      Map(s"canton.$nodeType.$name.crypto.enable-experimental" -> "true")
+    }
 
   private def waitForInitializationAndReconnect(sequencer: String, mediator: String)(implicit
       env: TestConsoleEnvironment
@@ -553,8 +571,7 @@ private object LsuAcrossReleasesIntegrationTest {
     */
   private val sequencerBlockKeysUnknownToReleases = Seq(
     "circuit-breaker.messages.lsu-sequencing-test",
-    "throughput-cap.delayed-activation",
-    "throughput-cap.messages.confirmation-response",
+    "throughput-cap.messages",
   )
 
   private def toRemovals(paths: Seq[String]): Set[(String, Option[(String, Any)])] =

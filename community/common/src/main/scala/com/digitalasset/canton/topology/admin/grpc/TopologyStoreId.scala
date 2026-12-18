@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.topology.admin.grpc
 
+import cats.Eq
 import cats.syntax.bifunctor.*
 import com.digitalasset.canton.ProtoDeserializationError
 import com.digitalasset.canton.config.CantonRequireTypes.String185
@@ -64,6 +65,8 @@ object PsidLookupAt {
 }
 
 object TopologyStoreId {
+
+  implicit val eqTopologyStoreId: Eq[TopologyStoreId] = Eq.fromUniversalEquals
 
   def fromInternal(internalStore: store.TopologyStoreId): TopologyStoreId = internalStore match {
     case store.TopologyStoreId.SynchronizerStore(synchronizerId) =>

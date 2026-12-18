@@ -3,7 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.availability
 
-import com.digitalasset.canton.crypto.Signature.noSignature
+import com.digitalasset.canton.crypto.TestSignatures.noSignature
 import com.digitalasset.canton.protocol.DynamicSynchronizerParameters
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.BftSequencerBaseTest
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.BftBlockOrdererConfig.DefaultEpochLength
@@ -23,6 +23,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.topology.OrderingTopology.NodeTopologyInfo
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.topology.{
   Membership,
+  MembershipForTesting,
   OrderingTopology,
   SequencingParameters,
 }
@@ -486,7 +487,7 @@ class DisseminationStatusTest
             SomeStats,
           )
         val newMembership =
-          Membership.forTesting(
+          MembershipForTesting(
             myId = Node0,
             EightNodes.diff(Set(Node0, Node1)),
           )
@@ -511,7 +512,7 @@ class DisseminationStatusTest
             SomeStats,
           )
         val newMembership =
-          Membership.forTesting(
+          MembershipForTesting(
             myId = Node0,
             membership.orderingTopology.copy(nodesTopologyInfo =
               membership.orderingTopology.nodesTopologyInfo.map { case (nodeId, nodeTopologyInfo) =>
@@ -570,7 +571,7 @@ class DisseminationStatusTest
             SomeStats,
           )
         val newMembership =
-          Membership.forTesting(
+          MembershipForTesting(
             myId = Node0,
             membership.orderingTopology.copy(nodesTopologyInfo =
               membership.orderingTopology.nodesTopologyInfo.map { case (nodeId, nodeTopologyInfo) =>
@@ -608,7 +609,7 @@ class DisseminationStatusTest
             SomeStats,
           )
         val newMembership =
-          Membership.forTesting(
+          MembershipForTesting(
             myId = Node0,
             membership.orderingTopology.copy(nodesTopologyInfo =
               membership.orderingTopology.nodesTopologyInfo.map { case (nodeId, nodeTopologyInfo) =>
@@ -650,7 +651,7 @@ class DisseminationStatusTest
             AnEpochNumber,
             SomeStats,
           )
-        val newMembership = Membership.forTesting(myId = Node0, OrderingTopologyNode0)
+        val newMembership = MembershipForTesting(myId = Node0, OrderingTopologyNode0)
 
         disseminationCompletion.changeMembership(newMembership) shouldBe
           disseminationCompletion.copy(
@@ -674,7 +675,7 @@ class DisseminationStatusTest
             AnEpochNumber,
             SomeStats,
           )
-        val newMembership = Membership.forTesting(
+        val newMembership = MembershipForTesting(
           myId = Node0,
           membership.orderingTopology.copy(nodesTopologyInfo =
             membership.orderingTopology.nodesTopologyInfo.map { case (nodeId, nodeTopologyInfo) =>
@@ -737,7 +738,7 @@ class DisseminationStatusTest
             SomeStats,
           )
         val newMembership =
-          Membership.forTesting(
+          MembershipForTesting(
             myId = Node0,
             membership.orderingTopology.copy(nodesTopologyInfo =
               membership.orderingTopology.nodesTopologyInfo.map { case (nodeId, nodeTopologyInfo) =>
@@ -775,7 +776,7 @@ class DisseminationStatusTest
             SomeStats,
           )
         val newMembership =
-          Membership.forTesting(
+          MembershipForTesting(
             myId = Node0,
             membership.orderingTopology.copy(nodesTopologyInfo =
               membership.orderingTopology.nodesTopologyInfo.map { case (nodeId, nodeTopologyInfo) =>
@@ -852,7 +853,7 @@ object DisseminationStatusTest {
   private def createMembership(myId: BftNodeId, nodeIds: BftNodeId*)(implicit
       pv: ProtocolVersion
   ): Membership =
-    Membership.forTesting(
+    MembershipForTesting(
       myId,
       OrderingTopology(
         nodesTopologyInfo = (myId +: nodeIds)

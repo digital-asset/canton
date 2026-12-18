@@ -6,6 +6,7 @@ package com.digitalasset.canton.participant.protocol.submission
 import cats.data.{Chain, EitherT}
 import cats.instances.either.*
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.functor.*
 import cats.syntax.traverse.*
 import com.digitalasset.canton.*
@@ -276,7 +277,7 @@ class TransactionConfirmationRequestFactory(
                 )
                 .flatMap { relationship =>
                   Either.cond(
-                    relationship.permission == Submission,
+                    relationship.permission === Submission,
                     (),
                     ParticipantAuthorizationError(
                       s"$submitterNode is not authorized to submit transactions for $submitter."
@@ -415,7 +416,7 @@ class TransactionConfirmationRequestFactory(
               EncryptedViewMessageCreationError.apply
             )
 
-          ciphertextId = encrypted.encryptedViews.computeCiphertextId(pureCrypto)
+          ciphertextId = encrypted.computeCiphertextId(pureCrypto, protocolVersion)
 
           ids = lightTrees.zipWithIndex.map { case (lvt, i) =>
             // To use it as a view reference, we combine this ciphertext ID with the relative
@@ -428,7 +429,7 @@ class TransactionConfirmationRequestFactory(
         } yield (ids.forgetNE, OpenEnvelope(encrypted, recipients)(protocolVersion))
       }
 
-      if (!viewsWithWitnessesAndRecipients.forall(_.recipients.trees.lengthCompare(1) == 0))
+      if (!viewsWithWitnessesAndRecipients.forall(_.recipients.trees.lengthCompare(1) === 0))
         ErrorUtil.invalidState("Expected all views to have exactly one recipient tree in Phase 1")
 
       // Group views by recipient tree depth, largest first (i.e. post-order), to ensure that when encrypting a view with

@@ -1,0 +1,16 @@
+name: Validate Protocol Version
+description: Validate a stable or dev protocol version against ProtocolVersion.scala.
+
+inputs:
+  protocol_version:
+    description: Protocol version to validate.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Validate protocol version
+      shell: bash
+      env:
+        PROTOCOL_VERSION: ${{ inputs.protocol_version }}
+      run: python3 scripts/ci/validate_protocol_version.py "$PROTOCOL_VERSION"

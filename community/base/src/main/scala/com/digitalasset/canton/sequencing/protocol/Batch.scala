@@ -6,15 +6,20 @@ package com.digitalasset.canton.sequencing.protocol
 import cats.Applicative
 import cats.implicits.*
 import com.digitalasset.canton.ProtoDeserializationError.InvariantViolation
+import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
 import com.digitalasset.canton.crypto.HashOps
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.protocol.messages.ProtocolMessage
-import com.digitalasset.canton.protocol.{SynchronizerLimits, v32}
+import com.digitalasset.canton.protocol.{SynchronizerLimits, v30, v32, v33}
 import com.digitalasset.canton.serialization.ProtoConverter
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.topology.{MediatorId, Member}
 import com.digitalasset.canton.util.ByteStringUtil
-import com.digitalasset.canton.validation.{ProtoValidation, ValidationParam}
+import com.digitalasset.canton.validation.{ProtoUnvalidatedSeq, ProtoValidation, ValidationParam}
 import com.digitalasset.canton.version.{
   HasProtocolVersionedWrapper,
   ProtoVersion,
@@ -37,8 +42,12 @@ final case class BatchDeserializationContext(
 )
 
 /** Common interface for a decompressed [[Batch]] and a still-compressed [[CompressedBatch]]. */
-sealed trait GenBatch[+Env <: Envelope[?]] extends Product with Serializable with PrettyPrinting {
+sealed trait GenBatch[+Env <: Envelope[?]]
+    extends Product
+    with Serializable
+    with PrettyPrintingFromCompanion {
   private[protocol] def toProtoV32: v32.CompressedBatch
+  private[protocol] def toProtoV33: v33.CompressedBatch
 }
 
 /** A '''batch''' is a list of `n` tuples `(m`,,i,,` , recipients`,,i,,), where `m`,,i,, is a
@@ -47,8 +56,7 @@ sealed trait GenBatch[+Env <: Envelope[?]] extends Product with Serializable wit
 final case class Batch[+Env <: Envelope[?]] private (envelopes: List[Env])(
     override val representativeProtocolVersion: RepresentativeProtocolVersion[Batch.type]
 ) extends HasProtocolVersionedWrapper[Batch[Envelope[?]]]
-    with GenBatch[Env]
-    with PrettyPrinting {
+    with GenBatch[Env] {
 
   @transient override protected lazy val companionObj: Batch.type = Batch
 
@@ -83,6 +91,21 @@ final case class Batch[+Env <: Envelope[?]] private (envelopes: List[Env])(
     )
   }
 
+  override private[protocol] def toProtoV33: v33.CompressedBatch = {
+    val decompressedRecipients =
+      v33.CompressedBatch.DecompressedRecipients(envelopes.map(_.recipients.toProtoV30))
+
+    val closedEnvelopes = envelopes.map(_.toClosedCompressedEnvelope)
+
+    v33.CompressedBatch(
+      compressedRecipients = ByteStringUtil.compressZstd(
+        checkedToByteString(decompressedRecipients)
+      ),
+      compressedEnvelopes = closedEnvelopes.map(_.bytes),
+      decompressedSizes = closedEnvelopes.map(_.decompressedSize.unwrap),
+    )
+  }
+
   def map[Env2 <: Envelope[?]](f: Env => Env2): Batch[Env2] =
     Batch(envelopes.map(f))(representativeProtocolVersion)
 
@@ -96,9 +119,7 @@ final case class Batch[+Env <: Envelope[?]] private (envelopes: List[Env])(
   ): F[Batch[Env2]] =
     F.map(envelopes.traverse(f))(Batch(_)(representativeProtocolVersion))
 
-  override protected def pretty: Pretty[Batch[Envelope[?]]] = prettyOfClass(
-    unnamedParam(_.envelopes)
-  )
+  override def prettyCompanion: PrettyPrintingCompanion[Batch[Envelope[?]]] = Batch
 
   def toClosedUncompressedBatchResult: ParsingResult[Batch[ClosedUncompressedEnvelope]] = for {
     uncompressedEnvelopes <- envelopes.traverse(_.toClosedUncompressedEnvelopeResult)
@@ -114,6 +135,18 @@ final case class CompressedBatch(proto: ProtoBatch) extends GenBatch[Nothing] {
 
   override private[protocol] def toProtoV32: v32.CompressedBatch = proto match {
     case ProtoBatchV32(wrapped) => wrapped
+    case ProtoBatchV33(_) =>
+      throw new IllegalStateException(
+        "A batch received in proto V33 cannot be serialized to proto V32"
+      )
+  }
+
+  override private[protocol] def toProtoV33: v33.CompressedBatch = proto match {
+    case ProtoBatchV32(_) =>
+      throw new IllegalStateException(
+        "A batch received in proto V32 cannot be serialized to proto V33"
+      )
+    case ProtoBatchV33(wrapped) => wrapped
   }
 
   def decompress(
@@ -121,15 +154,25 @@ final case class CompressedBatch(proto: ProtoBatch) extends GenBatch[Nothing] {
       context: BatchDeserializationContext,
   ): ParsingResult[Batch[ClosedEnvelope]] = proto match {
     case ProtoBatchV32(wrapped) => Batch.fromProtoV32(pvv, context, wrapped)
+    case ProtoBatchV33(wrapped) => Batch.fromProtoV33(pvv, context, wrapped)
   }
 
-  override protected def pretty: Pretty[CompressedBatch.this.type] = prettyOfClass()
+  override def prettyCompanion: PrettyPrintingCompanion[CompressedBatch] = CompressedBatch
+}
+
+object CompressedBatch extends PrettyPrintingCompanion[CompressedBatch] {
+  override protected val pretty: Pretty[CompressedBatch] = prettyOfClass()
 }
 
 object Batch
     extends VersioningCompanionContext2[Batch[Envelope[?]], Batch[
       ClosedEnvelope
-    ], BatchDeserializationContext] {
+    ], BatchDeserializationContext]
+    with PrettyPrintingCompanion[Batch[Envelope[?]]] {
+
+  override protected val pretty: Pretty[Batch[Envelope[?]]] = prettyOfClass(
+    unnamedParam(_.envelopes)
+  )
 
   override def name: String = "Batch"
 
@@ -137,7 +180,13 @@ object Batch
     ProtoVersion(32) -> VersionedProtoCodec(ProtocolVersion.minimum)(v32.CompressedBatch)(
       supportedProtoVersionPVV(_)(Batch.fromProtoV32),
       _.toProtoV32,
-    )
+    ),
+    ProtoVersion(33) -> VersionedProtoCodec(ProtocolVersion.declaredViewDecompressedSize)(
+      v33.CompressedBatch
+    )(
+      supportedProtoVersionPVV(_)(Batch.fromProtoV33),
+      _.toProtoV33,
+    ),
   )
 
   def apply[Env <: Envelope[?]](
@@ -166,27 +215,68 @@ object Batch
       context: BatchDeserializationContext,
       batchProto: v32.CompressedBatch,
   ): ParsingResult[Batch[ClosedEnvelope]] = {
-    val BatchDeserializationContext(decompressionPolicy, synchronizerLimits) = context
     val v32.CompressedBatch(compressedRecipientsP, compressedEnvelopesP) = batchProto
+    fromProtoGeneric(
+      pvv,
+      context,
+      compressedRecipientsP,
+      compressedEnvelopesP,
+      ProtoConverter
+        .protoParser(v32.CompressedBatch.DecompressedRecipients.parseFrom)(_)
+        .map(_.recipients),
+      decompressedSizesP = None,
+      ProtoVersion(32),
+    )
+  }
+
+  private[protocol] def fromProtoV33(
+      pvv: ProtocolVersionValidation,
+      context: BatchDeserializationContext,
+      batchProto: v33.CompressedBatch,
+  ): ParsingResult[Batch[ClosedEnvelope]] = {
+    val v33.CompressedBatch(compressedRecipientsP, compressedEnvelopesP, decompressedSizesP) =
+      batchProto
+    fromProtoGeneric(
+      pvv,
+      context,
+      compressedRecipientsP,
+      compressedEnvelopesP,
+      ProtoConverter
+        .protoParser(v33.CompressedBatch.DecompressedRecipients.parseFrom)(_)
+        .map(_.recipients),
+      Some(decompressedSizesP),
+      ProtoVersion(33),
+    )
+  }
+
+  /** @param decompressedSizesP
+    *   None if the batch proto version does not declare decompressed sizes
+    */
+  private def fromProtoGeneric(
+      pvv: ProtocolVersionValidation,
+      context: BatchDeserializationContext,
+      compressedRecipientsP: ByteString,
+      compressedEnvelopesP: ProtoUnvalidatedSeq[ByteString],
+      parseRecipients: ByteString => ParsingResult[ProtoUnvalidatedSeq[v30.Recipients]],
+      decompressedSizesP: Option[ProtoUnvalidatedSeq[Int]],
+      protoVersion: ProtoVersion,
+  ): ParsingResult[Batch[ClosedEnvelope]] = {
+    val BatchDeserializationContext(decompressionPolicy, synchronizerLimits) = context
     val allocator = decompressionPolicy.newBatchAllocator()
 
     for {
-      rpv <- protocolVersionRepresentativeFor(ProtoVersion(32))
+      rpv <- protocolVersionRepresentativeFor(protoVersion)
 
       // The recipients blob is always bounded on its own.
       decompressedRecipientsBytes <- decompress(
         compressedRecipientsP,
         DecompressionBudget(decompressionPolicy.limit),
       )
-      decompressedRecipientsProto <- ProtoConverter.protoParser(
-        v32.CompressedBatch.DecompressedRecipients.parseFrom
-      )(
-        decompressedRecipientsBytes
-      )
+      decompressedRecipientsP <- parseRecipients(decompressedRecipientsBytes)
 
       recipientsList <- ProtoValidation
         .validateLength(
-          decompressedRecipientsProto.recipients,
+          decompressedRecipientsP,
           "recipients",
           pvv,
           ValidationParam(
@@ -204,23 +294,57 @@ object Batch
         ),
       )
 
-      envelopes <- Either.cond(
-        recipientsList.lengthIs == compressedEnvelopesSeq.length,
-        recipientsList.zip(compressedEnvelopesSeq).map { case (recipients, envelopes) =>
-          ClosedCompressedEnvelope.create(
-            envelopes,
-            recipients,
-          )(
-            allocator.nextEnvelopeBudget(),
-            pvv,
-            synchronizerLimits.transactionProtocolLimits.maxSignaturesPerEnvelope,
-          )
-        },
+      decompressedSizes <- decompressedSizesP match {
+        case None => Right(Seq.fill(compressedEnvelopesSeq.length)(NonNegativeInt.zero))
+        case Some(sizesP) =>
+          for {
+            sizes <- ProtoValidation.validateLength(
+              sizesP,
+              "decompressed_sizes",
+              pvv,
+              ValidationParam(
+                ProtocolVersion.minimum -> synchronizerLimits.transactionProtocolLimits.maxEnvelopes
+              ),
+            )
+            _ <- Either.cond(
+              sizes.sizeCompare(compressedEnvelopesSeq) === 0,
+              (),
+              InvariantViolation(
+                None,
+                s"The number of decompressed sizes (${sizes.size}) is different from the number of envelopes (${compressedEnvelopesSeq.size}).",
+              ),
+            )
+            parsed <- sizes.toList.traverse(
+              ProtoConverter.parseNonNegativeInt("decompressed_sizes", _)
+            )
+          } yield parsed
+      }
+
+      _ <- Either.cond(
+        recipientsList.sizeCompare(compressedEnvelopesSeq) === 0,
+        (),
         InvariantViolation(
           None,
           "The number of recipients is different from the number of envelopes.",
         ),
       )
+      envelopes <- recipientsList
+        .lazyZip(compressedEnvelopesSeq)
+        .lazyZip(decompressedSizes)
+        .toList
+        .traverse { case (recipients, envelopes, decompressedSize) =>
+          ClosedCompressedEnvelope
+            .create(
+              envelopes,
+              recipients,
+              decompressedSize,
+            )(
+              allocator.nextEnvelopeBudget(),
+              pvv,
+              synchronizerLimits.transactionProtocolLimits.maxSignaturesPerEnvelope,
+            )
+            .leftMap(InvariantViolation(None, _))
+        }
 
     } yield Batch[ClosedEnvelope](envelopes)(rpv)
   }
@@ -264,7 +388,7 @@ object Batch
   ): Batch[ClosedEnvelope] = {
     val newEnvs = batch.envelopes.mapFilter(e =>
       Option.when(e.recipients.allRecipients.exists {
-        case MemberRecipient(member_) if member_ == member => true
+        case MemberRecipient(member_) if member_ === member => true
         case _: GroupRecipient => true
         case _: MemberRecipient => false
       })(e)

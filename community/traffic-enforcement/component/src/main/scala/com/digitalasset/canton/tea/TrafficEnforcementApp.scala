@@ -7,12 +7,13 @@ import com.digitalasset.canton.config.CantonRequireTypes.InstanceName
 import com.digitalasset.canton.config.RequireTypes.Port
 import com.digitalasset.canton.config.{NonNegativeFiniteDuration, ProcessingTimeout}
 import com.digitalasset.canton.discard.Implicits.DiscardOps
-import com.digitalasset.canton.lifecycle.{FlagCloseable, LifeCycle}
+import com.digitalasset.canton.lifecycle.{FlagCloseable, FutureUnlessShutdown, LifeCycle}
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.platform.apiserver.InProcessGrpcName
 import com.digitalasset.canton.platform.apiserver.services.metrics.TrafficEnforcementMetrics
 import com.digitalasset.canton.platform.config.{TopUpConfig, TrafficEnforcementServerConfig}
 import com.digitalasset.canton.resource.Storage
+import com.digitalasset.canton.tea.TrafficEnforcementService.SelfFunding
 import com.digitalasset.canton.tea.ingestion.{
   TeaCreditIngestionService,
   TeaDebitIngestionService,
@@ -26,7 +27,7 @@ import com.digitalasset.canton.tea.projection.{
   TeaProjectionFactory,
 }
 import com.digitalasset.canton.time.Clock
-import com.digitalasset.canton.tracing.{TraceContextGrpc, Traced}
+import com.digitalasset.canton.tracing.{TraceContext, TraceContextGrpc, Traced}
 import io.grpc.inprocess.{InProcessChannelBuilder, InProcessServerBuilder}
 import io.opentelemetry.api.trace.Tracer
 import org.apache.pekko.actor.ActorSystem
@@ -171,27 +172,10 @@ object TrafficEnforcementApp {
       ec: ExecutionContext,
       tracer: Tracer,
       system: ActorSystem,
-  ): TrafficEnforcementApp = {
+  ): FutureUnlessShutdown[TrafficEnforcementApp] = {
     val logger = loggerFactory.getTracedLogger(getClass)
 
     implicit val typedSystem: TypedSystem[Nothing] = system.toTyped
-
-    val ledgerApiChannel = LifeCycle.toCloseableChannel(
-      // In-process channel to the participant's own Ledger API gRPC server
-      InProcessChannelBuilder
-        .forName(InProcessGrpcName.forPort(ledgerApiPort))
-        .build(),
-      logger,
-      "Traffic Enforcement App",
-    )
-
-    val ledgerResources = TeaLedgerResources.fromChannel(
-      channel = ledgerApiChannel,
-      token = token,
-      forNode = instanceName,
-      loggerFactory = loggerFactory,
-      timeouts = timeouts,
-    )(ec, system.classicSystem)
 
     val (projectionFactory, store) =
       TeaProjectionFactory.create(
@@ -206,23 +190,59 @@ object TrafficEnforcementApp {
         onEventCommitted,
       )
 
-    val service = new TrafficEnforcementService(
-      store,
-      clock,
-      minimumPruningRetention,
-      metrics,
-      loggerFactory,
-    )
-    new TrafficEnforcementApp(
-      config,
-      instanceName,
-      ledgerApiPort,
-      ledgerEndAtStart,
-      service,
-      ledgerResources,
-      projectionFactory,
-      loggerFactory,
-      timeouts,
-    )
+    // Only the routing that created a budget can use it. A restart or failover ends that
+    // routing, so we delete leftover budgets to avoid holding balance until they expire.
+    val cleared = TraceContext.withNewTraceContext("clear_routing_budgets") {
+      implicit traceContext =>
+        store.deleteAllRoutingBudgets().value.map {
+          case Left(error) =>
+            logger.warn(
+              s"Failed to delete routing budgets left from before TEA started, so they count " +
+                s"until they expire: ${error.cause}"
+            )
+          case Right(0) => ()
+          case Right(deleted) =>
+            logger.info(s"Deleted $deleted routing budgets left from before TEA started")
+        }
+    }
+
+    cleared.map { _ =>
+      val ledgerApiChannel = LifeCycle.toCloseableChannel(
+        // In-process channel to the participant's own Ledger API gRPC server
+        InProcessChannelBuilder
+          .forName(InProcessGrpcName.forPort(ledgerApiPort))
+          .build(),
+        logger,
+        "Traffic Enforcement App",
+      )
+
+      val ledgerResources = TeaLedgerResources.fromChannel(
+        channel = ledgerApiChannel,
+        token = token,
+        forNode = instanceName,
+        loggerFactory = loggerFactory,
+        timeouts = timeouts,
+      )(ec, system.classicSystem)
+
+      val service = new TrafficEnforcementService(
+        store,
+        clock,
+        minimumPruningRetention,
+        metrics,
+        SelfFunding.fromConfig(config.topUp),
+        loggerFactory,
+      )
+      new TrafficEnforcementApp(
+        config,
+        instanceName,
+        ledgerApiPort,
+        ledgerEndAtStart,
+        service,
+        ledgerResources,
+        projectionFactory,
+        loggerFactory,
+        timeouts,
+      )
+    }
   }
 }

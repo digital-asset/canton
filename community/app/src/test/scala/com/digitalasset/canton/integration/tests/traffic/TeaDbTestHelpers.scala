@@ -88,4 +88,23 @@ trait TeaDbTestHelpers { this: BaseTest =>
       )
       .futureValueUS
   }
+
+  /** `(budget_id, remaining)` of the routing budgets stored for an account. */
+  protected def routingBudgetsFromDb(
+      participant: LocalParticipantReference,
+      accountId: String,
+  ): Seq[(String, Long)] = {
+    val storage = dbStorage(participant)
+    import storage.api.*
+    implicit val closeContext: CloseContext = CloseContext(storage)
+    storage
+      .query(
+        sql"""select budget_id, remaining
+              from par_traffic_enforcement_routing_budgets
+              where account_id = $accountId"""
+          .as[(String, Long)],
+        "read tea routing budgets",
+      )
+      .futureValueUS
+  }
 }

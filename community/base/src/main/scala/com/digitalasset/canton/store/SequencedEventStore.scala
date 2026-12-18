@@ -18,7 +18,11 @@ import com.digitalasset.canton.lifecycle.{
   FutureUnlessShutdown,
   HasCloseContext,
 }
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.protocol.messages.{DefaultOpenEnvelope, ProtocolMessage}
 import com.digitalasset.canton.protocol.{SynchronizerLimits, v30}
@@ -348,7 +352,7 @@ object SequencedEventStore {
   }
 
   /** Finds a sequence of events within a range */
-  sealed trait RangeCriterion extends Product with Serializable with PrettyPrinting
+  sealed trait RangeCriterion extends Product with Serializable with PrettyPrintingFromCompanion
 
   /** Finds all events with timestamps within the given range.
     *
@@ -368,7 +372,11 @@ object SequencedEventStore {
       s"Lower bound timestamp $lowerInclusive is after upper bound $upperInclusive",
     )
 
-    override protected def pretty: Pretty[ByTimestampRange] = prettyOfClass(
+    override def prettyCompanion: PrettyPrintingCompanion[ByTimestampRange] = ByTimestampRange
+  }
+
+  object ByTimestampRange extends PrettyPrintingCompanion[ByTimestampRange] {
+    override protected val pretty: Pretty[ByTimestampRange] = prettyOfClass(
       param("lower inclusive", _.lowerInclusive),
       param("upper inclusive", _.upperInclusive),
     )
@@ -378,7 +386,7 @@ object SequencedEventStore {
     */
   sealed trait ProcessingSequencedEvent[+B <: GenBatch[?]]
       extends HasTraceContext
-      with PrettyPrinting
+      with PrettyPrintingFromCompanion
       with Product
       with Serializable {
     def previousTimestamp: Option[CantonTimestamp]
@@ -396,7 +404,13 @@ object SequencedEventStore {
   ) extends ProcessingSequencedEvent[B] {
     override def previousTimestamp: Option[CantonTimestamp] = signedEvent.content.previousTimestamp
     override def timestamp: CantonTimestamp = signedEvent.content.timestamp
-    override protected def pretty: Pretty[ConnectionSequencedEvent.this.type] = prettyOfClass(
+    override def prettyCompanion: PrettyPrintingCompanion[ConnectionSequencedEvent[GenBatch[?]]] =
+      ConnectionSequencedEvent
+  }
+
+  object ConnectionSequencedEvent
+      extends PrettyPrintingCompanion[ConnectionSequencedEvent[GenBatch[?]]] {
+    override protected val pretty: Pretty[ConnectionSequencedEvent[GenBatch[?]]] = prettyOfClass(
       param("sequencedEvent", _.signedEvent),
       param("traceContext", _.traceContext),
     )
@@ -412,13 +426,21 @@ object SequencedEventStore {
   ) extends ProcessingSequencedEvent[B] {
     override def previousTimestamp: Option[CantonTimestamp] = signedEvent.content.previousTimestamp
     override def timestamp: CantonTimestamp = signedEvent.content.timestamp
-    override protected def pretty: Pretty[SequencedEventWithTraceContext.this.type] = prettyOfClass(
-      param("sequencedEvent", _.signedEvent),
-      param("traceContext", _.traceContext),
-    )
+    override def prettyCompanion
+        : PrettyPrintingCompanion[SequencedEventWithTraceContext[GenBatch[?]]] =
+      SequencedEventWithTraceContext
 
     def asOrdinaryEvent(counter: SequencerCounter): OrdinarySequencedEvent[B] =
       OrdinarySequencedEvent(counter, signedEvent)(traceContext)
+  }
+
+  object SequencedEventWithTraceContext
+      extends PrettyPrintingCompanion[SequencedEventWithTraceContext[GenBatch[?]]] {
+    override protected val pretty: Pretty[SequencedEventWithTraceContext[GenBatch[?]]] =
+      prettyOfClass(
+        param("sequencedEvent", _.signedEvent),
+        param("traceContext", _.traceContext),
+      )
   }
 
   /** Encapsulates an event stored in the SequencedEventStore (has a counter assigned), and the
@@ -503,15 +525,18 @@ object SequencedEventStore {
       case None => this
     }
 
-    override protected def pretty: Pretty[IgnoredSequencedEvent[GenBatch[?]]] =
+    override def prettyCompanion: PrettyPrintingCompanion[IgnoredSequencedEvent[GenBatch[?]]] =
+      IgnoredSequencedEvent
+  }
+
+  object IgnoredSequencedEvent extends PrettyPrintingCompanion[IgnoredSequencedEvent[GenBatch[?]]] {
+    override protected val pretty: Pretty[IgnoredSequencedEvent[GenBatch[?]]] =
       prettyOfClass(
         param("timestamp", _.timestamp),
         param("counter", _.counter),
         paramIfDefined("underlying", _.underlying),
       )
-  }
 
-  object IgnoredSequencedEvent {
     @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
     def openEnvelopes(
         event: IgnoredSequencedEvent[Batch[ClosedEnvelope]]
@@ -566,12 +591,16 @@ object SequencedEventStore {
 
     override def asOrdinaryEvent: PossiblyIgnoredSequencedEvent[B] = this
 
-    override protected def pretty: Pretty[OrdinarySequencedEvent[GenBatch[?]]] = prettyOfClass(
-      param("signedEvent", _.signedEvent)
-    )
+    override def prettyCompanion: PrettyPrintingCompanion[OrdinarySequencedEvent[GenBatch[?]]] =
+      OrdinarySequencedEvent
   }
 
-  object OrdinarySequencedEvent {
+  object OrdinarySequencedEvent
+      extends PrettyPrintingCompanion[OrdinarySequencedEvent[GenBatch[?]]] {
+    override protected val pretty: Pretty[OrdinarySequencedEvent[GenBatch[?]]] = prettyOfClass(
+      param("signedEvent", _.signedEvent)
+    )
+
     def openEnvelopes(event: OrdinarySequencedEvent[Batch[ClosedEnvelope]])(
         protocolVersion: ProtocolVersion,
         hashOps: HashOps,
@@ -670,8 +699,14 @@ final case class SequencedEventRangeOverlapsWithPruning(
     pruningStatus: PruningStatus,
     foundEvents: Seq[PossiblyIgnoredSerializedEvent],
 ) extends SequencedEventStoreError
-    with PrettyPrinting {
-  override protected def pretty: Pretty[SequencedEventRangeOverlapsWithPruning.this.type] =
+    with PrettyPrintingFromCompanion {
+  override def prettyCompanion: PrettyPrintingCompanion[SequencedEventRangeOverlapsWithPruning] =
+    SequencedEventRangeOverlapsWithPruning
+}
+
+object SequencedEventRangeOverlapsWithPruning
+    extends PrettyPrintingCompanion[SequencedEventRangeOverlapsWithPruning] {
+  override protected val pretty: Pretty[SequencedEventRangeOverlapsWithPruning] =
     prettyOfClass(
       param("criterion", _.criterion),
       param("pruning status", _.pruningStatus),

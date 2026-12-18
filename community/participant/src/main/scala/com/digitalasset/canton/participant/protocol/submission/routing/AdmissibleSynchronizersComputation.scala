@@ -5,6 +5,7 @@ package com.digitalasset.canton.participant.protocol.submission.routing
 
 import cats.data.EitherT
 import cats.syntax.applicativeError.*
+import cats.syntax.eq.*
 import cats.syntax.functorFilter.*
 import cats.syntax.parallel.*
 import com.digitalasset.canton.LfPartyId
@@ -347,7 +348,7 @@ class AdmissibleSynchronizersComputation(
         )
         admissibleIgnoringFreeze <- admissibleSynchronizers(topologyIgnoringFreeze)
       } yield admissibleIgnoringFreeze.keySet
-        .filter(synchronizerId => prescribedSynchronizerO.forall(_ == synchronizerId))
+        .filter(synchronizerId => prescribedSynchronizerO.forall(_ === synchronizerId))
         // The two hosting views differ only in that the default one drops all hosts of a frozen party
         .flatMap(synchronizerId =>
           partiesOn(topologyIgnoringFreeze, synchronizerId) -- partiesOn(topology, synchronizerId)

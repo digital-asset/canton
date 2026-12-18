@@ -60,6 +60,25 @@ compute_canton_fingerprint() {
 }
 # [end compute_canton_fingerprint fn]
 
+# [start public_key_fingerprint fn]
+# Canton fingerprint of a public key in X.509 SubjectPublicKeyInfo DER format.
+# Arguments:
+#   $1 - public key DER file
+#   $2 - key spec of the key, a SIGNING_KEY_SPEC_* name
+# Prints the fingerprint in hexadecimal, as the Canton console shows it.
+public_key_fingerprint() {
+  local der_file="$1"
+  local spec="$2"
+  if [[ "$spec" == "SIGNING_KEY_SPEC_EC_CURVE25519" ]]; then
+    # The fingerprint for ED25519 keys is computed from the raw key material, which is 32 bytes long
+    # and at the end of the DER file
+    tail -c 32 "$der_file" | compute_canton_fingerprint
+  else
+    compute_canton_fingerprint < "$der_file"
+  fi
+}
+# [end public_key_fingerprint fn]
+
 # Compute a Canton fingerprint from the public key bytes encoded in base64 format.
 # Reads input from stdin and outputs the fingerprint in hexadecimal format.
 # [start compute_canton_fingerprint_from_base64 fn]
@@ -307,11 +326,15 @@ EOF
 # Arguments:
 #   $1 - Private key file path
 #   $2 - Transaction hash file path
+#   $3 - Optional digest openssl hashes the transaction hash with before signing, e.g. sha384. Only for ECDSA keys,
+#        where it has to match the signing algorithm. Leave it out for the other keys, which sign the hash as it is.
+# The hash is read with -in and not from stdin: Ed25519 and ML-DSA sign in one go, and openssl then needs to know
+# the size of the input.
 # [start sign_hash fn]
 sign_hash() {
   local private_key_file="$1"
   local transaction_hash_file="$2"
-  openssl pkeyutl -rawin -inkey "$private_key_file" -keyform DER -sign < "$transaction_hash_file" | encode_to_base64
+  openssl pkeyutl -rawin -inkey "$private_key_file" -keyform DER ${3:+-digest "$3"} -sign -in "$transaction_hash_file" | encode_to_base64
 }
 # [end sign_hash fn]
 

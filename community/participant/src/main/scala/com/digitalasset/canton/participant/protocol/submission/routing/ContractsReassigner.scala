@@ -4,6 +4,7 @@
 package com.digitalasset.canton.participant.protocol.submission.routing
 
 import cats.data.EitherT
+import cats.syntax.eq.*
 import cats.syntax.parallel.*
 import com.digitalasset.canton.error.TransactionRoutingError
 import com.digitalasset.canton.error.TransactionRoutingError.AutomaticReassignmentForTransactionFailure
@@ -20,11 +21,14 @@ import com.digitalasset.canton.participant.protocol.reassignment.AssignmentProce
   AssignmentSubmissionUnknown,
   AssignmentSubmitted,
 }
-import com.digitalasset.canton.participant.protocol.reassignment.ReassignmentSubmissionInfo
 import com.digitalasset.canton.participant.protocol.reassignment.UnassignmentProcessingSteps.{
   UnassignmentSubmissionFailure,
   UnassignmentSubmissionUnknown,
   UnassignmentSubmitted,
+}
+import com.digitalasset.canton.participant.protocol.reassignment.{
+  ReassignmentOrigin,
+  ReassignmentSubmissionInfo,
 }
 import com.digitalasset.canton.participant.sync.ConnectedSynchronizersLookup
 import com.digitalasset.canton.platform.apiserver.services.command.SubmissionAccounting
@@ -37,7 +41,7 @@ import com.digitalasset.canton.util.ReassignmentTag.{Source, Target}
 import com.digitalasset.canton.{LfPackageId, LfSubmissionId}
 
 import java.util.UUID
-import scala.concurrent.{ExecutionContext, Future}
+import scala.concurrent.ExecutionContext
 
 private[routing] class ContractsReassigner(
     connectedSynchronizers: ConnectedSynchronizersLookup,
@@ -124,6 +128,7 @@ private[routing] class ContractsReassigner(
                 ),
                 userId = submitterInfo.userId,
                 workflowId = None,
+                origin = ReassignmentOrigin.Automatic,
               )
             }
 
@@ -147,7 +152,6 @@ private[routing] class ContractsReassigner(
                 validatedContractIds,
                 accounting,
               )
-                .mapK(FutureUnlessShutdown.outcomeK)
             } yield ()
           }
       } yield ()
@@ -164,22 +168,24 @@ private[routing] class ContractsReassigner(
       assignmentSubmissionInfo: Target[ReassignmentSubmissionInfo],
       validatedContractIds: Map[LfContractId, Set[LfPackageId]],
       accounting: SubmissionAccounting,
-  )(implicit traceContext: TraceContext): EitherT[Future, TransactionRoutingError, Unit] = {
+  )(implicit
+      traceContext: TraceContext
+  ): EitherT[FutureUnlessShutdown, TransactionRoutingError, Unit] = {
     val reassignment = for {
-      sourceSynchronizer <- EitherT.fromEither[Future](
+      sourceSynchronizer <- EitherT.fromEither[FutureUnlessShutdown](
         connectedSynchronizers
           .get(sourceSynchronizerId.unwrap)
           .toRight("Not connected to the source synchronizer")
       )
 
-      targetSynchronizer <- EitherT.fromEither[Future](
+      targetSynchronizer <- EitherT.fromEither[FutureUnlessShutdown](
         connectedSynchronizers
           .get(targetSynchronizerId.unwrap)
           .toRight("Not connected to the target synchronizer")
       )
 
       _unit <- EitherT
-        .cond[Future](
+        .cond[FutureUnlessShutdown](
           sourceSynchronizer.ready,
           (),
           "The source synchronizer is not ready for submissions",
@@ -193,11 +199,9 @@ private[routing] class ContractsReassigner(
           sourceTopology,
           accounting,
         )
-        .mapK(FutureUnlessShutdown.outcomeK)
         .semiflatMap(Predef.identity)
         .leftMap(_.toString)
-        .onShutdown(Left("Application is shutting down"))
-      unassignmentSubmitted <- EitherT.fromEither[Future](unassignmentResult match {
+      unassignmentSubmitted <- EitherT.fromEither[FutureUnlessShutdown](unassignmentResult match {
         case submitted: UnassignmentSubmitted => Right(submitted)
         case UnassignmentSubmissionFailure(cause) =>
           Left(s"The unassignment was not sequenced${cause.fold("")(status => s": $status")}")
@@ -206,15 +210,17 @@ private[routing] class ContractsReassigner(
             s"The outcome of the unassignment is unknown until its max sequencing time $maxSequencingTime"
           )
       })
-      unassignmentStatus <- EitherT.right[String](unassignmentSubmitted.unassignmentCompletionF)
-      _unassignmentApprove <- EitherT.cond[Future](
-        unassignmentStatus.code == com.google.rpc.Code.OK_VALUE,
+      unassignmentStatus <- EitherT.right[String](
+        FutureUnlessShutdown.outcomeF(unassignmentSubmitted.unassignmentCompletionF)
+      )
+      _unassignmentApprove <- EitherT.cond[FutureUnlessShutdown](
+        unassignmentStatus.code === com.google.rpc.Code.OK_VALUE,
         (),
         s"The unassignment for ${unassignmentSubmitted.reassignmentId} failed with status $unassignmentStatus",
       )
 
       _unit <- EitherT
-        .cond[Future](
+        .cond[FutureUnlessShutdown](
           targetSynchronizer.ready,
           (),
           "The target synchronizer is not ready for submission",
@@ -228,10 +234,8 @@ private[routing] class ContractsReassigner(
           accounting,
         )
         .leftMap[String](err => s"Assignment failed with error $err")
-        .flatMap { s =>
-          EitherT(s.map(Right(_)).onShutdown(Left("Application is shutting down")))
-        }
-      assignmentSubmitted <- EitherT.fromEither[Future](assignmentResult match {
+        .semiflatMap(Predef.identity)
+      assignmentSubmitted <- EitherT.fromEither[FutureUnlessShutdown](assignmentResult match {
         case submitted: AssignmentSubmitted => Right(submitted)
         case AssignmentSubmissionFailure(cause) =>
           Left(
@@ -244,16 +248,19 @@ private[routing] class ContractsReassigner(
           )
       })
 
-      assignmentStatus <- EitherT.right[String](assignmentSubmitted.assignmentCompletionF)
-      _assignmentApprove <- EitherT.cond[Future](
-        assignmentStatus.code == com.google.rpc.Code.OK_VALUE,
+      assignmentStatus <- EitherT.right[String](
+        FutureUnlessShutdown.outcomeF(assignmentSubmitted.assignmentCompletionF)
+      )
+      _assignmentApprove <- EitherT.cond[FutureUnlessShutdown](
+        assignmentStatus.code === com.google.rpc.Code.OK_VALUE,
         (),
         s"The assignment for ${unassignmentSubmitted.reassignmentId} failed with verdict $assignmentStatus",
       )
     } yield ()
 
-    reassignment.leftMap[TransactionRoutingError](str =>
-      AutomaticReassignmentForTransactionFailure.Failed(str)
-    )
+    EitherT(reassignment.value.transformOnShutdown(Left("Application is shutting down")))
+      .leftMap[TransactionRoutingError](str =>
+        AutomaticReassignmentForTransactionFailure.Failed(str)
+      )
   }
 }

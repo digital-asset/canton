@@ -22,8 +22,10 @@ import org.scalatest.freespec.AnyFreeSpec
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.prop.TableDrivenPropertyChecks
 
+import scala.annotation.nowarn
 import scala.collection.immutable.ArraySeq
 
+@nowarn("msg=match may not be exhaustive")
 class LimitsSpec
     extends AnyFreeSpec
     with Matchers

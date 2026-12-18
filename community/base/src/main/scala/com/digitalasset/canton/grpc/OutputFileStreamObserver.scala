@@ -23,6 +23,7 @@ class OutputFileStreamObserver[T](
   private val requestComplete: Promise[Unit] = Promise[Unit]()
 
   def result: Future[Unit] = requestComplete.future
+  @SuppressWarnings(Array("org.wartremover.warts.Equals"))
   override def onNext(value: T): Unit =
     Try(os.write(converter(value).toByteArray)) match {
       case Failure(exception) =>

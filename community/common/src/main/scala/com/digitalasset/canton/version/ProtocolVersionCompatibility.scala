@@ -4,6 +4,7 @@
 package com.digitalasset.canton.version
 
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.base.error.ErrorCategory.SecurityAlert
 import com.digitalasset.base.error.{ErrorCode, Explanation, Resolution}
 import com.digitalasset.canton.config.CantonRequireTypes.InstanceName
@@ -114,7 +115,7 @@ object ProtocolVersionCompatibility {
   ): Either[HandshakeError, Unit] = {
     val clientSupportsRequiredVersion = clientSupportedVersions
       .filter(clientVersion => clientMinimumVersion.forall(_ <= clientVersion))
-      .contains(serverVersion)
+      .exists(_ === serverVersion)
 
     val clientMinVersionLargerThanReqVersion = clientMinimumVersion.exists(_ > serverVersion)
 
@@ -159,6 +160,15 @@ final case class UnstableProtocolRequiresMatchingBinaries(
 
   override def description: String =
     s"The server version is running an unstable protocol version $server which requires both client ($clientBinary) and server ($serverBinary) to use the same binary"
+
+  override def asStatus: Status = Status.INVALID_ARGUMENT.withDescription(description)
+
+}
+
+final case class InvalidReleaseVersion(clientBinary: String, err: String) extends HandshakeError {
+
+  override def description: String =
+    s"The client binary version $clientBinary is unsupported and cannot be parsed: $err"
 
   override def asStatus: Status = Status.INVALID_ARGUMENT.withDescription(description)
 
@@ -250,7 +260,7 @@ object SynchronizerProtocolVersion {
               includeBetaVersions = true,
               release = ReleaseVersion.current,
             )
-            .contains(version),
+            .exists(_ === version),
           (),
           UnsupportedVersion(
             version,
@@ -294,7 +304,7 @@ object ParticipantProtocolVersion {
               includeBetaVersions = true,
               release = ReleaseVersion.current,
             )
-            .contains(version),
+            .exists(_ === version),
           (),
           UnsupportedVersion(
             version,

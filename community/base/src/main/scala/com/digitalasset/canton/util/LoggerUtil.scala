@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.util
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.logging.ErrorLoggingContext
@@ -138,11 +139,11 @@ object LoggerUtil {
           case TimeUnit.HOURS => (TimeUnit.DAYS, 24)
           case TimeUnit.DAYS => (TimeUnit.DAYS, 1)
         }
-        if (divider == 1) (length, unit)
+        if (divider === 1) (length, unit)
         else {
           val scaled = length / divider
           if (scaled >= keepBound) go(scaled, coarser)
-          else if (length % divider == 0) go(scaled, coarser)
+          else if (length % divider === 0) go(scaled, coarser)
           else (length, unit)
         }
       }
@@ -159,7 +160,7 @@ object LoggerUtil {
         case TimeUnit.HOURS => "hour"
         case TimeUnit.DAYS => "day"
       }
-      val unitName = if (scaled == 1) singularUnitName else singularUnitName + "s"
+      val unitName = if (scaled === 1) singularUnitName else singularUnitName + "s"
       scaled.toString() + " " + unitName
     }
 
@@ -184,10 +185,10 @@ object LoggerUtil {
     val (lines, length) = str.foldLeft((0, 0)) {
       case ((lines, length), elem) if lines < maxLines && length < maxSize =>
         builder.append(elem)
-        (lines + (if (elem == '\n') 1 else 0), length + 1)
+        (lines + (if (elem === '\n') 1 else 0), length + 1)
       case (acc, _) => acc
     }
-    val append = if (lines == maxLines || length == maxSize) " ..." else ""
+    val append = if (lines === maxLines || length === maxSize) " ..." else ""
     builder.toString + append
   }
 

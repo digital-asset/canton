@@ -25,10 +25,11 @@ import com.digitalasset.canton.admin.api.client.commands.LedgerApiCommands.Updat
 import com.digitalasset.canton.admin.api.client.data.TemplateId
 import com.digitalasset.canton.config
 import com.digitalasset.canton.config.CantonRequireTypes.InstanceName
+import com.digitalasset.canton.config.CryptoProvider
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.console.CommandFailure
 import com.digitalasset.canton.console.commands.PartiesAdministration
-import com.digitalasset.canton.crypto.{Signature, SigningKeyUsage}
+import com.digitalasset.canton.crypto.{Signature, SigningKeySpec, SigningKeyUsage}
 import com.digitalasset.canton.damltests.java.test.DummyFactory
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.error.TransactionRoutingError.TopologyErrors.UnknownInformees
@@ -162,6 +163,46 @@ final class InteractiveSubmissionIntegrationTest extends InteractiveSubmissionIn
         keysCount = PositiveInt.three,
         keysThreshold = PositiveInt.two,
       )
+    }
+
+    // The signing keys that the party to participant mapping of a party registers
+    def registeredSigningKeys(party: ExternalParty)(implicit env: TestConsoleEnvironment) =
+      cpn.topology.party_to_participant_mappings
+        .list(env.daId, filterParty = party.toProtoPrimitive)
+        .loneElement
+        .item
+        .partySigningKeysWithThreshold
+        .value
+        .keys
+        .forgetNE
+
+    // Covers every key spec (and with it every signing algorithm) that an external party can use
+    CryptoProvider.Jce.signingKeys.supported.forgetNE.toSeq.sortBy(_.name).foreach { keySpec =>
+      s"onboard an external party with $keySpec keys and execute an externally signed transaction" in {
+        implicit env =>
+          val party =
+            cpn.parties.testing.external.enable(s"Party${keySpec.name}", keySpec = keySpec)
+
+          registeredSigningKeys(party).map(_.keySpec) shouldBe Set(keySpec)
+
+          createCycleContract(epn, party, s"external-signing-${keySpec.name}")
+      }
+    }
+
+    // Parties with several keys do not use the generate topology endpoint: check that the key spec applies there too.
+    // Signing with several keys and a threshold is covered by Dan, signing with ML-DSA-65 by the test above.
+    "register all keys of an external party with several keys with the requested key spec" in {
+      implicit env =>
+        val party = cpn.parties.testing.external.enable(
+          "PartyWithTwoMlDsaKeys",
+          keysCount = PositiveInt.two,
+          keysThreshold = PositiveInt.two,
+          keySpec = SigningKeySpec.MlDsa65,
+        )
+
+        val registeredKeys = registeredSigningKeys(party)
+        registeredKeys should have size 2
+        registeredKeys.map(_.keySpec) shouldBe Set(SigningKeySpec.MlDsa65)
     }
 
     "fail to execute a command on a local party without signature" in { implicit env =>

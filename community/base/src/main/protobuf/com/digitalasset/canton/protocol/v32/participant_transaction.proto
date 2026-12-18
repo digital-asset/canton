@@ -99,6 +99,8 @@ message EncryptedMultipleViewsMessage {
   }
 
   // Bytes containing the result of compressing the UncompressedViewTrees instance
+  // In a v33.CompressedBatch, the decompressed_sizes entry of the envelope carrying this message declares the size in
+  // bytes of the serialized UncompressedViewTrees, and recipients decompress compressed_view_trees up to that size only.
   bytes compressed_view_trees = 1;
 
   repeated bytes view_hashes = 2;

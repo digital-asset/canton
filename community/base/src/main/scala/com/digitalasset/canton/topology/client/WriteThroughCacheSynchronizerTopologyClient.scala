@@ -3,7 +3,8 @@
 
 package com.digitalasset.canton.topology.client
 
-import cats.{Id, Monad}
+import cats.syntax.eq.*
+import cats.{Eq, Id, Monad}
 import com.digitalasset.canton.SequencerCounter
 import com.digitalasset.canton.caching.ScaffeineCache
 import com.digitalasset.canton.caching.ScaffeineCache.TracedAsyncLoadingCache
@@ -57,8 +58,8 @@ import com.digitalasset.daml.lf.data.Ref.PackageId
 import java.util.concurrent.atomic.AtomicReference
 import scala.Ordering.Implicits.*
 import scala.annotation.nowarn
+import scala.concurrent.ExecutionContext
 import scala.concurrent.duration.Duration
-import scala.concurrent.{ExecutionContext, Future}
 
 /** A topology client that produces topology snapshots backed by the topology state write through
   * cache.
@@ -103,7 +104,8 @@ class WriteThroughCacheSynchronizerTopologyClient(
         (stateLookup.cacheCleanAsOf, cacheDuringCrashRecovery.get()) match {
           // use primary cache if possible
           case (Some(cleanAsOf), secondary)
-              if cleanAsOf.value.immediateSuccessor >= targetTimestamp =>
+              // the successor of `MaxValue` lies beyond every target timestamp
+              if cleanAsOf.value.safeImmediateSuccessor.forall(_ >= targetTimestamp) =>
             // if primary cache advanced beyond secondary, drop secondary
             if (secondary.exists(_._1 <= cleanAsOf)) {
               logger.info(
@@ -145,7 +147,7 @@ class WriteThroughCacheSynchronizerTopologyClient(
     ErrorUtil.requireState(knownUntil >= timestamp, s"known=$knownUntil, ts=$timestamp")
 
     // if the cache is up to date, return the cached snapshot
-    val snapshot = cachedHeadState.get().filter { case (ts, _) => ts == lastChange } match {
+    val snapshot = cachedHeadState.get().filter { case (ts, _) => ts === lastChange } match {
       // if access in the future and we have a valid cached snapshot, so let's use it
       case Some((_, cached)) if timestamp >= lastChange => cached
       // access is in the future but we don't have a valid cached snapshot, let's create it
@@ -178,7 +180,7 @@ class WriteThroughCacheSynchronizerTopologyClient(
         new ValidatingTopologySnapshot(store, snapshot, packageDependencyResolver, loggerFactory)
       else snapshot
     // check if we need to wrap it into a forwarding snapshot
-    if (snapshot.timestamp != desiredTimestamp)
+    if (snapshot.timestamp =!= desiredTimestamp)
       new ForwardingTopologySnapshot(
         desiredTimestamp,
         validatingOrSnapshot,
@@ -273,18 +275,6 @@ class WriteThroughCacheSynchronizerTopologyClient(
   ): FutureUnlessShutdown[TopologySnapshotLoader] = snapshot(approximateTimestamp)
 
   override def topologyKnownUntilTimestamp: CantonTimestamp = delegate.topologyKnownUntilTimestamp
-
-  override def await(condition: TopologySnapshot => Future[Boolean], timeout: Duration)(implicit
-      traceContext: TraceContext
-  ): FutureUnlessShutdown[
-    Boolean
-  ] = // we use our implementation such that we can benefit from cached data
-    delegate.scheduleAwait(
-      currentSnapshotApproximation.flatMap(snapshot =>
-        FutureUnlessShutdown.outcomeF(condition(snapshot))
-      ),
-      timeout,
-    )
 
   override def awaitUS(
       condition: TopologySnapshot => FutureUnlessShutdown[Boolean],
@@ -417,10 +407,11 @@ class ValidatingTopologySnapshot(
   )(implicit traceContext: TraceContext): M[T] = if (verified.get().contains(str)) ret(delegate)
   else {
     verified.updateAndGet(_ + str).discard
+    implicit val eqT: Eq[T] = Eq.fromUniversalEquals
     val refF = ret(reference)
     val curF = ret(delegate)
     Monad[M].map2(refF, curF) { case (ref, cur) =>
-      if (ref != cur) {
+      if (ref =!= cur) {
         logger.error(
           s"$str: mismatch between reference and current state at ${reference.timestamp}!\n$ref\n=======\n$cur"
         )

@@ -72,7 +72,7 @@ class DbLogicalSyncPersistentState(
     new DbActiveContractStore(
       storage,
       synchronizerIdx,
-      Option.when(enableAdditionalConsistencyChecks)(
+      Option.when(parameters.enableCantonAcsConsistencyChecks)(
         parameters.activationFrequencyForWarnAboutConsistencyChecks
       ),
       parameters.stores.journalPruning.toInternal,
@@ -88,14 +88,14 @@ class DbLogicalSyncPersistentState(
     acsCounterParticipantConfigStore,
     timeouts,
     loggerFactory,
-    ledgerApiStore.map(_.stringInterningView),
+    ledgerApiStore.map(_.stringInterning),
     parameters.batchingConfig,
   )
 
   override val acsDigestStore: AcsDigestStore = {
     val underlying = new DbAcsDigestStore(
       synchronizerIdx,
-      ledgerApiStore.map(_.stringInterningView),
+      ledgerApiStore.map(_.stringInterning),
       storage,
       loggerFactory,
       timeouts,
@@ -111,7 +111,7 @@ class DbLogicalSyncPersistentState(
   override val acsCommitmentPeriodStore: AcsCommitmentPeriodStore = new DbAcsCommitmentPeriodStore(
     storage,
     synchronizerIdx,
-    ledgerApiStore.map(_.stringInterningView),
+    ledgerApiStore.map(_.stringInterning),
     timeouts,
     loggerFactory,
     futureSupervisor,

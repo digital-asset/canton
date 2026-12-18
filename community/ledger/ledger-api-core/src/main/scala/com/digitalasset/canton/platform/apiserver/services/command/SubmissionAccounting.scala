@@ -9,6 +9,8 @@ import com.digitalasset.canton.logging.ErrorLoggingContext
 import com.digitalasset.canton.tea.{AccountId, TrafficEnforcementErrors}
 import com.digitalasset.daml.lf.data.Ref
 
+import java.util.UUID
+
 /** Which traffic account a submission is charged to. */
 sealed trait TrafficAccountSelection extends Product with Serializable
 
@@ -39,13 +41,13 @@ object TrafficAccountSelection {
     }
 }
 
-/** @param checkBalance
-  *   set to false once the balance check before routing passes, so we don't check again for each
-  *   send
+/** @param routingBudget
+  *   The budget shared by the transaction and its reassignments. TEA moves each send's cost out of
+  *   this budget instead of checking the available balance again.
   */
 final case class SubmissionAccounting(
     selection: TrafficAccountSelection,
-    checkBalance: Boolean = true,
+    routingBudget: Option[UUID] = None,
 )
 
 object SubmissionAccounting {

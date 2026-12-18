@@ -3,16 +3,16 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss
 
+import cats.syntax.eq.*
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.ProtoDeserializationError
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.logging.NamedLoggerFactory
-import com.digitalasset.canton.protocol.BftOrdererLimits
+import com.digitalasset.canton.protocol.BftOrdererLimitsView
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.synchronizer.metrics.BftOrderingMetrics
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.BftBlockOrdererConfig
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.integration.canton.SupportedVersions
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.integration.canton.crypto.CryptoProvider
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.BootstrapDetector.BootstrapKind
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.EpochState.Epoch
@@ -36,7 +36,6 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   EpochNumber,
   WorkflowId,
 }
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.SignedMessage
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.ordering.iss.EpochInfo
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.ordering.{
   CommitCertificate,
@@ -49,12 +48,15 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   Membership,
   OrderingTopologyInfo,
 }
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.{
+  SignedMessage,
+  SignedMessageContentParser,
+}
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.Consensus.ConsensusMessage.PbftVerifiedNetworkMessage
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.Consensus.Internal.WarnWaitingForNewEpochMembership
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.Consensus.NewEpochMembership
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.Consensus.StateTransferMessage.ConsensusDeserializationContext
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.ConsensusSegment.ConsensusMessage
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.ConsensusSegment.ConsensusMessage.PbftNetworkMessage.headerFromProto
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.ConsensusSegment.ConsensusMessage.PbftSignedNetworkMessage
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.ConsensusStatus.EpochStatus
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.dependencies.ConsensusModuleDependencies
@@ -71,12 +73,11 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   ModuleRef,
 }
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.FairBoundedQueue
-import com.digitalasset.canton.synchronizer.sequencing.sequencer.bftordering.{v30, v31}
+import com.digitalasset.canton.synchronizer.sequencing.sequencer.bftordering.v30
 import com.digitalasset.canton.time.Clock
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.version.{ProtocolVersion, ProtocolVersionValidation}
 import com.google.common.annotations.VisibleForTesting
-import com.google.protobuf.ByteString
 
 import java.time.Instant
 import java.util.UUID
@@ -333,14 +334,14 @@ final class IssConsensusModule[E <: Env[E]](
       val latestCompletedEpochNumber = latestCompletedEpoch.info.number
       val currentEpochNumber = currentEpochInfo.number
 
-      if (latestCompletedEpochNumber == newEpochNumber - 1) {
-        if (currentEpochNumber == newEpochNumber) {
+      if (latestCompletedEpochNumber === EpochNumber(newEpochNumber - 1)) {
+        if (currentEpochNumber === newEpochNumber) {
           // The output module may re-send the topology for the current epoch upon restart if it didn't store
           //  the first block metadata or if the subscribing sequencer runtime hasn't processed it yet.
           logger.info(
             s"Received NewEpochTopology event for epoch $newEpochNumber, but the epoch has already started; ignoring it"
           )
-        } else if (currentEpochNumber == newEpochNumber - 1) {
+        } else if (currentEpochNumber === EpochNumber(newEpochNumber - 1)) {
           emitEpochStartLatency()
           startNewEpochUnlessOffboarded(
             newEpochInfo,
@@ -384,7 +385,7 @@ final class IssConsensusModule[E <: Env[E]](
 
     queuedPbftMessages.foreach { msg =>
       val msgEpochNumber = msg.underlyingNetworkMessage.message.blockMetadata.epochNumber
-      if (msgEpochNumber == epochState.epoch.info.number)
+      if (msgEpochNumber === epochState.epoch.info.number)
         processUnverifiedPbftMessageAtCurrentEpoch(msg)
     }
   }
@@ -476,7 +477,7 @@ final class IssConsensusModule[E <: Env[E]](
 
         val thisNodeEpochNumber = epochState.epoch.info.number
 
-        val updatedEpoch = if (from == actualSender) {
+        val updatedEpoch = if (from === actualSender) {
           catchupDetector.updateLatestKnownNodeEpoch(from, epochNumber)
         } else {
           false
@@ -493,26 +494,29 @@ final class IssConsensusModule[E <: Env[E]](
           // Note that we use the actual sender instead of the original sender, so that a node
           // cannot maliciously retransmit many messages from another node with the intent to
           // fill up the other node's quota in this queue.
-          futurePbftMessageQueue.enqueue(actualSender, msg) match {
-            case FairBoundedQueue.EnqueueResult.Success =>
-              logger.trace(
-                s"Queued PBFT message $pbftMessageType from $actualSender from future epoch $epochNumber " +
-                  s"as we're still in epoch $thisNodeEpochNumber"
-              )
-            case FairBoundedQueue.EnqueueResult.TotalCapacityExceeded =>
-              logger.trace(
-                s"Dropped PBFT message $pbftMessageType from $actualSender from future epoch $epochNumber " +
-                  s"as we're still in epoch $thisNodeEpochNumber and " +
-                  s"total capacity for queueing future messages has been reached"
-              )
-            case FairBoundedQueue.EnqueueResult.PerNodeQuotaExceeded(node) =>
-              logger.trace(
-                s"Dropped PBFT message $pbftMessageType from $actualSender from future epoch $epochNumber " +
-                  s"as we're still in epoch $thisNodeEpochNumber and " +
-                  s"the quota for node $node for queueing future messages has been reached"
-              )
-            case FairBoundedQueue.EnqueueResult.Duplicate(_) =>
-              abort("Deduplication is disabled")
+          if (
+            epochNumber <= thisNodeEpochNumber + IssConsensusModule.futurePbftMessagesHowManyEpochsToKeep
+          ) {
+            // Only keep messages that are not too far in the future
+            futurePbftMessageQueue.enqueue(actualSender, msg) match {
+              case FairBoundedQueue.EnqueueResult.Success =>
+                logger.trace(
+                  s"Queued PBFT message $pbftMessageType from $actualSender from future epoch $epochNumber " +
+                    s"as we're still in epoch $thisNodeEpochNumber"
+                )
+              case FairBoundedQueue.EnqueueResult.TotalCapacityExceeded =>
+                logger.trace(
+                  s"Dropped PBFT message $pbftMessageType from $actualSender from future epoch $epochNumber " +
+                    s"as we're still in epoch $thisNodeEpochNumber and " +
+                    s"total capacity for queueing future messages has been reached"
+                )
+              case FairBoundedQueue.EnqueueResult.PerNodeQuotaExceeded(node) =>
+                logger.trace(
+                  s"Dropped PBFT message $pbftMessageType from $actualSender from future epoch $epochNumber " +
+                    s"as we're still in epoch $thisNodeEpochNumber and " +
+                    s"the quota for node $node for queueing future messages has been reached"
+                )
+            }
           }
           startCatchupIfNeeded(updatedEpoch, epochNumber).discard
         } else
@@ -585,14 +589,19 @@ final class IssConsensusModule[E <: Env[E]](
             Output.BlockOrdered(
               OrderedBlockForOutput(
                 orderedBlock,
+                // Intentionally use PP.viewNumber for leader blacklist bookkeeping. See comments
+                // in `BlacklistLeaderSelectionPolicy.addBlock` for details.
                 commitCertificate.prePrepare.message.viewNumber,
                 originalLeader,
-                blockNumber == epochInfo.lastBlockNumber,
+                blockNumber === epochInfo.lastBlockNumber,
                 OrderingMode.Consensus,
               )
             )
           )
         }
+
+      case Consensus.ConsensusMessage.EarlyFetchPrePrepare(prePrepareMessage) =>
+        informOutputOfBlockConsensusStart(prePrepareMessage)
 
       case Consensus.ConsensusMessage.CompleteEpochStored(epoch, commitCertificates) =>
         advanceEpoch(epoch, commitCertificates, Some(messageType))
@@ -653,7 +662,7 @@ final class IssConsensusModule[E <: Env[E]](
             newMembership.orderingTopology.epochLength,
             newMembership.orderingTopology.activationTime,
           )
-          if (newEpochNumber != newEpochInfo.number) {
+          if (newEpochNumber =!= newEpochInfo.number) {
             abort(
               s"Trying to start new epoch ${newEpochInfo.number} with topology for unexpected epoch $newEpochNumber"
             )
@@ -682,7 +691,7 @@ final class IssConsensusModule[E <: Env[E]](
       traceContext: TraceContext,
   ): Unit = {
     val epochInfo = epochState.epoch.info
-    if (epochInfo.number == BootstrapEpochNumber) {
+    if (epochInfo.number === BootstrapEpochNumber) {
       logger.debug("Started at genesis, self-sending its topology to start epoch 0")
       context.self.asyncSend(
         NewEpochMembership(
@@ -754,11 +763,13 @@ final class IssConsensusModule[E <: Env[E]](
       maybeNewMembershipAndCryptoProvider: Option[(Membership, CryptoProvider[E])],
   )(implicit context: E#ActorContextT[Consensus.Message[E]], traceContext: TraceContext): Unit = {
     val currentEpochInfo = epochState.epoch.info
-    if (currentEpochInfo == newEpochInfo) {
+    if (currentEpochInfo === newEpochInfo) {
       // It can happen after storing the first epoch after state transfer.
       logger.debug(s"New epoch state for epoch ${newEpochInfo.number} already set")
     } else if (
-      newEpochInfo.number == currentEpochInfo.number + 1 || currentEpochInfo.number == BootstrapEpochNumber
+      newEpochInfo.number === EpochNumber(
+        currentEpochInfo.number + 1
+      ) || currentEpochInfo.number === BootstrapEpochNumber
     ) {
       maybeNewMembershipAndCryptoProvider.foreach { case (newMembership, newCryptoProvider) =>
         activeTopologyInfo = activeTopologyInfo.updateMembership(newMembership, newCryptoProvider)
@@ -880,7 +891,6 @@ final class IssConsensusModule[E <: Env[E]](
           s"at epoch $epochNumber because we've moved to later epoch ($thisNodeEpochNumber) during signature verification"
       )
     } else {
-      informOutputOfBlockConsensusStart(pbftMessage.message)
       epochState.processPbftMessage(PbftSignedNetworkMessage(pbftMessage))
     }
   }
@@ -1045,6 +1055,8 @@ final class IssConsensusModule[E <: Env[E]](
 
 object IssConsensusModule {
 
+  val futurePbftMessagesHowManyEpochsToKeep: Int = 5
+
   final case class InitialState[E <: Env[E]](
       topologyInfo: OrderingTopologyInfo[E],
       epochState: EpochState[E],
@@ -1054,90 +1066,39 @@ object IssConsensusModule {
 
   def parseNetworkMessage(
       pvv: ProtocolVersionValidation,
-      limits: BftOrdererLimits,
+      limits: BftOrdererLimitsView,
       protoSignedMessage: v30.SignedMessage,
       actualSender: BftNodeId,
   ): ParsingResult[SignedMessage[ConsensusSegment.ConsensusMessage.PbftNetworkMessage]] =
-    SignedMessage
-      .fromProtoWithNodeId(pvv, v30.ConsensusMessage, SupportedVersions.ProtoData30)(
-        claimedOriginator =>
-          proto =>
-            originalByteString =>
-              parseConsensusNetworkMessage(
-                pvv,
-                limits,
-                claimedOriginator,
-                Some(actualSender),
-                proto,
-              )(
-                originalByteString
-              )
-      )(protoSignedMessage)
-
-  def parseConsensusNetworkMessage(
-      pvv: ProtocolVersionValidation,
-      limits: BftOrdererLimits,
-      claimedFrom: BftNodeId,
-      actualSender: Option[BftNodeId],
-      message: v30.ConsensusMessage,
-  )(
-      originalByteString: ByteString
-  ): ParsingResult[ConsensusSegment.ConsensusMessage.PbftNetworkMessage] =
-    for {
-      header <- headerFromProto(message)
-      result <- (message.message match {
-        case v30.ConsensusMessage.Message.PrePrepare(_) =>
-          ConsensusSegment.ConsensusMessage.PrePrepare.fromProtoConsensusMessage(
-            pvv,
-            ConsensusMessage
-              .ConsensusSegmentDeserializationContext(claimedFrom, actualSender, limits),
-            message,
-          )(originalByteString)
-        case v30.ConsensusMessage.Message.Prepare(_) =>
-          ConsensusSegment.ConsensusMessage.Prepare.fromProtoConsensusMessage(
-            (claimedFrom, actualSender),
-            message,
-          )(originalByteString)
-        case v30.ConsensusMessage.Message.Commit(_) =>
-          ConsensusSegment.ConsensusMessage.Commit.fromProtoConsensusMessage(
-            (claimedFrom, actualSender),
-            message,
-          )(originalByteString)
-        case v30.ConsensusMessage.Message.ViewChange(_) =>
-          ConsensusSegment.ConsensusMessage.ViewChange.fromProtoConsensusMessage(
-            pvv,
-            ConsensusMessage
-              .ConsensusSegmentDeserializationContext(claimedFrom, actualSender, limits),
-            message,
-          )(originalByteString)
-        case v30.ConsensusMessage.Message.NewView(_) =>
-          ConsensusSegment.ConsensusMessage.NewView.fromProtoConsensusMessage(
-            pvv,
-            ConsensusMessage
-              .ConsensusSegmentDeserializationContext(claimedFrom, actualSender, limits),
-            message,
-          )(originalByteString)
-        case v30.ConsensusMessage.Message.Empty =>
-          Left(ProtoDeserializationError.OtherError("Empty Received"))
-      }): ParsingResult[ConsensusSegment.ConsensusMessage.PbftNetworkMessage]
-    } yield result
+    SignedMessage.fromProtoV30(
+      pvv,
+      SignedMessageContentParser.fromCompanion(
+        ConsensusSegment.ConsensusMessage.PbftNetworkMessage
+      )(claimedOriginator =>
+        ConsensusMessage.ConsensusSegmentDeserializationContext(
+          claimedOriginator,
+          Some(actualSender),
+          limits,
+        )
+      ),
+    )(protoSignedMessage)
 
   def parseRetransmissionMessage(
       pvv: ProtocolVersionValidation,
-      limits: BftOrdererLimits,
+      limits: BftOrdererLimitsView,
       sentBy: BftNodeId,
       message: v30.RetransmissionMessage,
   ): ParsingResult[Consensus.RetransmissionsMessage] =
     (message.message match {
       case v30.RetransmissionMessage.Message.RetransmissionRequest(value) =>
-        Consensus.RetransmissionsMessage.RetransmissionRequest.fromProto(
+        Consensus.RetransmissionsMessage.RetransmissionRequest.fromProtoV30(
           pvv,
           limits,
           sentBy,
           value,
         )
       case v30.RetransmissionMessage.Message.RetransmissionResponse(value) =>
-        Consensus.RetransmissionsMessage.RetransmissionResponse.fromProto(
+        Consensus.RetransmissionsMessage.RetransmissionResponse.fromProtoV30(
           pvv,
           limits,
           sentBy,
@@ -1148,57 +1109,22 @@ object IssConsensusModule {
     })
       .map(Consensus.RetransmissionsMessage.UnverifiedNetworkMessage.apply)
 
+  /** Parses a signed state transfer message; the authenticated sender is assumed to be the
+    * originator, as state transfer messages are never forwarded (the claimed originator in the
+    * signed message is ignored).
+    */
   def parseStateTransferMessage(
       pvv: ProtocolVersionValidation,
-      limits: BftOrdererLimits,
+      limits: BftOrdererLimitsView,
       sentBy: BftNodeId,
-      message: v30.StateTransferMessage,
-  )(
-      originalByteString: ByteString
-  ): ParsingResult[Consensus.StateTransferMessage.StateTransferNetworkMessage] =
-    message.message match {
-      case v30.StateTransferMessage.Message.BlockRequest(value) =>
-        Consensus.StateTransferMessage.BlockTransferRequest.fromProto(
-          sentBy,
-          value,
-          SupportedVersions.ProtoData30,
-        )(
-          originalByteString
-        )
-      case v30.StateTransferMessage.Message.BlockResponse(value) =>
-        val context = ConsensusDeserializationContext(sentBy, limits)
-        Consensus.StateTransferMessage.BlockTransferResponse30.fromProto(pvv, context, value)(
-          originalByteString
-        )
-      case v30.StateTransferMessage.Message.Empty =>
-        Left(ProtoDeserializationError.OtherError("Empty Received"))
-    }
-
-  def parseStateTransferMessage31(
-      pvv: ProtocolVersionValidation,
-      limits: BftOrdererLimits,
-      sentBy: BftNodeId,
-      message: v31.StateTransferMessage,
-  )(
-      originalByteString: ByteString
-  ): ParsingResult[Consensus.StateTransferMessage.StateTransferNetworkMessage] =
-    message.message match {
-      case v31.StateTransferMessage.Message.BlockRequest(value) =>
-        Consensus.StateTransferMessage.BlockTransferRequest.fromProto(
-          sentBy,
-          value,
-          SupportedVersions.ProtoData31,
-        )(
-          originalByteString
-        )
-      case v31.StateTransferMessage.Message.BlockResponse(value) =>
-        val context = ConsensusDeserializationContext(sentBy, limits)
-        Consensus.StateTransferMessage.BlockTransferResponse31.fromProto(pvv, context, value)(
-          originalByteString
-        )
-      case v31.StateTransferMessage.Message.Empty =>
-        Left(ProtoDeserializationError.OtherError("Empty Received"))
-    }
+      protoSignedMessage: v30.SignedMessage,
+  ): ParsingResult[SignedMessage[Consensus.StateTransferMessage.StateTransferNetworkMessage]] =
+    SignedMessage.fromProtoV30(
+      pvv,
+      SignedMessageContentParser.fromCompanion(
+        Consensus.StateTransferMessage.StateTransferNetworkMessage
+      )(_ => ConsensusDeserializationContext(sentBy, limits)),
+    )(protoSignedMessage)
 
   @VisibleForTesting
   private[iss] def unapply(issConsensusModule: IssConsensusModule[?]): Option[

@@ -38,12 +38,15 @@ import org.slf4j.event.Level
 
 import java.time.Duration as JDuration
 
-trait AcsCommitmentNoWaitCounterParticipantIntegrationTest
+final class AcsCommitmentNoWaitCounterParticipantIntegrationTestPostgres
     extends CommunityIntegrationTest
     with SharedEnvironment
     with SortedReconciliationIntervalsHelpers {
 
-  val isInMemory = true
+  registerPlugin(new UsePostgres(loggerFactory))
+  registerPlugin(new UseBftSequencer(loggerFactory))
+
+  val isInMemory = false
 
   private val interval = JDuration.ofSeconds(5)
   private val acsPruningInterval = JDuration.ofSeconds(60)
@@ -491,19 +494,9 @@ trait AcsCommitmentNoWaitCounterParticipantIntegrationTest
   }
 }
 
-class AcsCommitmentNoWaitCounterParticipantIntegrationTestPostgres
-    extends AcsCommitmentNoWaitCounterParticipantIntegrationTest {
-  registerPlugin(new UsePostgres(loggerFactory))
-  registerPlugin(new UseBftSequencer(loggerFactory))
-  override val isInMemory = false
-}
-
 //class AcsCommitmentNoWaitCounterParticipantIntegrationTestH2
 //    extends AcsCommitmentNoWaitCounterParticipantIntegrationTest {
 //  registerPlugin(new UseH2(loggerFactory))
 //  registerPlugin(new UseBftSequencer(loggerFactory))
 //  override val isInMemory = false
 //}
-
-class AcsCommitmentNoWaitCounterParticipantIntegrationTestDefault
-    extends AcsCommitmentNoWaitCounterParticipantIntegrationTest

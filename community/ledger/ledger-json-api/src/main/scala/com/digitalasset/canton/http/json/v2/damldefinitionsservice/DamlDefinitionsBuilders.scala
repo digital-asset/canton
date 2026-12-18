@@ -3,6 +3,8 @@
 
 package com.digitalasset.canton.http.json.v2.damldefinitionsservice
 
+import cats.Eval
+import cats.syntax.traverse.*
 import com.digitalasset.canton.http.json.v2.damldefinitionsservice.Schema.*
 import com.digitalasset.daml.lf.data
 import com.digitalasset.daml.lf.data.Ref
@@ -15,6 +17,47 @@ import scala.collection.immutable.VectorMap
 import scala.collection.mutable
 
 object DamlDefinitionsBuilders {
+
+  // circe's derived encoder and printer recurse once per nesting level and overflow the stack
+  // between 1000 and 3000 levels, so deeper definitions are rejected instead of encoded
+  val MaxSerializableTypeNesting: Int = 500
+
+  /** Whether no [[com.digitalasset.daml.lf.language.TypeSig.SerializableType SerializableType]]
+    * anywhere in a definition is nested more than `max` levels deep. Stops at the first that is,
+    * and uses a worklist so that deep definitions do not overflow the stack.
+    */
+  def validateSerializableTypeNesting(definition: Product, max: Int): Boolean = {
+    @tailrec
+    def loop(todo: List[(Any, Int)]): Boolean =
+      todo match {
+        case Nil => true
+        case (x, depth) :: rest =>
+          val nesting = x match {
+            case _: SerializableType => depth + 1
+            case _ => depth
+          }
+          if (nesting > max) false
+          else {
+            val children = x match {
+              case i: Iterable[?] => i.iterator
+              case p: Product => p.productIterator
+              case _ => Iterator.empty
+            }
+            loop(children.map(_ -> nesting).toList ::: rest)
+          }
+      }
+    loop(List((definition: Any) -> 0))
+  }
+
+  /** Rejects definitions too deeply nested to be encoded as JSON. */
+  def checkEncodable[A <: Product](definition: A): Either[String, A] =
+    Either.cond(
+      validateSerializableTypeNesting(definition, MaxSerializableTypeNesting),
+      definition,
+      s"the requested definition contains a type nested more than $MaxSerializableTypeNesting " +
+        "levels deep, which the Daml definitions service cannot describe",
+    )
+
   def buildTypeSig(
       pkgId: Ref.PackageId,
       pkg: Ast.PackageSignature,
@@ -89,27 +132,26 @@ object DamlDefinitionsBuilders {
       pkg: PackageSignature,
       packageInterface: PackageInterface,
   ) = {
-    // TODO(#21695): Convert to tailrec
-    def toSerializableType(typ: Ast.Type, args: List[Ast.Type]): SerializableType = {
+    def toSerializableType(typ: Ast.Type, args: List[Ast.Type]): SerializableType =
+      serializableType(typ, args).value
+
+    // In Eval so that deeply nested types do not overflow the stack
+    def serializableType(typ: Ast.Type, args: List[Ast.Type]): Eval[SerializableType] = {
       def nonSerializable = nonSerializableType(args.foldLeft(typ)(Ast.TApp.apply))
 
+      def child(t: Ast.Type): Eval[SerializableType] = Eval.defer(serializableType(t, List.empty))
+
       typ match {
-        case Ast.TVar(name) => SerializableType.Var(name)
+        case Ast.TVar(name) => Eval.now(SerializableType.Var(name))
         case Ast.TTyCon(tycon) =>
           val dataType = handleLookup(packageInterface.lookupDataType(tycon))
           dataType.cons match {
             case Ast.DataRecord(_) =>
-              SerializableType.Record(
-                tycon,
-                args.map(toSerializableType(_, List.empty)),
-              )
+              args.traverse(child).map(SerializableType.Record(tycon, _))
             case Ast.DataVariant(_) =>
-              SerializableType.Variant(
-                tycon,
-                args.map(toSerializableType(_, List.empty)),
-              )
+              args.traverse(child).map(SerializableType.Variant(tycon, _))
             case Ast.DataEnum(_) =>
-              SerializableType.Enum(tycon)
+              Eval.now(SerializableType.Enum(tycon))
             case Ast.DataInterface =>
               nonSerializable
           }
@@ -117,26 +159,26 @@ object DamlDefinitionsBuilders {
           args match {
             case Nil =>
               bt match {
-                case Ast.BTInt64 => SerializableType.Int64
-                case Ast.BTText => SerializableType.Text
-                case Ast.BTTimestamp => SerializableType.Timestamp
-                case Ast.BTParty => SerializableType.Party
-                case Ast.BTUnit => SerializableType.Unit
-                case Ast.BTBool => SerializableType.Bool
-                case Ast.BTDate => SerializableType.Date
+                case Ast.BTInt64 => Eval.now(SerializableType.Int64)
+                case Ast.BTText => Eval.now(SerializableType.Text)
+                case Ast.BTTimestamp => Eval.now(SerializableType.Timestamp)
+                case Ast.BTParty => Eval.now(SerializableType.Party)
+                case Ast.BTUnit => Eval.now(SerializableType.Unit)
+                case Ast.BTBool => Eval.now(SerializableType.Bool)
+                case Ast.BTDate => Eval.now(SerializableType.Date)
                 case _ => nonSerializable
               }
             case arg :: Nil =>
               bt match {
                 case Ast.BTNumeric =>
                   arg match {
-                    case Ast.TNat(n) => SerializableType.Numeric(n)
+                    case Ast.TNat(n) => Eval.now(SerializableType.Numeric(n))
                     case _ => nonSerializable
                   }
                 case Ast.BTList =>
-                  SerializableType.List(toSerializableType(arg, List.empty))
+                  child(arg).map(SerializableType.List(_))
                 case Ast.BTOptional =>
-                  SerializableType.Optional(toSerializableType(arg, List.empty))
+                  child(arg).map(SerializableType.Optional(_))
                 case Ast.BTContractId =>
                   val typeId = arg match {
                     case Ast.TTyCon(tycon) =>
@@ -151,28 +193,22 @@ object DamlDefinitionsBuilders {
                     case _x =>
                       None
                   }
-                  SerializableType.ContractId(typeId)
+                  Eval.now(SerializableType.ContractId(typeId))
                 case Ast.BTTextMap =>
-                  SerializableType.GenMap(
-                    SerializableType.Text,
-                    toSerializableType(arg, List.empty),
-                  )
+                  child(arg).map(SerializableType.GenMap(SerializableType.Text, _))
                 case _ =>
                   nonSerializable
               }
             case k :: v :: Nil =>
               bt match {
                 case Ast.BTGenMap =>
-                  SerializableType.GenMap(
-                    toSerializableType(k, List.empty),
-                    toSerializableType(v, List.empty),
-                  )
+                  child(k).flatMap(kt => child(v).map(SerializableType.GenMap(kt, _)))
                 case _ => nonSerializable
               }
             case _ => nonSerializable
           }
         case Ast.TApp(tyfun, arg) =>
-          toSerializableType(tyfun, arg :: args)
+          Eval.defer(serializableType(tyfun, arg :: args))
         case _ => nonSerializable
       }
     }
@@ -290,24 +326,33 @@ object DamlDefinitionsBuilders {
     choices -> definitionsMapBuilder.result()
   }
 
+  // The first user-defined type constructor, looking through List, Optional and GenMap, found
+  // with a worklist so that deep types do not overflow the stack
+  // TODO(#38777): Check whether returning at most one type constructor drops definitions
   private def extractFirstLevelTypeCons(
       serializableType: SerializableType
-  ): Option[Ref.TypeConId] =
-    serializableType match {
-      case SerializableType.Enum(tycon) => Some(tycon)
-      case SerializableType.Record(tyCon, _) => Some(tyCon)
-      case SerializableType.Variant(tyCon, _) => Some(tyCon)
-      case SerializableType.ContractId(typeId) =>
-        typeId.flatMap {
-          case TemplateOrInterface.Template(tycon) => Some(tycon)
-          case TemplateOrInterface.Interface(tycon) => Some(tycon)
-        }
-      case SerializableType.List(typeParam) => extractFirstLevelTypeCons(typeParam)
-      case SerializableType.Optional(typeParam) => extractFirstLevelTypeCons(typeParam)
-      case SerializableType.GenMap(k, v) =>
-        extractFirstLevelTypeCons(k).orElse(extractFirstLevelTypeCons(v))
-      case _ => None
-    }
+  ): Option[Ref.TypeConId] = {
+    @tailrec
+    def loop(todo: List[SerializableType]): Option[Ref.TypeConId] =
+      todo match {
+        case Nil => None
+        case typ :: rest =>
+          typ match {
+            case SerializableType.Enum(tycon) => Some(tycon)
+            case SerializableType.Record(tyCon, _) => Some(tyCon)
+            case SerializableType.Variant(tyCon, _) => Some(tyCon)
+            case SerializableType.ContractId(Some(TemplateOrInterface.Template(tycon))) =>
+              Some(tycon)
+            case SerializableType.ContractId(Some(TemplateOrInterface.Interface(tycon))) =>
+              Some(tycon)
+            case SerializableType.List(typeParam) => loop(typeParam :: rest)
+            case SerializableType.Optional(typeParam) => loop(typeParam :: rest)
+            case SerializableType.GenMap(k, v) => loop(k :: v :: rest)
+            case _ => loop(rest)
+          }
+      }
+    loop(List(serializableType))
+  }
 
   @tailrec
   private def gatherTypeDefs(

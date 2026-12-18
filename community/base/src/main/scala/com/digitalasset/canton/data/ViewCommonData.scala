@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.data
 
+import cats.Eq
 import cats.syntax.either.*
 import com.digitalasset.canton.LfPartyId
 import com.digitalasset.canton.ProtoDeserializationError.InvariantViolation
@@ -104,6 +105,8 @@ object ViewCommonData
       ViewCommonDataDeserializationContext,
     ]
     with PrettyPrintingCompanion[ViewCommonData] {
+  implicit val eqViewCommonData: Eq[ViewCommonData] = Eq.fromUniversalEquals
+
   override val name: String = "ViewCommonData"
 
   override protected val pretty: Pretty[ViewCommonData] = prettyOfClass(

@@ -10,6 +10,10 @@ inputs:
     description: The size of the execution context for the tests, which can be used to control parallelism within the test runner
     default: "8"
     required: false
+  failed_only_rerun:
+    description: Allow failed-only reruns where the rerun policy permits them
+    default: "true"
+    required: false
   num_test_buckets:
     description: Number of test shards
     default: "1"
@@ -32,6 +36,10 @@ inputs:
     default: 'test-full-class-names.log'
   timings_file:
     description: Historical timings JSON file
+    default: ""
+    required: false
+  job_name:
+    description: Distinct name of the calling leg, passed to cleanup for artifact naming and reporting
     default: ""
     required: false
 
@@ -58,6 +66,7 @@ runs:
       with:
         command: ${{ steps.build-sbt-command.outputs.command }}
         execution_context_size: ${{ inputs.execution_context_size }}
+        failed_only_rerun: ${{ inputs.failed_only_rerun }}
         include_patterns: |
           ^com\.digitalasset\.canton\.integration\.tests\.variations
         num_test_buckets: ${{ inputs.num_test_buckets }}
@@ -66,4 +75,5 @@ runs:
         succeed_on_error: ${{ inputs.succeed_on_error }}
         test_file: ${{ inputs.test_file }}
         timings_file: ${{ inputs.timings_file }}
+        job_name: ${{ inputs.job_name }}
         timeout: '240m'

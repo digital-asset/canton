@@ -5,7 +5,13 @@ package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.mo
 
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
-import com.digitalasset.canton.crypto.{Fingerprint, Hash, Signature, SignatureFormat}
+import com.digitalasset.canton.crypto.{
+  Fingerprint,
+  Hash,
+  Signature,
+  SignatureFormat,
+  TestSignatures,
+}
 import com.digitalasset.canton.synchronizer.block.BlockFormat
 import com.digitalasset.canton.synchronizer.metrics.SequencerMetrics
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.BftBlockOrdererConfig
@@ -39,8 +45,9 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.topology.OrderingTopology.NodeTopologyInfo
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.topology.{
   Membership,
+  MembershipForTesting,
   MessageAuthorizer,
-  OrderingTopology,
+  OrderingTopologyForTesting,
   SequencingParameters,
 }
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.{
@@ -116,15 +123,15 @@ private[availability] trait AvailabilityModuleTestUtils { self: BftSequencerBase
   protected val ABatchTuple = BatchIdAndEpochNumber(ABatchId, anEpochNumber)
   protected val ANonEmptyBatchId = BatchId.from(ANonEmptyBatch, logger)
   protected val ABatchIdWithInvalidTags = BatchId.from(ABatchWithInvalidTags, logger)
-  protected val OrderingTopologyNode0 = OrderingTopology.forTesting(Set(Node0))
-  protected val MembershipNode0 = Membership.forTesting(Node0, OrderingTopologyNode0)
-  protected val Node0Ack = AvailabilityAck(from = Node0, Signature.noSignature)
+  protected val OrderingTopologyNode0 = OrderingTopologyForTesting(Set(Node0))
+  protected val MembershipNode0 = MembershipForTesting(Node0, OrderingTopologyNode0)
+  protected val Node0Ack = AvailabilityAck(from = Node0, TestSignatures.noSignature)
   protected val Node0Acks = Set(Node0Ack)
-  protected val Node1Ack = AvailabilityAck(from = Node1, Signature.noSignature)
+  protected val Node1Ack = AvailabilityAck(from = Node1, TestSignatures.noSignature)
   protected val Node1Acks = Set(Node1Ack)
   protected val AnInProgressBatchMetadata =
     DisseminationStatus.InProgress(
-      membership = Membership.forTesting(Node0, OrderingTopologyNode0),
+      membership = MembershipForTesting(Node0, OrderingTopologyNode0),
       Traced(ABatchId),
       acks = Node0Acks,
       epochNumber = anEpochNumber,
@@ -166,15 +173,15 @@ private[availability] trait AvailabilityModuleTestUtils { self: BftSequencerBase
     Seq(ABatchId -> ABatch),
   )
   protected val Node0And1Acks = Seq(
-    AvailabilityAck(from = Node0, Signature.noSignature),
-    AvailabilityAck(from = Node1, Signature.noSignature),
+    AvailabilityAck(from = Node0, TestSignatures.noSignature),
+    AvailabilityAck(from = Node1, TestSignatures.noSignature),
   )
   protected val FirstFourNodesQuorumAcks = (0 until quorum(numberOfNodes = 4)).map { idx =>
-    AvailabilityAck(from = node(idx), Signature.noSignature)
+    AvailabilityAck(from = node(idx), TestSignatures.noSignature)
   }
   protected val Nodes0And4To6Acks =
     (Range.inclusive(0, 0) ++ (4 until 7)).map { idx =>
-      AvailabilityAck(from = node(idx), Signature.noSignature)
+      AvailabilityAck(from = node(idx), TestSignatures.noSignature)
     }
   protected val anotherNoSignature =
     Signature.create(
@@ -184,38 +191,40 @@ private[availability] trait AvailabilityModuleTestUtils { self: BftSequencerBase
       None,
     )
   protected val Node1And2Acks = Seq(
-    AvailabilityAck(from = Node1, Signature.noSignature),
-    AvailabilityAck(from = Node2, Signature.noSignature),
+    AvailabilityAck(from = Node1, TestSignatures.noSignature),
+    AvailabilityAck(from = Node2, TestSignatures.noSignature),
   )
   protected val ADisseminationProgressNode0WithNode0Vote = AnInProgressBatchMetadata
-  protected val OrderingTopologyNodes0And1 = OrderingTopology.forTesting(Set(Node0, Node1))
-  protected val MembershipNodes0And1 = Membership.forTesting(Node0, OrderingTopologyNodes0And1)
+  protected val OrderingTopologyNodes0And1 =
+    OrderingTopologyForTesting(Set(Node0, Node1))
+  protected val MembershipNodes0And1 =
+    MembershipForTesting(Node0, OrderingTopologyNodes0And1)
 
   protected val ADisseminationProgressNode0And1WithNode0Vote =
     ADisseminationProgressNode0WithNode0Vote.copy(
-      membership = Membership.forTesting(Node0, OrderingTopologyNodes0And1)
+      membership = MembershipForTesting(Node0, OrderingTopologyNodes0And1)
     )
   protected val ADisseminationProgressNode0And1WithNode0And1Votes =
     AnInProgressBatchMetadata.copy(
-      membership = Membership.forTesting(Node0, OrderingTopologyNodes0And1),
+      membership = MembershipForTesting(Node0, OrderingTopologyNodes0And1),
       acks = Node0And1Acks.toSet,
     )
-  protected val OrderingTopologyNodes0To3 = OrderingTopology.forTesting(Node0To3)
-  protected val MembershipNodes0To3 = Membership.forTesting(Node0, Node0To3)
+  protected val OrderingTopologyNodes0To3 = OrderingTopologyForTesting(Node0To3)
+  protected val MembershipNodes0To3 = MembershipForTesting(Node0, Node0To3)
   protected val Node0To6 = (0 to 6).map(node).toSet
-  protected val OrderingTopologyNodes0To6 = OrderingTopology.forTesting(Node0To6)
-  protected val MembershipNodes0To6 = Membership.forTesting(Node0, Node0To6)
+  protected val OrderingTopologyNodes0To6 = OrderingTopologyForTesting(Node0To6)
+  protected val MembershipNodes0To6 = MembershipForTesting(Node0, Node0To6)
   protected val ADisseminationProgressNode0To3WithNode0Vote =
     ADisseminationProgressNode0WithNode0Vote.copy(
-      membership = Membership.forTesting(Node0, OrderingTopologyNodes0To3)
+      membership = MembershipForTesting(Node0, OrderingTopologyNodes0To3)
     )
   protected val ADisseminationProgressNode0To6WithNode0Vote =
     ADisseminationProgressNode0WithNode0Vote.copy(
-      membership = Membership.forTesting(Node0, OrderingTopologyNodes0To6)
+      membership = MembershipForTesting(Node0, OrderingTopologyNodes0To6)
     )
   protected val ADisseminationProgressNode0To6WithNode0And1Vote =
     ADisseminationProgressNode0And1WithNode0And1Votes.copy(
-      membership = Membership.forTesting(Node0, OrderingTopologyNodes0To6)
+      membership = MembershipForTesting(Node0, OrderingTopologyNodes0To6)
     )
   protected val QuorumAcksForNode0To3 =
     (0 until quorum(numberOfNodes = 4)).map { idx =>
@@ -228,14 +237,14 @@ private[availability] trait AvailabilityModuleTestUtils { self: BftSequencerBase
   protected val ADisseminationProgressNode0To6WithNonQuorumVotes =
     ADisseminationProgressNode0To6WithNode0Vote.copy(
       acks = (0 until quorum(numberOfNodes = 7) - 1).map { idx =>
-        AvailabilityAck(from = node(idx), Signature.noSignature)
+        AvailabilityAck(from = node(idx), TestSignatures.noSignature)
       }.toSet
     )
   protected val ABatchDisseminationProgressNode0And1WithNode0Vote =
     ABatchId -> ADisseminationProgressNode0And1WithNode0Vote
   protected val ANonEmptyBatchIdDisseminationProgressNode0And1WithNode0Vote =
     ANonEmptyBatchId -> DisseminationStatus.InProgress(
-      membership = Membership.forTesting(Node0, OrderingTopologyNodes0And1),
+      membership = MembershipForTesting(Node0, OrderingTopologyNodes0And1),
       Traced(ANonEmptyBatchId),
       acks = Node0Acks,
       epochNumber = anEpochNumber,
@@ -272,7 +281,7 @@ private[availability] trait AvailabilityModuleTestUtils { self: BftSequencerBase
   protected val BatchReadyForOrderingNode0Vote =
     ABatchId -> DisseminationStatus
       .InProgress(
-        Membership.forTesting(Node0, OrderingTopologyNode0),
+        MembershipForTesting(Node0, OrderingTopologyNode0),
         Traced(ABatchId),
         acks = ProofOfAvailabilityNode0AckNode0InTopology.acks.toSet,
         epochNumber = anEpochNumber,
@@ -313,7 +322,7 @@ private[availability] trait AvailabilityModuleTestUtils { self: BftSequencerBase
   protected val BatchReadyForOrderingNode0And1Votes =
     ABatchId -> DisseminationStatus
       .InProgress(
-        Membership.forTesting(Node0, OrderingTopologyNodes0And1),
+        MembershipForTesting(Node0, OrderingTopologyNodes0And1),
         Traced(ABatchId),
         acks = ProofOfAvailabilityNode0And1VotesNodes0And1InTopology.acks.toSet,
         epochNumber = anEpochNumber,
@@ -325,7 +334,7 @@ private[availability] trait AvailabilityModuleTestUtils { self: BftSequencerBase
   protected val BatchReadyForOrdering4NodesQuorumVotes =
     ABatchId -> DisseminationStatus
       .InProgress(
-        Membership.forTesting(Node0, OrderingTopologyNodes0To3),
+        MembershipForTesting(Node0, OrderingTopologyNodes0To3),
         Traced(ABatchId),
         acks = ProofOfAvailability4NodesQuorumVotesNodes0To3InTopology.acks.toSet,
         epochNumber = anEpochNumber,
@@ -337,7 +346,7 @@ private[availability] trait AvailabilityModuleTestUtils { self: BftSequencerBase
   protected val AnotherBatchReadyForOrdering6NodesQuorumNodes0And4To6Votes =
     AnotherBatchId -> DisseminationStatus
       .InProgress(
-        Membership.forTesting(Node0, OrderingTopologyNodes0To6),
+        MembershipForTesting(Node0, OrderingTopologyNodes0To6),
         Traced(AnotherBatchId),
         acks = ProofOfAvailability6NodesQuorumVotesNodes0And4To6InTopology.acks.toSet,
         epochNumber = anEpochNumber,
@@ -429,7 +438,7 @@ private[availability] trait AvailabilityModuleTestUtils { self: BftSequencerBase
     )
     val membership =
       customMembership.getOrElse(
-        Membership.forTesting(
+        MembershipForTesting(
           myId,
           otherNodes,
           sequencingParameters = Some(
@@ -491,13 +500,14 @@ private[availability] trait AvailabilityModuleTestUtils { self: BftSequencerBase
     RemoteDissemination.RemoteBatchAcknowledged.create(
       ABatchId,
       from = node(idx),
-      Signature.noSignature,
+      TestSignatures.noSignature,
     )
 
   protected def newMockCrypto: CryptoProvider[ProgrammableUnitTestEnv] = {
     val cryptoProvider = mock[CryptoProvider[ProgrammableUnitTestEnv]]
+    when(cryptoProvider.psid).thenReturn(testPsid)
     when(cryptoProvider.signHash(any[Hash], any[String])(any[TraceContext], any[MetricsContext]))
-      .thenReturn(() => Right(Signature.noSignature))
+      .thenReturn(() => Right(TestSignatures.noSignature))
     cryptoProvider
   }
 

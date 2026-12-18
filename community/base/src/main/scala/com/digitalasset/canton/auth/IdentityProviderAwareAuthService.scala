@@ -12,6 +12,7 @@ import com.daml.jwt.{
   JwtVerifier,
   PartyJWTPayload,
   StandardJWTPayload,
+  WithExecuteUnsafe,
   Error as JwtError,
 }
 import com.digitalasset.canton.logging.{LoggingContextWithTrace, NamedLoggerFactory, NamedLogging}
@@ -34,7 +35,8 @@ class IdentityProviderAwareAuthService(
 )(implicit
     executionContext: ExecutionContext
 ) extends AuthService
-    with NamedLogging {
+    with NamedLogging
+    with WithExecuteUnsafe {
 
   def decodeToken(
       authToken: Option[String],
@@ -58,7 +60,9 @@ class IdentityProviderAwareAuthService(
   )(implicit traceContext: TraceContext): Future[ClaimSet] =
     for {
       token <- toFuture(JwtFromBearerHeader(header))
-      decodedJWT <- Future(JWT.decode(token))
+      decodedJWT <- toFuture(
+        executeUnsafe(JWT.decode(token), Symbol("IdentityProviderAwareAuthService.decode"))
+      )
       claims <- extractClaims(
         token,
         Option(decodedJWT.getIssuer),
@@ -78,16 +82,19 @@ class IdentityProviderAwareAuthService(
           identityProviderConfig <- identityProviderConfigLoader
             .getIdentityProviderConfig(issuer)(LoggingContextWithTrace(loggerFactory))
           verifier <- jwtVerifierLoader.loadJwtVerifier(
-            jwksUrl = identityProviderConfig.jwksUrl,
+            jwksUrl = identityProviderConfig.jwksUrl.toJwksUrl,
             keyId,
           )
           decodedJwt <- verifyToken(token, verifier)
           payload <- Future(
-            parse(decodedJwt.payload, targetAudience = identityProviderConfig.audience)
+            parse(
+              decodedJwt.payload,
+              targetAudience = identityProviderConfig.audience.map(_.unwrap),
+            )
           )
           // TODO (i#33090): remove together with the scope-only token format
           _ <- toFuture(AuthServiceJWT.rejectScopeOnlyJwtUnlessEnabled(payload, enableScopeOnlyJwt))
-          _ <- checkAudience(payload, identityProviderConfig.audience)
+          _ <- checkAudience(payload, identityProviderConfig.audience.map(_.unwrap))
           jwtPayload <- parsePayload(payload)
         } yield toAuthenticatedUser(jwtPayload, identityProviderConfig.identityProviderId)
     }

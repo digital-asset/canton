@@ -3,7 +3,9 @@
 
 package com.digitalasset.canton.auth
 
+import cats.Eq
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.daml.jwt.JwtTimestampLeeway
 import com.digitalasset.canton.LfLedgerString
 import com.digitalasset.canton.tea.AccountId
@@ -80,6 +82,8 @@ final case class ClaimDebitTrafficFromAccount(accountId: AccountId) extends Clai
 final case class ClaimApiArea(area: ClaimApiArea.Area) extends Claim
 
 object ClaimApiArea {
+  implicit val eqArea: Eq[Area] = Eq.fromUniversalEquals
+
   trait Verb {
     def toString: String
   }
@@ -481,13 +485,13 @@ object ClaimSet {
 
     def validForParticipant(id: String): Either[AuthorizationError, Unit] =
       participantId match {
-        case Some(p) if p != id => Left(AuthorizationError.InvalidParticipant(p, id))
+        case Some(p) if p =!= id => Left(AuthorizationError.InvalidParticipant(p, id))
         case _ => Right(())
       }
 
     def validForUser(id: String): Either[AuthorizationError, Unit] =
       userId match {
-        case Some(a) if a != id => Left(AuthorizationError.InvalidUser(a, id))
+        case Some(a) if a =!= id => Left(AuthorizationError.InvalidUser(a, id))
         case _ => Right(())
       }
 
@@ -525,7 +529,7 @@ object ClaimSet {
       Either.cond(
         claims.exists {
           case ClaimActAsAnyParty => true
-          case ClaimActAsParty(p) if p == party => true
+          case ClaimActAsParty(p) if party === p => true
           case _ => false
         },
         (),
@@ -540,8 +544,8 @@ object ClaimSet {
         claims.exists {
           case ClaimActAsAnyParty => true
           case ClaimReadAsAnyParty => true
-          case ClaimActAsParty(p) if p == party => true
-          case ClaimReadAsParty(p) if p == party => true
+          case ClaimActAsParty(p) if party === p => true
+          case ClaimReadAsParty(p) if party === p => true
           case _ => false
         },
         (),
@@ -570,8 +574,8 @@ object ClaimSet {
         claims.exists {
           case ClaimActAsAnyParty => true
           case ClaimExecuteAsAnyParty => true
-          case ClaimActAsParty(p) if p == party => true
-          case ClaimExecuteAsParty(p) if p == party => true
+          case ClaimActAsParty(p) if party === p => true
+          case ClaimExecuteAsParty(p) if party === p => true
           case _ => false
         },
         (),
@@ -588,7 +592,7 @@ object ClaimSet {
     ): Either[AuthorizationError, Unit] = {
       val hasDebitClaim = claims.exists {
         case ClaimDebitTrafficFromAnyAccount => true
-        case ClaimDebitTrafficFromAccount(a) if a.unwrap == accountId => true
+        case ClaimDebitTrafficFromAccount(a) if a.unwrap === accountId => true
         case _ => false
       }
       Either.cond(
@@ -638,9 +642,9 @@ object ClaimSet {
           case ClaimActAsAnyParty => true
           case ClaimReadAsAnyParty => true
           case ClaimExecuteAsAnyParty => true
-          case ClaimActAsParty(p) if p == party => true
-          case ClaimReadAsParty(p) if p == party => true
-          case ClaimExecuteAsParty(p) if p == party => true
+          case ClaimActAsParty(p) if party === p => true
+          case ClaimReadAsParty(p) if party === p => true
+          case ClaimExecuteAsParty(p) if party === p => true
           case _ => false
         },
         (),
@@ -652,7 +656,7 @@ object ClaimSet {
       Either.cond(
         claims.exists {
           case ClaimApiArea(allowedArea) =>
-            allowedArea == want || allowedArea.implies.contains(want)
+            allowedArea === want || allowedArea.implies.contains(want)
           case _ => false
         },
         (),

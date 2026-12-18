@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.bindings.p2p.grpc
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.logging.pretty.{
   Pretty,
   PrettyPrintingCompanion,
@@ -36,6 +37,7 @@ import java.util.concurrent.atomic.AtomicReference
 class P2PGrpcConnectionState(
     private val thisNode: BftNodeId, // Useful when debugging
     override val loggerFactory: NamedLoggerFactory,
+    rejectConflictingEndpointAssociations: Boolean = true,
 ) extends P2PConnectionState
     with NamedLogging
     with NamedLoggingUtils
@@ -44,6 +46,23 @@ class P2PGrpcConnectionState(
   import P2PGrpcConnectionState.*
 
   private val stateRef = new AtomicReference(State())
+
+  // Registered once by the connection manager, which is built after this state: closing a displaced
+  //  ref does not stop its already registered outgoing connection attempt, so the manager must
+  //  cancel it for the given endpoints.
+  private val displacedEndpointRefsListener =
+    new SingleUseCell[(Seq[P2PEndpoint.Id], TraceContext) => Unit]
+
+  private[grpc] def registerDisplacedEndpointRefsListener(
+      listener: (Seq[P2PEndpoint.Id], TraceContext) => Unit
+  ): Unit =
+    if (displacedEndpointRefsListener.putIfAbsent(listener).isDefined)
+      throw new IllegalStateException("A displaced endpoint refs listener is already registered")
+
+  private def onEndpointRefsDisplaced(endpointIds: Seq[P2PEndpoint.Id])(implicit
+      traceContext: TraceContext
+  ): Unit =
+    displacedEndpointRefsListener.get.foreach(_(endpointIds, traceContext))
 
   override def prettyCompanion: PrettyPrintingCompanion[P2PGrpcConnectionState] =
     P2PGrpcConnectionState
@@ -59,15 +78,15 @@ class P2PGrpcConnectionState(
       p2pEndpointIdToNetworkRef.map { case (p2pEndpointId, _) =>
         Some(p2pEndpointId) -> None
       } ++
-        // All authenticated endpoints
+        // All endpoint identity bindings, including those without a sender
         p2pEndpointIdToBftNodeId
           .map { case (p2pEndpointId, bftNodeId) =>
             Some(p2pEndpointId) -> Some(bftNodeId)
           }
-    ).toMap.toSeq // Convert to a map to deduplicate endpoint IDs, keeping the authenticated ones in case they appear in both
+    ).toMap.toSeq // Deduplicate endpoint IDs, keeping the identity binding when present
     val result =
       endpoints ++
-        // All the BFT node IDs with a network ref (authenticated) but without an endpoint
+        // All the BFT node IDs with a network ref but without an endpoint
         bftNodeIdToNetworkRef.keys
           .filterNot(p2pEndpointIdToBftNodeId.values.toSeq.contains)
           .map(bftNodeId => None -> Some(bftNodeId))
@@ -92,7 +111,7 @@ class P2PGrpcConnectionState(
       .getOrElse(p2pEndpointIdToNetworkRef.contains(p2pEndpointId))
   }
 
-  override def isConnected(p2pAddressId: P2PAddress.Id)(implicit
+  override def hasSender(p2pAddressId: P2PAddress.Id)(implicit
       traceContext: TraceContext
   ): Boolean = {
     val state = stateRef.get()
@@ -107,6 +126,18 @@ class P2PGrpcConnectionState(
 
   override def getBftNodeId(p2pEndpointId: P2PEndpoint.Id): Option[BftNodeId] =
     stateRef.get().p2pEndpointIdToBftNodeId.get(p2pEndpointId)
+
+  override def hasAuthenticatedSender(
+      p2pEndpointId: Option[P2PEndpoint.Id],
+      nodeId: BftNodeId,
+  ): Boolean = {
+    val state = stateRef.get()
+    // A live sender is required (a retained binding or ref is not enough), and a given endpoint
+    //  must still be bound to this node, so that a stale `Authenticated(node, endpoint)` event
+    //  that was queued before the endpoint was rebound or removed doesn't count as authenticated.
+    state.bftNodeIdToPeerSender.contains(nodeId) &&
+    p2pEndpointId.forall(id => state.p2pEndpointIdToBftNodeId.get(id).contains(nodeId))
+  }
 
   override def getNetworkRef(bftNodeId: BftNodeId): Option[P2PNetworkRef[BftOrderingMessage]] =
     stateRef.get().bftNodeIdToNetworkRef.get(bftNodeId)
@@ -188,7 +219,12 @@ class P2PGrpcConnectionState(
               )
             ) { case (endpointId, nodeId) =>
               val (newState, association) =
-                state.associateP2PEndpointIdToBftNodeId(thisNode, endpointId, nodeId)
+                state.associateP2PEndpointIdToBftNodeId(
+                  thisNode,
+                  endpointId,
+                  nodeId,
+                  rejectConflictingEndpointAssociations,
+                )
               val (_, _, result, refsToClose) = association.result
               newState -> ResultWithLogs(
                 (
@@ -200,25 +236,33 @@ class P2PGrpcConnectionState(
             }
       }
       .logAndExtract(logger, prefix = s"Associating $p2pAddress for its owning network ref: ")
-    closeDuplicateNetworkRefs(refsToClose)
+    closeDuplicateNetworkRefs(refsToClose, p2pAddress.maybeP2PEndpoint.map(_.id))
     result
   }
 
+  // `outgoingAttemptCompleting` is set only when the endpoint's own outgoing attempt is the one
+  //  authenticating; an incoming connection advertising the endpoint does not complete it.
   def associateP2PEndpointIdToBftNodeId(
       p2pEndpointId: P2PEndpoint.Id,
       bftNodeId: BftNodeId,
+      outgoingAttemptCompleting: Boolean = false,
   )(implicit traceContext: TraceContext): P2PEndpointIdAssociationResult[Unit] = {
     val (prevState, newState, result, refsToClose) =
       AtomicUtil
         .updateAndGetComputed(stateRef)(
-          _.associateP2PEndpointIdToBftNodeId(thisNode, p2pEndpointId, bftNodeId)
+          _.associateP2PEndpointIdToBftNodeId(
+            thisNode,
+            p2pEndpointId,
+            bftNodeId,
+            rejectConflictingEndpointAssociations,
+          )
         )
         .logAndExtract(
           logger,
           prefix = s"Associating P2P endpoint $p2pEndpointId to BFT node ID $bftNodeId: ",
         )
 
-    closeDuplicateNetworkRefs(refsToClose)
+    closeDuplicateNetworkRefs(refsToClose, Option.when(outgoingAttemptCompleting)(p2pEndpointId))
     if (result.getOrElse(false)) { // Changes made
       val trimmedPrevState = prevState.only(p2pEndpointId, bftNodeId)
       val trimmedNewState = newState.only(p2pEndpointId, bftNodeId)
@@ -235,15 +279,29 @@ class P2PGrpcConnectionState(
     result.map(_ => ())
   }
 
+  // Closes the duplicate refs left after consolidating endpoints onto one node ref.
+  //
+  //  Closing a ref only stops its actor; the endpoint's connect worker (the gRPC dial and its retry
+  //  loop) is registered separately in the connection manager and would keep retrying with no ref
+  //  owning it. So the manager is also told which endpoints lost their ref, so that it stops their
+  //  workers (see `registerDisplacedEndpointRefsListener`).
+  //
+  //  The endpoint whose own outgoing attempt is completing authentication is excluded: that
+  //  attempt is the one now being established and must not be cancelled.
   private def closeDuplicateNetworkRefs(
-      refsToClose: Iterable[(P2PEndpoint.Id, P2PNetworkRef[BftOrderingMessage])]
-  )(implicit traceContext: TraceContext): Unit =
+      refsToClose: Iterable[(P2PEndpoint.Id, P2PNetworkRef[BftOrderingMessage])],
+      authenticatingEndpointIdO: Option[P2PEndpoint.Id],
+  )(implicit traceContext: TraceContext): Unit = {
     refsToClose.foreach { case (endpointId, networkRef) =>
       logger.info(
         s"Closing duplicate network ref ${objId(networkRef)} for endpoint $endpointId after re-association"
       )
       networkRef.close()
     }
+    val displacedSiblings =
+      refsToClose.view.map(_._1).filterNot(authenticatingEndpointIdO.contains).toSeq.distinct
+    if (displacedSiblings.nonEmpty) onEndpointRefsDisplaced(displacedSiblings)
+  }
 
   /** Adds a new sender or completes the endpoint information if already present, returning `false`
     * in that case; called by the connection manager when a new P2P connection is established.
@@ -276,8 +334,10 @@ class P2PGrpcConnectionState(
     }
   }
 
+  @SuppressWarnings(Array("org.wartremover.warts.Equals"))
   override def addNetworkRefIfMissing(
-      p2pAddressId: P2PAddress.Id
+      p2pAddressId: P2PAddress.Id,
+      requireLiveSender: Boolean,
   )(
       actionIfPresent: () => Unit
   )(
@@ -307,7 +367,7 @@ class P2PGrpcConnectionState(
 
     val (prevState, newState, created) =
       AtomicUtil.updateAndGetComputed(stateRef)(
-        _.addNetworkRefIfMissing(p2pAddressId, () => getOrCreateNetworkRef())
+        _.addNetworkRefIfMissing(p2pAddressId, () => getOrCreateNetworkRef(), requireLiveSender)
       )
 
     if (!created) {
@@ -331,6 +391,22 @@ class P2PGrpcConnectionState(
         logger.debug(s"Created network ref ${objId(networkRef)} for $p2pAddressId, starting it")
         networkRef.startConnection()
       }
+      // A node ref replaces the endpoint-local refs of its endpoints. Closing a displaced ref does
+      //  not stop its connect worker, so the manager is notified via `onEndpointRefsDisplaced`
+      //  to stop the workers that no longer have an owning ref; otherwise they would keep
+      //  retrying their connection.
+      val remainingRefs =
+        newState.p2pEndpointIdToNetworkRef.values ++ newState.bftNodeIdToNetworkRef.values
+      val displaced = prevState.p2pEndpointIdToNetworkRef.view.filterNot { case (_, ref) =>
+        remainingRefs.exists(_ eq ref)
+      }.toSeq
+      displaced.foreach { case (endpointId, displacedRef) =>
+        logger.info(
+          s"Closing network ref ${objId(displacedRef)} for $endpointId, displaced by the new ref for $p2pAddressId"
+        )
+        displacedRef.close()
+      }
+      if (displaced.nonEmpty) onEndpointRefsDisplaced(displaced.map(_._1))
       val trimmedPrevState = prevState.only(p2pAddressId)
       val trimmedNewState = newState.only(p2pAddressId)
       logger.info(
@@ -341,6 +417,7 @@ class P2PGrpcConnectionState(
   }
 
   /** Tears down the connection identified by `p2pAddressId` and returns:
+    *
     *   - the sender that was associated with the underlying peer (if any), so the caller can
     *     complete it;
     *   - all endpoint IDs known to have been affected by the shutdown, i.e., the endpoints that
@@ -352,12 +429,15 @@ class P2PGrpcConnectionState(
     *
     * When `expectedNetworkRefO` is supplied, teardown is conditional on that ref still owning the
     * address. The ownership check and cleanup are atomic, so a stopping actor cannot erase a
-    * replacement ref without closing it.
+    * replacement ref without closing it. `clearEndpointAssociations` removes only the requested
+    * endpoint's identity binding, and only when refs are also cleared. A node-addressed shutdown
+    * never removes endpoint identity bindings.
     */
   def shutdownConnectionAndReturnPeerSender(
       p2pAddressId: P2PAddress.Id,
       clearNetworkRefAssociations: Boolean,
       closeNetworkRef: Boolean,
+      clearEndpointAssociations: Boolean,
       expectedNetworkRefO: Option[P2PNetworkRef[BftOrderingMessage]] = None,
   )(implicit traceContext: TraceContext): (Option[PeerSender], Seq[P2PEndpoint.Id]) = {
     require(
@@ -373,6 +453,7 @@ class P2PGrpcConnectionState(
               p2pAddressId,
               clearNetworkRefAssociations,
               closeNetworkRef,
+              clearEndpointAssociations,
             )
           else
             state -> ResultWithLogs(
@@ -410,14 +491,14 @@ class P2PGrpcConnectionState(
   def shutdownAndCleanupActiveConnectionAndReturnEndpointIds(
       peerSender: PeerSender
   )(implicit traceContext: TraceContext): Seq[P2PEndpoint.Id] = {
-    val (prevState, newState, networkRefO, endpointIds) =
+    val (prevState, newState, networkRefs, endpointIds) =
       AtomicUtil
         .updateAndGetComputed(stateRef)(_.clearActiveConnectionState(peerSender))
         .logAndExtract(
           logger,
           prefix = s"Shutting down and cleaning up active connection of sender $peerSender: ",
         )
-    networkRefO.foreach { networkRef =>
+    networkRefs.foreach { networkRef =>
       logger.info(
         s"Closing network ref ${objId(networkRef)} for $peerSender as part of connection shutdown and cleanup"
       )
@@ -496,6 +577,7 @@ object P2PGrpcConnectionState extends PrettyPrintingCompanion[P2PGrpcConnectionS
         thisNode: BftNodeId,
         p2pEndpointId: P2PEndpoint.Id,
         bftNodeId: BftNodeId,
+        rejectConflictingEndpointAssociations: Boolean,
     ): (
         State,
         ResultWithLogs[
@@ -515,13 +597,12 @@ object P2PGrpcConnectionState extends PrettyPrintingCompanion[P2PGrpcConnectionS
         copy(p2pEndpointIdToBftNodeId =
           p2pEndpointIdToBftNodeId
             .updatedWith(p2pEndpointId) {
-              // The self-association check must come before handling an existing association:
-              //  since re-association is allowed, an endpoint previously associated with a peer
-              //  that later resolves to this node would otherwise be silently re-associated to
-              //  this node, and the connection wouldn't be shut down as a self-connection.
-              //
+              // Check self-association before the conflict case below: a self-claim on an already
+              //  bound endpoint would otherwise be reported as an identity conflict (and counted as
+              //  equivocation) instead of triggering the self-connection handling, and with
+              //  conflict checks disabled it would rebind the endpoint to this node.
               //  Any existing association is left untouched, i.e., the association is refused.
-              case previousBftNodeIdO if bftNodeId == thisNode =>
+              case previousBftNodeIdO if bftNodeId === thisNode =>
                 result = Left(
                   P2PConnectionState.Error
                     .CannotAssociateP2PEndpointIdsToSelf(p2pEndpointId, thisNode)
@@ -534,8 +615,21 @@ object P2PGrpcConnectionState extends PrettyPrintingCompanion[P2PGrpcConnectionS
                     )
                 logLevel = Level.WARN
                 previousBftNodeIdO
+              case Some(previousBftNodeId)
+                  if rejectConflictingEndpointAssociations && previousBftNodeId =!= bftNodeId =>
+                result = Left(
+                  P2PConnectionState.Error.P2PEndpointIdAlreadyAssociated(
+                    p2pEndpointId,
+                    previousBftNodeId,
+                    bftNodeId,
+                  )
+                )
+                annotation =
+                  s"Not associating $p2pEndpointId to $bftNodeId: it is already associated with $previousBftNodeId"
+                logLevel = Level.INFO
+                Some(previousBftNodeId)
               case Some(previousBftNodeId) =>
-                if (previousBftNodeId == bftNodeId) {
+                if (previousBftNodeId === bftNodeId) {
                   annotation =
                     s"Endpoint $p2pEndpointId already associated with $previousBftNodeId, no change"
                 } else {
@@ -552,8 +646,12 @@ object P2PGrpcConnectionState extends PrettyPrintingCompanion[P2PGrpcConnectionS
                 Some(bftNodeId)
             }
         )
-      if (result.getOrElse(false)) { // Whether changes were made
-        val consolidateResult = updatedState.consolidateNetworkRefs(bftNodeId)
+      // Also consolidate when the binding was retained across a transport cleanup that removed the
+      //  node's ref, so that the endpoint that just authenticated provides the node's ref.
+      if (
+        result.isRight && (result.getOrElse(false) || !bftNodeIdToNetworkRef.contains(bftNodeId))
+      ) {
+        val consolidateResult = updatedState.consolidateNetworkRefs(bftNodeId, p2pEndpointId)
         updatedState = consolidateResult._1
         refsToClose = consolidateResult._2
       }
@@ -615,6 +713,7 @@ object P2PGrpcConnectionState extends PrettyPrintingCompanion[P2PGrpcConnectionS
         p2pAddressId: P2PAddress.Id,
         clearNetworkRefAssociations: Boolean,
         closeNetworkRef: Boolean,
+        clearEndpointAssociations: Boolean,
     ): (
         State,
         ResultWithLogs[
@@ -635,7 +734,7 @@ object P2PGrpcConnectionState extends PrettyPrintingCompanion[P2PGrpcConnectionS
           //  when the sender is torn down.
           val associatedEndpointIds =
             p2pEndpointIdToBftNodeId.collect {
-              case (endpointId, nodeId) if nodeId == bftNodeId => endpointId
+              case (endpointId, nodeId) if nodeId === bftNodeId => endpointId
             }.toSeq
           // Remove the BFT node ID and its associated sender
           val unassociateR = unassociateAndReturnPeerSender(bftNodeId)
@@ -643,21 +742,9 @@ object P2PGrpcConnectionState extends PrettyPrintingCompanion[P2PGrpcConnectionS
           val cleanupR =
             newState.cleanupNetworkRef(bftNodeId, clearNetworkRefAssociations, closeNetworkRef)
           val (cleanedState, networkRefO) = cleanupR.result
-          // When clearing associations, also clear the endpoint-to-node mappings for this node,
-          //  so that `isDefined(endpointId)` reflects the shutdown (`cleanupNetworkRef` only
-          //  touches the network ref maps): otherwise, a subsequent admin re-add of the same
-          //  endpoint would find a stale mapping and skip reconnecting.
-          val updatedState =
-            if (clearNetworkRefAssociations)
-              cleanedState.copy(
-                p2pEndpointIdToBftNodeId = cleanedState.p2pEndpointIdToBftNodeId.filterNot {
-                  case (_, nodeId) => nodeId == bftNodeId
-                }
-              )
-            else cleanedState
-          updatedState ->
+          cleanedState ->
             ResultWithLogs(
-              (prevState, updatedState, peerSenderO, networkRefO, associatedEndpointIds),
+              (prevState, cleanedState, peerSenderO, networkRefO, associatedEndpointIds),
               ResultWithLogs.prefixLogsWith(
                 s"Shutdown connection for $bftNodeId",
                 ResultWithLogs.prefixLogsWith(
@@ -716,11 +803,43 @@ object P2PGrpcConnectionState extends PrettyPrintingCompanion[P2PGrpcConnectionS
                   }
                 }
             } { bftNodeId =>
-              // Recur to the other case, which will also return all endpoints associated with the node
-              shutdownConnectionAndReturnPeerSender(
-                Right(bftNodeId),
-                clearNetworkRefAssociations,
-                closeNetworkRef,
+              // Tear down the shared transport and report every affected endpoint. The teardown
+              //  keeps all pins (`clearEndpointAssociations = false`); only the explicitly
+              //  requested endpoint's pin is removed below, and sibling endpoints keep theirs.
+              val (cleanedState, ResultWithLogs((prevState, _, senderO, refO, endpoints), logs*)) =
+                shutdownConnectionAndReturnPeerSender(
+                  Right(bftNodeId),
+                  clearNetworkRefAssociations,
+                  closeNetworkRef,
+                  clearEndpointAssociations = false,
+                )
+              // While the node has no live ref, a pinned endpoint dials through its own ref.
+              val ownRefO =
+                if (clearNetworkRefAssociations && refO.isEmpty)
+                  cleanedState.p2pEndpointIdToNetworkRef.get(p2pEndpointId)
+                else None
+              val refCleanedState =
+                ownRefO.fold(cleanedState)(_ =>
+                  cleanedState.copy(p2pEndpointIdToNetworkRef =
+                    cleanedState.p2pEndpointIdToNetworkRef.removed(p2pEndpointId)
+                  )
+                )
+              val updatedState =
+                if (clearNetworkRefAssociations && clearEndpointAssociations)
+                  refCleanedState.copy(
+                    p2pEndpointIdToBftNodeId =
+                      refCleanedState.p2pEndpointIdToBftNodeId.removed(p2pEndpointId)
+                  )
+                else refCleanedState
+              updatedState -> ResultWithLogs(
+                (
+                  prevState,
+                  updatedState,
+                  senderO,
+                  refO.orElse(ownRefO.filter(_ => closeNetworkRef)),
+                  endpoints,
+                ),
+                logs*
               )
             }
       }
@@ -750,7 +869,7 @@ object P2PGrpcConnectionState extends PrettyPrintingCompanion[P2PGrpcConnectionS
               this,
               updatedState,
               p2pEndpointIdToBftNodeId.collect {
-                case (endpointId, nodeId) if nodeId == bftNodeId => endpointId
+                case (endpointId, nodeId) if nodeId === bftNodeId => endpointId
               }.toSeq,
             ),
             Level.DEBUG -> (() => s"Removed peer sender $bftNodeId <-> $peerSender"),
@@ -764,49 +883,42 @@ object P2PGrpcConnectionState extends PrettyPrintingCompanion[P2PGrpcConnectionS
     def addNetworkRefIfMissing(
         p2pAddressId: P2PAddress.Id,
         getOrCreateNetworkRef: () => P2PNetworkRef[BftOrderingMessage],
+        requireLiveSender: Boolean,
     ): (State, (State, State, Boolean)) =
       p2pAddressId match {
         case Left(p2pEndpointId) =>
-          // Check if the endpoint ID is indirectly associated with a network ref via BFT node ID
+          // A retained identity binding is not a routing alias: only a live node ref covers the
+          //  endpoint. Otherwise each endpoint dials through its own ref, so that a down endpoint
+          //  cannot hide other reachable endpoints of the same peer. The refs are consolidated
+          //  once one of the endpoints authenticates.
           p2pEndpointIdToBftNodeId
             .get(p2pEndpointId)
-            .fold(
-              // If no BFT node ID is associated, check if the endpoint ID is directly associated with a network ref
-              p2pEndpointIdToNetworkRef
-                .get(p2pEndpointId)
-                .fold {
-                  val updatedState =
-                    copy(p2pEndpointIdToNetworkRef =
-                      p2pEndpointIdToNetworkRef
-                        .updated(
-                          p2pEndpointId,
-                          getOrCreateNetworkRef(),
-                        )
-                    )
-                  updatedState ->
-                    (
-                      this,
-                      updatedState,
-                      true,
-                    )
-                } { _ =>
-                  this ->
-                    (this, this, false)
-                }
-            ) { bftNodeId =>
-              // If the endpoint ID is associated with a BFT node ID, add the network ref
-              //  for the BFT node ID.
-              addNetworkRefForBftNodeIdIfMissing(
-                bftNodeId,
-                getOrCreateNetworkRef,
-              )
+            .flatMap(bftNodeIdToNetworkRef.get)
+            .orElse(p2pEndpointIdToNetworkRef.get(p2pEndpointId))
+            .fold {
+              val updatedState =
+                copy(p2pEndpointIdToNetworkRef =
+                  p2pEndpointIdToNetworkRef.updated(p2pEndpointId, getOrCreateNetworkRef())
+                )
+              updatedState -> (this, updatedState, true)
+            } { _ =>
+              this -> (this, this, false)
             }
 
         case Right(bftNodeId) =>
-          addNetworkRefForBftNodeIdIfMissing(
-            bftNodeId,
-            getOrCreateNetworkRef,
-          )
+          // On PV36/37 an incoming connection authenticates without an endpoint, so its node ref
+          //  has no address to dial. Installing it replaces the dialing refs of the node's pinned
+          //  endpoints, which would leave nothing able to reconnect if that connection is gone.
+          //  An `Authenticated` event can be handled after its connection has already
+          //  disconnected, so, if requested, install the ref only while the node has a live
+          //  sender. The check and the installation happen in the same atomic state update.
+          if (requireLiveSender && !bftNodeIdToPeerSender.contains(bftNodeId))
+            this -> (this, this, false)
+          else
+            addNetworkRefForBftNodeIdIfMissing(
+              bftNodeId,
+              getOrCreateNetworkRef,
+            )
       }
 
     // Associates a new network ref to the BFT node ID if one does not exist already,
@@ -829,7 +941,7 @@ object P2PGrpcConnectionState extends PrettyPrintingCompanion[P2PGrpcConnectionS
         .fold {
           val networkRef = getOrCreateNetworkRef()
           val associatedEndpointIds =
-            p2pEndpointIdToBftNodeId.filter(_._2 == bftNodeId).keys
+            p2pEndpointIdToBftNodeId.filter(_._2 === bftNodeId).keys
           val updatedState =
             copy(
               bftNodeIdToNetworkRef = bftNodeIdToNetworkRef.updated(bftNodeId, networkRef),
@@ -848,20 +960,23 @@ object P2PGrpcConnectionState extends PrettyPrintingCompanion[P2PGrpcConnectionS
     // Returns the new state with a single network ref for the node ID and all the endpoints known to be
     //  associated to it, and the network refs to close, if any duplicates were replaced.
     private def consolidateNetworkRefs(
-        bftNodeId: BftNodeId
+        bftNodeId: BftNodeId,
+        authenticatedEndpointId: P2PEndpoint.Id,
     ): (State, Iterable[(P2PEndpoint.Id, P2PNetworkRef[BftOrderingMessage])]) = {
       val p2pEndpointIds =
         p2pEndpointIdToBftNodeId
           .collect {
-            case (endpointId, nodeId) if nodeId == bftNodeId => endpointId
+            case (endpointId, nodeId) if nodeId === bftNodeId => endpointId
           }
 
-      // Prioritize the network ref already associated to the node ID (potentially an incoming connection), if any.
+      // Prioritize the network ref already associated to the node ID (potentially
+      //  an incoming connection), if any.
       val maybeExistingNetworkRefAssociatedToNodeIdOrElseEndpoint =
         bftNodeIdToNetworkRef
           .get(bftNodeId)
           .orElse(
-            p2pEndpointIds.view
+            // Prefer the ref of the endpoint that just authenticated over those of its siblings.
+            (authenticatedEndpointId +: p2pEndpointIds.toSeq).view
               .flatMap(p2pEndpointIdToNetworkRef.get)
               .headOption
           )
@@ -880,6 +995,7 @@ object P2PGrpcConnectionState extends PrettyPrintingCompanion[P2PGrpcConnectionS
 
     // Returns the new state with a network ref associated to the endpoints
     //  and the network refs to close, if any duplicates were replaced.
+    @SuppressWarnings(Array("org.wartremover.warts.Equals"))
     private def updateEndpointsNetworkRef(
         p2pEndpointIds: Iterable[P2PEndpoint.Id],
         selectedNetworkRef: P2PNetworkRef[BftOrderingMessage],
@@ -903,7 +1019,7 @@ object P2PGrpcConnectionState extends PrettyPrintingCompanion[P2PGrpcConnectionS
         // Duplicated refs to close
         (for ((p2pEndpointId, networkRef) <- previousAssociatedRefs) yield {
           Option.when(
-            networkRef != selectedNetworkRef
+            networkRef ne selectedNetworkRef
           )(p2pEndpointId -> networkRef)
         }).flatten
     }
@@ -949,14 +1065,13 @@ object P2PGrpcConnectionState extends PrettyPrintingCompanion[P2PGrpcConnectionS
           )
         }
 
-    // Completely clear the state for a connection with a sender (i.e., active); this is used to clean up
-    //  incoming P2P connections that are closed by the counterparty.
+    // Clear the active incoming transport while retaining its endpoint identity bindings.
     def clearActiveConnectionState(
         peerSender: PeerSender
     ): (
         State,
         ResultWithLogs[
-          (State, State, Option[P2PNetworkRef[BftOrderingMessage]], Seq[P2PEndpoint.Id])
+          (State, State, Seq[P2PNetworkRef[BftOrderingMessage]], Seq[P2PEndpoint.Id])
         ],
     ) =
       peerSenderToBftNodeId
@@ -966,7 +1081,7 @@ object P2PGrpcConnectionState extends PrettyPrintingCompanion[P2PGrpcConnectionS
             (
               this,
               this,
-              Option.empty[P2PNetworkRef[BftOrderingMessage]],
+              Seq.empty[P2PNetworkRef[BftOrderingMessage]],
               Seq.empty[P2PEndpoint.Id],
             ),
             Level.DEBUG -> (() =>
@@ -979,17 +1094,24 @@ object P2PGrpcConnectionState extends PrettyPrintingCompanion[P2PGrpcConnectionS
             cleanupNetworkRef(bftNodeId, clearNetworkRefAssociations = true, closeNetworkRef = true)
           val (updatedState2, ResultWithLogs((_, _, endpointIds), logs2*)) =
             updatedState1.unassociateSenderAndReturnEndpointIds(peerSender)
-          val (discardedEndpointToBftNodeId, updatedEndpointToBftNodeId) =
-            updatedState2.p2pEndpointIdToBftNodeId.partition { case (endpointId, nodeId) =>
-              endpointIds.contains(endpointId) && nodeId == bftNodeId
-            }
+          // Endpoint-local refs of the node's pinned endpoints may be idle (their attempt was
+          //  cancelled in favor of this sender) and would otherwise leave no node route and no
+          //  redial: remove and close them, so the disconnection re-arms a fresh ref.
+          val endpointLocalRefs =
+            updatedState2.p2pEndpointIdToNetworkRef.view
+              .filterKeys(endpointIds.contains)
+              .toSeq
           val updatedState3 =
-            updatedState2.copy(p2pEndpointIdToBftNodeId = updatedEndpointToBftNodeId)
+            updatedState2.copy(p2pEndpointIdToNetworkRef =
+              updatedState2.p2pEndpointIdToNetworkRef.removedAll(endpointLocalRefs.map(_._1))
+            )
+          val refsToClose =
+            networkRefO.toList ++ endpointLocalRefs.map(_._2)
           updatedState3 -> ResultWithLogs(
-            (this, updatedState3, networkRefO, discardedEndpointToBftNodeId.keys.toSeq),
+            (this, updatedState3, refsToClose, endpointIds),
             (logs1 ++ logs2 :+ Level.DEBUG -> (() =>
               s"Removed connection state for $peerSender <-> $bftNodeId " +
-                s"and cleaned up its associations with $endpointIds"
+                s"while retaining endpoint identity bindings for $endpointIds"
             ))*
           )
         }
@@ -1038,35 +1160,36 @@ object P2PGrpcConnectionState extends PrettyPrintingCompanion[P2PGrpcConnectionS
     def only(p2pEndpointId: P2PEndpoint.Id, bftNodeId: BftNodeId): State =
       copy(
         bftNodeIdToPeerSender = bftNodeIdToPeerSender.filter { case (nodeId, _) =>
-          nodeId == bftNodeId
+          nodeId === bftNodeId
         },
         peerSenderToBftNodeId = peerSenderToBftNodeId.filter { case (_, nodeId) =>
-          nodeId == bftNodeId
+          nodeId === bftNodeId
         },
         p2pEndpointIdToBftNodeId = p2pEndpointIdToBftNodeId.filter { case (endpointId, nodeId) =>
-          endpointId == p2pEndpointId || nodeId == bftNodeId
+          endpointId === p2pEndpointId || nodeId === bftNodeId
         },
         bftNodeIdToNetworkRef = bftNodeIdToNetworkRef.filter { case (nodeId, _) =>
-          nodeId == bftNodeId
+          nodeId === bftNodeId
         },
         p2pEndpointIdToNetworkRef = p2pEndpointIdToNetworkRef.filter { case (endpointId, _) =>
-          endpointId == p2pEndpointId
+          endpointId === p2pEndpointId
         },
       )
 
+    @SuppressWarnings(Array("org.wartremover.warts.Equals"))
     def only(bftNodeId: BftNodeId, peerSender: PeerSender): State =
       copy(
         bftNodeIdToPeerSender = bftNodeIdToPeerSender.filter { case (nodeId, sender) =>
-          nodeId == bftNodeId || sender == peerSender
+          nodeId === bftNodeId || (sender eq peerSender)
         },
         peerSenderToBftNodeId = peerSenderToBftNodeId.filter { case (sender, nodeId) =>
-          nodeId == bftNodeId || sender == peerSender
+          nodeId === bftNodeId || (sender eq peerSender)
         },
         p2pEndpointIdToBftNodeId = p2pEndpointIdToBftNodeId.filter { case (_, nodeId) =>
-          nodeId == bftNodeId
+          nodeId === bftNodeId
         },
         bftNodeIdToNetworkRef = bftNodeIdToNetworkRef.filter { case (nodeId, _) =>
-          nodeId == bftNodeId
+          nodeId === bftNodeId
         },
         p2pEndpointIdToNetworkRef = p2pEndpointIdToNetworkRef.filter { case (endpointId, _) =>
           p2pEndpointIdToBftNodeId.get(endpointId).contains(bftNodeId)
@@ -1084,28 +1207,28 @@ object P2PGrpcConnectionState extends PrettyPrintingCompanion[P2PGrpcConnectionS
               p2pEndpointIdToBftNodeId.get(p2pEndpointId).contains(nodeId)
             },
             p2pEndpointIdToBftNodeId = p2pEndpointIdToBftNodeId.filter { case (endpointId, _) =>
-              endpointId == p2pEndpointId
+              endpointId === p2pEndpointId
             },
             bftNodeIdToNetworkRef = bftNodeIdToNetworkRef.filter { case (nodeId, _) =>
               p2pEndpointIdToBftNodeId.get(p2pEndpointId).contains(nodeId)
             },
             p2pEndpointIdToNetworkRef = p2pEndpointIdToNetworkRef.filter { case (endpointId, _) =>
-              endpointId == p2pEndpointId
+              endpointId === p2pEndpointId
             },
           )
         case Right(bftNodeId) =>
           copy(
             bftNodeIdToPeerSender = bftNodeIdToPeerSender.filter { case (nodeId, _) =>
-              nodeId == bftNodeId
+              nodeId === bftNodeId
             },
             peerSenderToBftNodeId = peerSenderToBftNodeId.filter { case (_, nodeId) =>
-              nodeId == bftNodeId
+              nodeId === bftNodeId
             },
             p2pEndpointIdToBftNodeId = p2pEndpointIdToBftNodeId.filter { case (_, nodeId) =>
-              nodeId == bftNodeId
+              nodeId === bftNodeId
             },
             bftNodeIdToNetworkRef = bftNodeIdToNetworkRef.filter { case (nodeId, _) =>
-              nodeId == bftNodeId
+              nodeId === bftNodeId
             },
             p2pEndpointIdToNetworkRef = p2pEndpointIdToNetworkRef.filter { case (endpointId, _) =>
               p2pEndpointIdToBftNodeId.get(endpointId).contains(bftNodeId)
@@ -1113,13 +1236,14 @@ object P2PGrpcConnectionState extends PrettyPrintingCompanion[P2PGrpcConnectionS
           )
       }
 
+    @SuppressWarnings(Array("org.wartremover.warts.Equals"))
     def only(peerSender: PeerSender): State =
       copy(
         bftNodeIdToPeerSender = bftNodeIdToPeerSender.filter { case (_, sender) =>
-          sender == peerSender
+          sender eq peerSender
         },
         peerSenderToBftNodeId = peerSenderToBftNodeId.filter { case (sender, _) =>
-          sender == peerSender
+          sender eq peerSender
         },
         p2pEndpointIdToBftNodeId = p2pEndpointIdToBftNodeId.filter { case (_, nodeId) =>
           peerSenderToBftNodeId.get(peerSender).contains(nodeId)

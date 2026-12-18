@@ -47,6 +47,7 @@ import com.digitalasset.canton.topology.transaction.checks.{
 }
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.LoggerUtil
+import com.digitalasset.canton.validation.ValidationParam
 import com.digitalasset.canton.version.ProtocolVersion
 import com.digitalasset.canton.{
   BaseTest,
@@ -252,6 +253,8 @@ class RequiredTopologyMappingChecksTest
       store: TopologyStore[SynchronizerStore],
       parameters: Option[StaticSynchronizerParameters],
       protocolVersion: ProtocolVersion,
+      namespaceDelegationLimit: ValidationParam[PositiveInt] =
+        NamespaceDelegation.maxDelegationsPerNamespace,
   ): RequiredTopologyMappingChecks =
     RequiredTopologyMappingChecks(
       parameters,
@@ -348,6 +351,7 @@ class RequiredTopologyMappingChecksTest
 
       },
       loggerFactory,
+      namespaceDelegationLimit,
     )
 
   "RequiredTopologyMappingChecks" when {
@@ -646,6 +650,93 @@ class RequiredTopologyMappingChecksTest
             ns1k1.mapping.namespace
           )
         )
+      }
+
+      val delegationLimit = PositiveInt.tryCreate(10)
+
+      // the root certificate and delegations to further keys, as many as a namespace can have
+      lazy val delegationsAtLimit: Seq[SignedTopologyTransaction[Replace, NamespaceDelegation]] =
+        ns1k1 +: (2 to delegationLimit.value).map(i =>
+          factory.mkAdd(
+            NamespaceDelegation.tryCreate(
+              ns1k1.mapping.namespace,
+              factory.genSignKey(s"delegate-$i"),
+              CanSignAllButNamespaceDelegations,
+            ),
+            factory.SigningKeys.key1,
+          )
+        )
+      lazy val delegationForNewKey = factory.mkAdd(
+        NamespaceDelegation.tryCreate(
+          ns1k1.mapping.namespace,
+          factory.genSignKey("new-delegate"),
+          CanSignAllButNamespaceDelegations,
+        ),
+        factory.SigningKeys.key1,
+      )
+      def mkChecksWith(
+          delegations: Seq[GenericSignedTopologyTransaction]
+      ): RequiredTopologyMappingChecks = {
+        val store = mk()._2
+        addToStore(store, delegations*)
+        mkChecks(
+          store,
+          Some(defaultStaticSynchronizerParameters),
+          testedProtocolVersion,
+          namespaceDelegationLimit =
+            ValidationParam(ProtocolVersion.namespaceDelegationLimit -> delegationLimit),
+        )
+      }
+
+      "Limit delegations" onlyRunWithOrGreaterThan ProtocolVersion.namespaceDelegationLimit when {
+
+        "accept a delegation for a new key below the limit of delegations per namespace" in {
+          val checks = mkChecksWith(delegationsAtLimit.dropRight(1))
+          checkTransaction(checks, delegationForNewKey) shouldBe Right(())
+        }
+
+        "reject a delegation for a new key at the limit of delegations per namespace, also for relaxed checks" in {
+          val checks = mkChecksWith(delegationsAtLimit)
+          val limitExceeded = Left(
+            TopologyTransactionRejection.RequiredMapping.NamespaceDelegationLimitExceeded(
+              ns1k1.mapping.namespace,
+              delegationLimit,
+            )
+          )
+          checkTransaction(checks, delegationForNewKey) shouldBe limitExceeded
+          checkTransaction(
+            checks,
+            delegationForNewKey,
+            relaxChecksForBackwardsCompatibility = true,
+          ) shouldBe limitExceeded
+        }
+
+        "accept replacing and removing a delegation at the limit of delegations per namespace" in {
+          val checks = mkChecksWith(delegationsAtLimit)
+          val existing = delegationsAtLimit.last
+          val replacement = factory.mkAdd(
+            NamespaceDelegation
+              .tryCreate(existing.mapping.namespace, existing.mapping.target, CanSignAllMappings),
+            factory.SigningKeys.key1,
+            serial = PositiveInt.two,
+          )
+          val removal = factory.mkRemove(
+            existing.mapping,
+            NonEmpty(Set, factory.SigningKeys.key1),
+            serial = PositiveInt.two,
+          )
+          checkTransaction(checks, replacement, Some(existing)) shouldBe Right(())
+          checkTransaction(checks, removal, Some(existing)) shouldBe Right(())
+        }
+      }
+
+      "Not limit delegations" onlyRunLessThan ProtocolVersion.namespaceDelegationLimit when {
+        "not limit the delegations per namespace on older protocol versions" in {
+          checkTransaction(
+            mkChecksWith(delegationsAtLimit),
+            delegationForNewKey,
+          ) shouldBe Right(())
+        }
       }
 
       "reject re-creation of an intermediate NSD if it has already been revoked" in {
@@ -1558,10 +1649,10 @@ class RequiredTopologyMappingChecksTest
     "validating the key count of key mappings" should {
       import factory.SigningKeys.{key1, key2, key3}
 
-      val limits = testedTopologyLimits.copy(maxSigningKeysPerEntity = PositiveInt.two)
-      // Only from ProtocolVersion.newBoundsOnPV37 can the topology limits differ from the default
+      val limits = testedTopologyLimits.limits.copy(maxSigningKeysPerEntity = PositiveInt.two)
+      // Only from ProtocolVersion.v37 can the topology limits differ from the default
       lazy val parameters = BaseTest.defaultStaticSynchronizerParametersWith(
-        protocolVersion = ProtocolVersion.newBoundsOnPV37,
+        protocolVersion = ProtocolVersion.v37,
         synchronizerLimits =
           defaultStaticSynchronizerParameters.synchronizerLimits.copy(topologyLimits = limits),
       )
@@ -1577,12 +1668,12 @@ class RequiredTopologyMappingChecksTest
         mkChecks(mk()._2, parameters, protocolVersion)
 
       "accept a mapping at the synchronizer's limit" in {
-        val checks = checksAt(ProtocolVersion.newBoundsOnPV37, Some(parameters))
+        val checks = checksAt(ProtocolVersion.v37, Some(parameters))
         checkTransaction(checks, partyToKeyMapping(NonEmpty(Seq, key1, key2))) shouldBe Either.unit
       }
 
-      "reject a mapping above the synchronizer's limit from ProtocolVersion.newBoundsOnPV37" in {
-        val checks = checksAt(ProtocolVersion.newBoundsOnPV37, Some(parameters))
+      "reject a mapping above the synchronizer's limit from ProtocolVersion.v37" in {
+        val checks = checksAt(ProtocolVersion.v37, Some(parameters))
         checkTransaction(checks, partyToKeyMapping(NonEmpty(Seq, key1, key2, key3))) shouldBe Left(
           TopologyTransactionRejection.RequiredMapping.InvalidTopologyMapping(
             s"At most ${limits.maxSigningKeysPerEntity} key(s) can be specified, got 3."
@@ -1591,7 +1682,7 @@ class RequiredTopologyMappingChecksTest
       }
 
       "reject an owner to key mapping above the synchronizer's limit" in {
-        val checks = checksAt(ProtocolVersion.newBoundsOnPV37, Some(parameters))
+        val checks = checksAt(ProtocolVersion.v37, Some(parameters))
         val otk = factory.mkAddMultiKey(
           OwnerToKeyMapping.tryCreate(sequencerId, NonEmpty(Seq, key1, key2, key3)),
           NonEmpty(Set, key1),
@@ -1602,7 +1693,7 @@ class RequiredTopologyMappingChecksTest
       }
 
       "reject party signing keys of a party to participant mapping above the synchronizer's limit" in {
-        val checks = checksAt(ProtocolVersion.newBoundsOnPV37, Some(parameters))
+        val checks = checksAt(ProtocolVersion.v37, Some(parameters))
         val ptp = factory.mkAdd(
           PartyToParticipant.tryCreate(
             party,
@@ -1620,9 +1711,9 @@ class RequiredTopologyMappingChecksTest
         )
       }
 
-      "apply KeyMapping.MaxKeys before ProtocolVersion.newBoundsOnPV37" in {
+      "apply KeyMapping.MaxKeys before ProtocolVersion.v37" in {
         val pvBeforeValidationBound =
-          ProtocolVersion.supported.forgetNE.filter(_ < ProtocolVersion.newBoundsOnPV37).max
+          ProtocolVersion.supported.forgetNE.filter(_ < ProtocolVersion.v37).max
         val checks = checksAt(
           pvBeforeValidationBound,
           Some(
@@ -1645,7 +1736,7 @@ class RequiredTopologyMappingChecksTest
       }
 
       "not apply a limit without synchronizer parameters" in {
-        val checks = checksAt(ProtocolVersion.newBoundsOnPV37, None)
+        val checks = checksAt(ProtocolVersion.v37, None)
         checkTransaction(
           checks,
           partyToKeyMapping(NonEmpty(Seq, key1, key2, key3)),

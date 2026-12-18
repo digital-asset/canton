@@ -9,6 +9,20 @@ on:
       protocol_version:
         required: true
         type: string
+      job_name:
+        description: >-
+          Distinct name of the calling leg, used for the flaky-test pipeline and to keep
+          timings and test-split artifacts apart when several legs call this workflow.
+        default: nightly_integration_test
+        type: string
+      session_signing_keys_enabled:
+        description: Run the tests with session signing keys enabled.
+        default: false
+        type: boolean
+      failed_only_rerun:
+        description: Whether to rerun failed test classes once on refs where the rerun policy allows it.
+        default: true
+        type: boolean
     secrets:
       DATADOG_API_KEY:
         required: true
@@ -58,7 +72,7 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/utils/resolve_previous_artifact_run
         with:
-          artifact-name: nightly_integration_test-timings-latest
+          artifact-name: ${{ inputs.job_name }}-timings-latest
 
   nightly_integration_test:
     name: Nightly Integration Test (shard ${{ matrix.shard }})
@@ -73,6 +87,9 @@ jobs:
     env:
       CANTON_ENABLE_EXPENSIVE_CHECKS: "true"
       DATADOG_API_KEY: ${{ secrets.DATADOG_API_KEY }}
+      # Upload JUnit results to Datadog Test Optimization (see cleanup_test_job), but only
+      # when the nightly calls this workflow. github.workflow is the caller's name.
+      DATADOG_TEST_OPTIMIZATION: ${{ github.workflow == 'Canton Nightly Workflow' }}
       # Slack creds for the flaky consecutive-failure alert (alert_slack.py), set at job level so they reach the nix child process.
       SLACK_BOT_QA_NOTIFICATIONS: ${{ secrets.SLACK_BOT_QA_NOTIFICATIONS }}
       SLACK_CHANNEL_ID_TEAM_CANTON_NOTIFICATIONS: ${{ vars.SLACK_CHANNEL_ID_TEAM_CANTON_NOTIFICATIONS }}
@@ -87,10 +104,13 @@ jobs:
       AWS_RETRY_MODE: adaptive
       AWS_MAX_ATTEMPTS: "10"
       EXECUTOR_JVM_HEAP_SIZE: 14000M
+      CANTON_CI_JOB_NAME: ${{ inputs.job_name }}
+      # Read by ConfigTransforms in the integration tests.
+      SESSION_SIGNING_KEYS_ENABLED: ${{ inputs.session_signing_keys_enabled }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
-        with: {fetch-depth: 0}
+        with: {fetch-depth: 1}
 
       - name: Start Postgres container
         id: start_postgres
@@ -113,7 +133,7 @@ jobs:
       - name: Prepare test inputs and timings
         uses: ./.github/actions/test/prepare_test_inputs_with_timings
         with:
-          timings-artifact-name: ${{ github.job }}-timings-latest
+          timings-artifact-name: ${{ inputs.job_name }}-timings-latest
           timings-path: ${{ github.job }}/.timings
           github-token: ${{ github.token }}
           previous-timings-run-id: ${{ needs.resolve_timings.outputs.run-id }}
@@ -125,12 +145,14 @@ jobs:
           command: >-
             dumpClassPath "$RUN_SPLITTED_TESTS_CMD -- -l UnstableTest -l com.digitalasset.canton.annotations.UnstableTest" checkErrors
           fail_on_error_in_output: 'false'
+          failed_only_rerun: ${{ inputs.failed_only_rerun }}
           num_test_buckets: '2'
           shard_index: ${{ matrix.shard }}
           num_parallel_tasks: '1'
           include_patterns: |
             ^com\.digitalasset\.canton\.integration\.tests\.nightly(?:\.(?!bftordering(?:\.|$)|topology(?:\.|$)).*)?$
           timings_file: ${{ github.job }}/.timings/timings.json
+          job_name: ${{ inputs.job_name }}
 
       - name: Stop Postgres container
         if: always()
@@ -150,7 +172,8 @@ jobs:
     if: always()
     uses: ./.github/workflows/_aggregate_test_shard_outputs.yml
     with:
+      datadog_test_optimization: ${{ github.workflow == 'Canton Nightly Workflow' }}
       caller_job: nightly_integration_test
+      job_name: ${{ inputs.job_name }}
       shard_job_result: ${{ needs.nightly_integration_test.result }}
-      runner: ${{ inputs.runner }}
       protocol_version: ${{ inputs.protocol_version }}

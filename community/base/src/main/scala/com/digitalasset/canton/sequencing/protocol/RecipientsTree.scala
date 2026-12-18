@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.sequencing.protocol
 
+import cats.syntax.eq.*
 import cats.syntax.reducible.*
 import cats.syntax.traverse.*
 import com.digitalasset.canton.ProtoDeserializationError
@@ -58,7 +59,7 @@ final case class RecipientsTree(
     if (
       recipientGroup
         .exists {
-          case MemberRecipient(m) => member == m
+          case MemberRecipient(m) => member === m
           case g: GroupRecipient =>
             groupRecipients.contains(g)
         }

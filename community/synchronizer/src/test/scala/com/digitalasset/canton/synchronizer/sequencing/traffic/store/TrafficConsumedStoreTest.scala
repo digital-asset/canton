@@ -143,6 +143,19 @@ trait TrafficConsumedStoreTest
         }
       }
 
+      "keep every balance of a member that has none at or below the pruning timestamp" in {
+        val store = mk()
+        for {
+          _ <- store.store(Seq(consumedAlice2))
+          _ <- store.store(Seq(consumedAlice3))
+          _ <- store.pruneBelowExclusive(t1)
+          aliceConsumed <- store.lookup(alice)
+        } yield aliceConsumed should contain theSameElementsInOrderAs List(
+          consumedAlice2,
+          consumedAlice3,
+        )
+      }
+
       "remove all balances below a given timestamp for which there is an update" in {
         val store = mk()
         for {

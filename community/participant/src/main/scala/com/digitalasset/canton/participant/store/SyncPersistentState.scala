@@ -136,11 +136,12 @@ trait PhysicalSyncPersistentState extends NamedLogging with AutoCloseable {
   private val initializedPromise: AtomicReference[Option[PromiseUnlessShutdown[Unit]]] =
     new AtomicReference(None)
 
+  @SuppressWarnings(Array("org.wartremover.warts.Equals"))
   final def initialize()(implicit traceContext: TraceContext): FutureUnlessShutdown[Unit] = {
     val p = PromiseUnlessShutdown.unsupervised[Unit]()
     val setPromise = initializedPromise.updateAndGet(_.orElse(Some(p)))
     setPromise match {
-      case Some(set) if set != p =>
+      case Some(set) if set ne p =>
         // if the promise, that was just set, isn't the one we attempted to set, then some other call to initialized
         // was executed first and this call has to rely on the other call's outcome
         set.futureUS

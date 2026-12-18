@@ -4,11 +4,13 @@
 package com.digitalasset.canton.store.packagemeta
 
 import cats.kernel.Semigroup
+import cats.syntax.eq.*
 import cats.syntax.semigroup.*
 import com.digitalasset.canton.store.packagemeta.PackageMetadata.{
   InterfacesImplementedBy,
   PackageResolution,
 }
+import com.digitalasset.canton.util.EqInstances.{eqLfPackageName, eqLfPackageVersion}
 import com.digitalasset.daml.lf.data.Ref
 import com.digitalasset.daml.lf.language.util.PackageInfo
 import com.digitalasset.daml.lf.language.{Ast, Util as LfUtil}
@@ -184,7 +186,7 @@ object PackageMetadata {
             .foldLeft(x.packageIdVersionMap) { case (acc, (k, v)) =>
               acc.updatedWith(k) {
                 case None => Some(v)
-                case Some(existing) if existing == v => Some(v)
+                case Some(existing) if existing === v => Some(v)
                 case Some(existing) =>
                   throw new IllegalStateException(
                     s"Conflicting versioned package names for the same package id $k. Previous ($existing) vs uploaded($v)"

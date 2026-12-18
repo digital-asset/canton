@@ -326,7 +326,7 @@ abstract class AcsImportRepresentativePackageIdSelectionIntegrationTest
       ),
       filtersForAnyParty = None,
       verbose = true,
-      filtersByContractId = Seq.empty,
+      filtersByContractId = None,
     )
 
     // We assert as follows:
@@ -431,7 +431,7 @@ abstract class AcsImportRepresentativePackageIdSelectionIntegrationTest
     val responses = queryJsonAcsFor(participantRef, queryEventFormat, endOffset).futureValue
     val targetCreatedEvent = responses
       .map(r =>
-        inside(r.contractEntry) { case JsActiveContract(createdEvent, _, _) =>
+        inside(r.contractEntry) { case JsActiveContract(createdEvent, _, _, _) =>
           createdEvent
         }
       )

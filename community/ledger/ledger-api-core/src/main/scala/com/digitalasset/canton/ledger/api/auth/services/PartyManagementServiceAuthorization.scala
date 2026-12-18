@@ -96,7 +96,8 @@ object PartyManagementServiceAuthorization {
         List[RequiredClaim[UpdatePartyDetailsRequest]](
           RequiredClaim.ApiArea(ClaimApiArea.partiesWrite.area),
           RequiredClaim.MatchIdentityProviderId(
-            Lens.unit[UpdatePartyDetailsRequest].partyDetails.identityProviderId
+            Lens.unit[UpdatePartyDetailsRequest].partyDetails.identityProviderId,
+            requiredForCrossIDP = ClaimApiArea.Idps(ClaimApiArea.ReadWrite.Write),
           ),
         )
       case None =>
@@ -118,7 +119,10 @@ object PartyManagementServiceAuthorization {
       RequiredClaim.PartiesWriteOrSelfAllocate[AllocatePartyRequest](
         Lens.unit[AllocatePartyRequest].userId
       ),
-      RequiredClaim.MatchIdentityProviderId(Lens.unit[AllocatePartyRequest].identityProviderId),
+      RequiredClaim.MatchIdentityProviderId(
+        Lens.unit[AllocatePartyRequest].identityProviderId,
+        requiredForCrossIDP = ClaimApiArea.Idps(ClaimApiArea.ReadWrite.Write),
+      ),
     )
 
   def allocateExternalPartyClaims: List[RequiredClaim[AllocateExternalPartyRequest]] =
@@ -127,7 +131,8 @@ object PartyManagementServiceAuthorization {
         Lens.unit[AllocateExternalPartyRequest].userId
       ),
       RequiredClaim.MatchIdentityProviderId(
-        Lens.unit[AllocateExternalPartyRequest].identityProviderId
+        Lens.unit[AllocateExternalPartyRequest].identityProviderId,
+        requiredForCrossIDP = ClaimApiArea.Idps(ClaimApiArea.ReadWrite.Write),
       ),
     )
 }

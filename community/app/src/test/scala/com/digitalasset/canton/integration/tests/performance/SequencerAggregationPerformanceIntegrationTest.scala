@@ -22,7 +22,11 @@ import com.digitalasset.canton.integration.bootstrap.{
 }
 import com.digitalasset.canton.integration.plugins.UsePostgres
 import com.digitalasset.canton.integration.tests.performance.BasePerformanceIntegrationTest.toConnectivity
-import com.digitalasset.canton.integration.{EnvironmentDefinition, TestConsoleEnvironment}
+import com.digitalasset.canton.integration.{
+  ConfigTransforms,
+  EnvironmentDefinition,
+  TestConsoleEnvironment,
+}
 import com.digitalasset.canton.performance.PartyRole.{
   DvpIssuer,
   DvpTrader,
@@ -102,20 +106,23 @@ class SequencerAggregationPerformanceIntegrationTest extends BasePerformanceInte
     EnvironmentDefinition
       .buildBaseEnvironmentDefinition(
         numParticipants = 5,
-        numSequencers = 3,
+        // The BFT orderer tolerates f = (n - 1) / 3 faulty nodes: the test stops each sequencer in
+        // turn, which needs 4 sequencers so that ordering continues and batches stay fetchable.
+        numSequencers = 4,
         numMediators = 5,
       )
-      .addConfigTransform(
+      .addConfigTransforms(
         _.focus(_.parameters.timeouts.processing.shutdownProcessing)
           .replace(NonNegativeDuration.tryFromDuration(1.minute))
           .focus(_.parameters.enableAdditionalConsistencyChecks)
-          .replace(false)
+          .replace(false),
+        ConfigTransforms.toggleCantonAcsConsistencyChecks(false),
       )
       .withSetup { implicit env =>
         import env.*
 
         // first, we need to bootstrap the synchronizer network
-        // we use the first two sequencers as synchronizer owners
+        // we use the first three sequencers as synchronizer owners
         val bootstrapper = new NetworkBootstrapper(
           NetworkTopologyDescription(
             daName,
@@ -254,7 +261,7 @@ class SequencerAggregationPerformanceIntegrationTest extends BasePerformanceInte
             participant1.synchronizers.reconnect_all()
             p1Runner.setActive(true)
             eventually() {
-              Seq(sequencer1, sequencer2, sequencer3).foreach { seq =>
+              sequencers.local.foreach { seq =>
                 val trs = seq.topology.mediators
                   .list(sequencer1.synchronizer_id, group = Some(NonNegativeInt.zero))
                   .loneElement
@@ -273,7 +280,7 @@ class SequencerAggregationPerformanceIntegrationTest extends BasePerformanceInte
         // we cycle through all sequencers to increase the chance of triggering crash recovery
         // and bft issues (we use threshold = 2 in the test).
         logger.debug("Starting to cycle sequencers")
-        Seq(sequencer1, sequencer2, sequencer3, sequencer1, sequencer2, sequencer3).foreach { seq =>
+        (sequencers.local ++ sequencers.local).foreach { seq =>
           clue(s"cycling ${seq.name}") {
             seq.stop()
             seq.start()
@@ -312,6 +319,12 @@ class SequencerAggregationPerformanceIntegrationTest extends BasePerformanceInte
             "shutdown did not complete gracefully in allotted",
             // May happen if the sequencer is down while the participant tries to submit a periodic acknowledgement to it
             "Failed to acknowledge clean timestamp (usually because sequencer is down)",
+            // A stopped sequencer is blacklisted from leading epochs for a while and, meanwhile, its
+            // mempool rejects client requests, so that clients use the other sequencers instead.
+            "this node is currently blacklisted",
+            // A restarted BFT sequencer rejects its own acknowledgements until its P2P connections
+            // reach the dissemination quorum.
+            "periodic acknowledgement failed",
           ),
           additionalNonRetryable = Seq(),
         )

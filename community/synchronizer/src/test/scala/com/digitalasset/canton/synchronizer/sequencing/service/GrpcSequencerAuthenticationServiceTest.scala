@@ -13,6 +13,7 @@ import com.digitalasset.canton.synchronizer.sequencing.authentication.MemberAuth
 import com.digitalasset.canton.topology.{DefaultTestIdentities, Member}
 import com.digitalasset.canton.validation.ProtoUnvalidated.syntax.*
 import com.digitalasset.canton.validation.ProtoValidation
+import com.digitalasset.canton.version.{ProtocolVersion, ReleaseVersion}
 import com.digitalasset.canton.{BaseTest, HasExecutionContext, ProtocolVersionChecksAnyWordSpec}
 import com.digitalasset.nonempty.NonEmpty
 import com.google.protobuf.ByteString
@@ -33,11 +34,13 @@ class GrpcSequencerAuthenticationServiceTest
       authenticationService: MemberAuthenticationService,
       sequencerLimits: SequencerLimits,
       disableReleaseVersionHandshakeCheck: Boolean,
+      minimumClientBinaryVersion: Map[ProtocolVersion, ReleaseVersion] = Map.empty,
   ): GrpcSequencerAuthenticationService =
     new GrpcSequencerAuthenticationService(
       authenticationService,
       testedProtocolVersion,
       disableReleaseVersionHandshakeCheck,
+      minimumClientBinaryVersion,
       sequencerLimits,
       loggerFactory,
     )(parallelExecutionContext)
@@ -144,6 +147,25 @@ class GrpcSequencerAuthenticationServiceTest
         )
       }
 
+      verifyNoInteractions(authenticationService)
+    }
+
+    "enforce the configured minimum client binary version in authentication challenges" in {
+      val authenticationService = mock[MemberAuthenticationService]
+      val service = mkAuthService(
+        authenticationService,
+        SequencerLimits(),
+        disableReleaseVersionHandshakeCheck = false,
+        minimumClientBinaryVersion = Map(testedProtocolVersion -> ReleaseVersion(999, 0, 0)),
+      )
+      val request = mkChallengeRequest(
+        DefaultTestIdentities.participant1.toProtoPrimitive,
+        Seq(testedProtocolVersion.v),
+      ).copy(clientVersion = ReleaseVersion.current.toProtoPrimitive)
+
+      inside(service.challenge(request).failed.futureValue) { case ex: StatusRuntimeException =>
+        ex.getStatus.getDescription should include("minimum required is 999.0.0")
+      }
       verifyNoInteractions(authenticationService)
     }
   }

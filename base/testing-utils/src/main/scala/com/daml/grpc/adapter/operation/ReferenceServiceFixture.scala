@@ -18,6 +18,11 @@ trait ReferenceServiceFixture
   protected lazy val clientStub = HelloServiceGrpc.stub(channel)
 
   override protected def afterAll(): Unit = {
+    // The cancellation tests end before the server has processed the cancellation, so the server
+    // may still be writing to that stream. Closing the connection or shutting down the server
+    // forcefully would then fail the pending writes and make Netty log a "Stream Error" warning.
+    // Shut down the server gracefully first, so that it lets its calls finish.
+    suiteResource.value.server.shutdown().awaitTermination(5, TimeUnit.SECONDS)
     channel.shutdownNow().awaitTermination(5, TimeUnit.SECONDS)
     super.afterAll()
   }

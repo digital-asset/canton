@@ -4,6 +4,7 @@
 package com.digitalasset.canton.topology.client
 
 import cats.data.EitherT
+import cats.syntax.eq.*
 import cats.syntax.functorFilter.*
 import com.digitalasset.canton.LfPartyId
 import com.digitalasset.canton.concurrent.HasFutureSupervision
@@ -53,8 +54,8 @@ import com.google.common.annotations.VisibleForTesting
 
 import scala.collection.concurrent.TrieMap
 import scala.collection.immutable
+import scala.concurrent.ExecutionContext
 import scala.concurrent.duration.*
-import scala.concurrent.{ExecutionContext, Future}
 import scala.math.Ordered.orderingToOrdered
 
 // architecture-handbook-entry-begin: IdentityProvidingServiceClient
@@ -267,10 +268,6 @@ trait SynchronizerTopologyClient extends TopologyClientApi[TopologySnapshot] wit
     * @return
     *   true if the condition became true, false if it timed out
     */
-  def await(condition: TopologySnapshot => Future[Boolean], timeout: Duration)(implicit
-      traceContext: TraceContext
-  ): FutureUnlessShutdown[Boolean]
-
   def awaitUS(condition: TopologySnapshot => FutureUnlessShutdown[Boolean], timeout: Duration)(
       implicit traceContext: TraceContext
   ): FutureUnlessShutdown[Boolean]
@@ -473,7 +470,7 @@ object PartyTopologySnapshotClient {
       // `canHost` below, in both views.
       val frozen = view match {
         case HostingView.Default =>
-          mapping.participants.exists(_.state == HostingState.Freezing)
+          mapping.participants.exists(_.state === HostingState.Freezing)
         case HostingView.IgnoringFreeze => false
       }
       val hosts =
@@ -516,7 +513,7 @@ object PartyTopologySnapshotClient {
         mapping.participants.filter(_.permission >= ParticipantPermission.Confirmation)
       val numConfirming = withConfirmingPermission.size
       val numConfirmingPending =
-        withConfirmingPermission.count(_.state != HostingParticipant.HostingState.Active)
+        withConfirmingPermission.count(_.state =!= HostingParticipant.HostingState.Active)
       val threshold = mapping.threshold.unwrap
       // The floor applies only if no confirming entry is Active and numConfirmingPending >= threshold.
       // The party then has no host that can confirm, so 1 does not change who can confirm.
@@ -684,7 +681,7 @@ trait MediatorSynchronizerStateClient {
   def mediatorGroup(
       index: MediatorGroupIndex
   )(implicit traceContext: TraceContext): FutureUnlessShutdown[Option[MediatorGroup]] =
-    mediatorGroups().map(_.find(_.index == index))
+    mediatorGroups().map(_.find(_.index === index))
 }
 
 /** The subset of the topology client providing sequencer state information */
@@ -932,6 +929,7 @@ trait SynchronizerTopologyClientWithInit
   ): FutureUnlessShutdown[TopologySnapshotLoader] =
     snapshot(approximateTimestamp)
 
+  @SuppressWarnings(Array("org.wartremover.warts.Equals"))
   protected def waitForTimestampWithLogging(
       timestamp: CantonTimestamp
   )(implicit traceContext: TraceContext): FutureUnlessShutdown[Unit] = {
@@ -942,7 +940,7 @@ trait SynchronizerTopologyClientWithInit
       case None => FutureUnlessShutdown.unit
       // No need to log a warning if the future we get is due to a shutdown in progress
       case Some(fut) =>
-        if (fut != FutureUnlessShutdown.abortedDueToShutdown) {
+        if (fut ne FutureUnlessShutdown.abortedDueToShutdown) {
           logger.warn(
             s"Unsynchronized access to topology snapshot at $timestamp, topology known until=$topoKnownUntilTs"
           )
@@ -1155,7 +1153,7 @@ private[client] trait PartyTopologySnapshotBaseClient {
     hostedOn(partyIds, participantId).map(partiesWithAttributes =>
       partiesWithAttributes.view
         .filter { case (_, attributes) => permissionCheck(attributes) }
-        .sizeCompare(partyIds) == 0
+        .sizeCompare(partyIds) === 0
     )
 
   override def canConfirm(
@@ -1254,7 +1252,7 @@ private[client] trait PartyTopologySnapshotLoader
         info.threshold > PositiveInt.one ||
           !info.participants
             .get(participant)
-            .exists(_.permission == ParticipantPermission.Submission),
+            .exists(_.permission === ParticipantPermission.Submission),
     ).map(_.keySet)
 
   private def loadAndMapPartyInfos[T](

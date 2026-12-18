@@ -4,6 +4,7 @@
 package com.digitalasset.canton.participant.admin.party
 
 import cats.data.EitherT
+import cats.syntax.eq.*
 import com.digitalasset.canton.SequencerCounter
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
@@ -278,8 +279,8 @@ class FreezingToOnboardingScheduler(
         signedTx.transaction.mapping.select[PartyToParticipant].foreach { ptp =>
           moves.get(ptp.partyId).foreach { move =>
             val state = Option
-              .when(signedTx.transaction.operation == TopologyChangeOp.Replace)(
-                ptp.participants.find(_.participantId == participantId).map(_.state)
+              .when(signedTx.transaction.operation === TopologyChangeOp.Replace)(
+                ptp.participants.find(_.participantId === participantId).map(_.state)
               )
               .flatten
             FreezingToOnboardingStatus

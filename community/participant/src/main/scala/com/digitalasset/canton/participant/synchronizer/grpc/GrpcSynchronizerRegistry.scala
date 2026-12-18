@@ -6,6 +6,7 @@ package com.digitalasset.canton.participant.synchronizer.grpc
 import cats.Monad
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.daml.grpc.adapter.ExecutionSequencerFactory
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.*
@@ -16,7 +17,7 @@ import com.digitalasset.canton.crypto.{
   SyncCryptoApiParticipantProvider,
   SynchronizerCryptoClient,
 }
-import com.digitalasset.canton.data.{CantonTimestamp, SynchronizerPredecessor}
+import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.lifecycle.*
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
@@ -158,11 +159,7 @@ class GrpcSynchronizerRegistry(
     )
 
     val runE = for {
-      info <- connectHandshakeGeneric(
-        connectionPoolE,
-        storedConfig.config,
-        storedConfig.predecessor,
-      )
+      info <- connectHandshakeGeneric(connectionPoolE, storedConfig)
       connectionPool <- connectionPoolE.toEitherT[FutureUnlessShutdown]
 
       synchronizerHandle <- getSynchronizerHandle(
@@ -332,15 +329,16 @@ class GrpcSynchronizerRegistry(
     */
   private def connectHandshakeGeneric(
       connectionPoolE: Either[SynchronizerRegistryError, SequencerConnectionPool],
-      config: SynchronizerConnectionConfig,
-      synchronizerPredecessor: Option[SynchronizerPredecessor],
+      storedConfig: StoredSynchronizerConnectionConfig,
   )(implicit
       traceContext: TraceContext
   ): EitherT[
     FutureUnlessShutdown,
     SynchronizerRegistryError,
     SequencerAggregatedInfo,
-  ] =
+  ] = {
+    val config = storedConfig.config
+
     for {
       connectionPool <- connectionPoolE.toEitherT[FutureUnlessShutdown]
       _ <- connectionPool.start().leftMap {
@@ -423,6 +421,8 @@ class GrpcSynchronizerRegistry(
         }
       }
 
+      _ <- EitherT.fromEither[FutureUnlessShutdown](checkHandshakePsid(storedConfig, info.psid))
+
       _ <- CryptoHandshakeValidator
         .validate(info.staticSynchronizerParameters, cryptoConfig)
         .leftMap(
@@ -443,11 +443,45 @@ class GrpcSynchronizerRegistry(
         .lookupOrCreatePersistentState(
           info.psid,
           info.staticSynchronizerParameters,
-          synchronizerPredecessor,
+          storedConfig.predecessor,
         )
 
       _ = logger.debug(s"Ensured ${info.psid} persistent state")
     } yield info
+  }
+
+  /** This method checks that the psid stored in the connection config store matches the psid of the
+    * synchronizer.
+    *
+    * It can detect the following scenario (https://github.com/DACH-NY/canton/issues/38671):
+    *   - Node has config for serial 7 (predecessor has serial 6) and is connected to this
+    *     synchronizer.
+    *   - Node misses the LSU announcement to psid with serial 8.
+    *   - The connection config is updated to point to the sequencers of synchronizer with serial 8.
+    *   - The handshake returns serial 8 but the config is for synchronizer with serial 7 ->
+    *     explicit failure.
+    *
+    * @param storedConfig
+    *   Config for the connection
+    * @param observed
+    *   Psid returned by the handshake
+    */
+  private def checkHandshakePsid(
+      storedConfig: StoredSynchronizerConnectionConfig,
+      observed: PhysicalSynchronizerId,
+  )(implicit traceContext: TraceContext): Either[SynchronizerRegistryError, Unit] =
+    storedConfig.configuredPsid.toOption match {
+      case Some(configured) if configured =!= observed && configured.logical === observed.logical =>
+        Left(
+          if (observed.serial > configured.serial)
+            SynchronizerRegistryError.HandshakeErrors.SynchronizerUpgradeMissed
+              .Error(storedConfig.config.synchronizerAlias, configured, observed)
+          else
+            SynchronizerRegistryError.HandshakeErrors.SynchronizerIdMismatch
+              .Error(expected = configured, observed = observed)
+        )
+      case _ => Either.unit
+    }
 
   override def pureHandshake(
       storedConfig: StoredSynchronizerConnectionConfig,
@@ -498,7 +532,7 @@ class GrpcSynchronizerRegistry(
         _ /* start the waiting cycles */ => {
           logger.debug(s"Handshake was successful. Starting to wait until $waitUntil")
           Monad[FutureUnlessShutdown].tailRecM[Unit, Unit](()) { _ =>
-            wallClock.scheduleAfterCancelledOnShutdown(
+            wallClock.scheduleAfter(
               _ => check(logStopReason = true),
               s"${getClass.getName}: waiting",
               step.asJava,
@@ -515,11 +549,7 @@ class GrpcSynchronizerRegistry(
     (for {
       connectionPool <- connectionPoolE.toEitherT[FutureUnlessShutdown]
 
-      res <- connectHandshakeGeneric(
-        connectionPoolE,
-        storedConfig.config,
-        storedConfig.predecessor,
-      )
+      res <- connectHandshakeGeneric(connectionPoolE, storedConfig)
 
       _ <- lsuHandshakeConfig match {
         case Some(LsuHandshake(_, Some(minimumDuration), periodicCheck)) =>

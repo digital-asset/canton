@@ -6,6 +6,7 @@ package com.digitalasset.canton.crypto
 import cats.data.EitherT
 import cats.syntax.alternative.*
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.LfPartyId
 import com.digitalasset.canton.data.LedgerTimeBoundaries
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
@@ -231,7 +232,7 @@ object InteractiveSubmission {
 
         (invalidSignatures, validSignatures) = signatures.map { signature =>
           signingKeysWithThreshold.keys
-            .find(_.fingerprint == signature.authorizingLongTermKey)
+            .find(_.fingerprint === signature.authorizingLongTermKey)
             .toRight(
               s"Signing key ${signature.authorizingLongTermKey} is not a valid key for $party"
             )

@@ -35,7 +35,7 @@ abstract class GetAndSetTimeReplayBenchmarkITBase(
     with BeforeAndAfterAll {
 
   // Used for test debugging
-  val debug = true
+  val debug = false
 
   val participantId = Ref.ParticipantId.assertFromString("participant1")
   val snapshotDir = Files.createTempDirectory("GetAndSetTimeReplayBenchmarkIT")
@@ -67,6 +67,7 @@ abstract class GetAndSetTimeReplayBenchmarkITBase(
   override lazy val environmentDefinition: EnvironmentDefinition =
     super.environmentDefinition
       .addConfigTransforms(
+        ConfigTransforms.updateAllParticipantConfigs_(ConfigTransforms.useTestingTimeService),
         ConfigTransforms.enableNonStandardConfig,
         ConfigTransforms.updateAllParticipantConfigs_(
           _.focus(_.parameters.engine.snapshotDir).replace(Some(snapshotDir))

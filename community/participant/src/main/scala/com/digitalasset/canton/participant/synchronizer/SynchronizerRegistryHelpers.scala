@@ -4,8 +4,8 @@
 package com.digitalasset.canton.participant.synchronizer
 
 import cats.data.EitherT
-import cats.instances.future.*
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.foldable.*
 import cats.syntax.traverse.*
 import com.daml.grpc.adapter.ExecutionSequencerFactory
@@ -62,13 +62,13 @@ import com.digitalasset.canton.topology.transaction.SignedTopologyTransaction.Ge
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.Thereafter.syntax.*
 import com.digitalasset.canton.util.{EitherTUtil, ErrorUtil}
-import com.digitalasset.canton.version.ProtocolVersionCompatibility
+import com.digitalasset.canton.version.{ProtocolVersion, ProtocolVersionCompatibility}
 import com.digitalasset.nonempty.NonEmpty
 import io.opentelemetry.api.trace.Tracer
 import org.apache.pekko.stream.Materializer
 
 import java.util.concurrent.atomic.AtomicReference
-import scala.concurrent.{ExecutionContext, ExecutionContextExecutor, Future}
+import scala.concurrent.{ExecutionContext, ExecutionContextExecutor}
 import scala.util.Success
 import scala.util.chaining.scalaUtilChainingOps
 
@@ -107,9 +107,7 @@ trait SynchronizerRegistryHelpers extends FlagCloseable with NamedLogging with H
     import sequencerAggregatedInfo.psid
 
     val synchronizerHandleET = for {
-      _ <- EitherT
-        .fromEither[Future](verifySynchronizerId(config, psid))
-        .mapK(FutureUnlessShutdown.outcomeK)
+      _ <- EitherT.fromEither[FutureUnlessShutdown](verifySynchronizerId(config, psid))
 
       // fetch or create persistent state for the synchronizer
       persistentState <- syncPersistentStateManager
@@ -245,7 +243,8 @@ trait SynchronizerRegistryHelpers extends FlagCloseable with NamedLogging with H
             participantNodeParameters.exitOnFatalFailures,
             synchronizerLoggerFactory,
           ),
-          participantNodeParameters.alphaAcsReplicationSupport
+          participantNodeParameters.acsReplicationSupport
+            .filter(_ => psid.protocolVersion >= ProtocolVersion.v38)
             .map(_ =>
               new SequencerChannelClientFactory(
                 psid,
@@ -275,7 +274,7 @@ trait SynchronizerRegistryHelpers extends FlagCloseable with NamedLogging with H
             s"Participant is not yet active on synchronizer $psid. Initializing topology"
           )
           val client = sequencerConnectClient(config.synchronizerAlias, sequencerAggregatedInfo)
-          for {
+          (for {
             success <- topologyDispatcher.onboardToSynchronizer(
               psid,
               config.synchronizerAlias,
@@ -295,7 +294,7 @@ trait SynchronizerRegistryHelpers extends FlagCloseable with NamedLogging with H
               logger.debug("Now waiting to become active")
               waitForActive(config.synchronizerAlias, sequencerAggregatedInfo)
             }
-          } yield ()
+          } yield ()).thereafter(_ => client.close())
         }
 
       _ = logger.debug(s"Building sequencer client for $psid")
@@ -408,7 +407,7 @@ trait SynchronizerRegistryHelpers extends FlagCloseable with NamedLogging with H
       case None => Either.unit
       case Some(configuredSynchronizerId) =>
         Either.cond(
-          configuredSynchronizerId == synchronizerId,
+          configuredSynchronizerId === synchronizerId,
           (),
           SynchronizerRegistryError.HandshakeErrors.SynchronizerIdMismatch
             .Error(expected = configuredSynchronizerId, observed = synchronizerId),
@@ -570,7 +569,7 @@ object SynchronizerRegistryHelpers {
             FutureUnlessShutdown.unit
           }
 
-          copyAction.thereafter(_ =>
+          copyAction.map(_ =>
             metrics.setLsuStatus(
               ParticipantMetrics.LsuStatus.LocalCopyDone,
               persistentState.psid.opaque,

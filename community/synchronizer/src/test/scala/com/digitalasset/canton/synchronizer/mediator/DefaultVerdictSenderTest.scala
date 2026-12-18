@@ -4,7 +4,7 @@
 package com.digitalasset.canton.synchronizer.mediator
 
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, NonNegativeLong, PositiveInt}
-import com.digitalasset.canton.crypto.{Signature, SynchronizerCryptoClient}
+import com.digitalasset.canton.crypto.{SynchronizerCryptoClient, TestSignatures}
 import com.digitalasset.canton.data.{CantonTimestamp, ViewType}
 import com.digitalasset.canton.error.MediatorError.MalformedMessage
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
@@ -52,6 +52,7 @@ import com.digitalasset.canton.{
 }
 import com.digitalasset.nonempty.NonEmpty
 import org.scalatest.wordspec.AsyncWordSpec
+import org.slf4j.event.Level
 
 import java.time.Duration
 import scala.concurrent.{ExecutionContext, Future}
@@ -85,6 +86,44 @@ final class DefaultVerdictSenderTest
   )
 
   "DefaultVerdictSender" should {
+    "skip results with no informee participants and still send other results" in {
+      val tester = TestHelper(
+        mediatorId = activeMediator1,
+        transactionMediatorGroup = mediatorGroupRecipient,
+      )
+      val request =
+        InformeeMessage(
+          tester.factory.mkFullInformeeTree(),
+          TestSignatures.noSignature,
+          testedProtocolVersion,
+        )
+      request.allInformees shouldBe empty
+
+      loggerFactory
+        .assertLogs(
+          tester.verdictSender
+            .sendResult(
+              tester.requestId,
+              request,
+              Verdict.Approve.create(testedProtocolVersion),
+              tester.decisionTime,
+            )
+            .failOnShutdown,
+          entry => {
+            entry.level shouldBe Level.WARN
+            entry.message shouldBe
+              s"Failed to create or send result message for ${tester.requestId}: No active participants for informees"
+          },
+        )
+        .flatMap { _ =>
+          tester.interceptedMessages shouldBe empty
+          tester.sendApproval()
+        }
+        .map { _ =>
+          tester.interceptedMessages should have size 1
+        }
+    }
+
     "work for pv <= dev" should {
       "send approvals" in {
         val tester = TestHelper(
@@ -181,7 +220,7 @@ final class DefaultVerdictSenderTest
           mediatorGroup = defaultMediatorGroup.copy(threshold = PositiveInt.one),
         )
         when(
-          tester.clock.scheduleAfterCancelledOnShutdown(
+          tester.clock.scheduleAfter(
             any[CantonTimestamp => Unit],
             any[String],
             any[Duration],
@@ -193,7 +232,7 @@ final class DefaultVerdictSenderTest
           }
         tester.sendApproval() map { _ =>
           tester.interceptedMessages should have size 1
-          verify(tester.clock, times(1)).scheduleAfterCancelledOnShutdown(
+          verify(tester.clock, times(1)).scheduleAfter(
             any[CantonTimestamp => Unit],
             any[String],
             any[Duration],
@@ -241,7 +280,7 @@ final class DefaultVerdictSenderTest
     val mediatorRecipient: MediatorGroupRecipient = factory.mediatorGroup
     val fullInformeeTree = factory.MultipleRootsAndViewNestings.fullInformeeTree
     val informeeMessage =
-      InformeeMessage(fullInformeeTree, Signature.noSignature, testedProtocolVersion)
+      InformeeMessage(fullInformeeTree, TestSignatures.noSignature, testedProtocolVersion)
     val rootHashMessage = RootHashMessage(
       fullInformeeTree.updateId.toRootHash,
       psid,

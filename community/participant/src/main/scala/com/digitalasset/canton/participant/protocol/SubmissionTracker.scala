@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.protocol
 
+import cats.syntax.eq.*
 import com.daml.nameof.NameOf.functionFullName
 import com.digitalasset.canton.concurrent.FutureSupervisor
 import com.digitalasset.canton.config.ProcessingTimeout
@@ -239,7 +240,7 @@ class SubmissionTrackerImpl private[protocol] (
   ): Unit =
     pendingRequests
       .updateWith(rootHash) {
-        case Some(RequestList(_, reqMap)) if reqMap.sizeIs == 1 =>
+        case Some(RequestList(_, reqMap)) if reqMap.size === 1 =>
           // We are the last request for this root hash
           // Consistency check
           if (!reqMap.contains(requestId)) {
@@ -294,7 +295,7 @@ class SubmissionTrackerImpl private[protocol] (
       prevFUS.map { isAvailable =>
         if (isAvailable) {
           // The slot is available to us -- yay!
-          val amSubmitter = submissionData.submittingParticipant == participantId
+          val amSubmitter = submissionData.submittingParticipant === participantId
 
           val requestIsValidFUS = {
             val maxSequencingTime = submissionData.maxSequencingTime

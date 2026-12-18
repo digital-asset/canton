@@ -1,0 +1,83 @@
+# Runs integration tests tagged UnstableTest with a stable or dev protocol version on non-main refs.
+# Packages the community release before testing.
+#
+# How to trigger:
+#   gh workflow run manual_unstable_test.yml -R <repository> --ref <branch> -f protocol_version=<pv>
+name: Manual Unstable Test
+run-name: ${{ github.workflow }} ${{ inputs.protocol_version }}
+on:
+  workflow_dispatch:
+    inputs:
+      protocol_version:
+        description: Stable protocol version or dev
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  pick_runner:
+    name: Pick runner
+    if: ${{ contains(fromJSON('["DACH-NY/canton", "digital-asset/canton"]'), github.repository) }}
+    runs-on: ubuntu-latest
+    outputs:
+      runner: ${{ steps.pick_runner.outputs.runner }}
+    steps:
+      - name: Reject main branch
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          echo "::error::This workflow cannot run on main. Select a different branch."
+          exit 1
+
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/
+            /scripts/ci/validate_protocol_version.py
+            /community/base/src/main/scala/com/digitalasset/canton/version/ProtocolVersion.scala
+      - name: Validate protocol version
+        uses: ./.github/actions/utils/validate_protocol_version
+        with:
+          protocol_version: ${{ inputs.protocol_version }}
+      - id: pick_runner
+        uses: ./.github/actions/utils/pick_runner
+
+  compile:
+    name: Compile
+    needs: pick_runner
+    uses: ./.github/workflows/_compile.yml
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+      reset_classes_if_requested: true
+
+  package_community:
+    name: Package Community
+    needs: [pick_runner, compile]
+    uses: ./.github/workflows/_package_community.yml
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+      is_nightly_workflow: false
+      is_manual: true
+
+  unstable_test:
+    name: Unstable Test ${{ inputs.protocol_version }}
+    needs: [pick_runner, package_community]
+    uses: ./.github/workflows/_unstable_test.yml
+    permissions:
+      actions: write
+      contents: read
+      id-token: write
+      issues: write
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+      protocol_version: ${{ inputs.protocol_version }}
+      job_name: unstable_tests_manual_${{ inputs.protocol_version }}
+      succeed_on_error: false
+      failed_only_rerun: false

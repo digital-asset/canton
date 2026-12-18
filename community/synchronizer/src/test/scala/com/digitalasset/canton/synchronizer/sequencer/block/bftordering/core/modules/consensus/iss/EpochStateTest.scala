@@ -4,6 +4,7 @@
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss
 
 import com.daml.metrics.api.MetricsContext
+import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.crypto.{Hash, HashAlgorithm, HashPurpose}
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.synchronizer.metrics.SequencerMetrics
@@ -27,12 +28,18 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   BlockMetadata,
   EpochInfo,
 }
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.topology.Membership
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.topology.MembershipForTesting
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.ConsensusSegment
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.ConsensusSegment.ConsensusMessage.{
   Commit,
   PrePrepare,
 }
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.FairBoundedQueue
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.FairBoundedQueue.{
+  BudgetProvider,
+  EnqueueResult,
+}
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.SizeLimitedBoundedQueue.QueueMemoryBudget
 import com.digitalasset.canton.time.SimClock
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.version.ProtocolVersion
@@ -58,7 +65,7 @@ class EpochStateTest extends AsyncWordSpec with BftSequencerBaseTest {
             startBlockNumber = BlockNumber.First,
             length = 7,
           )
-        val membership = Membership.forTesting(myId, otherIds)
+        val membership = MembershipForTesting(myId, otherIds)
         val epoch =
           Epoch(
             epochInfo,
@@ -94,7 +101,7 @@ class EpochStateTest extends AsyncWordSpec with BftSequencerBaseTest {
           startBlockNumber = BlockNumber.First,
           length = 7,
         )
-      val membership = Membership.forTesting(myId, otherIds)
+      val membership = MembershipForTesting(myId, otherIds)
       val epoch =
         Epoch(
           epochInfo,
@@ -128,6 +135,102 @@ class EpochStateTest extends AsyncWordSpec with BftSequencerBaseTest {
       )
 
       epochState.epochCompletionStatus.isComplete shouldBe true
+    }
+
+    "create segment modules with shared budget provider" in {
+      val epochInfo =
+        EpochInfo.forTesting(
+          number = EpochNumber.First,
+          startBlockNumber = BlockNumber.First,
+          length = 7,
+        )
+      val membership = MembershipForTesting(myId, otherIds)
+      val epoch =
+        Epoch(
+          epochInfo,
+          currentMembership = membership,
+          previousMembership = membership, // Not relevant for the test
+        )
+      // Capture the first segment's budget for myId, then verify every later segment gets that
+      //  exact budget instance from the provider shared by the epoch.
+      var globalBudgetForMyId: Option[QueueMemoryBudget] = None
+      var checkedAtLeastOnce = false
+
+      // EpochState invokes this factory as it creates its segment modules. Checks the budget while
+      //  each SegmentState is available, without needing to start the module.
+      def segmentModuleRefFactoryThatChecksWeUseSameBudget(
+          segmentState: SegmentState,
+          @unused _epochMetricsAccumulator: EpochMetricsAccumulator,
+      ): ModuleRef[ConsensusSegment.Message] = {
+
+        val thisSegmentBudgetForMyId =
+          segmentState.budgetProviderForFutureViewMessages.budgetForNode(myId)
+
+        globalBudgetForMyId match {
+          case Some(alreadyExistingBudget) =>
+            checkedAtLeastOnce = true
+            alreadyExistingBudget should be theSameInstanceAs thisSegmentBudgetForMyId
+          case None =>
+            // This is the first segment module we create, so we store the budget for myId
+            globalBudgetForMyId = Some(thisSegmentBudgetForMyId)
+        }
+
+        new ModuleRef[ConsensusSegment.Message] {
+          override def asyncSend(msg: ConsensusSegment.Message)(implicit
+              traceContext: TraceContext,
+              metricsContext: MetricsContext,
+          ): Unit = ()
+        }
+      }
+
+      val epochState =
+        new EpochState[SelfEnv](
+          epoch,
+          clock,
+          fail(_),
+          metrics,
+          segmentModuleRefFactoryThatChecksWeUseSameBudget,
+          loggerFactory = loggerFactory,
+          timeouts = timeouts,
+        )
+
+      // Segment modules are lazy, so requesting their statuses triggers their creation and the
+      //  budget-instance checks above.
+      epochState.requestSegmentStatuses()
+      globalBudgetForMyId should not be empty
+      checkedAtLeastOnce shouldBe true
+    }
+
+    "share per-sender budget across queues and release it after draining" in {
+      val sharedBudgetProvider =
+        BudgetProvider.FixedSizeBudgetProvider(PositiveInt.tryCreate(2))
+      val queue1 = new FairBoundedQueue[Int](
+        maxQueueSize = 10,
+        perNodeQuota = 10,
+        budgetProvider = sharedBudgetProvider,
+        itemSizeOf = _ => 1,
+      )
+      val queue2 = new FairBoundedQueue[Int](
+        maxQueueSize = 10,
+        perNodeQuota = 10,
+        budgetProvider = sharedBudgetProvider,
+        itemSizeOf = _ => 1,
+      )
+
+      // Both queues share a two-unit budget for each sender. Fill myId's budget in queue1, then
+      //  verify that queue2 cannot exceed the same sender's limit.
+      queue1.enqueue(myId, 1) shouldBe EnqueueResult.Success
+      queue1.enqueue(myId, 2) shouldBe EnqueueResult.Success
+      queue2.enqueue(myId, 3) shouldBe EnqueueResult.PerNodeQuotaExceeded(myId)
+
+      // Budgets are per sender, so a different sender can still use queue2.
+      val independentSender = BftNodeId("independent-node")
+      queue2.enqueue(independentSender, 4) shouldBe EnqueueResult.Success
+
+      // Draining queue1 releases myId's shared budget, allowing queue2 to enqueue for that sender.
+      queue1.dequeueAll(_ => true) shouldBe Seq(1, 2)
+      queue2.enqueue(myId, 5) shouldBe EnqueueResult.Success
+      queue2.dumpWithNodeInfo shouldBe Seq(independentSender -> 4, myId -> 5)
     }
   }
 }

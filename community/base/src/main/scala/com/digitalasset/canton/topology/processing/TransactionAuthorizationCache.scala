@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.topology.processing
 
+import cats.syntax.eq.*
 import cats.syntax.functorFilter.*
 import com.digitalasset.canton.crypto.CryptoPureApi
 import com.digitalasset.canton.data.CantonTimestamp
@@ -75,7 +76,7 @@ trait TransactionAuthorizationCache[+PureCrypto <: CryptoPureApi] {
         toValidate.mapping.requiredAuth(inStore)
       }
 
-    if (toValidate.operation == TopologyChangeOp.Remove) {
+    if (toValidate.operation === TopologyChangeOp.Remove) {
       synchronizerId
         .map(psid => requiredAuthFromMapping.or(RequiredNamespaces(Set(psid.namespace))))
         .getOrElse(requiredAuthFromMapping)
@@ -197,7 +198,7 @@ trait TransactionAuthorizationCache[+PureCrypto <: CryptoPureApi] {
       remainingNamespacesToLoad =
         decentralizedNamespaceOwners.filterNot(ns =>
           namespaceCache.contains(ns) || ordinaryNamespaceDelegations.exists(
-            _.mapping.namespace == ns
+            _.mapping.namespace === ns
           )
         )
 
@@ -248,7 +249,7 @@ trait TransactionAuthorizationCache[+PureCrypto <: CryptoPureApi] {
           )
         }
 
-      namespacesToLoad.foreach { namespace =>
+      (namespacesToLoad ++ remainingNamespacesToLoad).foreach { namespace =>
         namespaceCache
           .putIfAbsent(
             namespace,
@@ -324,7 +325,7 @@ trait TransactionAuthorizationCache[+PureCrypto <: CryptoPureApi] {
     toValidate.mapping match {
       case NamespaceDelegation(namespace, _, _) => AuthorizationKeys(Set(namespace))
       case DecentralizedNamespaceDefinition(_, _, owners)
-          if toValidate.operation == TopologyChangeOp.Replace =>
+          if toValidate.operation === TopologyChangeOp.Replace =>
         // In case of Replace, we need to preload the owner graphs so that we can construct the decentralized graph.
         // In case of a Remove, we do not need to preload anything, as we'll simply set the cache value to None.
         AuthorizationKeys(owners.forgetNE)

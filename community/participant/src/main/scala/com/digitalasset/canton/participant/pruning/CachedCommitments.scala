@@ -3,10 +3,12 @@
 
 package com.digitalasset.canton.participant.pruning
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.InternedPartyId
 import com.digitalasset.canton.crypto.*
 import com.digitalasset.canton.protocol.messages.Digest
 import com.digitalasset.canton.topology.ParticipantId
+import com.digitalasset.canton.util.EqInstances.eqByteString
 import com.digitalasset.canton.util.Mutex
 
 import scala.collection.immutable.{Map, SortedSet}
@@ -65,7 +67,7 @@ class CachedCommitments(
         val changedKeys = newStkhdCmts.filter { case (stkhd, newCmt) =>
           prevStkhdCmts
             .get(stkhd)
-            .fold(false)(_ != newCmt && prevParticipantToStkhd(participant).contains(stkhd))
+            .fold(false)(_ =!= newCmt && prevParticipantToStkhd(participant).contains(stkhd))
         }
         if (changedKeys.sizeIs > prevParticipantToStkhd(participant).size / 2) None
         else {
@@ -73,14 +75,14 @@ class CachedCommitments(
           changedKeys.foreach { case (stkhd, cmt) =>
             c.remove(LtHash16.tryCreate(prevStkhdCmts(stkhd)).get())
             // if the stakeholder group is still active, add its commitment
-            if (cmt != AcsCommitmentProcessor.emptyCommitment) c.add(cmt.toByteArray)
+            if (cmt =!= AcsCommitmentProcessor.emptyCommitment) c.add(cmt.toByteArray)
           }
           // add new stakeholder group commitments for groups that were not active before
           newStkhdCmts.foreach { case (stkhds, cmt) =>
             if (
               !prevParticipantToStkhd(participant).contains(
                 stkhds
-              ) && cmt != AcsCommitmentProcessor.emptyCommitment
+              ) && cmt =!= AcsCommitmentProcessor.emptyCommitment
             )
               c.add(cmt.toByteArray)
           }

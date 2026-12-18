@@ -252,6 +252,9 @@ trait CryptoSpec {
 
   /** Indicate if the spec is experimental and should not be used in production */
   def experimental: Boolean
+
+  /** Indicate if the spec is a post-quantum cryptography (PQC) scheme */
+  def pqc: Boolean
 }
 
 final case class CryptoScheme[S <: CryptoSpec] private (default: S, allowed: NonEmpty[Set[S]])

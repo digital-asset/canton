@@ -6,6 +6,7 @@ package com.digitalasset.canton.participant.admin.party
 import cats.data.EitherT
 import cats.implicits.toTraverseOps
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.concurrent.FutureSupervisor
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.config.{PositiveFiniteDuration, ProcessingTimeout}
@@ -251,9 +252,9 @@ final class PartyReplicator(
   ): Option[ApiPartyReplicationStatus] = partyReplicationStateManager
     .collectFirst {
       case (_, status)
-          if status.params.partyId == partyId &&
-            status.params.synchronizerId == synchronizerId &&
-            status.params.targetParticipantId == targetParticipantId =>
+          if status.params.partyId === partyId &&
+            status.params.synchronizerId === synchronizerId &&
+            status.params.targetParticipantId === targetParticipantId =>
         status
     }
     .flatMap(status => partyReplicationStateManager.get(status.params.requestId))
@@ -263,9 +264,9 @@ final class PartyReplicator(
       acsReplicator.acsReplicationStateManager
         .collectFirst {
           case (_, status)
-              if status.params.partyId == partyId &&
-                status.params.synchronizerId == synchronizerId &&
-                status.params.targetParticipantId == targetParticipantId =>
+              if status.params.partyId === partyId &&
+                status.params.synchronizerId === synchronizerId &&
+                status.params.targetParticipantId === targetParticipantId =>
             status
         }
         .flatMap(status =>
@@ -439,7 +440,7 @@ final class PartyReplicator(
   )(implicit traceContext: TraceContext): EitherT[FutureUnlessShutdown, String, EffectiveTime] =
     for {
       _ <- EitherT.cond[FutureUnlessShutdown](
-        sourceParticipantId != targetParticipantId,
+        sourceParticipantId =!= targetParticipantId,
         (),
         s"Source and target participants $targetParticipantId cannot match",
       )
@@ -448,14 +449,14 @@ final class PartyReplicator(
         topologyStore,
       )
       _ <- EitherT.cond[FutureUnlessShutdown](
-        serial == partyToParticipantTopologyHeadTx.serial,
+        serial === partyToParticipantTopologyHeadTx.serial,
         (),
         s"Specified party $partyId serial $serial does not match the encountered head serial ${partyToParticipantTopologyHeadTx.serial}.",
       )
       activeParticipantsOfParty = partyToParticipantTopologyHeadTx.mapping.participants
       eligibleSourceParticipants = activeParticipantsOfParty.collect {
         case hostingParticipant
-            if hostingParticipant.participantId != targetParticipantId && !hostingParticipant.onboarding =>
+            if hostingParticipant.participantId =!= targetParticipantId && !hostingParticipant.onboarding =>
           hostingParticipant.participantId
       }
       _ <- EitherT.fromEither[FutureUnlessShutdown](
@@ -529,7 +530,7 @@ final class PartyReplicator(
 
         currentParticipants = headTx.mapping.participants
         _ <- EitherT.cond[FutureUnlessShutdown](
-          !currentParticipants.exists(_.participantId == targetParticipantId),
+          !currentParticipants.exists(_.participantId === targetParticipantId),
           (),
           s"Target participant $targetParticipantId is already hosting party $partyId",
         )
@@ -598,7 +599,7 @@ final class PartyReplicator(
         headTx <- topologyWorkflow.partyToParticipantTopologyHead(partyId, topologyStore)
 
         alreadyHosted = targetParticipantIds.filter(targetId =>
-          headTx.mapping.participants.exists(p => p.participantId == targetId && !p.onboarding)
+          headTx.mapping.participants.exists(p => p.participantId === targetId && !p.onboarding)
         )
         _ <- EitherT.cond[FutureUnlessShutdown](
           alreadyHosted.isEmpty,
@@ -687,7 +688,7 @@ final class PartyReplicator(
   )(implicit traceContext: TraceContext): EitherT[FutureUnlessShutdown, String, ParticipantId] =
     for {
       _ <- EitherT.cond[FutureUnlessShutdown](
-        sourceParticipantId != targetParticipantId,
+        sourceParticipantId =!= targetParticipantId,
         (),
         s"Source and target participants $targetParticipantId cannot match",
       )
@@ -700,7 +701,7 @@ final class PartyReplicator(
           hostingParticipant.participantId
       }
       participantsExceptTargetParticipant = activeParticipantsOfParty.filterNot(
-        _ == targetParticipantId
+        _ === targetParticipantId
       )
       _ <- EitherT.fromEither[FutureUnlessShutdown](
         Either.cond(
@@ -719,7 +720,7 @@ final class PartyReplicator(
         partyToParticipantTopologyHeadTx.transaction.serial.increment.leftMap(_.message)
       )
       _ <- EitherT.cond[FutureUnlessShutdown](
-        serial == expectedSerial,
+        serial === expectedSerial,
         (),
         s"Specified serial $serial does not match the expected serial $expectedSerial add $partyId to $targetParticipantId.",
       )
@@ -733,15 +734,16 @@ final class PartyReplicator(
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, String, Unit] =
     for {
+      // Immediate successor to turn > exclusive onboarding topology ts to "asOf" timestamp.
+      asOf <- EitherT.fromEither[FutureUnlessShutdown](
+        replicationAuthorization.onboardingAt.value.safeImmediateSuccessor.leftMap(err =>
+          s"Cannot determine the time after the onboarding time: $err"
+        )
+      )
       _ <- acsReplicator.replicateAcsAsync(
         replicationParams
           .into[AcsReplicationArguments]
-          .withFieldConst(
-            _.timestamp,
-            // Immediate successor to turn > exclusive onboarding topology ts to
-            // "asOf" timestamp.
-            replicationAuthorization.onboardingAt.value.immediateSuccessor,
-          )
+          .withFieldConst(_.timestamp, asOf)
           .withFieldConst(_.replicationDestination, AcsReplicationDestination.Persistence)
           .transform
       )
@@ -1170,7 +1172,7 @@ final class PartyReplicator(
   )(code: => Unit)(implicit traceContext: TraceContext): Unit = {
     logger.debug(s"Scheduling next check in $delta")
     FutureUnlessShutdownUtil.doNotAwaitUnlessShutdown(
-      clock.scheduleAfterCancelledOnShutdown(
+      clock.scheduleAfter(
         _ => code,
         s"${getClass.getName}: scheduled execution",
         delta.asJava,

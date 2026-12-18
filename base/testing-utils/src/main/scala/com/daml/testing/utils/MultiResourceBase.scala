@@ -27,8 +27,9 @@ trait MultiResourceBase[FixtureId, TestContext]
     }
 }
 
-case class MultiResource[FixtureId, TestContext](resources: Map[FixtureId, Resource[TestContext]])
-    extends Resource[Map[FixtureId, () => TestContext]] {
+final case class MultiResource[FixtureId, TestContext](
+    resources: Map[FixtureId, Resource[TestContext]]
+) extends Resource[Map[FixtureId, () => TestContext]] {
   override lazy val value: Map[FixtureId, () => TestContext] =
     resources.view.mapValues(r => () => r.value).toMap
   override def setup(): Unit = resources.foreach(_._2.setup())

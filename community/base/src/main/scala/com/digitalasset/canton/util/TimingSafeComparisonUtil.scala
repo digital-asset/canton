@@ -3,15 +3,17 @@
 
 package com.digitalasset.canton.util
 
+import cats.syntax.eq.*
+
 object TimingSafeComparisonUtil {
 
   /** Timing-safe String comparison implementation so that the runtime is independent of the
     * position of the first differing character.
     */
   def constantTimeEquals(a: String, b: String): Boolean =
-    if (a.length != b.length) false
+    if (a.length =!= b.length) false
     else {
       // runtime depends on length only, as foldLeft does not short-circuit
-      a.zip(b).foldLeft(true) { case (r, (ac, bc)) => r & (ac == bc) }
+      a.zip(b).foldLeft(true) { case (r, (ac, bc)) => r & (ac === bc) }
     }
 }

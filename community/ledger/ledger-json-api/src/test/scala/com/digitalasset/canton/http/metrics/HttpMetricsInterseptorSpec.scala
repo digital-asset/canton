@@ -6,6 +6,7 @@ package com.digitalasset.canton.http.metrics
 import com.daml.metrics.api.MetricHandle.{Histogram, Meter, Timer}
 import com.daml.metrics.api.testing.{InMemoryMetricsFactory, MetricValues}
 import com.daml.metrics.api.{MetricInfo, MetricName, MetricQualification, MetricsContext}
+import com.digitalasset.canton.BaseTest
 import org.apache.pekko.http.scaladsl.model.*
 import org.apache.pekko.http.scaladsl.server.Directives.*
 import org.apache.pekko.http.scaladsl.server.{Directives, Route}
@@ -94,11 +95,24 @@ class HttpMetricsInterseptorSpec
     f(routeWithMetrics, metrics)
   }
 
+  // Waits for the response to a request. Without it, the request can still be in progress when
+  // the test goes on, and its metrics are not recorded yet.
+  private val awaitResponse: RouteTestResult => Unit = check(())
+
+  // Retries assertions on metrics that can be recorded after `check` has received the response:
+  //  - the size of a streamed entity, recorded by a side flow of the entity's stream;
+  //  - the latency, recorded by a callback on the route's result that can run after the response
+  //    has been passed on.
+  // Reading a metric with no value yet throws an IllegalArgumentException, so all exceptions are
+  // retried.
+  private def eventuallyMetrics[T](assertions: => T): T =
+    BaseTest.eventually(retryOnTestFailuresOnly = false)(assertions)
+
   "requests_total" should {
     "collect successful requests" in {
       withRouteAndMetrics { (route, metrics) =>
-        Get() ~> route
-        Get("/simple") ~> route
+        Get() ~> route ~> awaitResponse
+        Get("/simple") ~> route ~> awaitResponse
         Get("/a/bit/deeper") ~> route ~> check {
           metrics.requestsTotalValue("GET", "/") should be(1L)
           metrics.requestsTotalValue("GET", "/simple") should be(1L)
@@ -109,7 +123,7 @@ class HttpMetricsInterseptorSpec
 
     "collect missing routes" in {
       withRouteAndMetrics { (route, metrics) =>
-        Get("/undefined") ~> route
+        Get("/undefined") ~> route ~> awaitResponse
         Get("/otherUndefined") ~> route ~> check {
           metrics.requestsTotalValue("GET", "/undefined") should be(1L)
           metrics.requestsTotalValue("GET", "/otherUndefined") should be(1L)
@@ -143,7 +157,7 @@ class HttpMetricsInterseptorSpec
 
     "contains all the labels" in {
       withRouteAndMetrics { (route, metrics) =>
-        Get("/simple") ~> route
+        Get("/simple") ~> route ~> awaitResponse
         Post("/badrequest") ~> route ~> check {
           metrics.requestsTotal.valueFilteredOnLabels(
             LabelFilter("host", "example.com"),
@@ -204,7 +218,9 @@ class HttpMetricsInterseptorSpec
             Source.single(byteString1),
           ),
         ) ~> route ~> check {
-          metrics.requestsPayloadBytesValues should be(Seq(byteString1Size))
+          eventuallyMetrics {
+            metrics.requestsPayloadBytesValues should be(Seq(byteString1Size))
+          }
         }
       }
     }
@@ -219,7 +235,9 @@ class HttpMetricsInterseptorSpec
           ),
         ) ~> route ~> check {
           responseAs[String] // force processing the request
-          metrics.requestsPayloadBytesValues should be(Seq(byteString1Size + byteString2Size))
+          eventuallyMetrics {
+            metrics.requestsPayloadBytesValues should be(Seq(byteString1Size + byteString2Size))
+          }
         }
       }
     }
@@ -270,7 +288,10 @@ class HttpMetricsInterseptorSpec
 
     "record byte payload size on multiple request" in {
       withRouteAndMetrics { (route, metrics) =>
-        Get("/", HttpEntity.Strict(ContentTypes.`text/plain(UTF-8)`, byteStringText)) ~> route
+        Get(
+          "/",
+          HttpEntity.Strict(ContentTypes.`text/plain(UTF-8)`, byteStringText),
+        ) ~> route ~> awaitResponse
         Get(
           "/mirror/200",
           HttpEntity.Chunked(
@@ -284,11 +305,13 @@ class HttpMetricsInterseptorSpec
           "/exception",
           HttpEntity.Strict(ContentTypes.`application/octet-stream`, byteString1),
         ) ~> route ~> check {
-          metrics.requestsPayloadBytesValues("GET", "/") should be(Seq(byteStringTextSize))
-          metrics.requestsPayloadBytesValues("GET", "/mirror/200") should be(
-            Seq(byteString1Size + byteString2Size)
-          )
-          metrics.requestsPayloadBytesValues("GET", "/exception") should be(Seq(byteString1Size))
+          eventuallyMetrics {
+            metrics.requestsPayloadBytesValues("GET", "/") should be(Seq(byteStringTextSize))
+            metrics.requestsPayloadBytesValues("GET", "/mirror/200") should be(
+              Seq(byteString1Size + byteString2Size)
+            )
+            metrics.requestsPayloadBytesValues("GET", "/exception") should be(Seq(byteString1Size))
+          }
         }
       }
     }
@@ -298,7 +321,7 @@ class HttpMetricsInterseptorSpec
         Get(
           "/simple",
           HttpEntity.Strict(ContentTypes.`application/octet-stream`, byteString1),
-        ) ~> route
+        ) ~> route ~> awaitResponse
         Post(
           "/badrequest",
           HttpEntity.Strict(ContentTypes.`application/octet-stream`, byteString2),
@@ -363,7 +386,9 @@ class HttpMetricsInterseptorSpec
           ),
         ) ~> route ~> check {
           responseAs[String] // force processing the response
-          metrics.responsesPayloadBytesValues should be(Seq(byteString1Size))
+          eventuallyMetrics {
+            metrics.responsesPayloadBytesValues should be(Seq(byteString1Size))
+          }
         }
       }
     }
@@ -378,7 +403,9 @@ class HttpMetricsInterseptorSpec
           ),
         ) ~> route ~> check {
           responseAs[String] // force processing the response
-          metrics.responsesPayloadBytesValues should be(Seq(byteString1Size + byteString2Size))
+          eventuallyMetrics {
+            metrics.responsesPayloadBytesValues should be(Seq(byteString1Size + byteString2Size))
+          }
         }
       }
     }
@@ -461,13 +488,15 @@ class HttpMetricsInterseptorSpec
           HttpEntity.Strict(ContentTypes.`application/octet-stream`, byteString1),
         ) ~> route ~> check {
           val response = responseAs[String]
-          metrics.responsesPayloadBytesValues("GET", "/") should be(Seq(4L))
-          metrics.responsesPayloadBytesValues("GET", "/mirror/200") should be(
-            Seq(byteString1Size + byteString2Size)
-          )
-          metrics.responsesPayloadBytesValues("GET", "/exception") should be(
-            Seq(response.length.toLong)
-          )
+          eventuallyMetrics {
+            metrics.responsesPayloadBytesValues("GET", "/") should be(Seq(4L))
+            metrics.responsesPayloadBytesValues("GET", "/mirror/200") should be(
+              Seq(byteString1Size + byteString2Size)
+            )
+            metrics.responsesPayloadBytesValues("GET", "/exception") should be(
+              Seq(response.length.toLong)
+            )
+          }
         }
       }
     }
@@ -477,7 +506,7 @@ class HttpMetricsInterseptorSpec
         Get(
           "/mirror/200",
           HttpEntity.Strict(ContentTypes.`application/octet-stream`, byteString1),
-        ) ~> route
+        ) ~> route ~> awaitResponse
         Post(
           "/badrequest",
           HttpEntity.Strict(ContentTypes.`application/octet-stream`, byteString2),
@@ -548,9 +577,11 @@ class HttpMetricsInterseptorSpec
     "record duration of any request" in {
       withRouteAndMetrics { (route, metrics) =>
         Get("/") ~> route ~> check {
-          val values = metrics.latencyValues
-          values.size should be(1L)
-          values(0) should be >= 0L
+          eventuallyMetrics {
+            val values = metrics.latencyValues
+            values.size should be(1L)
+            values(0) should be >= 0L
+          }
         }
       }
     }
@@ -558,25 +589,29 @@ class HttpMetricsInterseptorSpec
     "record meaningful duration for a request" in {
       withRouteAndMetrics { (route, metrics) =>
         Get("/delay/300") ~> route ~> check {
-          val values = metrics.latencyValues
-          values.size should be(1L)
-          values(0) should be >= 300L
+          eventuallyMetrics {
+            val values = metrics.latencyValues
+            values.size should be(1L)
+            values(0) should be >= 300L
+          }
         }
       }
     }
 
     "record meaningful duration for multiple requests" in {
       withRouteAndMetrics { (route, metrics) =>
-        Get("/delay/300") ~> route
-        Get("/delay/300") ~> route
+        Get("/delay/300") ~> route ~> awaitResponse
+        Get("/delay/300") ~> route ~> awaitResponse
         Get("/delay/500") ~> route ~> check {
-          val values300 = metrics.latencyValues("GET", "/delay/300")
-          values300.size should be(2L)
-          values300(0) should be >= 300L
-          values300(1) should be >= 300L
-          val values500 = metrics.latencyValues("GET", "/delay/500")
-          values500.size should be(1L)
-          values500(0) should be >= 500L
+          eventuallyMetrics {
+            val values300 = metrics.latencyValues("GET", "/delay/300")
+            values300.size should be(2L)
+            values300(0) should be >= 300L
+            values300(1) should be >= 300L
+            val values500 = metrics.latencyValues("GET", "/delay/500")
+            values500.size should be(1L)
+            values500(0) should be >= 500L
+          }
         }
       }
     }
@@ -584,13 +619,15 @@ class HttpMetricsInterseptorSpec
     "contains all the labels" in {
       withRouteAndMetrics { (route, metrics) =>
         Get("/delay/300") ~> route ~> check {
-          metrics.latency
-            .valuesFilteredOnLabels(
-              LabelFilter("host", "example.com"),
-              LabelFilter("http_verb", "GET"),
-              LabelFilter("path", "/delay/300"),
-            )
-            .size should be(1L)
+          eventuallyMetrics {
+            metrics.latency
+              .valuesFilteredOnLabels(
+                LabelFilter("host", "example.com"),
+                LabelFilter("http_verb", "GET"),
+                LabelFilter("path", "/delay/300"),
+              )
+              .size should be(1L)
+          }
         }
       }
     }

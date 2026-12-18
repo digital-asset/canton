@@ -54,17 +54,20 @@ private[refinement] final class EnricherImpl(
     safelyRun(pullTypePackages(typ))(unsafeEnrichValue(typ, value))
 
   override def enrichContract(
-      contract: FatContractInstance
+      contract: FatContractInstance,
+      targetPackageId: PackageId,
   )(implicit traceContext: TraceContext): Result[FatContractInstance] =
     safelyRun(
       pullPackages(
         Map(
-          contract.templateId.packageId -> language.Reference.Template(contract.templateId.toRef)
+          targetPackageId -> language.Reference.Template(
+            Identifier(targetPackageId, contract.templateId.qualifiedName).toRef
+          )
         )
       )
     )(
       FatContractInstance.fromCreateNode(
-        unsafeEnrichCreate(contract.toCreateNode),
+        unsafeEnrichCreate(contract.toCreateNode, targetPackageId),
         contract.createdAt,
         contract.authenticationData,
       )
@@ -73,14 +76,25 @@ private[refinement] final class EnricherImpl(
   override def enrichContractWithPackages(
       contract: FatContractInstance,
       packageIds: NonEmptySet[PackageId],
+      enrichKeyWithCreatingPackage: Boolean,
   )(implicit traceContext: TraceContext): Result[Either[String, FatContractInstance]] = {
-    def neededPkgs = packageIds.toNonEmptyList.iterator.map(pkgId =>
-      pkgId -> language.Reference.Template(
-        Identifier(pkgId, contract.templateId.qualifiedName).toRef
+    val contractKeyPackageId: Option[PackageId] =
+      if (enrichKeyWithCreatingPackage)
+        contract.contractKeyWithMaintainers.map(_.globalKey.templateId.packageId)
+      else None
+    val neededPkgs = (packageIds.toNonEmptyList.iterator ++ contractKeyPackageId)
+      .map(pkgId =>
+        pkgId -> language.Reference.Template(
+          Identifier(pkgId, contract.templateId.qualifiedName).toRef
+        )
       )
-    )
-    safelyRun(pullPackages(neededPkgs.toMap))(
-      unsafeEnrichCreateWithPackages(contract.toCreateNode, packageIds).map(
+      .toMap
+    safelyRun(pullPackages(neededPkgs))(
+      unsafeEnrichCreateWithPackages(
+        contract.toCreateNode,
+        packageIds,
+        enrichKeyWithCreatingPackage,
+      ).map(
         FatContractInstance.fromCreateNode(_, contract.createdAt, contract.authenticationData)
       )
     )
@@ -225,23 +239,32 @@ private[refinement] final class EnricherImpl(
     )(unsafeEnrichContractKey(tyCon, value))
 
   private[this] def unsafeEnrichContractKey(
-      key: GlobalKeyWithMaintainers
+      key: GlobalKeyWithMaintainers,
+      targetPkgId: PackageId,
   ): GlobalKeyWithMaintainers =
     GlobalKeyWithMaintainers.assertWithRenormalizedValue(
       key,
-      unsafeEnrichContractKey(key.globalKey.templateId, key.globalKey.key),
+      unsafeEnrichContractKey(
+        Identifier(targetPkgId, key.globalKey.qualifiedName),
+        key.globalKey.key,
+      ),
     )
 
   private[lf] def unsafeEnrichContractKey(
-      key: Option[GlobalKeyWithMaintainers]
+      key: Option[GlobalKeyWithMaintainers],
+      targetPkgId: PackageId,
   ): Option[GlobalKeyWithMaintainers] =
-    key.map(unsafeEnrichContractKey)
+    key.map(unsafeEnrichContractKey(_, targetPkgId))
 
   private[this] def unsafeEnrichCreate(
-      create: Node.Create
+      create: Node.Create,
+      targetPkgId: PackageId,
   ): Node.Create = {
-    val arg = unsafeEnrichValue(Ast.TTyCon(create.templateId), create.arg)
-    val key = unsafeEnrichContractKey(create.keyOpt)
+    val arg = unsafeEnrichValue(
+      Ast.TTyCon(Identifier(targetPkgId, create.templateId.qualifiedName)),
+      create.arg,
+    )
+    val key = unsafeEnrichContractKey(create.keyOpt, targetPkgId)
     create.copy(arg = arg, keyOpt = key)
   }
 
@@ -259,6 +282,7 @@ private[refinement] final class EnricherImpl(
   private[lf] def unsafeEnrichCreateWithPackages(
       create: Node.Create,
       packageIds: NonEmptySet[PackageId],
+      enrichKeyWithCreatingPackage: Boolean,
   ): Either[String, Node.Create] = {
     def translateWithPackage(pkgId: PackageId): (PackageId, SValue) = (
       pkgId ->
@@ -279,12 +303,16 @@ private[refinement] final class EnricherImpl(
 
     val packageIdList = packageIds.toNonEmptyList
     val targetPkgId = packageIdList.iterator.min
+    val targetKeyPkgId = create.keyOpt match {
+      case Some(key) if enrichKeyWithCreatingPackage => key.globalKey.templateId.packageId
+      case _ => targetPkgId
+    }
     val (_, sValue) = translateWithPackage(targetPkgId)
     val others = packageIdList.filter(_ != targetPkgId).map(translateWithPackage)
     val hash = hashSValue(targetPkgId, sValue)
     val otherHashes = others.map { case (pkgId, sval) => hashSValue(pkgId, sval) }
 
-    val enrichedKey = unsafeEnrichContractKey(create.keyOpt)
+    val enrichedKey = unsafeEnrichContractKey(create.keyOpt, targetKeyPkgId)
     otherHashes.find(_ != hash) match {
       case Some(otherPkgId) =>
         Left(
@@ -300,11 +328,11 @@ private[refinement] final class EnricherImpl(
       case rb @ Node.Rollback(_) =>
         rb
       case create: Node.Create =>
-        unsafeEnrichCreate(create)
+        unsafeEnrichCreate(create, create.templateId.packageId)
       case fetch: Node.Fetch =>
-        fetch.copy(keyOpt = unsafeEnrichContractKey(fetch.keyOpt))
+        fetch.copy(keyOpt = unsafeEnrichContractKey(fetch.keyOpt, fetch.templateId.packageId))
       case query: Node.QueryByKey =>
-        query.copy(key = unsafeEnrichContractKey(query.key))
+        query.copy(key = unsafeEnrichContractKey(query.key, query.templateId.packageId))
       case exe: Node.Exercise =>
         exe.copy(
           chosenValue = unsafeEnrichChoiceArgument(
@@ -323,7 +351,7 @@ private[refinement] final class EnricherImpl(
               _,
             )
           ),
-          keyOpt = unsafeEnrichContractKey(exe.keyOpt),
+          keyOpt = unsafeEnrichContractKey(exe.keyOpt, exe.templateId.packageId),
         )
     }
 

@@ -4,6 +4,7 @@
 package com.digitalasset.canton.ledger.api.util
 
 import com.daml.ledger.api.v2.transaction_filter.{
+  ContractIdFilter,
   EventFormat,
   ParticipantAuthorizationTopologyFormat,
   TopologyFormat,
@@ -25,6 +26,7 @@ object UpdateFormatHashUtils {
       )
       .addOptional(eventFormat.filtersForAnyParty.map(_.toByteString), _.addByteString)
       .addBool(eventFormat.verbose)
+      .addOptional(eventFormat.filtersByContractId, hashContractIdFilter)
 
   def hashTopologyFormat[T <: HashBuilder](
       hashBuilder: T
@@ -46,7 +48,7 @@ object UpdateFormatHashUtils {
       .addInt(transactionFormat.transactionShape.value)
 
   def hashUpdateFormat[T <: HashBuilder](hashBuilder: T)(uf: UpdateFormat): T =
-    hashBuilder // TODO (#37329) include contract id filter in hash
+    hashBuilder
       .addOptional(uf.includeReassignments, hashEventFormat)
       .addOptional(
         uf.includeTopologyEvents,
@@ -60,5 +62,9 @@ object UpdateFormatHashUtils {
         uf.includeTransactionsAndReassignments,
         hashTransactionFormat,
       )
+
+  @SuppressWarnings(Array("com.digitalasset.canton.ProtobufToByteString"))
+  private def hashContractIdFilter[T <: HashBuilder](hashBuilder: T)(filter: ContractIdFilter): T =
+    hashBuilder.addByteString(filter.toByteString)
 
 }

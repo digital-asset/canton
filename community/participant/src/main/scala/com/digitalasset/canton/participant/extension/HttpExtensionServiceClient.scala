@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.extension
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.config.RequireTypes.Port
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
@@ -511,7 +512,7 @@ object HttpExtensionServiceClient {
     val host = renderHost(address)
     val uri = URI.create(s"$scheme://$host:${port.unwrap}$path")
     require(
-      uri.getHost == host || uri.getHost == comparisonHost(address),
+      uri.getHost === host || uri.getHost === comparisonHost(address),
       s"Invalid extension service address '$address'",
     )
     uri
@@ -528,7 +529,7 @@ object HttpExtensionServiceClient {
     else address
 
   private[extension] def stripTrailingLineTerminators(value: String): String =
-    value.substring(0, value.lastIndexWhere(ch => ch != '\r' && ch != '\n') + 1)
+    value.substring(0, value.lastIndexWhere(ch => ch =!= '\r' && ch =!= '\n') + 1)
 
   private def isInvalidHeaderChar(char: Char): Boolean =
     char < 32 || char > 126

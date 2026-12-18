@@ -4,6 +4,7 @@
 package com.digitalasset.canton.store
 
 import cats.data.{EitherT, OptionT}
+import cats.syntax.eq.*
 import com.digitalasset.canton.caching.ScaffeineCache
 import com.digitalasset.canton.caching.ScaffeineCache.TracedAsyncLoadingCache
 import com.digitalasset.canton.checked
@@ -202,7 +203,7 @@ object IndexedTopologyStoreId extends IndexedStringFromDb[IndexedTopologyStoreId
   override protected def fromString(
       str: String300,
       index: Int,
-  ): Either[String, IndexedTopologyStoreId] = if (str.str == "Authorized")
+  ): Either[String, IndexedTopologyStoreId] = if (str.str === "Authorized")
     Right(IndexedTopologyStoreId(TopologyStoreId.AuthorizedStore, index))
   else if (str.str.startsWith(tempPrefix) && str.str.endsWith(tempSuffix)) {
     Right(

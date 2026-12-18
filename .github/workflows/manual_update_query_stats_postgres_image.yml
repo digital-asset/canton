@@ -1,0 +1,142 @@
+# Builds and publishes query-stats-postgres, then updates its GitHub Actions pin
+# on the selected non-main branch.
+#
+# How to trigger:
+#   gh workflow run manual_update_query_stats_postgres_image.yml -R <repository> --ref <branch>
+name: Manual Update Query Stats Postgres Image
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pick_runner:
+    name: Validate branch and pick runner
+    if: ${{ contains(fromJSON('["DACH-NY/canton", "digital-asset/canton"]'), github.repository) }}
+    runs-on: ubuntu-latest
+    outputs:
+      runner: ${{ steps.pick_runner.outputs.runner }}
+    steps:
+      - name: Require a non-main branch
+        shell: bash
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [[ "$REF" != refs/heads/* || "$REF" == refs/heads/main ]]; then
+            echo "::error::Select a branch other than main. Current ref: $REF"
+            exit 1
+          fi
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github
+      - id: pick_runner
+        uses: ./.github/actions/utils/pick_runner
+
+  update_query_stats_postgres_image:
+    name: Update query-stats Postgres image
+    needs: pick_runner
+    runs-on: ${{ needs.pick_runner.outputs.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - name: Validate credentials
+        shell: bash
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
+        run: |
+          if [[ -z "$DOCKERHUB_USERNAME" || -z "$DOCKERHUB_PASSWORD" ]]; then
+            echo "::error::Configure DOCKERHUB_USERNAME and DOCKERHUB_PASSWORD with push access to digitalasset/query-stats-postgres."
+            exit 1
+          fi
+
+      - name: Checkout
+        id: checkout
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Authorize git
+        uses: ./.github/actions/git/authorize_git
+        with:
+          github_token: ${{ github.token }}
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_PASSWORD }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4.2.0
+        with:
+          driver: docker
+
+      - name: Compute image tag
+        id: image
+        uses: ./.github/actions/nix/nix_script_run
+        with:
+          output-name: tag
+          command: |
+            hash=$(sha256sum .ci/Dockerfile.query-stats-postgres | cut -c 1-12)
+            # TODO(i36276): Bump to PG18
+            echo "tag=17-$hash" >> "$GITHUB_OUTPUT"
+
+      - name: Update image pin
+        uses: ./.github/actions/nix/nix_script_run
+        env:
+          IMAGE_TAG: ${{ steps.image.outputs.result }}
+        with:
+          command: |
+            python3 - <<'PY'
+            import os
+            import pathlib
+            import re
+
+            path = pathlib.Path(".github/actions/utils/postgres/start_postgres_container/action.yml")
+            content, count = re.subn(
+                r'image="digitalasset/query-stats-postgres:[-_.a-zA-Z0-9]+"',
+                'image="digitalasset/query-stats-postgres:' + os.environ["IMAGE_TAG"] + '"',
+                path.read_text(),
+            )
+            if count != 1:
+                raise SystemExit(f"Expected exactly one query-stats-postgres pin in {path}, found {count}")
+            path.write_text(content)
+            PY
+
+      - name: Build and publish image
+        shell: bash
+        env:
+          IMAGE_TAG: ${{ steps.image.outputs.result }}
+        run: |
+          docker buildx build \
+            --platform linux/amd64 \
+            --file .ci/Dockerfile.query-stats-postgres \
+            --pull \
+            --progress plain \
+            --tag "digitalasset/query-stats-postgres:$IMAGE_TAG" \
+            --push .ci
+
+      - name: Commit and push updated pin
+        uses: ./.github/actions/nix/nix_script_run
+        with:
+          command: |
+            git add .github/actions/utils/postgres/start_postgres_container/action.yml
+            if git diff --cached --quiet; then
+              echo "Image pin is already up to date."
+            else
+              status=$?
+              if [[ "$status" != "1" ]]; then
+                exit "$status"
+              fi
+              git commit -m "Update query-stats-postgres image"
+              git push origin "HEAD:${GITHUB_REF}"
+            fi
+
+      - name: Reset origin URL
+        if: ${{ always() && steps.checkout.outcome == 'success' }}
+        shell: bash
+        run: git remote set-url origin "${{ github.server_url }}/${{ github.repository }}.git"

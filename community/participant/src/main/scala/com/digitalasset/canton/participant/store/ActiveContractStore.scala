@@ -3,6 +3,8 @@
 
 package com.digitalasset.canton.participant.store
 
+import cats.Eq
+import cats.syntax.eq.*
 import cats.syntax.foldable.*
 import cats.syntax.parallel.*
 import com.digitalasset.canton.ReassignmentCounter
@@ -345,6 +347,8 @@ object ActiveContractStore {
   sealed abstract class ChangeType(val name: String)
 
   object ChangeType {
+    implicit val eqChangeType: Eq[ChangeType] = Eq.fromUniversalEquals
+
     case object Activation extends ChangeType("activation")
     case object Deactivation extends ChangeType("deactivation")
 
@@ -372,10 +376,13 @@ object ActiveContractStore {
 
     def isReassignment: Boolean
 
-    def isActivation: Boolean = changeType == ChangeType.Activation
+    def isActivation: Boolean = changeType === ChangeType.Activation
   }
 
   object ActivenessChangeDetail {
+
+    implicit val eqActivenessChangeDetail: Eq[ActivenessChangeDetail] = Eq.fromUniversalEquals
+
     val create: String36 = String36.tryCreate("create")
     val archive: String36 = String36.tryCreate("archive")
     val add: String36 = String36.tryCreate("add")
@@ -539,7 +546,7 @@ object ActiveContractStore {
       val reassignmentCounterO = GetResult[Option[ReassignmentCounter]].apply(r)
       val remoteSynchronizerO = r.nextIntOption()
 
-      if (operationName == ActivenessChangeDetail.create.str) {
+      if (operationName === ActivenessChangeDetail.create.str) {
         val reassignmentCounter = reassignmentCounterO.getOrElse(
           throw new DbDeserializationException(
             "reassignment counter should be defined for a create"
@@ -547,17 +554,17 @@ object ActiveContractStore {
         )
 
         ActivenessChangeDetail.Create(reassignmentCounter)
-      } else if (operationName == ActivenessChangeDetail.archive.str) {
+      } else if (operationName === ActivenessChangeDetail.archive.str) {
         ActivenessChangeDetail.Archive
-      } else if (operationName == ActivenessChangeDetail.add.str) {
+      } else if (operationName === ActivenessChangeDetail.add.str) {
         val reassignmentCounter = reassignmentCounterO.getOrElse(
           throw new DbDeserializationException("reassignment counter should be defined for an add")
         )
 
         ActivenessChangeDetail.Add(reassignmentCounter)
-      } else if (operationName == ActivenessChangeDetail.purge.str) {
+      } else if (operationName === ActivenessChangeDetail.purge.str) {
         ActivenessChangeDetail.Purge
-      } else if (operationName == "assign" || operationName == "unassign") {
+      } else if (operationName === "assign" || operationName === "unassign") {
         val reassignmentCounter = reassignmentCounterO.getOrElse(
           throw new DbDeserializationException(
             s"reassignment counter should be defined for a $operationName"
@@ -570,7 +577,7 @@ object ActiveContractStore {
           )
         )
 
-        if (operationName == ActivenessChangeDetail.assign.str)
+        if (operationName === ActivenessChangeDetail.assign.str)
           ActivenessChangeDetail.Assignment(reassignmentCounter, remoteSynchronizer)
         else
           ActivenessChangeDetail.Unassignment(reassignmentCounter, remoteSynchronizer)
@@ -679,6 +686,10 @@ object ActiveContractStore {
       case ReassignedAway(_, _) => true
       case _ => false
     }
+  }
+
+  object Status {
+    implicit val eqStatus: Eq[Status] = Eq.fromUniversalEquals
   }
 
   /** The contract has been created and is active. */

@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.integration.tests.security
 
+import com.daml.ledger.api.v2.commands.Command
 import com.daml.test.evidence.scalatest.ScalaTestSupport.Implicits.*
 import com.daml.test.evidence.tag.Security.SecurityTest.Property.Availability
 import com.daml.test.evidence.tag.Security.{Attack, SecurityTest, SecurityTestSuite}
@@ -15,14 +16,18 @@ import com.digitalasset.canton.integration.plugins.{
   UsePostgres,
   UseProgrammableSequencer,
 }
+import com.digitalasset.canton.integration.util.TestSubmissionService.CommandsWithMetadata
 import com.digitalasset.canton.logging.{LogEntry, SuppressionRule}
 import com.digitalasset.canton.protocol.LocalRejectError.MalformedRejects
+import com.digitalasset.canton.protocol.messages.EncryptedViewMessage
 import com.digitalasset.canton.synchronizer.sequencer.{
   HasProgrammableSequencer,
   SendDecision,
   SendPolicyWithoutTraceContext,
 }
 import com.digitalasset.canton.topology.ParticipantId
+import com.digitalasset.canton.util.MaliciousParticipantNode
+import com.digitalasset.canton.version.ProtocolVersion
 import org.slf4j.event.Level
 
 import scala.concurrent.Promise
@@ -41,6 +46,8 @@ sealed trait EncryptionViewMaxSizeIntegrationTest
 
   private val nodeAvailability: SecurityTest = SecurityTest(property = Availability, "Canton node")
 
+  private var maliciousP1: MaliciousParticipantNode = _
+
   override def environmentDefinition: EnvironmentDefinition =
     EnvironmentDefinition.P1_S1M1
       .withSetup { implicit env =>
@@ -48,6 +55,15 @@ sealed trait EncryptionViewMaxSizeIntegrationTest
 
         participant1.synchronizers.connect_local(sequencer1, alias = daName)
         participant1.dars.upload(CantonExamplesPath)
+
+        maliciousP1 = MaliciousParticipantNode(
+          participant1,
+          daId,
+          testedProtocolVersion,
+          testedTransactionLimits,
+          timeouts,
+          loggerFactory,
+        )
       }
 
   "Encryption view should not be decompressed if it exceeds the max request size" taggedAs nodeAvailability
@@ -57,7 +73,7 @@ sealed trait EncryptionViewMaxSizeIntegrationTest
         threat = "perform a denial of service attack with a large command payload",
         mitigation = "reject a command with a large contract view payload in phase 3",
       )
-    ) in { implicit env =>
+    ) onlyRunLessThan ProtocolVersion.declaredViewDecompressedSize in { implicit env =>
     import env.*
 
     val until = Promise[Unit]()
@@ -96,7 +112,61 @@ sealed trait EncryptionViewMaxSizeIntegrationTest
       LogEntry.assertLogSeq(
         mustContainWithClue = Seq(
           (
-            _.warningMessage should include regex s"Max bytes to decompress is exceeded. The limit is ${lowMaxRequestSize.unwrap} bytes.",
+            _.warningMessage should include regex raw"Max bytes to decompress is exceeded\. The size is \d+ bytes and the limit is ${lowMaxRequestSize.unwrap} bytes\.",
+            "fail to decompress the encryption view",
+          ),
+          (
+            _.shouldBeCantonErrorCode(MalformedRejects.Payloads),
+            "local reject verdict",
+          ),
+        )
+      ),
+    )
+
+    // make sure that the participant is still healthy
+    participant1.health.ping(participant1)
+  }
+
+  "Encryption view should not be decompressed beyond its declared size" taggedAs nodeAvailability
+    .setAttack(
+      Attack(
+        actor = "malicious participant",
+        threat = "declare a decompressed size smaller than the actual size of the view",
+        mitigation = "stop the decompression at the declared size and reject the request in phase 3",
+      )
+    ) onlyRunWithOrGreaterThan ProtocolVersion.declaredViewDecompressedSize in { implicit env =>
+    import env.*
+
+    val declaredSize = NonNegativeInt.tryCreate(1000)
+
+    val cycle =
+      new M.Cycle(
+        "A" * 25000,
+        participant1.id.adminParty.toProtoPrimitive,
+      ).create.commands.loneElement
+
+    loggerFactory.assertEventuallyLogsSeq(SuppressionRule.Level(Level.WARN))(
+      maliciousP1
+        .submitCommand(
+          CommandsWithMetadata(
+            Seq(Command.fromJavaProto(cycle.toProtoCommand)),
+            actAs = Seq(participant1.id.adminParty),
+          ),
+          envelopeInterceptor = envelope =>
+            envelope.protocolMessage match {
+              case message: EncryptedViewMessage[?] =>
+                envelope.copy(protocolMessage =
+                  message.copy(declaredDecompressedSize = declaredSize)
+                )
+              case _ => envelope
+            },
+        )
+        .futureValueUS
+        .value,
+      LogEntry.assertLogSeq(
+        mustContainWithClue = Seq(
+          (
+            _.warningMessage should include regex raw"Max bytes to decompress is exceeded\. The size is \d+ bytes and the limit is ${declaredSize.unwrap} bytes\.",
             "fail to decompress the encryption view",
           ),
           (

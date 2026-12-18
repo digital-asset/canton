@@ -6,15 +6,25 @@ package com.digitalasset.canton.error
 import com.digitalasset.base.error.{ErrorCategory, ErrorCode, Explanation, Resolution}
 import com.digitalasset.canton.error.CantonErrorGroups.ParticipantErrorGroup.LsuErrorGroup
 import com.digitalasset.canton.logging.ErrorLoggingContext
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
+import com.digitalasset.canton.topology.PhysicalSynchronizerId
 
-sealed trait LsuError extends Product with Serializable with CantonBaseError with PrettyPrinting {
+sealed trait LsuError
+    extends Product
+    with Serializable
+    with CantonBaseError
+    with PrettyPrintingFromCompanion {
 
-  override protected def pretty: Pretty[LsuError] =
-    adHocPrettyInstanceWithName(_.code.id, showFieldNames = true)
+  override def prettyCompanion: PrettyPrintingCompanion[LsuError] = LsuError
 }
 
-object LsuError extends LsuErrorGroup {
+object LsuError extends LsuErrorGroup with PrettyPrintingCompanion[LsuError] {
+  override protected val pretty: Pretty[LsuError] =
+    adHocPrettyInstanceWithName(_.code.id, showFieldNames = true)
 
   @Explanation(
     """An unexpected error in Canton during an LSU. May be caused by concurrent synchronizer connect or disconnect operations during the LSU or by a bug in Canton."""
@@ -106,6 +116,33 @@ object LsuError extends LsuErrorGroup {
     )(implicit
         val loggingContext: ErrorLoggingContext
     ) extends CantonError.Impl(cause = s"Synchronizer connection failure: $details")
+        with LsuError
+  }
+
+  @Explanation(
+    """The participant has state for the successor physical synchronizer but no connection for it.
+      |In earlier Canton versions, connecting to the successor's sequencers before the participant
+      |upgraded could leave state with outdated topology. Deleting the successor's connection with
+      |`repair.delete_synchronizer_config` after connecting to it also leaves the state in place.
+      |The participant cannot tell these cases apart, so it refuses the upgrade."""
+  )
+  @Resolution(
+    """If the participant connected to the successor's sequencers before it upgraded, on an earlier
+      |Canton version, restore the participant from a backup taken before that connection.
+      |Otherwise, contact Canton support."""
+  )
+  object LeftoverSuccessorState
+      extends ErrorCode(
+        id = "LSU_LEFTOVER_SUCCESSOR_STATE",
+        ErrorCategory.InvalidGivenCurrentSystemStateOther,
+      ) {
+    final case class Error(
+        successor: PhysicalSynchronizerId
+    )(implicit
+        val loggingContext: ErrorLoggingContext
+    ) extends CantonError.Impl(
+          cause = s"The participant has state for $successor but no connection for it"
+        )
         with LsuError
   }
 

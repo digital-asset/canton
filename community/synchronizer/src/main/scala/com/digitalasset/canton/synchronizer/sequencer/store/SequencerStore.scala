@@ -9,7 +9,7 @@ import cats.kernel.Order
 import cats.syntax.either.*
 import cats.syntax.flatMap.*
 import cats.syntax.order.*
-import cats.{Functor, Show}
+import cats.{Eq, Functor, Show}
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.caching.ScaffeineCache
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, PositiveInt}
@@ -320,7 +320,7 @@ final case class Presequenced[+E <: StoreEvent[?]](
   def map[F <: StoreEvent[?]](fn: E => F): Presequenced[F] =
     this.copy(event = fn(event))
 
-  @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
+  @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf", "org.wartremover.warts.Equals"))
   def traverse[F[_], E2 <: StoreEvent[?]](fn: E => F[E2])(implicit
       F: Functor[F]
   ): F[Presequenced[E2]] = F.map(fn(event)) { newEvent =>
@@ -403,6 +403,8 @@ object SaveWatermarkError {
 sealed abstract class MemberLifeCycleStatus(val value: Short)
 
 object MemberLifeCycleStatus {
+  implicit val eqMemberLifeCycleStatus: Eq[MemberLifeCycleStatus] = Eq.fromUniversalEquals
+
   case object Onboarding extends MemberLifeCycleStatus(0)
   case object Active extends MemberLifeCycleStatus(1)
   case object Disabled extends MemberLifeCycleStatus(2)
@@ -722,7 +724,7 @@ trait SequencerStore
     if (eventsBufferEnabled) preloadBufferInternal().map { _ =>
       val original = eventsBuffer.snapshot()
       val sorted = original.sortBy(_.timestamp)
-      if (original != sorted)
+      if (original.map(_.timestamp) =!= sorted.map(_.timestamp))
         throw new IllegalStateException(
           "The preloaded events buffer does not contain elements in strict monotonic ascending order."
         )
@@ -953,6 +955,14 @@ trait SequencerStore
     * snapshot taken at `now` contains the traffic purchased for them before their registration.
     */
   def status(now: CantonTimestamp)(implicit
+      traceContext: TraceContext
+  ): FutureUnlessShutdown[SequencerPruningStatus]
+
+  /** Like [[status]], but only for the given members that are registered or onboarding at `now`,
+    * and without the acknowledgements, so that it does not scale with the number of members. The
+    * lower bound is not read either, and is reported as the epoch.
+    */
+  def statusOfMembers(now: CantonTimestamp, members: Set[Member])(implicit
       traceContext: TraceContext
   ): FutureUnlessShutdown[SequencerPruningStatus]
 
@@ -1203,7 +1213,7 @@ trait SequencerStore
       )
       _ <- EitherT.right(updatePrunedPreviousEventTimestamps(snapshot.previousTimestamps.filterNot {
         // We ignore the previous timestamp for the sequencer itself as we always start from `None` in the self-subscription
-        case (member, _) => member == sequencerMember
+        case (member, _) => member === sequencerMember
       }))
       _ <- saveLowerBound(
         lastTs,

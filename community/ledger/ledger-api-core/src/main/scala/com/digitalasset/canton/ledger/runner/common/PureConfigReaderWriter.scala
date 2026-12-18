@@ -18,6 +18,7 @@ import com.digitalasset.canton.platform.config.{
   IndexServiceConfig,
   PackageServiceConfig,
   PartyManagementServiceConfig,
+  StringInterningConfig,
   UpdatesStreamsConfig,
   UserManagementServiceConfig,
 }
@@ -147,8 +148,6 @@ class PureConfigReaderWriter(secure: Boolean = true) {
   implicit val indexerConfigHint: ProductHint[IndexerConfig] =
     ProductHint[IndexerConfig](allowUnknownKeys = false)
 
-  implicit val indexerConfigConvert: ConfigConvert[IndexerConfig] = deriveConvert[IndexerConfig]
-
   implicit val indexServiceConfigHint: ProductHint[IndexServiceConfig] =
     ProductHint[IndexServiceConfig](allowUnknownKeys = false)
 
@@ -166,6 +165,9 @@ class PureConfigReaderWriter(secure: Boolean = true) {
 
   implicit val hostedPartiesStreamsConfigConvert: ConfigConvert[HostedPartiesStreamsConfig] =
     deriveConvert[HostedPartiesStreamsConfig]
+
+  implicit val stringInterningConfigConvert: ConfigConvert[StringInterningConfig] =
+    deriveConvert[StringInterningConfig]
 
   implicit val indexServiceConfigConvert: ConfigConvert[IndexServiceConfig] =
     deriveConvert[IndexServiceConfig]

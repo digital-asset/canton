@@ -63,7 +63,8 @@ object TeaLedgerResources {
       timeouts: ProcessingTimeout,
   )(implicit ec: ExecutionContext, system: ActorSystem): TeaLedgerResources = {
     implicit val esf: ExecutionSequencerFactory = new PekkoExecutionSequencerPool(
-      poolName = s"tea-ledger-client-esf-${forNode.unwrap}"
+      poolName = s"tea-ledger-client-esf-${forNode.unwrap}",
+      executionContext = ec,
     )
     // The channel is closed by this client
     val client = LedgerClient.withoutToken(

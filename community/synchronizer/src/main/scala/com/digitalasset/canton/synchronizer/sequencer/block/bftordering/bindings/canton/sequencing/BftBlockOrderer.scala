@@ -5,6 +5,7 @@ package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.binding
 
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.daml.metrics.ExecutorServiceMetrics
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.concurrent.Threading
@@ -21,11 +22,14 @@ import com.digitalasset.canton.logging.{
   NamedLogging,
   TracedLogger,
 }
+import com.digitalasset.canton.networking.Endpoint
 import com.digitalasset.canton.networking.grpc.CantonServerBuilder
 import com.digitalasset.canton.protocol.SynchronizerLimits
 import com.digitalasset.canton.resource.{Storage, StorageSingleSetup}
 import com.digitalasset.canton.sequencer.admin.v30
 import com.digitalasset.canton.sequencer.api.v30.SequencerAuthenticationServiceGrpc
+import com.digitalasset.canton.sequencer.api.v31.SequencerAuthenticationServiceGrpc as VerifierBoundAuthenticationServiceGrpc
+import com.digitalasset.canton.sequencing.authentication.MemberAuthentication
 import com.digitalasset.canton.sequencing.protocol.*
 import com.digitalasset.canton.synchronizer.block.BlockFormat
 import com.digitalasset.canton.synchronizer.block.BlockFormat.{AcknowledgeTag, SendTag}
@@ -58,6 +62,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.bindings
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.bindings.standalone.topology.StandaloneOrderingTopologyProvider
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.BftBlockOrdererConfig.{
   DefaultAuthenticationTokenManagerConfig,
+  DefaultP2PAuthenticationCallbackConfig,
   P2PConnectionManagementConfig,
   P2PTransportMetricsConfig,
 }
@@ -125,7 +130,9 @@ import com.digitalasset.canton.time.Clock
 import com.digitalasset.canton.topology.{Member, PhysicalSynchronizerId, SequencerId}
 import com.digitalasset.canton.tracing.{TraceContext, Traced}
 import com.digitalasset.canton.util.{DelayUtil, MaxBytesToDecompress, PekkoUtil, SingleUseCell}
-import com.digitalasset.canton.version.ProtocolVersion
+import com.digitalasset.canton.validation.ProtoUnvalidated.syntax.*
+import com.digitalasset.canton.validation.ProtoValidation
+import com.digitalasset.canton.version.{ProtocolVersion, ProtocolVersionValidation}
 import com.google.common.annotations.VisibleForTesting
 import com.google.protobuf.ByteString
 import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder
@@ -270,6 +277,15 @@ final class BftBlockOrderer(
         authenticationServices.syncCryptoForAuthentication.crypto,
         Seq(protocolVersion),
         authenticationTokenManagerConfig,
+        config.initialNetwork
+          .map(_.endpointAuthentication.callback)
+          .getOrElse(DefaultP2PAuthenticationCallbackConfig),
+        requireTls = config.initialNetwork.exists(network =>
+          network.serverEndpoint.tls.nonEmpty ||
+            network.serverEndpoint.externalTlsConfig.exists(_.enabled)
+        ),
+        getEndpointConfigurationGeneration = endpointId =>
+          p2pNetworkManager.connectionManager.getEndpointConfigurationGeneration(endpointId),
         timeouts,
         loggerFactory,
       )
@@ -303,7 +319,16 @@ final class BftBlockOrderer(
     }
   }
 
-  private val p2pGrpcConnectionState = new P2PGrpcConnectionState(thisNode, loggerFactory)
+  private val p2pGrpcConnectionState = new P2PGrpcConnectionState(
+    thisNode,
+    loggerFactory,
+    // Without authentication, even an outgoing connection cannot verify the claimed node ID,
+    //  so it doesn't make sense to reject conflicting endpoint associations.
+    rejectConflictingEndpointAssociations =
+      maybeAuthenticationServices.isDefined && config.initialNetwork
+        .map(_.connectionManagementConfig.rejectConflictingEndpointAssociations)
+        .getOrElse(P2PConnectionManagementConfig().rejectConflictingEndpointAssociations),
+  )
 
   private val p2pEndpointsStore = setupP2PEndpointsStore(localStorage)(initTraceContext)
   private val availabilityStore =
@@ -312,6 +337,7 @@ final class BftBlockOrderer(
       nodeParameters.cachingConfigs,
       metrics,
       localStorage,
+      protocolVersion,
       timeouts,
       loggerFactory,
     )
@@ -357,7 +383,13 @@ final class BftBlockOrderer(
     )
   }
 
-  private val epochStore = EpochStore(config.batchAggregator, localStorage, timeouts, loggerFactory)
+  private val epochStore = EpochStore(
+    config.batchAggregator,
+    localStorage,
+    protocolVersion,
+    timeouts,
+    loggerFactory,
+  )
   private val outputStore = OutputMetadataStore(localStorage, timeouts, loggerFactory)
   private val pruningSchedulerStore =
     BftOrdererPruningSchedulerStore(localStorage, timeouts, loggerFactory)
@@ -458,7 +490,7 @@ final class BftBlockOrderer(
             if (overwrite) store.clearAllEndpoints().map(_ => 0)
             else store.listEndpoints().map(_.size)
           _ <-
-            if (size == 0)
+            if (size === 0)
               PekkoFutureUnlessShutdown.sequence(
                 network.peerEndpoints
                   .map(e => store.addEndpoint(P2PEndpoint.fromEndpointConfig(e)))
@@ -512,12 +544,14 @@ final class BftBlockOrderer(
               standaloneConfig,
               cryptoApi.pureCrypto,
               metrics,
+              psId,
             )
           } { computeSlowdownConfig =>
             new StandaloneOrderingTopologyProvider(
               standaloneConfig,
               cryptoApi.pureCrypto,
               metrics,
+              psId,
               delaySignMessageO = {
                 case _: PrePrepare =>
                   computeSlowdownConfig.nextSignPrePrepareDelay
@@ -610,6 +644,7 @@ final class BftBlockOrderer(
         )
       }
     new P2PGrpcConnectionManager(
+      ProtocolVersionValidation(protocolVersion),
       thisNode,
       config.initialNetwork
         .map(_.connectionManagementConfig)
@@ -687,7 +722,7 @@ final class BftBlockOrderer(
           .addService(ProtoReflectionServiceV1.newInstance().bindService(), withLogging = false)
       config.standalone.foreach { _ =>
         val standaloneService =
-          new P2PGrpcStandaloneBftOrderingService(orderSendRequest, loggerFactory)
+          new P2PGrpcStandaloneBftOrderingService(orderStandaloneModeSendRequest, loggerFactory)
         standaloneServiceRef.putIfAbsent(standaloneService).discard
         activeServerBuilder
           .addService(
@@ -701,7 +736,7 @@ final class BftBlockOrderer(
       }
       // Also offer the authentication service on BFT P2P endpoints, so that the BFT orderers don't have to also know the sequencer API endpoints
       maybeAuthenticationServices.fold(
-        logger.info("P2P authentication disabled")
+        logger.info("P2P authentication and endpoint identity conflict rejection disabled")
       ) { authenticationServices =>
         logger.info("P2P authentication enabled")
         activeServerBuilder
@@ -712,6 +747,28 @@ final class BftBlockOrderer(
             )
           )
           .discard
+        getServerToClientAuthenticationEndpoint(config)
+          // Do not even bind the new auth service if PV <= 37
+          //  (although, even if bound, the service would still reject requests in that case)
+          .filter(_ => MemberAuthentication.requiresVerifier(sequencerId, protocolVersion))
+          .foreach { configuredExternalServerEndpoint =>
+            activeServerBuilder
+              .addService(
+                VerifierBoundAuthenticationServiceGrpc.bindService(
+                  authenticationServices.sequencerAuthenticationService.forVerifier(
+                    MemberAuthentication.Verifier(
+                      sequencerId,
+                      Endpoint(
+                        configuredExternalServerEndpoint.address,
+                        configuredExternalServerEndpoint.port,
+                      ),
+                    )
+                  ),
+                  executionContext,
+                )
+              )
+              .discard
+          }
       }
       logger
         .info(s"successfully bound P2P endpoint ${serverConfig.address}:${serverConfig.port}")
@@ -797,6 +854,7 @@ final class BftBlockOrderer(
   ): FutureUnlessShutdown[Option[CantonTimestamp]] =
     FutureUnlessShutdown.pure(outputPreviousStoredBlock.getBlockNumberAndBftTime.map(_._2))
 
+  @SuppressWarnings(Array("org.wartremover.warts.Equals"))
   override protected def closeAsync(): Seq[AsyncOrSyncCloseable] = {
     implicit val traceContext: TraceContext = TraceContext.createNew("BftBlockOrderer.closeAsync")
 
@@ -825,7 +883,7 @@ final class BftBlockOrderer(
         ) ++
         // Shutdown the dedicated local storage if present
         Option
-          .when(localStorage != sharedLocalStorage)(
+          .when(localStorage ne sharedLocalStorage)(
             SyncCloseable("dedicatedLocalStorage.close()", localStorage.close())
           )
           .toList ++
@@ -929,11 +987,20 @@ final class BftBlockOrderer(
   )(implicit traceContext: TraceContext): EitherT[Future, SequencerDeliverError, Unit] =
     sendToMempoolGeneric(tag, messageId, payload, maxSequencingTime, Some(sender))
 
-  private def orderSendRequest(
+  private def orderStandaloneModeSendRequest(
       request: SendRequest
   )(implicit traceContext: TraceContext): Future[SendResponse] =
-    sendToMempoolGeneric(request.tag, "standalone", request.payload, maxSequencingTime = None)
-      .fold(e => SendResponse(Some(e.cause)), _ => SendResponse(None))
+    ProtoValidation.validateAfter(
+      request.tag,
+      "SendRequest.tag",
+      ProtocolVersionValidation(protocolVersion),
+      ProtocolVersion.v38,
+    ) match {
+      case Left(error) => Future.successful(SendResponse(Some(error.message.toProtoUnvalidated)))
+      case Right(tag) =>
+        sendToMempoolGeneric(tag, "standalone", request.payload, maxSequencingTime = None)
+          .fold(e => SendResponse(Some(e.cause.toProtoUnvalidated)), _ => SendResponse(None))
+    }
 
   private def sendToMempoolGeneric(
       tag: String,

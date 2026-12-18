@@ -3,22 +3,22 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.availability
 
+import cats.syntax.eq.*
 import com.daml.metrics.api.MetricsContext
-import com.digitalasset.canton.ProtoDeserializationError
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.logging.NamedLoggerFactory
-import com.digitalasset.canton.protocol.BftOrdererLimits
+import com.digitalasset.canton.protocol.BftOrdererLimitsView
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.synchronizer.metrics.BftOrderingMetrics
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.bindings.canton.crypto.FingerprintKeyId
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.BftBlockOrdererConfig
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.integration.canton.SupportedVersions
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.integration.canton.crypto.CryptoProvider
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.integration.canton.crypto.CryptoProvider.AuthenticatedMessageType
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.availability.data.AvailabilityStore
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.availability.data.AvailabilityStore.BatchIdAndEpochNumber
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.data.Bootstrap
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.{
   HasDelayedInit,
   shortType,
@@ -49,6 +49,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   OrderingRequest,
   OrderingRequestBatch,
   SignedMessage,
+  SignedMessageContentParser,
 }
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.Availability.RemoteDissemination.AvailabilityDeserializationContext
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.Availability.{
@@ -74,7 +75,6 @@ import com.digitalasset.canton.time.Clock
 import com.digitalasset.canton.tracing.{TraceContext, Traced}
 import com.digitalasset.canton.version.{ProtocolVersion, ProtocolVersionValidation}
 import com.google.common.annotations.VisibleForTesting
-import com.google.protobuf.ByteString
 import io.opentelemetry.api.trace.Tracer
 
 import java.time.{Duration, Instant}
@@ -389,7 +389,14 @@ final class AvailabilityModule[E <: Env[E]](
   ): Unit =
     pipeToSelf(
       activeCryptoProvider.signHash(
-        AvailabilityAck.hashFor(batchId, epochNumber, activeMembership.myId, metrics),
+        AvailabilityAck.hashFor(
+          batchId,
+          epochNumber,
+          activeMembership.myId,
+          metrics,
+          activeCryptoProvider.psid,
+          synchronizerProtocolVersion,
+        ),
         "availability-sign-remote-batchId",
       )
     )(handleFailure(s"Failed to sign $batchId") { signature =>
@@ -407,7 +414,14 @@ final class AvailabilityModule[E <: Env[E]](
         batches.map { case (batchId, batch) =>
           activeCryptoProvider.signHash(
             AvailabilityAck
-              .hashFor(batchId.value, batch.epochNumber, activeMembership.myId, metrics),
+              .hashFor(
+                batchId.value,
+                batch.epochNumber,
+                activeMembership.myId,
+                metrics,
+                activeCryptoProvider.psid,
+                synchronizerProtocolVersion,
+              ),
             "availability-sign-local-batchId",
           )
         },
@@ -481,7 +495,7 @@ final class AvailabilityModule[E <: Env[E]](
             //  Also, a freshly signed batch could be already complete, and in particular
             //  this happens with F == 0, as the local node's `AvailabilityAck` already
             //  constitutes a weak quorum (F + 1) by itself.
-            if (signingMembership != activeMembership) {
+            if (signingMembership =!= activeMembership) {
               val newProgress = progress.changeMembership(activeMembership)
               val needsReSigning = newProgress.needsSigning
               if (needsReSigning)
@@ -571,7 +585,7 @@ final class AvailabilityModule[E <: Env[E]](
       abort(
         s"Trying to update lastKnownEpochNumber in Availability module to $currentEpoch which is lower than the current value $lastKnownEpochNumber"
       )
-    } else if (lastKnownEpochNumber != currentEpoch) {
+    } else if (lastKnownEpochNumber =!= currentEpoch) {
       lastKnownEpochNumber = currentEpoch
       val batchValidityDuration = OrderingRequestBatch.BatchValidityDurationEpochs
       val expiredEpoch = EpochNumber(lastKnownEpochNumber - batchValidityDuration)
@@ -780,7 +794,7 @@ final class AvailabilityModule[E <: Env[E]](
           s"using outdated topology with activation time $newTopologyActivationTime, dropping"
       )
     } else {
-      if (newMembership.orderingTopology != activeMembership.orderingTopology) {
+      if (newMembership.orderingTopology =!= activeMembership.orderingTopology) {
         logger.debug(s"$actingOnMessageType: updating active ordering topology to $newMembership")
         topologyChangedSinceLastProposalRequest = true
       } else {
@@ -839,7 +853,7 @@ final class AvailabilityModule[E <: Env[E]](
         val batchId = newStatus.tracedBatchId.value
         val previousAcks = previousStatus.acks
         val updatedAcks = newStatus.acks
-        if (previousAcks != updatedAcks) {
+        if (previousAcks =!= updatedAcks) {
           logger.debug(
             s"$actingOnMessageType: updated dissemination acks for batch $batchId " +
               s"from $previousAcks to $updatedAcks " +
@@ -1085,7 +1099,14 @@ final class AvailabilityModule[E <: Env[E]](
               pipeToSelf(
                 activeCryptoProvider
                   .verifySignature(
-                    AvailabilityAck.hashFor(batchId, epochNumber, from, metrics),
+                    AvailabilityAck.hashFor(
+                      batchId,
+                      epochNumber,
+                      from,
+                      metrics,
+                      activeCryptoProvider.psid,
+                      synchronizerProtocolVersion,
+                    ),
                     from,
                     signature,
                     "availability-signature-verify-ack",
@@ -1285,7 +1306,7 @@ final class AvailabilityModule[E <: Env[E]](
             s"from $nodesThatTimedOut, possible candidate recipients for retry $firstChoiceRecipientsPool, " +
             s"second-choice candidate recipients $secondChoiceRecipientsPool"
         if (
-          status.numberOfAttempts % config.availabilityNumberOfAttemptsOfDownloadingOutputFetchBeforeWarning == 0
+          status.numberOfAttempts % config.availabilityNumberOfAttemptsOfDownloadingOutputFetchBeforeWarning === 0
         ) {
           logger.warn(logMessage)
         } else {
@@ -1442,7 +1463,7 @@ final class AvailabilityModule[E <: Env[E]](
               batch,
               from,
               computedBatchId,
-              isValid = computedBatchId == signedBatchId,
+              isValid = computedBatchId === signedBatchId,
               timeWeReceivedResponse,
             )
         }
@@ -1838,6 +1859,20 @@ final class AvailabilityModule[E <: Env[E]](
         },
       )
 
+      // Defense in depth: parsing already rejects such batches, but this keeps the bound next to the
+      //  validity window checks below and covers batches that are not parsed (e.g., in simulation tests).
+      _ <- Either.cond(
+        Bootstrap.isValidEpochNumber(batch.epochNumber),
+        (), {
+          emitInvalidMessage(metrics, from)
+          () =>
+            logger.warn(
+              s"Batch $batchId from '$from' has epoch number ${batch.epochNumber} below the bootstrap " +
+                s"epoch number ${Bootstrap.BootstrapEpochNumber}, skipping"
+            )
+        },
+      )
+
       _ <- Either.cond(
         batch.epochNumber > lastKnownEpochNumber - BatchValidityDurationEpochs,
         (), {
@@ -1884,7 +1919,7 @@ final class AvailabilityModule[E <: Env[E]](
   )(implicit traceContext: TraceContext): Either[() => Unit, Unit] = {
     val computedBatchId = BatchId.from(batch, logger)
     Either.cond(
-      computedBatchId == receivedBatchId,
+      computedBatchId === receivedBatchId,
       (), {
         emitInvalidMessage(metrics, from)
         () =>
@@ -1987,39 +2022,6 @@ final class AvailabilityModule[E <: Env[E]](
 
 object AvailabilityModule {
 
-  private def parseAvailabilityNetworkMessage(
-      pvv: ProtocolVersionValidation,
-      limits: BftOrdererLimits,
-      claimedOriginator: BftNodeId,
-      message: v30.AvailabilityMessage,
-      originalMessage: ByteString,
-  ): ParsingResult[Availability.RemoteProtocolMessage] =
-    message.message match {
-      case v30.AvailabilityMessage.Message.Empty =>
-        Left(ProtoDeserializationError.OtherError("Empty Received"))
-      case v30.AvailabilityMessage.Message.Ping(_) =>
-        Left(ProtoDeserializationError.OtherError("Ping Received"))
-      case v30.AvailabilityMessage.Message.StoreRequest(value) =>
-        val context = AvailabilityDeserializationContext(claimedOriginator, limits)
-        Availability.RemoteDissemination.RemoteBatch.fromProtoV30(pvv, context, value)(
-          originalMessage
-        )
-      case v30.AvailabilityMessage.Message.StoreResponse(value) =>
-        Availability.RemoteDissemination.RemoteBatchAcknowledged
-          .fromProtoV30(pvv, claimedOriginator, value)(
-            originalMessage
-          )
-      case v30.AvailabilityMessage.Message.BatchRequest(value) =>
-        Availability.RemoteOutputFetch.FetchRemoteBatchData.fromProtoV30(claimedOriginator, value)(
-          originalMessage
-        )
-      case v30.AvailabilityMessage.Message.BatchResponse(value) =>
-        val context = AvailabilityDeserializationContext(claimedOriginator, limits)
-        Availability.RemoteOutputFetch.RemoteBatchDataFetched.fromProtoV30(pvv, context, value)(
-          originalMessage
-        )
-    }
-
   private[bftordering] def hasDisseminationQuorum(
       orderingTopology: OrderingTopology,
       votes: Int,
@@ -2031,21 +2033,15 @@ object AvailabilityModule {
 
   def parseNetworkMessage(
       pvv: ProtocolVersionValidation,
-      limits: BftOrdererLimits,
+      limits: BftOrdererLimitsView,
       protoSignedMessage: v30.SignedMessage,
   ): ParsingResult[Availability.UnverifiedProtocolMessage] =
     SignedMessage
-      .fromProtoWithNodeId(pvv, v30.AvailabilityMessage, SupportedVersions.ProtoData30)(
-        claimedOriginator =>
-          proto =>
-            originalByteString =>
-              parseAvailabilityNetworkMessage(
-                pvv,
-                limits,
-                claimedOriginator,
-                proto,
-                originalByteString,
-              )
+      .fromProtoV30(
+        pvv,
+        SignedMessageContentParser.fromCompanion(RemoteProtocolMessage)(claimedOriginator =>
+          AvailabilityDeserializationContext(claimedOriginator, limits)
+        ),
       )(protoSignedMessage)
       .map(Availability.UnverifiedProtocolMessage.apply)
 

@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss
 
+import cats.syntax.eq.*
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
 import com.digitalasset.canton.discard.Implicits.DiscardOps
@@ -41,7 +42,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
 }
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.FairBoundedQueue
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.FairBoundedQueue.{
-  DeduplicationStrategy,
+  BudgetProvider,
   EnqueueResult,
 }
 import com.digitalasset.canton.time.Clock
@@ -63,6 +64,7 @@ class SegmentState(
     abort: String => Nothing,
     metrics: BftOrderingMetrics,
     override val loggerFactory: NamedLoggerFactory,
+    val budgetProviderForFutureViewMessages: BudgetProvider,
     getViewChangeWindowSize: OrderingTopology => NonNegativeInt = orderingTopology =>
       NonNegativeInt.tryCreate(
         orderingTopology.size * SegmentState.ViewNumbersWindowTopologySizeFactor
@@ -86,7 +88,7 @@ class SegmentState(
     membership.orderingTopology.sequencingParameters,
   )(abort)
   private val viewChangeMessageValidator =
-    new ViewChangeMessageValidator(membership, segment.slotNumbers)
+    new ViewChangeMessageValidator(membership, segment.slotNumbers, pbftMessageValidator)
 
   // Only one view is active at a time, starting at view=0, inViewChange=false
   // - Upon view change start, due to timeout or >= f+1 votes, increment currentView and inViewChange=true
@@ -105,10 +107,8 @@ class SegmentState(
       config.consensusQueuePerNodeQuota,
       // Drop newest to preserve continuity of messages
       DropStrategy.DropNewest,
-      // We need to deduplicate to protect against nodes spamming with others' messages
-      DeduplicationStrategy.PerNode(
-        Some(metrics.consensus.postponedViewMessagesQueueDuplicatesMeter)
-      ),
+      budgetProvider = budgetProviderForFutureViewMessages,
+      itemSizeOf = _.toProtoV30.serializedSize,
       maxSizeGauge = Some(metrics.consensus.postponedViewMessagesQueueMaxSize),
       metrics = Some(metrics),
       sizeGauge = Some(metrics.consensus.postponedViewMessagesQueueSize),
@@ -137,7 +137,7 @@ class SegmentState(
             metrics,
             loggerFactory,
           ),
-        completedBlocks.find(_.blockNumber == blockNumber),
+        completedBlocks.find(_.blockNumber === blockNumber),
         abort,
       )
     }
@@ -190,21 +190,25 @@ class SegmentState(
     }
 
   private def processMessagesStored(pbftMessagesStored: PbftMessagesStored): Seq[ProcessResult] = {
+    val isCurrent = !inViewChange && pbftMessagesStored.viewNumber === currentViewNumber
     def blockMessageStored(msgStored: PbftMessagesStored) = {
       val blockIndex = segment.relativeBlockIndex(msgStored.blockMetadata.blockNumber)
       val block = segmentBlocks(blockIndex)
-      block.processMessagesStored(msgStored)
+      block.processMessagesStored(msgStored, isCurrent)
     }
     pbftMessagesStored match {
       case ppStored: PrePrepareStored =>
-        ppStoreCoordinator.onPrePrepareStored(ppStored).toList ++ blockMessageStored(
+        ppStoreCoordinator
+          .onPrePrepareStored(ppStored)
+          .filter(_ => isCurrent)
+          .toList ++ blockMessageStored(
           pbftMessagesStored
         )
       case _: PreparesStored =>
         blockMessageStored(pbftMessagesStored)
       case _: NewViewStored =>
         segmentBlocks.forgetNE.flatMap { block =>
-          block.processMessagesStored(pbftMessagesStored)
+          block.processMessagesStored(pbftMessagesStored, isCurrent)
         }
     }
   }
@@ -343,7 +347,7 @@ class SegmentState(
                 viewNumber =>
                   val viewChangeMessagesPresent = status match {
                     case ConsensusStatus.SegmentStatus.InViewChange(_, messages, _)
-                        if (viewNumber == status.viewNumber) =>
+                        if (viewNumber === status.viewNumber) =>
                       messages
                     case _ => Seq.empty
                   }
@@ -381,7 +385,7 @@ class SegmentState(
       remoteStatus match {
         // remote node is making progress on the same view, so we send them what we can to help complete blocks
         case ConsensusStatus.SegmentStatus.InProgress(viewNumber, _)
-            if viewNumber == currentViewNumber =>
+            if viewNumber === currentViewNumber =>
           // TODO(#24442): just send a few commits in cases that's enough for remote node to complete quorum
           val result = addMessages(remoteStatus, includeMessages = true, RetransmissionResult.Empty)
           if (!result.isEmpty)
@@ -472,8 +476,6 @@ class SegmentState(
             logger.trace(s"Node `$nodeId` exceeded its future view message queue quota")
           case EnqueueResult.TotalCapacityExceeded =>
             logger.trace("Future view message queue total capacity has been exceeded")
-          case EnqueueResult.Duplicate(nodeId) =>
-            logger.trace(s"Duplicate future view message for node `$nodeId` has been dropped")
           case EnqueueResult.Success =>
             logger.trace("Successfully postponed PbftNormalCaseMessage")
         }
@@ -484,7 +486,7 @@ class SegmentState(
     result.filter {
       case pbftMsg @ SendPbftMessage(SignedMessage(pp: PrePrepare, sig), _, _) =>
         ppStoreCoordinator.canStoreAndSendPrePrepare(
-          pbftMsg.copy(pbftMessage = SignedMessage(pp, sig))
+          pbftMsg.copy(pbftMessage = SignedMessage.create(pp, sig)(synchronizerProtocolVersion))
         )
       case _ => true
     }
@@ -511,7 +513,7 @@ class SegmentState(
           s"current view = $currentViewNumber"
       )
       discardedViewMessagesCount += 1
-    } else if (viewNumber == currentViewNumber && !inViewChange) {
+    } else if (viewNumber === currentViewNumber && !inViewChange) {
       logger.info(
         s"Segment $segmentIndex starting at block number $firstBlockNumber " +
           s"received PbftViewChangeMessage with matching view $viewNumber, " +
@@ -805,7 +807,7 @@ class SegmentState(
   }
 
   private val signBottomPrePreparesAction = viewChangeAction { case (viewNumber, viewState) =>
-    val thisViewChangeIsInProgress = currentViewNumber == viewNumber && inViewChange
+    val thisViewChangeIsInProgress = currentViewNumber === viewNumber && inViewChange
     viewState.shouldCreateNewView && !viewState.haveSignedPrePrepares && thisViewChangeIsInProgress
   } { case (viewNumber, viewState) =>
     _ =>
@@ -820,7 +822,7 @@ class SegmentState(
   }
 
   private val createNewViewAction = viewChangeActionOpt { case (viewNumber, viewState) =>
-    val thisViewChangeIsInProgress = currentViewNumber == viewNumber && inViewChange
+    val thisViewChangeIsInProgress = currentViewNumber === viewNumber && inViewChange
 
     Option
       .when(thisViewChangeIsInProgress)(())
@@ -846,7 +848,7 @@ class SegmentState(
   }
 
   private val completeViewChangeAction = viewChangeActionOpt { case (viewNumber, viewState) =>
-    val thisViewChangeIsInProgress = currentViewNumber == viewNumber && inViewChange
+    val thisViewChangeIsInProgress = currentViewNumber === viewNumber && inViewChange
     Option.when(thisViewChangeIsInProgress)(()).flatMap(_ => viewState.newViewMessage)
   } { case (_, newView, _) =>
     implicit traceContext => completeViewChange(newView)
@@ -917,8 +919,8 @@ class SegmentState(
     //  Discard queued pre-prepares from both queues: only the validated NewView may select
     //  the proposals that bootstrap this view.
     val queuedMessages =
-      rehydratedFutureViewMessages.dequeueAll(_.message.viewNumber == currentViewNumber) ++
-        futureViewMessagesQueue.dequeueAll(_.message.viewNumber == currentViewNumber)
+      rehydratedFutureViewMessages.dequeueAll(_.message.viewNumber === currentViewNumber) ++
+        futureViewMessagesQueue.dequeueAll(_.message.viewNumber === currentViewNumber)
     val queuedVotes = queuedMessages.filter(_.message match {
       case _: PrePrepare => false
       case _: Prepare | _: Commit => true
@@ -932,14 +934,16 @@ class SegmentState(
         )
       } yield processResult
 
-    // Call process (and advance) to bootstrap each block with the PrePrepare included in the NewView message
+    // Track acceptance of each NewView PrePrepare so NewViewStored only confirms blocks
+    //  that accepted it.
     val postViewChangeResults =
       for {
         (blockNumber, prePrepare) <- blockToPrePrepare.toList
           .sortBy(_._1)
           // filtering out completed blocks from commit certificates since there is no more need to process these pre-prepares
           .filterNot(kv => blockToCommitCert.contains(kv._1))
-        processResult <- processPbftNormalCaseMessage(prePrepare, blockNumber)
+        processResult <- segmentBlocks(segment.relativeBlockIndex(blockNumber))
+          .processNewViewPrePrepare(prePrepare)
       } yield processResult
 
     // Return the full set of ProcessResults, starting with ViewChangeCompleted
@@ -947,7 +951,7 @@ class SegmentState(
       ViewChangeCompleted(
         viewChangeBlockMetadata,
         currentViewNumber,
-        Option.when(newView.from != membership.myId)(StoreViewChangeMessage(newView)),
+        Option.when(newView.from =!= membership.myId)(StoreViewChangeMessage(newView)),
       )
     )
 

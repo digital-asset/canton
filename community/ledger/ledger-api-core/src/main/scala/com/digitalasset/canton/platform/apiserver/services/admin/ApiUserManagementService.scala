@@ -15,7 +15,10 @@ import com.daml.ledger.api.v2.admin.user_management_service.{
 }
 import com.daml.platform.v1.page_tokens.ListUsersPageTokenPayload
 import com.digitalasset.base.error.ErrorResource
+import com.digitalasset.canton.auth.AuthorizationChecksErrors
+import com.digitalasset.canton.config.CantonRequireTypes.String255
 import com.digitalasset.canton.ledger.api.SubmissionIdGenerator
+import com.digitalasset.canton.ledger.api.auth.UserRightsAuthorization
 import com.digitalasset.canton.ledger.api.grpc.GrpcApiService
 import com.digitalasset.canton.ledger.api.validation.UserManagementServiceRequestValidator.{
   validateCreateUserRequest,
@@ -50,6 +53,7 @@ import com.digitalasset.canton.user.{
   User,
   UserRight,
   UserRightForParty,
+  UserUpdate,
 }
 import com.digitalasset.daml.lf.data.Ref
 import io.grpc.{ServerServiceDefinition, StatusRuntimeException}
@@ -163,6 +167,7 @@ private[apiserver] final class ApiUserManagementService(
             user.identityProviderId,
             authorizedUserContext.isParticipantAdmin,
           )
+          _ <- verifyAdminRequired(userUpdate, authorizedUserContext)
           _ <-
             if (
               authorizedUserContext.userId
@@ -458,6 +463,39 @@ private[apiserver] final class ApiUserManagementService(
       }
   }
 
+  private def verifyAdminRequired(
+      userUpdate: UserUpdate,
+      authorizedUserContext: AuthenticatedUserContext,
+  )(implicit
+      loggingContext: LoggingContextWithTrace,
+      errorLogger: ErrorLoggingContext,
+  ): Future[Unit] = {
+    // The primary party lets its key holder authenticate as the user (Party JWT), so only a
+    // participant admin may change it on users with privileged rights.
+    val touchesAuthentication =
+      userUpdate.primaryPartyUpdateO.isDefined ||
+        userUpdate.primaryPartyAuthenticationUpdateO.isDefined
+    if (!touchesAuthentication || authorizedUserContext.isParticipantAdmin) Future.unit
+    else
+      userManagementStore
+        .getUserInfo(userUpdate.id, userUpdate.identityProviderId)
+        .flatMap(Utils.handleResult("checking target user rights"))
+        .flatMap { targetInfo =>
+          if (
+            targetInfo.rights
+              .exists(right => UserRightsAuthorization.needsParticipantAdmin(toProtoRight(right)))
+          )
+            Future.failed(
+              AuthorizationChecksErrors.PermissionDenied
+                .Reject(
+                  s"Only a participant admin may change the primary party or primary party authentication of user ${userUpdate.id}, as it holds privileged rights"
+                )
+                .asGrpcError
+            )
+          else Future.unit
+        }
+  }
+
   private def verifyNotRemovingOwnAdminRights(
       authorizedUserId: String,
       userId: String,
@@ -594,7 +632,7 @@ object ApiUserManagementService {
       primaryPartyAuthentication = user.primaryPartyAuthentication,
     )
 
-  private val toProtoRight: UserRight => proto.Right = {
+  private[admin] val toProtoRight: UserRight => proto.Right = {
     case UserRight.ParticipantAdmin =>
       proto.Right(proto.Right.Kind.ParticipantAdmin(proto.Right.ParticipantAdmin()))
     case UserRight.IdentityProviderAdmin =>
@@ -631,14 +669,15 @@ object ApiUserManagementService {
       }
       .getOrElse("")
 
-  def decodeUserIdFromPageToken(pageToken: String)(implicit
+  def decodeUserIdFromPageToken(pageTokenUnvalidated: String)(implicit
       loggingContext: ErrorLoggingContext
   ): Either[StatusRuntimeException, Option[Ref.UserId]] =
-    if (pageToken.isEmpty) {
+    if (pageTokenUnvalidated.isEmpty) {
       Right(None)
     } else {
-      val bytes = pageToken.getBytes(StandardCharsets.UTF_8)
       for {
+        pageToken <- String255.create(pageTokenUnvalidated).left.map(_ => invalidPageToken)
+        bytes = pageToken.unwrap.getBytes(StandardCharsets.UTF_8)
         decodedBytes <- Try[Array[Byte]](Base64.getUrlDecoder.decode(bytes)).toEither.left
           .map(_ => invalidPageToken)
         tokenPayload <- Try[ListUsersPageTokenPayload] {

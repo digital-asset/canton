@@ -104,6 +104,7 @@ private class LfSchemaProcessor[R](
   private def fromType(tpe: Ast.Type | Ast.DataCons): visitor.Type = fromTypeRec(tpe).result
 
   // Trampolined so that deeply nested types do not overflow the stack
+  // TODO(#37876): consider moving from TailRec to cats.Eval
   private def fromTypeRec(tpe: Ast.Type | Ast.DataCons): TailRec[visitor.Type] =
     tpe match
       case TInterface(id, tpe) =>

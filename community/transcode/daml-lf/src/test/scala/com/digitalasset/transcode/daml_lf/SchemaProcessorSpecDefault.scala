@@ -6,14 +6,15 @@ package com.digitalasset.transcode.daml_lf
 import com.digitalasset.daml.lf.archive.DarSchemaDecoder
 import com.digitalasset.transcode.DamlExamples
 import com.digitalasset.transcode.schema.*
-import zio.test.*
-import zio.test.diff.Diff.DiffOps
-import zio.test.diff.{Diff, DiffResult}
+import org.scalactic.source.Position
+import org.scalatest.exceptions.TestFailedException
+import org.scalatest.freespec.AnyFreeSpec
+import org.scalatest.matchers.should.Matchers
 
 import scala.collection.mutable
 import scala.language.implicitConversions
 
-trait SchemaProcessorSpecDefault extends ZIOSpecDefault:
+trait SchemaProcessorSpecDefault extends AnyFreeSpec, Matchers:
   // DarSchemaDecoder skips decoding non-serializable types (e.g. Void)
   // This is useful to test unknown types
   private val packages =
@@ -44,130 +45,107 @@ trait SchemaProcessorSpecDefault extends ZIOSpecDefault:
   def testSchema(
       moduleName: String,
       expectedTemplateDescriptors: Descriptor*
-  ) =
-    test(moduleName)(
-      TestResult.allSuccesses(expectedTemplateDescriptors.map { expected =>
+  )(using Position): Unit =
+    moduleName in {
+      expectedTemplateDescriptors.foreach { expected =>
         val Descriptor.Constructor(id, typeParams, body) = expected: @unchecked
-        val actual1 = dictionary.template(id)
-        val actual2 = dictionaryDerivative.template(id)
-        val actual3 = picklerRoundtrip.template(id)
-        assert(actual1)(equalTo(expected)) && assert(actual2)(equalTo(expected)) && assert(actual3)(
-          equalTo(expected)
+        assertSameDescriptor(s"$id from the DAR", dictionary.template(id), expected)
+        assertSameDescriptor(
+          s"$id after DescriptorSchemaProcessor",
+          dictionaryDerivative.template(id),
+          expected,
         )
-      })
-    )
+        assertSameDescriptor(s"$id after pickling", picklerRoundtrip.template(id), expected)
+      }
+    }
 
-  protected implicit def stringDiff[T <: String]: Diff[T] = (x, y) => Diff.stringDiff.diff(x, y)
+  /** Compares identifiers by module and entity name only, because the expected descriptors do not
+    * have the real package id. The order of record fields and variant cases is ignored.
+    */
+  protected def assertSameDescriptor(
+      what: String,
+      actual: Descriptor,
+      expected: Descriptor,
+  )(using pos: Position): Unit =
+    val differences = descriptorDiff(expected, actual)
+    if differences.nonEmpty then
+      val message =
+        differences.mkString(s"$what: descriptors differ (-expected +obtained):\n", "\n", "")
+      // Not `fail`, which reports the line of this helper instead of the caller's
+      throw TestFailedException(_ => Some(message), None, pos)
 
-  protected implicit def idDiff: Diff[Identifier] = (left, right) =>
-    DiffResult.Nested(
-      "Identifier",
-      List(
-        Some("moduleName") -> (left.moduleName.moduleName diffed right.moduleName.moduleName),
-        Some("entityName") -> (left.entityName.entityName diffed right.entityName.entityName),
-      ),
-    )
+  /** Lists the differences between the two descriptors, each with its path. */
+  private def descriptorDiff(expected: Descriptor, actual: Descriptor): Seq[String] =
+    def different(path: String, x: Any, y: Any) = Seq(s"$path: -$x +$y")
+    def added(path: String, y: Any) = Seq(s"$path: +$y")
+    def removed(path: String, x: Any) = Seq(s"$path: -$x")
+    def compare(path: String, x: Any, y: Any) = if x == y then Seq.empty else different(path, x, y)
 
-  protected implicit val descriptorDiff: Diff[Descriptor] = (xx, yy) =>
-    def go(x: Descriptor, y: Descriptor)(using seen: mutable.Set[Descriptor]): DiffResult =
+    def named[K](path: String, xs: Seq[(K, Descriptor)], ys: Seq[(K, Descriptor)])(using
+        mutable.Set[Descriptor]
+    ) =
+      val leftMap = xs.toMap
+      val rightMap = ys.toMap
+      (leftMap.keySet ++ rightMap.keySet).toSeq.flatMap { k =>
+        (leftMap.get(k), rightMap.get(k)) match
+          case (Some(l), Some(r)) => go(s"$path.$k", l, r)
+          case (None, Some(r)) => added(s"$path.$k", r)
+          case (Some(l), None) => removed(s"$path.$k", l)
+          case (None, None) => Seq.empty
+      }
+
+    def go(path: String, x: Descriptor, y: Descriptor)(using
+        seen: mutable.Set[Descriptor]
+    ): Seq[String] =
       (x, y) match
         case (left, right) if left == right =>
-          DiffResult.Identical(left)
+          Seq.empty
         case (left: Descriptor.Constructor, right: Descriptor.Constructor)
             if seen.contains(left) || seen.contains(right) =>
-          DiffResult.Identical(left)
+          Seq.empty
         case (left: Descriptor.Constructor, right: Descriptor.Constructor) =>
           seen.add(left)
           seen.add(right)
           val Descriptor.Constructor(leftId, leftTypeParams, leftBody) = left
           val Descriptor.Constructor(rightId, rightTypeParams, rightBody) = right
-          DiffResult.Nested(
-            s"Constructor(${leftId.moduleName}:${leftId.entityName})",
-            List(
-              Some("id") -> (leftId diffed rightId),
-              Some("typeParams") -> (leftTypeParams diffed rightTypeParams),
-              Some("body") -> go(leftBody, rightBody),
-            ),
-          )
+          val ctorPath = s"$path/Constructor(${leftId.moduleName}:${leftId.entityName})"
+          compare(s"$ctorPath.id.moduleName", leftId.moduleName, rightId.moduleName) ++
+            compare(s"$ctorPath.id.entityName", leftId.entityName, rightId.entityName) ++
+            compare(s"$ctorPath.typeParams", leftTypeParams, rightTypeParams) ++
+            go(s"$ctorPath.body", leftBody, rightBody)
         case (left: Descriptor.Application, right: Descriptor.Application) =>
-          DiffResult.Nested(
-            "Application",
-            List(
-              Some("ctor") -> go(left.ctor, right.ctor),
-              Some("args") -> DiffResult.Nested(
-                "$",
-                left.args.toList
-                  .map(Option.apply)
-                  .zipAll(right.args.toList.map(Option.apply), None, None)
-                  .collect {
-                    case (Some(l), Some(r)) => go(l, r)
-                    case (None, Some(r)) => DiffResult.Added(r)
-                    case (Some(l), None) => DiffResult.Removed(l)
-                  }
-                  .map(None -> _),
-              ),
-            ),
-          )
+          go(s"$path/Application.ctor", left.ctor, right.ctor) ++
+            left.args
+              .map(Option.apply)
+              .zipAll(right.args.map(Option.apply), None, None)
+              .zipWithIndex
+              .flatMap {
+                case ((Some(l), Some(r)), ix) => go(s"$path/Application.args($ix)", l, r)
+                case ((None, Some(r)), ix) => added(s"$path/Application.args($ix)", r)
+                case ((Some(l), None), ix) => removed(s"$path/Application.args($ix)", l)
+                case ((None, None), _) => Seq.empty
+              }
         case (left: Descriptor.Record, right: Descriptor.Record) =>
-          val leftMap = left.fields.toMap
-          val rightMap = right.fields.toMap
-          DiffResult.Nested(
-            "Record",
-            (leftMap.keySet ++ rightMap.keySet).toList
-              .map(k => (Some(k), leftMap.get(k), rightMap.get(k)))
-              .collect {
-                case (k, Some(l), Some(r)) => k -> go(l, r)
-                case (k, None, Some(r)) => k -> DiffResult.Added(r)
-                case (k, Some(l), None) => k -> DiffResult.Removed(l)
-              },
-          )
+          named(s"$path/Record", left.fields, right.fields)
         case (left: Descriptor.Variant, right: Descriptor.Variant) =>
-          val leftMap = left.cases.toMap
-          val rightMap = right.cases.toMap
-          DiffResult.Nested(
-            "Variant",
-            (leftMap.keySet ++ rightMap.keySet).toList
-              .map(k => (Some(k), leftMap.get(k), rightMap.get(k)))
-              .collect {
-                case (k, Some(l), Some(r)) => k -> go(l, r)
-                case (k, None, Some(r)) => k -> DiffResult.Added(r)
-                case (k, Some(l), None) => k -> DiffResult.Removed(l)
-              },
-          )
+          named(s"$path/Variant", left.cases, right.cases)
         case (left: Descriptor.Enumeration, right: Descriptor.Enumeration) =>
-          DiffResult.Nested("Enumeration", List(None -> (left.cases diffed right.cases)))
+          compare(s"$path/Enumeration", left.cases, right.cases)
         case (left: Descriptor.List, right: Descriptor.List) =>
-          DiffResult.Nested("List", List(None -> go(left.value, right.value)))
+          go(s"$path/List", left.value, right.value)
         case (left: Descriptor.Optional, right: Descriptor.Optional) =>
-          DiffResult.Nested("Optional", List(None -> go(left.value, right.value)))
+          go(s"$path/Optional", left.value, right.value)
         case (left: Descriptor.TextMap, right: Descriptor.TextMap) =>
-          DiffResult.Nested("TextMap", List(None -> go(left.value, right.value)))
+          go(s"$path/TextMap", left.value, right.value)
         case (left: Descriptor.GenMap, right: Descriptor.GenMap) =>
-          DiffResult.Nested(
-            "GenMap",
-            List(
-              Some("key") -> go(left.key, right.key),
-              Some("value") -> go(left.value, right.value),
-            ),
-          )
+          go(s"$path/GenMap.key", left.key, right.key) ++
+            go(s"$path/GenMap.value", left.value, right.value)
         case (left: Descriptor.ContractId, right: Descriptor.ContractId) =>
-          go(left.value, right.value)
+          go(s"$path/ContractId", left.value, right.value)
         case (left, right) =>
-          DiffResult.Different(left, right)
+          different(path, left, right)
 
-    go(xx, yy)(using mutable.Set.empty)
-
-  protected def equalTo[A](that: A)(implicit diff: Diff[A]) = Assertion(
-    TestArrow.make[A, Boolean] { a =>
-      import zio.test.ErrorMessage as M
-      val diffRes = diff.diff(that, a)
-      TestTrace.boolean(diffRes.noDiff) {
-        M.choice("There was no difference", "There was a difference") ++
-          M.custom("Diff" + s" ${scala.Console.RED}-expected ${scala.Console.GREEN}+obtained") ++
-          M.custom(scala.Console.RESET + diffRes.render)
-      }
-    }
-  )
+    go("", expected, actual)(using mutable.Set.empty)
 
   given Conversion[String, Identifier] = name =>
     Identifier(

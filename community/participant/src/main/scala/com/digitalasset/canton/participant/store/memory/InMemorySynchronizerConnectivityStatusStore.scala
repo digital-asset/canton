@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.store.memory
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.participant.store.SynchronizerConnectivityStatusStore
 import com.digitalasset.canton.protocol.StaticSynchronizerParameters
@@ -21,9 +22,9 @@ class InMemorySynchronizerConnectivityStatusStore extends SynchronizerConnectivi
       newParameters: StaticSynchronizerParameters
   )(implicit traceContext: TraceContext): FutureUnlessShutdown[Unit] = {
     val previous = currentParameters.getAndUpdate { old =>
-      if (old.forall(_ == newParameters)) Some(newParameters) else old
+      if (old.forall(_ === newParameters)) Some(newParameters) else old
     }
-    if (previous.exists(_ != newParameters))
+    if (previous.exists(_ =!= newParameters))
       FutureUnlessShutdown.failed(
         new IllegalArgumentException(
           s"Cannot overwrite old synchronizer parameters with $newParameters."
@@ -48,4 +49,6 @@ class InMemorySynchronizerConnectivityStatusStore extends SynchronizerConnectivi
       traceContext: TraceContext
   ): Boolean =
     topologyInitialized.get
+
+  override def close(): Unit = ()
 }

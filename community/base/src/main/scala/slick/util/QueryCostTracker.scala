@@ -3,6 +3,7 @@
 
 package slick.util
 
+import cats.syntax.eq.*
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.config.{QueryCostMonitoringConfig, QueryCostSortBy}
 import com.digitalasset.canton.data.CantonTimestamp
@@ -134,7 +135,7 @@ final class QueryCostTrackerImpl(
       // We are shifting the value measured by the first one to make the algorithm
       // a bit more numerically stable. This is a common technique in online variance.
       // https://en.wikipedia.org/wiki/Algorithms_for_calculating_variance
-      val theFst = if (count == 0) runningTime else fst
+      val theFst = if (count === 0) runningTime else fst
       copy(
         fst = theFst,
         count = count + 1,

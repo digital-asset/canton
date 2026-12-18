@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.sequencing.traffic
 
+import cats.Eq
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeLong, PositiveInt}
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.logging.pretty.{
@@ -47,6 +48,7 @@ final case class TrafficPurchased(
 }
 
 object TrafficPurchased extends PrettyPrintingCompanion[TrafficPurchased] {
+  implicit val eqTrafficPurchased: Eq[TrafficPurchased] = Eq.fromUniversalEquals
   override protected val pretty: Pretty[TrafficPurchased] =
     prettyOfClass(
       param("member", _.member),

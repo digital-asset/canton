@@ -34,6 +34,8 @@ class AwsKmsDriverInternalTest
 
   override type KmsType = DriverKms
 
+  override protected def reportsInvalidCiphertext: Boolean = true
+
   override protected def supportedSchemes: Kms.SupportedSchemes = defaultKms
 
   override protected def defaultKmsConfig: KmsConfig.Driver = {

@@ -5,6 +5,7 @@ package com.digitalasset.canton.topology
 
 import cats.data.Ior
 import cats.syntax.alternative.*
+import cats.syntax.eq.*
 import cats.syntax.option.*
 import cats.syntax.traverse.*
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
@@ -59,7 +60,7 @@ final case class ExternalPartyOnboardingDetails private (
     "External party cannot be hosted with Submission permission",
   )
   require(
-    partyNamespace.forall(_.namespace == optionallySignedPartyToParticipant.mapping.namespace),
+    partyNamespace.forall(_.namespace === optionallySignedPartyToParticipant.mapping.namespace),
     "The party namespace does not match the PartyToParticipant namespace",
   )
   require(
@@ -72,7 +73,7 @@ final case class ExternalPartyOnboardingDetails private (
   )
   require(
     signedPartyToKeyMappingTransaction.forall(
-      _.mapping.namespace == optionallySignedPartyToParticipant.mapping.namespace
+      _.mapping.namespace === optionallySignedPartyToParticipant.mapping.namespace
     ),
     "The PartyToKeyMapping namespace does not match the PartyToParticipant namespace",
   )
@@ -96,7 +97,7 @@ final case class ExternalPartyOnboardingDetails private (
     // Expect fully allocated if there's a centralized namespace, as we expect a signed root NSD
     // OR if it's a self-signed PTP
     // AND is not multi hosted
-    (isCentralizedNamespace || isSelfSignedPTP) && hostingParticipants.sizeIs == 1
+    (isCentralizedNamespace || isSelfSignedPTP) && hostingParticipants.sizeCompare(1) === 0
 
     // Note: It could be fully allocated as well with a decentralized namespace but checking this
     // would require re-running the authorization checks implemented in the topology manager
@@ -251,7 +252,7 @@ object ExternalPartyOnboardingDetails {
         // Special case for root namespaces: they require signatures only from the namespace key
         case namespaceDelegation: NamespaceDelegation =>
           deduplicatedSignatures
-            .map(_.filter(_.authorizingLongTermKey == namespaceDelegation.namespace.fingerprint))
+            .map(_.filter(_.authorizingLongTermKey === namespaceDelegation.namespace.fingerprint))
             .flatMap(NonEmpty.from)
         case _ => deduplicatedSignatures
       }
@@ -338,7 +339,7 @@ object ExternalPartyOnboardingDetails {
       }
       _ <- partyNamespaceO.traverse(partyNamespace =>
         Either.cond(
-          partyNamespace.namespace == p2pNamespace,
+          partyNamespace.namespace === p2pNamespace,
           (),
           s"The Party namespace (${partyNamespace.namespace}) does not match the PartyToParticipant namespace ($p2pNamespace)",
         )
@@ -394,7 +395,7 @@ object ExternalPartyOnboardingDetails {
       )
       // Checks every entry, not only this node's: the party alone may add a node as Nominated.
       nodesNominatedOrFreezing = hostingParticipants.filter(participant =>
-        participant.state == HostingState.Nominated || participant.state == HostingState.Freezing
+        participant.state === HostingState.Nominated || participant.state === HostingState.Freezing
       )
       _ <- Either.cond(
         nodesNominatedOrFreezing.isEmpty,
@@ -408,7 +409,7 @@ object ExternalPartyOnboardingDetails {
       _ <- hostingParticipants.toList match {
         case HostingParticipant(hosting, permission, _state) :: Nil =>
           Either.cond(
-            hosting == participantId && permission == ParticipantPermission.Confirmation,
+            hosting === participantId && permission === ParticipantPermission.Confirmation,
             (),
             s"The party is to be hosted on a single participant ($hosting) that is not this participant ($participantId). Submit the allocation request on $hosting instead.",
           )
@@ -427,7 +428,7 @@ object ExternalPartyOnboardingDetails {
       )
       _ <- Either.cond(
         signingKeys
-          .find(_.fingerprint == optionallySignedPartyToParticipant.mapping.partyId.fingerprint)
+          .find(_.fingerprint === optionallySignedPartyToParticipant.mapping.partyId.fingerprint)
           .forall(key =>
             key.usage.contains(SigningKeyUsage.Namespace) && key.usage
               .contains(SigningKeyUsage.Protocol)
@@ -445,7 +446,7 @@ object ExternalPartyOnboardingDetails {
               .getOrElse(ParticipantPermission.Observation, List.empty)
               .contains(participantId)
           )
-          .forall(_ == true),
+          .forall(_ === true),
         (),
         s"This node is not hosting the party either with Confirmation or Observation permission.",
       )
@@ -461,7 +462,7 @@ object ExternalPartyOnboardingDetails {
     signedPartyToKeyO <- validateMaximumOneMapping[PartyToKeyMapping](signedTopologyTransactions)
     _ <- signedPartyToKeyO.traverse(signedPartyToKey =>
       Either.cond(
-        signedPartyToKey.mapping.namespace == ptpNamespace,
+        signedPartyToKey.mapping.namespace === ptpNamespace,
         (),
         s"The PartyToKeyMapping namespace (${signedPartyToKey.mapping.namespace}) does not match the PartyToParticipant namespace ($ptpNamespace)",
       )

@@ -41,6 +41,7 @@ import com.digitalasset.canton.topology.client.TopologySnapshot
 import com.digitalasset.canton.topology.processing.{EffectiveTime, SequencedTime}
 import com.digitalasset.canton.topology.{Member, SequencerId}
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.ErrorUtil
 import com.digitalasset.canton.version.ProtocolVersion
 
 import scala.concurrent.ExecutionContext
@@ -97,19 +98,25 @@ private[canton] final class CantonOrderingTopologyProvider(
           } { ts =>
             // `awaitMaxTimestamp` is inclusive on its input, but `activationTime` already reflects the timestamp
             // that needs to be observed to retrieve the correct topology snapshot.
-            val sequencingTimeToBeObserved = ts.immediatePredecessor
-            logger.debug(
-              s"Awaiting max timestamp for sequencing time $sequencingTimeToBeObserved " +
-                s"(i.e., for snapshot active starting at $ts)"
-            )
-            cryptoApi.awaitMaxTimestamp(SequencedTime(sequencingTimeToBeObserved)).flatMap {
-              maxTimestamp =>
-                logger.debug(
-                  s"Max timestamp $maxTimestamp awaited successfully for snapshot at activation time $activationTime"
+            ts.safeImmediatePredecessor match {
+              case Left(err) =>
+                ErrorUtil.invalidStateAsyncShutdown(
+                  s"Cannot determine the sequencing time before activation time $ts: $err"
                 )
-                FutureUnlessShutdown.pure(maxTimestamp.map { case (_, maxEffectiveTime) =>
-                  TopologyActivationTime.fromEffectiveTime(maxEffectiveTime).value > ts
-                })
+              case Right(sequencingTimeToBeObserved) =>
+                logger.debug(
+                  s"Awaiting max timestamp for sequencing time $sequencingTimeToBeObserved " +
+                    s"(i.e., for snapshot active starting at $ts)"
+                )
+                cryptoApi.awaitMaxTimestamp(SequencedTime(sequencingTimeToBeObserved)).flatMap {
+                  maxTimestamp =>
+                    logger.debug(
+                      s"Max timestamp $maxTimestamp awaited successfully for snapshot at activation time $activationTime"
+                    )
+                    FutureUnlessShutdown.pure(maxTimestamp.map { case (_, maxEffectiveTime) =>
+                      TopologyActivationTime.fromEffectiveTime(maxEffectiveTime).value > ts
+                    })
+                }
             }
           }
       }

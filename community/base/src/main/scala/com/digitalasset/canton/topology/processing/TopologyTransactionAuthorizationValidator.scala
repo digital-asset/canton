@@ -4,6 +4,7 @@
 package com.digitalasset.canton.topology.processing
 
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.foldable.*
 import com.digitalasset.canton.crypto.{CryptoPureApi, Fingerprint, Hash, SigningPublicKey}
 import com.digitalasset.canton.data.CantonTimestamp
@@ -172,7 +173,7 @@ class TopologyTransactionAuthorizationValidator[+PureCrypto <: CryptoPureApi](
   ] = {
     // check if this is a transaction that just appends a new signature to the existing, already approved one
     val mergingNewSignatureIntoActiveStateTx =
-      inStore.exists(tx => !tx.isProposal && tx.transaction == toValidate.transaction)
+      inStore.exists(tx => !tx.isProposal && tx.transaction === toValidate.transaction)
     // first determine all possible namespaces that need to sign the transaction
     val requiredAuth = requiredAuthFor(
       toValidate.transaction,
@@ -213,7 +214,7 @@ class TopologyTransactionAuthorizationValidator[+PureCrypto <: CryptoPureApi](
           // the validity check of that signature will be done later.
           unvalidatedSigningKeysCoveringHash.contains(key.fingerprint) &&
             // AND its fingerprint matches the namespace's fingerprint (it authorizes THAT namespace)
-            key.fingerprint == ns.fingerprint
+            key.fingerprint === ns.fingerprint
         )
       }
 
@@ -275,7 +276,7 @@ class TopologyTransactionAuthorizationValidator[+PureCrypto <: CryptoPureApi](
       toValidate.signatures.map(_.authorizingLongTermKey) -- allKeysUsedForAuthorization.keys
 
     if (logger.underlying.isDebugEnabled()) {
-      TopologyMapping.loggerDebug(toValidate.mapping.code)(
+      logger.trace(
         s"Authorization details for ${toValidate.mapping.code}=${toValidate.transaction.hash}\n" +
           s"  Required: $requiredAuth\n" +
           s"  Provided for namespaces:" + renderAuthorizations(
@@ -297,7 +298,7 @@ class TopologyTransactionAuthorizationValidator[+PureCrypto <: CryptoPureApi](
       // consistency check
       _ <- EitherUtil.condUnit(
         inStore.forall(previous =>
-          previous.mapping.uniqueKey == toValidate.mapping.uniqueKey && (previous.serial < toValidate.serial || previous.transaction == toValidate.transaction)
+          previous.mapping.uniqueKey === toValidate.mapping.uniqueKey && (previous.serial < toValidate.serial || previous.transaction === toValidate.transaction)
         ),
         TopologyTransactionRejection.Processor.InternalError(
           s"In-store and toValidate are inconsistent. In-store:\n  $inStore\ntoValidate $toValidate"
@@ -369,7 +370,7 @@ class TopologyTransactionAuthorizationValidator[+PureCrypto <: CryptoPureApi](
             missing => {
               val ret =
                 if (
-                  relaxChecksForBackwardsCompatibility && toValidate.mapping.code == OwnerToKeyMapping.code
+                  relaxChecksForBackwardsCompatibility && toValidate.mapping.code === OwnerToKeyMapping.code
                 )
                   missing.copy(extraKeys = Set.empty)
                 else missing
@@ -596,7 +597,7 @@ class TopologyTransactionAuthorizationValidator[+PureCrypto <: CryptoPureApi](
   ): GenericValidatedTopologyTransaction =
     toValidate.restrictedToSynchronizer.zip(synchronizerId) match {
       case Some((txSynchronizerId, underlyingSynchronizerId))
-          if txSynchronizerId != underlyingSynchronizerId.logical =>
+          if txSynchronizerId =!= underlyingSynchronizerId.logical =>
         ValidatedTopologyTransaction(
           toValidate,
           Some(AuthorizationRejections.InvalidSynchronizer(txSynchronizerId)),

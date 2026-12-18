@@ -18,6 +18,7 @@ import com.daml.ledger.api.v2.admin.party_management_service.{
 }
 import com.daml.ledger.api.v2.crypto.SignatureFormat.SIGNATURE_FORMAT_RAW
 import com.daml.ledger.api.v2.{crypto, crypto as lapicrypto}
+import com.daml.ledger.resources.ResourceContext
 import com.daml.testing.utils.PekkoBeforeAndAfterAll
 import com.digitalasset.base.error.utils.ErrorDetails
 import com.digitalasset.base.error.utils.ErrorDetails.RetryInfoDetail
@@ -1515,13 +1516,19 @@ class ApiPartyManagementServiceSpec
 
   private def makePartyAllocationTracker(
       loggerFactory: NamedLoggerFactory
-  ): PartyAllocation.Tracker =
-    StreamTracker.withTimer[PartyAllocation.TrackerKey, PartyAllocation.Completed](
-      timer = new java.util.Timer("test-timer"),
-      itemKey = (_ => Some(aPartyAllocationTracker)),
-      inFlightCounter = InFlight.Limited(100, mock[com.daml.metrics.api.MetricHandle.Counter]),
-      loggerFactory,
-    )
+  ): PartyAllocation.Tracker = {
+    implicit val context: ResourceContext = ResourceContext(executorService)
+    StreamTracker
+      .owner[PartyAllocation.TrackerKey, PartyAllocation.Completed](
+        trackerThreadName = "test-timer",
+        itemKey = (_ => Some(aPartyAllocationTracker)),
+        inFlightCounter = InFlight.Limited(100, mock[com.daml.metrics.api.MetricHandle.Counter]),
+        loggerFactory,
+      )
+      .acquire()
+      .asFuture
+      .futureValue
+  }
 
   private def mockedServices(): (
       IdentityProviderExists,
@@ -1534,10 +1541,15 @@ class ApiPartyManagementServiceSpec
       mockIdentityProviderExists.apply(ArgumentMatchers.eq(IdentityProviderId.Default))(
         any[LoggingContextWithTrace]
       )
-    )
-      .thenReturn(Future.successful(true))
+    ).thenReturn(Future.successful(true))
 
     val mockIndexPartyManagementService = mock[IndexPartyManagementService]
+    // By default the indexer doesn't know any party
+    when(
+      mockIndexPartyManagementService.getParties(any[Seq[Ref.Party]])(
+        any[LoggingContextWithTrace]
+      )
+    ).thenReturn(Future.successful(List.empty))
 
     val mockPartyRecordStore = mock[PartyRecordStore]
     when(

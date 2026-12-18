@@ -115,7 +115,8 @@ object DAMLe {
     O,
   ]
   type TransactionEnricher = Enricher[LfVersionedTransaction, LfVersionedTransaction]
-  type ContractEnricher = Enricher[(FatContractInstance, Set[LfPackageId]), FatContractInstance]
+  type ContractEnricher =
+    Enricher[(FatContractInstance, Set[LfPackageId], Boolean), FatContractInstance]
 
   sealed trait ReinterpretationError extends PrettyPrintingFromCompanion
 
@@ -145,6 +146,17 @@ object DAMLe {
     override protected val pretty: Pretty[EnrichmentError] = adHocPrettyInstance
   }
 
+  final case class UnableToHashLegacyContractKey(packageId: LfPackageId)
+      extends ReinterpretationError {
+    override def prettyCompanion: PrettyPrintingCompanion[UnableToHashLegacyContractKey] =
+      UnableToHashLegacyContractKey
+  }
+
+  object UnableToHashLegacyContractKey
+      extends PrettyPrintingCompanion[UnableToHashLegacyContractKey] {
+    override protected val pretty: Pretty[UnableToHashLegacyContractKey] = adHocPrettyInstance
+  }
+
   final case class ExternalCallReplayMissing(
       key: ExternalCallKey
   ) extends ReinterpretationError {
@@ -172,6 +184,7 @@ object DAMLe {
         expectFailure: Boolean,
         getEngineAbortStatus: GetEngineAbortStatus,
         externalCallReplayData: () => ExternalCallReplayData,
+        enrichKeyUsingCreatingPackage: Boolean,
     )(implicit traceContext: TraceContext): EitherT[
       FutureUnlessShutdown,
       ReinterpretationError,
@@ -237,15 +250,21 @@ class DAMLe(
 
   /** Enrich create node values by re-hydrating record labels and identifiers
     */
-  val enrichContract: ContractEnricher = { case (createNode, targetPackageIds) =>
-    implicit traceContext =>
-      interactiveSubmissionEnricher
-        .enrichContract(createNode, targetPackageIds)
-        .leftFlatMap(err =>
-          EitherT.leftT[FutureUnlessShutdown, FatContractInstance](
-            EnrichmentError(err): ReinterpretationError
-          )
-        )
+  val enrichContract: ContractEnricher = {
+    case (createNode, targetPackageIds, enrichKeyUsingCreatingPackage) =>
+      implicit traceContext =>
+        interactiveSubmissionEnricher
+          .enrichContract(createNode, targetPackageIds, enrichKeyUsingCreatingPackage)
+          .leftFlatMap {
+            case e: InteractiveSubmissionEnricher.GeneralEnrichmentError =>
+              EitherT.leftT[FutureUnlessShutdown, FatContractInstance](
+                EnrichmentError(e.message): ReinterpretationError
+              )
+            case e: InteractiveSubmissionEnricher.MissingLegacyKeyPackageError =>
+              EitherT.leftT[FutureUnlessShutdown, FatContractInstance](
+                UnableToHashLegacyContractKey(e.creatingPackageId): ReinterpretationError
+              )
+          }
   }
 
   override def reinterpret(
@@ -261,6 +280,7 @@ class DAMLe(
       expectFailure: Boolean,
       getEngineAbortStatus: GetEngineAbortStatus,
       externalCallReplayData: () => ExternalCallReplayData,
+      enrichKeyUsingCreatingPackage: Boolean,
   )(implicit traceContext: TraceContext): EitherT[
     FutureUnlessShutdown,
     ReinterpretationError,

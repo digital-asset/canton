@@ -92,9 +92,11 @@ final class TestRunner(availableTests: AvailableTests, config: Config) {
     val addReportLineToLogEntry: String => Unit = reportLogBuilder.addAll(_).addOne('\n')
 
     val (res, _) = runInternal(reporterPrintln = addReportLineToLogEntry)
-    // Log the full report at info level
-    logger.info(reportLogBuilder.result())
-    res
+    // The report is only built once the run finishes, so log it on completion
+    res.map { summaries =>
+      logger.info(reportLogBuilder.result())
+      summaries
+    }
   }
 
   private def runInternal(

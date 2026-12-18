@@ -5,6 +5,7 @@ package com.digitalasset.canton.crypto.provider.jce
 
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.crypto.*
 import com.digitalasset.canton.crypto.CryptoKeyFormat.Symbolic
@@ -16,6 +17,7 @@ import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.metrics.{DecryptionMetrics, SigningMetrics}
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.EitherUtil
+import com.digitalasset.canton.util.EqInstances.{eqBigInteger, eqMLDSAParameterSpec}
 import com.digitalasset.nonempty.NonEmpty
 import com.google.protobuf.ByteString
 import org.bouncycastle.asn1.DEROctetString
@@ -223,7 +225,7 @@ object JcePrivateCrypto {
       keySpec: EncryptionKeySpec
   ): Either[EncryptionKeyGenerationError, EncryptionKeyPair] = {
 
-    def fromJavaSigningKeyPair(
+    def fromJavaEncryptionKeyPair(
         javaKeyPair: JKeyPair
     ): Either[EncryptionKeyCreationError, EncryptionKeyPair] = {
       val rawKeyPair = fromJavaKeyPair(javaKeyPair)
@@ -253,7 +255,7 @@ object JcePrivateCrypto {
             )
             .leftMap[EncryptionKeyGenerationError](EncryptionKeyGenerationError.GeneralError.apply)
       }
-      keyPair <- fromJavaSigningKeyPair(javaKeyPair).leftMap(
+      keyPair <- fromJavaEncryptionKeyPair(javaKeyPair).leftMap(
         EncryptionKeyGenerationError.KeyCreationError.apply
       )
     } yield keyPair
@@ -377,7 +379,7 @@ object JcePrivateCrypto {
         }
         publicExponent = rsaCrtPrivateKey.getPublicExponent
         _ <- Either.cond(
-          publicExponent == RSAKeyGenParameterSpec.F4,
+          publicExponent === RSAKeyGenParameterSpec.F4,
           (),
           s"RSA public exponent $publicExponent does not match expected value ${RSAKeyGenParameterSpec.F4}",
         )
@@ -406,7 +408,7 @@ object JcePrivateCrypto {
         }
         mlDsaPrivateKeySpec = mlDsaPrivateKey.getParameterSpec
         _ <- EitherUtil.condUnit(
-          mlDsaPrivateKeySpec == expectedSpec,
+          mlDsaPrivateKeySpec === expectedSpec,
           s"ML-DSA private key [${privateKey.id}] spec $mlDsaPrivateKeySpec does not match expected value $expectedSpec",
         )
         derivedPublicKey <- Either

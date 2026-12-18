@@ -4,6 +4,7 @@
 package com.digitalasset.canton.synchronizer.mediator.service
 
 import cats.data.EitherT
+import cats.syntax.eq.*
 import com.digitalasset.canton.admin.grpc.{GrpcPruningScheduler, HasPruningScheduler}
 import com.digitalasset.canton.admin.pruning.v30 as pruningProto
 import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
@@ -88,7 +89,7 @@ class GrpcMediatorAdministrationService(
         )
         .failOnShutdownTo(exception(Status.ABORTED, "Aborted due to shutdown."))
       // If we have just determined the oldest mediator response timestamp, report the metric
-      _ = if (nonNegativeSkip.value == 0)
+      _ = if (nonNegativeSkip.value === 0)
         mediator.stateInspection.reportMaxResponseAgeMetric(timestamp)
     } yield pruningProto.FindPruningTimestampResponse(timestamp.map(_.toProtoTimestamp))
   }

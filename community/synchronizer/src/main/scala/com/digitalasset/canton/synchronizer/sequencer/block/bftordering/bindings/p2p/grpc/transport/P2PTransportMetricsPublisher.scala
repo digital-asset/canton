@@ -113,6 +113,7 @@ private[bftordering] final class P2PTransportMetricsPublisher(
     * The removal is guarded by channel identity, so tearing down a losing duplicate connection does
     * not remove the active connection's entry (which is registered under a different channel).
     */
+  @SuppressWarnings(Array("org.wartremover.warts.Equals"))
   def unregisterChannel(channel: ManagedChannel): Unit =
     clientRegistry.asScala
       .collectFirst {
@@ -143,6 +144,7 @@ private[bftordering] final class P2PTransportMetricsPublisher(
     * still belongs to the given `connection`. Tearing down a losing duplicate therefore does not
     * remove the active connection's entry.
     */
+  @SuppressWarnings(Array("org.wartremover.warts.Equals"))
   def unregisterServerPeer(peer: BftNodeId, connection: AnyRef): Unit =
     Option(serverRegistry.get(peer))
       .filter(_.connection eq connection)

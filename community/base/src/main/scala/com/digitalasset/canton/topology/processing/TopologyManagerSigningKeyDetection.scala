@@ -5,6 +5,7 @@ package com.digitalasset.canton.topology.processing
 
 import cats.data.EitherT
 import cats.instances.order.*
+import cats.syntax.eq.*
 import cats.syntax.foldable.*
 import cats.syntax.parallel.*
 import com.digitalasset.canton.crypto.store.{CryptoPrivateStore, CryptoPrivateStoreError}
@@ -214,7 +215,7 @@ class TopologyManagerSigningKeyDetection[+PureCrypto <: CryptoPureApi](
       selfSigned = EitherT.rightT[FutureUnlessShutdown, CryptoPrivateStoreError](
         toSign.mapping match {
           case nsd @ NamespaceDelegation(ns, target, _)
-              if ns.fingerprint == target.fingerprint && nsd
+              if ns.fingerprint === target.fingerprint && nsd
                 .canSign(Code.NamespaceDelegation) && referencedAuth.namespaces.contains(ns) =>
             Seq(target.fingerprint)
           case _ => Seq.empty

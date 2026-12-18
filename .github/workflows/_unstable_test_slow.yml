@@ -44,6 +44,9 @@ jobs:
     timeout-minutes: 260
     env:
       DATADOG_API_KEY: ${{ secrets.DATADOG_API_KEY }}
+      # Upload JUnit results to Datadog Test Optimization (see cleanup_test_job), but only
+      # when the nightly calls this workflow. github.workflow is the caller's name.
+      DATADOG_TEST_OPTIMIZATION: ${{ github.workflow == 'Canton Nightly Workflow' }}
       # Slack creds for the flaky consecutive-failure alert (alert_slack.py), set at job level so they reach the nix child process.
       SLACK_BOT_QA_NOTIFICATIONS: ${{ secrets.SLACK_BOT_QA_NOTIFICATIONS }}
       SLACK_CHANNEL_ID_TEAM_CANTON_NOTIFICATIONS: ${{ vars.SLACK_CHANNEL_ID_TEAM_CANTON_NOTIFICATIONS }}
@@ -62,7 +65,7 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
-        with: {fetch-depth: 0}
+        with: {fetch-depth: 1}
 
       - name: Start Postgres container
         id: postgres
@@ -125,10 +128,10 @@ jobs:
     if: always()
     uses: ./.github/workflows/_aggregate_test_shard_outputs.yml
     with:
+      datadog_test_optimization: ${{ github.workflow == 'Canton Nightly Workflow' }}
       caller_job: unstable_test_slow
       job_name: ${{ inputs.job_name }}
       shard_job_result: ${{ needs.unstable_test_slow.result }}
-      runner: ${{ inputs.runner }}
       protocol_version: ${{ inputs.protocol_version }}
       # The set of tests marked with @UnstableTest can legitimately be empty, in which case no
       # JUnit testcases (and hence no timings) are produced. The timings are not used for

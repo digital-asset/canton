@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.BftOrderingIdentifiers.{
   BftNodeId,
   BlockNumber,
@@ -53,7 +54,7 @@ class BlockedProgressDetector(
   // to unblock them from going to the next epoch. An advantage of only checking that when we are at the last
   // slot is that we avoid that a view-change in another segment would make us rush to fill our segment with empty blocks.
   private def isEpochProgressBlocked(nextRelativeBlockIndexToFill: Int): Boolean = {
-    val lastSlotToFill = nextRelativeBlockIndexToFill == mySegment.slotNumbers.size - 1
+    val lastSlotToFill = nextRelativeBlockIndexToFill === mySegment.slotNumbers.size - 1
     otherLeadersToSegmentState.values
       .map(_.slotNumbers)
       .exists { slotNumbers =>

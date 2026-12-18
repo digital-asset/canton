@@ -19,10 +19,12 @@ import com.digitalasset.canton.platform.store.backend.Conversions.{
   participantPermissionInt,
 }
 import com.digitalasset.canton.platform.store.backend.common.QueryStrategy.DbLockMeta
+import com.digitalasset.canton.platform.store.interning.StringInternalizingBuilderForIndexing
 import com.digitalasset.canton.protocol.{ReassignmentId, TestUpdateId, UpdateId}
 import com.digitalasset.canton.topology.SynchronizerId
 import com.digitalasset.canton.tracing.SerializableTraceContextConverter.SerializableTraceContextExtension
 import com.digitalasset.canton.tracing.{SerializableTraceContext, TraceContext}
+import com.digitalasset.canton.version.ProtocolVersionValidation
 import com.digitalasset.daml.lf.archive.DamlLf
 import com.digitalasset.daml.lf.crypto.Hash
 import com.digitalasset.daml.lf.data.Ref.{
@@ -116,7 +118,12 @@ private[store] object StorageBackendTestValues extends OptionValues {
   val someExternalTransactionHashBinary: Array[Byte] =
     someExternalTransactionHashBinaryByteString.toByteArray
   val reassignmentId: Array[Byte] =
-    ReassignmentId.create("0012345678").toOption.get.toBytes.toByteArray
+    ReassignmentId
+      .fromProtoPrimitive(str = "0012345678", pvv = ProtocolVersionValidation.AlwaysValidation)
+      .toOption
+      .get
+      .toBytes
+      .toByteArray
 
   def dtosCreate(
       // update related columns
@@ -147,7 +154,7 @@ private[store] object StorageBackendTestValues extends OptionValues {
   )(
       stakeholders: Set[Party] = Set("stakeholder1", "stakeholder2").map(Party.assertFromString),
       template_id: NameTypeConRef = NameTypeConRef.assertFromString("#tem:pl:ate"),
-  ): Seq[DbDto] = DbDto
+  )(implicit builder: StringInternalizingBuilderForIndexing): Seq[DbDto] = DbDto
     .createDbDtos(
       event_offset = event_offset,
       update_id = update_id,
@@ -201,7 +208,7 @@ private[store] object StorageBackendTestValues extends OptionValues {
   )(
       stakeholders: Set[Party] = Set("stakeholder1", "stakeholder2").map(Party.assertFromString),
       template_id: NameTypeConRef = NameTypeConRef.assertFromString("#tem:pl:ate"),
-  ): Seq[DbDto] = DbDto
+  )(implicit builder: StringInternalizingBuilderForIndexing): Seq[DbDto] = DbDto
     .assignDbDtos(
       event_offset = event_offset,
       update_id = update_id,
@@ -251,7 +258,7 @@ private[store] object StorageBackendTestValues extends OptionValues {
   )(
       party_ids: Set[Party] = Set("stakeholder1", "stakeholder2").map(Party.assertFromString),
       template_id: NameTypeConRef = NameTypeConRef.assertFromString("#tem:pl:ate"),
-  ): Seq[DbDto] =
+  )(implicit builder: StringInternalizingBuilderForIndexing): Seq[DbDto] =
     DbDto
       .addedEventDbDtos(
         event_sequential_id = event_sequential_id,
@@ -313,7 +320,7 @@ private[store] object StorageBackendTestValues extends OptionValues {
       stakeholders: Set[Party] = Set("stakeholder1", "stakeholder2").map(Party.assertFromString),
       ledger_effective_time: Long = 123456,
       notPersistedContractKey: Option[GlobalKey] = Some(someContractKey),
-  ): Seq[DbDto] = DbDto
+  )(implicit builder: StringInternalizingBuilderForIndexing): Seq[DbDto] = DbDto
     .consumingExerciseDbDtos(
       event_offset = event_offset,
       update_id = update_id,
@@ -375,7 +382,7 @@ private[store] object StorageBackendTestValues extends OptionValues {
       package_id: PackageId = PackageId.assertFromString("package"),
       stakeholders: Set[Party] = Set("stakeholder1", "stakeholder2").map(Party.assertFromString),
       notPersistedContractKey: Option[GlobalKey] = Some(someContractKey),
-  ): Seq[DbDto] = DbDto
+  )(implicit builder: StringInternalizingBuilderForIndexing): Seq[DbDto] = DbDto
     .unassignDbDtos(
       event_offset = event_offset,
       update_id = update_id,
@@ -428,7 +435,7 @@ private[store] object StorageBackendTestValues extends OptionValues {
       stakeholders: Set[Party] = Set("stakeholder1", "stakeholder2").map(Party.assertFromString),
       notPersistedContractKey: Option[GlobalKey] = Some(someContractKey),
       exercise_actors: Option[Set[Party]] = None,
-  ): Seq[DbDto] =
+  )(implicit builder: StringInternalizingBuilderForIndexing): Seq[DbDto] =
     DbDto
       .removedEventDbDtos(
         event_sequential_id = event_sequential_id,
@@ -477,7 +484,9 @@ private[store] object StorageBackendTestValues extends OptionValues {
 
       // contract related columns
       internal_contract_id: Long = 10,
-  )(template_id: NameTypeConRef = NameTypeConRef.assertFromString("#tem:pl:ate")): Seq[DbDto] =
+  )(
+      template_id: NameTypeConRef = NameTypeConRef.assertFromString("#tem:pl:ate")
+  )(implicit builder: StringInternalizingBuilderForIndexing): Seq[DbDto] =
     DbDto
       .witnessedCreateDbDtos(
         event_offset = event_offset,
@@ -537,7 +546,7 @@ private[store] object StorageBackendTestValues extends OptionValues {
       template_id: NameTypeConRef = NameTypeConRef.assertFromString("#tem:pl:ate"),
       package_id: PackageId = PackageId.assertFromString("package"),
       ledger_effective_time: Long = 123456,
-  ): Seq[DbDto] = DbDto
+  )(implicit builder: StringInternalizingBuilderForIndexing): Seq[DbDto] = DbDto
     .witnessedExercisedDbDtos(
       event_offset = event_offset,
       update_id = update_id,
@@ -578,7 +587,7 @@ private[store] object StorageBackendTestValues extends OptionValues {
       synchronizerId: SynchronizerId = someSynchronizerId,
       recordTime: Timestamp = someTime,
       traceContext: Array[Byte] = serializableTraceContext,
-  ): DbDto.EventPartyToParticipant = {
+  )(implicit builder: StringInternalizingBuilderForIndexing): DbDto.EventPartyToParticipant = {
     val updateId = updateIdArrayFromOffset(offset)
     DbDto.EventPartyToParticipant(
       event_sequential_id = eventSequentialId,
@@ -591,6 +600,7 @@ private[store] object StorageBackendTestValues extends OptionValues {
       synchronizer_id = synchronizerId,
       record_time = recordTime.micros,
       trace_context = traceContext,
+      builder = builder,
     )
   }
 
@@ -601,7 +611,7 @@ private[store] object StorageBackendTestValues extends OptionValues {
       recordTime: Timestamp = someTime,
       payload: ByteString = ByteString.copyFromUtf8("some-dynamic-synchronizer-parameters-payload"),
       traceContext: Array[Byte] = serializableTraceContext,
-  ): DbDto.GenericTopologyEvent =
+  )(implicit builder: StringInternalizingBuilderForIndexing): DbDto.GenericTopologyEvent =
     DbDto.GenericTopologyEvent(
       event_sequential_id = eventSequentialId,
       event_offset = offset.unwrap,
@@ -611,6 +621,7 @@ private[store] object StorageBackendTestValues extends OptionValues {
       event_type = PersistentEventType.SynchronizerParameters.asInt,
       payload = payload.toByteArray,
       trace_context = traceContext,
+      builder = builder,
     )
 
   def dtoAcsCommitment(
@@ -620,7 +631,7 @@ private[store] object StorageBackendTestValues extends OptionValues {
       recordTime: Timestamp = someTime,
       payload: ByteString = ByteString.copyFromUtf8("some-acs-commitment-payload"),
       traceContext: Array[Byte] = serializableTraceContext,
-  ): DbDto.AcsCommitment =
+  )(implicit builder: StringInternalizingBuilderForIndexing): DbDto.AcsCommitment =
     DbDto.AcsCommitment(
       event_sequential_id = eventSequentialId,
       event_offset = offset.unwrap,
@@ -629,6 +640,7 @@ private[store] object StorageBackendTestValues extends OptionValues {
       record_time = recordTime.micros,
       payload = payload.toByteArray,
       trace_context = traceContext,
+      builder = builder,
     )
 
   def dtoCompletion(
@@ -652,7 +664,7 @@ private[store] object StorageBackendTestValues extends OptionValues {
       rejectionStatusCode: Option[Int] = None,
       rejectionStatusMessage: Option[String] = None,
       rejectionStatusDetails: Option[Array[Byte]] = None,
-  ): DbDto.CommandCompletion =
+  )(implicit builder: StringInternalizingBuilderForIndexing): DbDto.CommandCompletion =
     DbDto.CommandCompletion(
       completion_offset = offset.unwrap,
       record_time = recordTime.micros,
@@ -674,6 +686,7 @@ private[store] object StorageBackendTestValues extends OptionValues {
       trace_context = traceContext,
       traffic_cost = trafficCost,
       transaction_hash = transactionHash,
+      builder = builder,
     )
 
   def dtoTransactionMeta(
@@ -685,16 +698,18 @@ private[store] object StorageBackendTestValues extends OptionValues {
       synchronizerId: SynchronizerId = someSynchronizerId,
       publicationTime: Timestamp = someTime,
       transactionHash: Option[Array[Byte]] = None,
-  ): DbDto.TransactionMeta = DbDto.TransactionMeta(
-    update_id = udpateId.getOrElse(updateIdArrayFromOffset(offset)),
-    event_offset = offset.unwrap,
-    publication_time = publicationTime.micros,
-    record_time = recordTime.micros,
-    synchronizer_id = synchronizerId,
-    event_sequential_id_first = event_sequential_id_first,
-    event_sequential_id_last = event_sequential_id_last,
-    transaction_hash = transactionHash,
-  )
+  )(implicit builder: StringInternalizingBuilderForIndexing): DbDto.TransactionMeta =
+    DbDto.TransactionMeta(
+      update_id = udpateId.getOrElse(updateIdArrayFromOffset(offset)),
+      event_offset = offset.unwrap,
+      publication_time = publicationTime.micros,
+      record_time = recordTime.micros,
+      synchronizer_id = synchronizerId,
+      event_sequential_id_first = event_sequential_id_first,
+      event_sequential_id_last = event_sequential_id_last,
+      transaction_hash = transactionHash,
+      builder = builder,
+    )
 
   def dtoInterning(
       internal: Int,
@@ -738,6 +753,7 @@ private[store] object StorageBackendTestValues extends OptionValues {
     event_sequential_id_first = dtoEventSeqId(dbDto),
     event_sequential_id_last = dtoEventSeqId(dbDto),
     transaction_hash = None,
+    builder = dbDto.builder,
   )
 
   def meta(
@@ -753,7 +769,9 @@ private[store] object StorageBackendTestValues extends OptionValues {
       external_transaction_hash: Option[Array[Byte]] = Some(someExternalTransactionHashBinary),
       // meta related columns
       publication_time: Long = 1000,
-  )(dbDtosInOrder: Seq[DbDto]): Vector[DbDto] =
+  )(
+      dbDtosInOrder: Seq[DbDto]
+  )(implicit builder: StringInternalizingBuilderForIndexing): Vector[DbDto] =
     dbDtosInOrder
       .map {
         case dto: DbDto.EventActivate =>
@@ -805,6 +823,7 @@ private[store] object StorageBackendTestValues extends OptionValues {
           event_sequential_id_first = dtoEventSeqId(dbDtosInOrder.headOption.value),
           event_sequential_id_last = dtoEventSeqId(dbDtosInOrder.lastOption.value),
           transaction_hash = None,
+          builder = builder,
         )
       )
 

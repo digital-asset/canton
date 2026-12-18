@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.integration.tests.security
 
+import com.daml.jwt.WithExecuteUnsafe
 import com.daml.test.evidence.scalatest.AccessTestScenario
 import com.daml.test.evidence.scalatest.ScalaTestSupport.Implicits.*
 import com.daml.test.evidence.tag.Security.*
@@ -10,6 +11,7 @@ import com.daml.test.evidence.tag.Security.SecurityTest.Property.*
 import com.digitalasset.canton.auth.CantonAdminToken
 import com.digitalasset.canton.config.*
 import com.digitalasset.canton.config.CantonRequireTypes.{InstanceName, NonEmptyString}
+import com.digitalasset.canton.config.Confidential.Implicits.*
 import com.digitalasset.canton.console.CommandFailure
 import com.digitalasset.canton.crypto.provider.symbolic.SymbolicPureCrypto
 import com.digitalasset.canton.integration.plugins.{UseBftSequencer, UseH2}
@@ -152,8 +154,8 @@ class CantonAdminTokenAllPermissionsIntegrationTest extends CantonAdminTokenInte
         // will fail (as party endpoint requires admin privs)
         loggerFactory.assertThrowsAndLogs[CommandFailure](
           invalid.ledger_api.parties.list(),
-          _.warningMessage should include("The Token's Signature resulted invalid "),
-          _.warningMessage should include("The Token's Signature resulted invalid "),
+          _.warningMessage should include(WithExecuteUnsafe.InvalidSignatureMessage),
+          _.warningMessage should include(WithExecuteUnsafe.InvalidSignatureMessage),
           _.warningMessage should include regex
             """UNAUTHENTICATED\(6,.{8}\): The command is missing a \(valid\) JWT token""".r,
           _.commandFailureMessage should include("UNAUTHENTICATED"),

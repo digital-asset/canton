@@ -3,6 +3,8 @@
 
 package com.digitalasset.canton.integration.tests.nightly.topology
 
+import cats.syntax.either.*
+import com.digitalasset.canton.admin.api.client.data.StaticSynchronizerParameters
 import com.digitalasset.canton.config.StartupMemoryCheckConfig.ReportingLevel
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.integration.plugins.UsePostgres
@@ -16,8 +18,17 @@ import com.digitalasset.canton.logging.NodeLoggingUtil
 import com.digitalasset.canton.synchronizer.sequencer.OnboardingStateForSequencerV2
 import com.digitalasset.canton.topology.PhysicalSynchronizerId
 import com.digitalasset.canton.topology.processing.SequencedTime
+import com.digitalasset.canton.topology.store.StoredTopologyTransaction
 import com.digitalasset.canton.topology.store.StoredTopologyTransaction.GenericStoredTopologyTransaction
+import com.digitalasset.canton.topology.transaction.{
+  MultiTransactionSignature,
+  SignedTopologyTransaction,
+  SingleTransactionSignature,
+  TopologyTransaction,
+  TopologyTransactionDeserializationContext,
+}
 import com.digitalasset.canton.util.FutureUtil
+import com.digitalasset.nonempty.NonEmpty
 import com.google.cloud.storage.Storage.BlobListOption
 import com.google.cloud.storage.{Blob, StorageOptions}
 import io.circe.parser as circeParser
@@ -26,7 +37,7 @@ import org.apache.commons.compress.compressors.zstandard.ZstdCompressorInputStre
 import org.apache.commons.io.FilenameUtils
 import org.apache.pekko.NotUsed
 import org.apache.pekko.stream.Materializer
-import org.apache.pekko.stream.scaladsl.Source
+import org.apache.pekko.stream.scaladsl.{Sink, Source}
 import org.scalatest.concurrent.PatienceConfiguration.Timeout
 import org.scalatest.time.{Minutes, Span}
 
@@ -39,6 +50,19 @@ import scala.concurrent.duration.*
 import scala.concurrent.{ExecutionContext, Future}
 import scala.jdk.CollectionConverters.*
 import scala.util.{Try, Using}
+
+object CantonNetworkRecentTopologyIntegrationTest {
+
+  /** Fails the stream if the source has no elements. The fallback must be lazy, because a plain
+    * `Source.failed` fails the whole stream at start-up, even if the source is not empty.
+    */
+  def failIfEmpty[A](source: Source[A, NotUsed]): Source[A, NotUsed] =
+    source.orElse(
+      Source.lazyFuture(() =>
+        Future.failed[A](new IllegalStateException("Topology snapshot contained no transactions"))
+      )
+    )
+}
 
 /** Try to deserialize and validate the topology state from CN as periodically exported on GCP.
   * Note: run `gcloud auth application-default login` before running this test locally for it to
@@ -134,17 +158,24 @@ trait CantonNetworkRecentTopologyIntegrationTest
       .asScala
       .toSeq
 
-    // Find the latest topology_snapshot folder by extracting folder names and sorting.
+    // Find the latest complete topology_snapshot folder by extracting folder names and sorting.
     // Blob names look like: mainzrh/sv-1/topology_snapshot_2026-04-15T08:12:31.642741Z/onboarding-state
     // If the file is compressed, it will be e.g. "onboarding-state.zst"
+    // The exporter can upload the onboarding state before the metadata, so a folder without
+    // metadata may still be in progress: skip it and use the latest complete one.
     val onboardingStatePattern = s"$prefix(topology_snapshot_[^/]+)/onboarding-state.*".r
+    val metadataBlobNames = blobs.map(_.getName).filter(_.endsWith("/metadata")).toSet
     blobs
-      .flatMap(blob => onboardingStatePattern.findFirstMatchIn(blob.getName).map(_.matched))
+      .flatMap(blob => onboardingStatePattern.findFirstMatchIn(blob.getName))
+      .filter(m => metadataBlobNames.contains(s"$prefix${m.group(1)}/metadata"))
+      .map(_.matched)
       .distinct
       .sorted
       .maxOption
       .getOrElse(
-        fail(s"No topology snapshot folders found in bucket $bucketName under prefix $prefix")
+        fail(
+          s"No complete topology snapshot folder (onboarding-state and metadata) found in bucket $bucketName under prefix $prefix"
+        )
       )
   }
 
@@ -246,23 +277,79 @@ trait CantonNetworkRecentTopologyIntegrationTest
 
       val (in, snapshotFolder) = downloadLatestOnboardingState(latestOnboardingStateBlobName)
       val physicalSynchronizerId = downloadAndParseMetadata(snapshotFolder)
-      val source = Source
+      // Messages without a topology transaction (e.g. the static synchronizer parameters) are
+      // skipped, the stream ends only at the end of the input.
+      val transactions = Source
         .unfold(in)(stream =>
           OnboardingStateForSequencerV2
             .parseDelimitedFromTrusted(stream)
-            .map(
-              _.fold(
-                err => throw new IllegalArgumentException(err.message),
-                result => stream -> result.topologySnapshot,
-              )
+            .map(_.value.topologySnapshot)
+            .map(bytesO =>
+              stream -> bytesO.map(StoredTopologyTransaction.fromTrustedByteString(_).value)
             )
         )
+        .mapConcat(_.toList)
+      // An empty snapshot must not pass the tests silently
+      val source = CantonNetworkRecentTopologyIntegrationTest
+        .failIfEmpty(transactions)
         .watchTermination() { case (_, doneF) =>
           doneF.onComplete(_ => in.close())
           NotUsed
         }
-        .mapConcat(identity)
       (physicalSynchronizerId, source)
+    }
+
+    "accept every topology transaction rebuilt with the tested protocol version" in {
+      implicit env =>
+        val (_, source) = snapshotSource()
+        val static = StaticSynchronizerParameters.defaults(testedProtocolVersion).toInternal.value
+        val context =
+          TopologyTransactionDeserializationContext(static.synchronizerLimits.topologyLimitsView)
+        implicit val materializer: Materializer = Materializer(env.actorSystem)
+
+        // The next update of a mapping is a new transaction at the synchronizer's protocol
+        // version, so rebuild each transaction at the tested one and parse it with its checks.
+        def rebuildAndParse(stored: GenericStoredTopologyTransaction): Either[String, Unit] = {
+          val signedTx = stored.transaction
+          for {
+            tx <- TopologyTransaction.create(
+              signedTx.operation,
+              signedTx.serial,
+              signedTx.mapping,
+              testedProtocolVersion,
+            )
+            signatures = signedTx.signatures.map {
+              case single: SingleTransactionSignature =>
+                SingleTransactionSignature(tx.hash, single.signature)
+              case multi: MultiTransactionSignature =>
+                multi.copy(transactionHashes =
+                  NonEmpty.mk(Set, tx.hash, (multi.transactionHashes - signedTx.hash).toSeq*)
+                )
+            }
+            rebuilt <- SignedTopologyTransaction.create(
+              tx,
+              signatures,
+              signedTx.isProposal,
+              testedProtocolVersion,
+            )
+            _ <- SignedTopologyTransaction
+              .fromProtoV30(testedProtocolVersionValidation, context, rebuilt.toProtoV30)
+              .leftMap(_.message)
+          } yield ()
+        }
+
+        val failures = source
+          .mapConcat { stored =>
+            rebuildAndParse(stored).left.toOption.map { error =>
+              s"${stored.mapping.code} ${stored.mapping.maybeUid.fold(
+                  stored.mapping.namespace.toString
+                )(_.toString)} serial=${stored.serial}: $error"
+            }.toList
+          }
+          .runWith(Sink.seq)
+          .futureValue(Timeout(timeout))
+
+        failures shouldBe empty
     }
 
     "successfully validate the topology snapshot" in { implicit env =>

@@ -4,9 +4,25 @@
 package com.digitalasset.canton.topology.processing
 
 import cats.instances.order.*
+import com.digitalasset.canton.config.RequireTypes.PositiveInt
+import com.digitalasset.canton.crypto.provider.symbolic.SymbolicCrypto
+import com.digitalasset.canton.crypto.{
+  CryptoKeyFormat,
+  Fingerprint,
+  SigningKeySpec,
+  SigningKeyUsage,
+  SigningPublicKey,
+}
 import com.digitalasset.canton.topology.Namespace
 import com.digitalasset.canton.topology.transaction.TopologyMapping.Code
+import com.digitalasset.canton.topology.transaction.{
+  NamespaceDelegation,
+  SignedTopologyTransaction,
+  TopologyChangeOp,
+  TopologyTransaction,
+}
 import com.digitalasset.canton.{BaseTestWordSpec, ProtocolVersionChecksAnyWordSpec}
+import com.google.protobuf.ByteString
 import org.scalatest.wordspec.AnyWordSpec
 
 class AuthorizationGraphTest
@@ -347,6 +363,107 @@ class AuthorizationGraphTest
         }.toSet
 
         persistentKeys shouldBe Set(key1.fingerprint, key2.fingerprint, key3.fingerprint)
+      }
+    }
+
+    "recomputing the authorization graph" should {
+      def levelsByTarget(graph: AuthorizationGraph): Map[Fingerprint, Int] =
+        graph
+          .authorizedDelegations(keyToAuthorizeO = None)(namespace)
+          .map { case (delegation, level) => delegation.mapping.target.fingerprint -> level }
+          .toMap
+
+      /** Like `mkAdd`, but with a dummy signature of `key` instead of a real one. The graph does
+        * not verify signatures, and signing every link of a long chain would dominate the test.
+        */
+      def mkAddDummy(
+          nsd: NamespaceDelegation,
+          key: SigningPublicKey,
+      ): AuthorizedTopologyTransaction[NamespaceDelegation] =
+        AuthorizedTopologyTransaction(
+          SignedTopologyTransaction.withSignature(
+            TopologyTransaction.tryCreate(
+              TopologyChangeOp.Replace,
+              PositiveInt.one,
+              nsd,
+              testedProtocolVersion,
+            ),
+            SymbolicCrypto.signature(ByteString.EMPTY, key.fingerprint),
+            isProposal = false,
+            testedProtocolVersion,
+          )
+        )
+
+      /** Only a public key and not a keypair, for speed. The graph requires unique fingerprints but
+        * does not verify signatures.
+        */
+      def mkPublicKey(name: String): SigningPublicKey =
+        SigningPublicKey
+          .create(
+            format = CryptoKeyFormat.Symbolic,
+            key = ByteString.copyFromUtf8(name),
+            keySpec = SigningKeySpec.EcCurve25519,
+            usage = SigningKeyUsage.NamespaceOnly,
+          )
+          .value
+
+      "be stack-safe for long delegation chains" in {
+        val chainLength = 50000
+        val keys = (1 to chainLength).map(i => mkPublicKey(s"chain-key-$i"))
+        // k1 -> chain-key-1 -> chain-key-2 -> ... -> chain-key-<chainLength>
+        val delegations = nsk1k1 +: (key1 +: keys).zip(keys).map { case (signer, target) =>
+          mkAddDummy(mkNSD(namespace, target, canSignNamespaceDelegations = true), signer)
+        }
+        // without extra debug info, as that would render the whole chain into a single log message
+        val graph = new AuthorizationGraph(
+          namespace,
+          extraDebugInfo = false,
+          warnAboutDanglingKeys = true,
+          loggerFactory,
+        )
+        // a single replace, so that the graph gets recomputed only once
+        graph.replace(delegations)
+
+        check(graph, Code.NamespaceDelegation, valid = true)(keys.last)
+        // the root certificate has level 1, every chain link adds 1
+        levelsByTarget(graph) shouldBe (key1 +: keys)
+          .map(_.fingerprint)
+          .zipWithIndex
+          .map { case (fingerprint, index) => fingerprint -> (index + 1) }
+          .toMap
+      }
+
+      "log only the first dangling keys and their total number" in {
+        val graph = mkGraph
+        graph.replace(nsk1k1)
+        // key2 has no delegation itself, so all keys that it delegates to are dangling
+        val danglingKeys = (1 to 15).map(i => mkPublicKey(s"dangling-key-$i"))
+        val sortedFingerprints = danglingKeys.map(_.fingerprint).sorted
+        loggerFactory.assertLogs(
+          graph.replace(
+            danglingKeys.map(key =>
+              mkAddDummy(mkNSD(namespace, key, canSignNamespaceDelegations = true), key2)
+            )
+          ),
+          _.warningMessage should (include(
+            s"are dangling: [${sortedFingerprints.take(10).mkString(", ")}, ... (total 15 items)]"
+          ) and not include sortedFingerprints(10).unwrap),
+        )
+      }
+
+      "assign the depth-first chain length as level" in {
+        val graph = mkGraph
+        // k1 -> k2 -> k3
+        //  '--> k4
+        val nsk4k1 = mkAdd(mkNSD(namespace, key4, canSignNamespaceDelegations = true), key1)
+        graph.replace(Seq(nsk1k1, nsk2k1, nsk3k2, nsk4k1))
+
+        levelsByTarget(graph) shouldBe Map(
+          key1.fingerprint -> 1,
+          key2.fingerprint -> 2,
+          key3.fingerprint -> 3,
+          key4.fingerprint -> 2,
+        )
       }
     }
   }

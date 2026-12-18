@@ -274,6 +274,22 @@ trait TrafficPurchasedStoreTest
         }
       }
 
+      "keep every purchase of a member that has none at or below the pruning timestamp" in {
+        val (store, sequencerStore) = mk()
+        for {
+          _ <- allMembers.parTraverse(member =>
+            sequencerStore.registerMember(member, CantonTimestamp.now())
+          )
+          _ <- store.store(purchaseEntryBob2)
+          _ <- store.store(purchaseEntryBob3)
+          _ <- store.pruneBelowExclusive(t1)
+          bobEvents <- store.lookup(bob)
+        } yield bobEvents should contain theSameElementsInOrderAs List(
+          purchaseEntryBob2,
+          purchaseEntryBob3,
+        )
+      }
+
       "return the correct max timestamp" in {
         val (store, sequencerStore) = mk()
         val balance1 =

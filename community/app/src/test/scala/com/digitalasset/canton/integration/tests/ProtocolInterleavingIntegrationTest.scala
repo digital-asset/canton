@@ -12,7 +12,11 @@ import com.digitalasset.canton.config
 import com.digitalasset.canton.console.LocalParticipantReference
 import com.digitalasset.canton.damltests.java.conflicttest.{Many, Single}
 import com.digitalasset.canton.integration.IntegrationTestUtilities.assertIncreasingRecordTime
-import com.digitalasset.canton.integration.plugins.{UseBftSequencer, UseProgrammableSequencer}
+import com.digitalasset.canton.integration.plugins.{
+  UseBftSequencer,
+  UsePostgres,
+  UseProgrammableSequencer,
+}
 import com.digitalasset.canton.integration.{
   CommunityIntegrationTest,
   EnvironmentDefinition,
@@ -467,6 +471,7 @@ trait ProtocolInterleavingIntegrationTest
 
 class ProtocolInterleavingBftOrderingIntegrationTestPostgres
     extends ProtocolInterleavingIntegrationTest {
+  registerPlugin(new UsePostgres(loggerFactory))
   registerPlugin(new UseBftSequencer(loggerFactory))
   registerPlugin(new UseProgrammableSequencer(this.getClass.toString, loggerFactory))
 }

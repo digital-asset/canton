@@ -3,6 +3,8 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data
 
+import cats.syntax.traverse.*
+import com.digitalasset.canton.ProtoDeserializationError
 import com.digitalasset.canton.crypto.HashBuilder
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.logging.TracedLogger
@@ -11,10 +13,11 @@ import com.digitalasset.canton.logging.pretty.{
   PrettyPrintingCompanion,
   PrettyPrintingFromCompanion,
 }
-import com.digitalasset.canton.protocol.BftOrdererLimits
+import com.digitalasset.canton.protocol.BftOrdererLimitsView
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.synchronizer.block.BlockFormat
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.integration.canton.SupportedVersions
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.data.Bootstrap
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.BftOrderingIdentifiers.EpochNumber
@@ -24,6 +27,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
 }
 import com.digitalasset.canton.synchronizer.sequencing.sequencer.bftordering.v30
 import com.digitalasset.canton.tracing.{TraceContext, Traced}
+import com.digitalasset.canton.validation.ProtoUnvalidated.syntax.*
 import com.digitalasset.canton.validation.{ProtoValidation, ValidationParam}
 import com.digitalasset.canton.version.{
   HasProtocolVersionedWrapper,
@@ -150,7 +154,7 @@ final case class OrderingRequestBatch private (
       orderingRequest: OrderingRequest,
       traceContext: Option[String],
   ): v30.OrderingRequest = v30.OrderingRequest(
-    traceContext = traceContext.getOrElse(""),
+    traceContext = traceContext.getOrElse("").toProtoUnvalidated,
     orderingRequest.tag,
     orderingRequest.messageId,
     orderingRequest.payload,
@@ -175,7 +179,7 @@ final case class OrderingRequestBatch private (
 }
 
 object OrderingRequestBatch
-    extends VersioningCompanionContext[OrderingRequestBatch, BftOrdererLimits] {
+    extends VersioningCompanionContext[OrderingRequestBatch, BftOrdererLimitsView] {
 
   // TODO(#24736): make this possible to change
   val BatchValidityDurationEpochs = 500
@@ -194,7 +198,7 @@ object OrderingRequestBatch
 
   def fromProtoV30(
       pvv: ProtocolVersionValidation,
-      limits: BftOrdererLimits,
+      limits: BftOrdererLimitsView,
       batch: v30.Batch,
   ): ParsingResult[OrderingRequestBatch] =
     for {
@@ -203,31 +207,65 @@ object OrderingRequestBatch
         batch.orderingRequests,
         "ordering_requests",
         pvv,
-        ValidationParam(ProtocolVersion.nextValidationBoundPV -> limits.maxOrderingRequests),
+        ValidationParam(ProtocolVersion.v38 -> limits.maxOrderingRequests),
       ) { (protoOrderingRequest, _) =>
-        Right(
-          Traced.fromPair[OrderingRequest](
-            (
-              OrderingRequest(
-                protoOrderingRequest.tag,
-                protoOrderingRequest.messageId,
-                protoOrderingRequest.payload,
-                protoOrderingRequest.orderingStartInstant.map(_.asJavaInstant),
-              ),
-              OrderingRequest.traceContextFromProtoString(protoOrderingRequest.traceContext),
-            )
+        for {
+          tag <- ProtoValidation.validateAfter(
+            protoOrderingRequest.tag,
+            "OrderingRequest.tag",
+            pvv,
+            ProtocolVersion.v38,
+          )
+          messageId <- ProtoValidation.validateAfter(
+            protoOrderingRequest.messageId,
+            "OrderingRequest.messageId",
+            pvv,
+            ProtocolVersion.v38,
+          )
+          traceContext <- ProtoValidation.validateAfter(
+            protoOrderingRequest.traceContext,
+            "OrderingRequest.traceContext",
+            pvv,
+            ProtocolVersion.v38,
+          )
+          orderingStartInstant <- protoOrderingRequest.orderingStartInstant
+            .traverse(ProtoValidation.validateTimestamp(_, "ordering_start_instant", pvv))
+        } yield Traced.fromPair[OrderingRequest](
+          (
+            OrderingRequest(
+              tag,
+              messageId,
+              protoOrderingRequest.payload,
+              orderingStartInstant,
+            ),
+            OrderingRequest.traceContextFromProtoString(traceContext),
           )
         )
       }
+      epochNumber <- epochNumberFromProto("epoch_number", batch.epochNumber)
     } yield OrderingRequestBatch(
       requests,
-      EpochNumber(batch.epochNumber),
+      epochNumber,
     )(rpv)
+
+  /** Rejects epoch numbers that honest nodes never use (see `Bootstrap.isValidEpochNumber`); the
+    * partitioned PostgreSQL stores have no partition for them. This is the primary guard: all
+    * batches and proofs of availability received from peers are parsed here.
+    */
+  def epochNumberFromProto(field: String, value: Long): ParsingResult[EpochNumber] =
+    Either.cond(
+      Bootstrap.isValidEpochNumber(value),
+      EpochNumber(value),
+      ProtoDeserializationError.ValueConversionError(
+        field,
+        s"Epoch number $value is below the bootstrap epoch number ${Bootstrap.BootstrapEpochNumber}",
+      ),
+    )
 
   override val versioningTable: framework.data.OrderingRequestBatch.VersioningTable =
     VersioningTable(
       SupportedVersions.ProtoData30 ->
-        VersionedProtoCodec(SupportedVersions.CantonProtocol36)(v30.Batch)(
+        VersionedProtoCodec(ProtocolVersion.v36)(v30.Batch)(
           supportedProtoVersionPVV(_)(fromProtoV30),
           _.toProtoV30,
         )

@@ -962,9 +962,8 @@ abstract class SequencerWithTrafficControlApiTestBase
                                      |)""".stripMargin
           }
 
-          // Raw byte size of the signed submission request, which depends on the wire format:
-          // with zstd-compressed batch format, we get 129 bytes
-          val expectedWastedSequencing = 129L
+          // Raw byte size of the signed submission request, which depends on the wire format
+          val expectedWastedSequencing = request.getCryptographicEvidence.size().toLong
 
           eventually() {
             assertLongValue(

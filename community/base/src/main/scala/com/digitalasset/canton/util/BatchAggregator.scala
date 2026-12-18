@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.util
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.config.BatchAggregatorConfig
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.discard.Implicits.DiscardOps
@@ -342,7 +343,7 @@ class BatchAggregatorImpl[A, B](
     } else {
       val oldInFlight = inFlight.getAndUpdate(v => (v + 1).min(maximumInFlight))
       if (oldInFlight < maximumInFlight) { // issue single request
-        if (items.sizeIs == 1) {
+        if (items.sizeCompare(1) === 0) {
           val item = items.head1
           implicit val traceContext: TraceContext = item.traceContext
           runSingleWithoutIncrement(item.value).map(immutable.Iterable(_))
@@ -469,7 +470,8 @@ class BatchAggregatorImpl[A, B](
     batcher.extractFullestBatch() match {
       case Some(itemsAndCompletionPromisesNE) =>
         if (
-          itemsAndCompletionPromisesNE.sizeIs == 1 && itemsAndCompletionPromisesNE.head1.items.sizeIs == 1
+          itemsAndCompletionPromisesNE.sizeCompare(1) === 0 &&
+          itemsAndCompletionPromisesNE.head1.items.sizeCompare(1) === 0
         ) {
           val ItemsAndCompletionPromise(items, promise) = itemsAndCompletionPromisesNE.head1
           val tracedItem = items.head1

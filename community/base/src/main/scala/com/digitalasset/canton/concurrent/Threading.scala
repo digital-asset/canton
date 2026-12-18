@@ -66,10 +66,14 @@ object Threading {
     *   used for created threads. Prefer dash separated names. `-{n}` will be appended.
     * @param logger
     *   where uncaught exceptions are logged
+    * @param removeOnCancel
+    *   remove cancelled tasks from the work queue immediately instead of retaining them until their
+    *   scheduled time. Enable this if many tasks with long delays are cancelled early.
     */
   def singleThreadScheduledExecutor(
       name: String,
       logger: Logger,
+      removeOnCancel: Boolean = false,
   ): ScheduledExecutorService = {
     val executor = new ScheduledThreadPoolExecutor(
       1,
@@ -77,6 +81,7 @@ object Threading {
     )
     // we don't want tasks scheduled far in the future to prevent a clean shutdown
     executor.setExecuteExistingDelayedTasksAfterShutdownPolicy(false)
+    executor.setRemoveOnCancelPolicy(removeOnCancel)
     executor
   }
 

@@ -101,7 +101,7 @@ class PeriodicAcknowledgements(
     withNewTraceContext("schedule_next_periodic_ack") { implicit traceContext =>
       synchronizeWithClosingSync(functionFullName)(
         clock
-          .scheduleAfterCancelledOnShutdown(
+          .scheduleAfter(
             { _ =>
               // Schedule the next update as soon as possible after the interval has passed;
               //  for static time tests, this runs synchronously when the time is advanced

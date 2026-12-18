@@ -5,6 +5,7 @@ package com.digitalasset.canton.synchronizer.block.update
 
 import cats.data.EitherT
 import cats.syntax.alternative.*
+import cats.syntax.eq.*
 import cats.syntax.functor.*
 import cats.syntax.functorFilter.*
 import com.daml.metrics.api.MetricsContext
@@ -285,7 +286,7 @@ final class BlockChunkProcessor(
               (messageId, outcome) :: restOutcomes,
             ) =>
           // if message-id lines up, use it
-          if (send.signedSubmissionRequest.content.messageId == messageId)
+          if (send.signedSubmissionRequest.content.messageId === messageId)
             go(restEvents, restOutcomes, (ts, ev, Some(outcome)) :: result)
           // otherwise the event was discarded
           else
@@ -380,7 +381,7 @@ final class BlockChunkProcessor(
   )(implicit
       ec: ExecutionContext,
       tc: TraceContext,
-  ): FutureUnlessShutdown[(AccumulatedStateProcessingBlocks, ChunkUpdate)] = {
+  ): FutureUnlessShutdown[(AccumulatedStateProcessingBlocks, ChunkUpdate)] =
     // The block orderer requests a topology tick to advance the topology processor's time knowledge
     //  whenever it assesses that it may need to retrieve an up-to-date topology snapshot at a certain
     //  sequencing timestamp, and it does so by setting it as in a `RawLedgerBlock`, promising that
@@ -398,85 +399,89 @@ final class BlockChunkProcessor(
     //  We choose thus the latest between `state.lastChunkTs.immediateSuccessor` and `tickAtLeastAt`.
     //  We also require that the block orderer will not order any other request at `tickSequencingTimestamp`
     //  (see `RawLedgerBlock` for more information).
-    val tickSequencingTimestamp = state.lastChunkTs.immediateSuccessor.max(tickAtLeastAt)
+    state.lastChunkTs.safeImmediateSuccessor.map(_.max(tickAtLeastAt)) match {
+      case Left(err) =>
+        ErrorUtil.invalidStateAsyncShutdown(
+          s"Cannot determine the sequencing time of a tick after ${state.lastChunkTs}: $err"
+        )
+      case Right(tickSequencingTimestamp) =>
+        // TODO(#21662) Optimization: if the latest sequencer event timestamp is the same as the last chunk's final
+        //  timestamp, then the last chunk's event was sequencer-addressed (and it passed validation),
+        //  so it's safe for the block orderer to query the topology snapshot on its sequencing timestamp,
+        //  and we don't need to add a `Deliver` for the tick.
 
-    // TODO(#21662) Optimization: if the latest sequencer event timestamp is the same as the last chunk's final
-    //  timestamp, then the last chunk's event was sequencer-addressed (and it passed validation),
-    //  so it's safe for the block orderer to query the topology snapshot on its sequencing timestamp,
-    //  and we don't need to add a `Deliver` for the tick.
-
-    logger.debug(
-      s"Emitting topology tick: after processing block $height, the last sequenced timestamp is ${state.lastChunkTs} and " +
-        s"the block orderer requested to tick at least at $tickAtLeastAt, so " +
-        s"ticking topology at $tickSequencingTimestamp; " +
-        s"last sequencer event timestamp: ${state.latestSequencerEventTimestamp}"
-    )
-    for {
-      recipients <- groupRecipient match {
-        case Right(sequencersOfSynchronizer) =>
-          for {
-            // We bypass validation here to make sure that the topology tick is always received by the sequencer runtime.
-            snapshot <-
-              SyncCryptoClient.getSnapshotForTimestamp(
-                synchronizerSyncCryptoApi,
-                tickSequencingTimestamp,
-                state.latestSequencerEventTimestamp,
-                warnIfApproximate = false,
+        logger.debug(
+          s"Emitting topology tick: after processing block $height, the last sequenced timestamp is ${state.lastChunkTs} and " +
+            s"the block orderer requested to tick at least at $tickAtLeastAt, so " +
+            s"ticking topology at $tickSequencingTimestamp; " +
+            s"last sequencer event timestamp: ${state.latestSequencerEventTimestamp}"
+        )
+        for {
+          recipients <- groupRecipient match {
+            case Right(sequencersOfSynchronizer) =>
+              for {
+                // We bypass validation here to make sure that the topology tick is always received by the sequencer runtime.
+                snapshot <-
+                  SyncCryptoClient.getSnapshotForTimestamp(
+                    synchronizerSyncCryptoApi,
+                    tickSequencingTimestamp,
+                    state.latestSequencerEventTimestamp,
+                    warnIfApproximate = false,
+                  )
+                _ = logger.debug(
+                  s"Obtained topology snapshot for topology tick at $tickSequencingTimestamp after processing block $height"
+                )
+                sequencerRecipients <- GroupAddressResolver
+                  .resolveSequencersOfSynchronizers(
+                    Set(sequencersOfSynchronizer),
+                    snapshot.ipsSnapshot,
+                  )
+                  .map(_.map[MemberRecipientOrBroadcast](MemberRecipient.apply))
+              } yield sequencerRecipients
+            case Left(_) =>
+              FutureUnlessShutdown.pure(
+                Set[MemberRecipientOrBroadcast](AllMembersOfSynchronizer)
               )
-            _ = logger.debug(
-              s"Obtained topology snapshot for topology tick at $tickSequencingTimestamp after processing block $height"
-            )
-            sequencerRecipients <- GroupAddressResolver
-              .resolveSequencersOfSynchronizers(
-                Set(sequencersOfSynchronizer),
-                snapshot.ipsSnapshot,
-              )
-              .map(_.map[MemberRecipientOrBroadcast](MemberRecipient.apply))
-          } yield sequencerRecipients
-        case Left(_) =>
-          FutureUnlessShutdown.pure(
-            Set[MemberRecipientOrBroadcast](AllMembersOfSynchronizer)
+          }
+        } yield {
+          val unexpiredInFlightAggregations = state.inFlightAggregations.cleanExpired(
+            tickSequencingTimestamp
           )
-      }
-    } yield {
-      val unexpiredInFlightAggregations = state.inFlightAggregations.cleanExpired(
-        tickSequencingTimestamp
-      )
-      val newState =
-        state.copy(
-          lastChunkTs = tickSequencingTimestamp,
-          latestSequencerEventTimestamp = Some(tickSequencingTimestamp),
-          inFlightAggregations = unexpiredInFlightAggregations,
-        )
-      val tickSubmissionOutcome =
-        SubmissionOutcome.Deliver(
-          SubmissionRequest.tryCreate(
-            sender = sequencerId,
-            messageId = MessageId.tryCreate(s"topology-tick-$height"),
-            batch = Batch.empty(protocolVersion),
-            maxSequencingTime = tickSequencingTimestamp,
-            aggregationRule = None,
-            submissionCost = None,
-            protocolVersion = protocolVersion,
-          ),
-          sequencingTime = tickSequencingTimestamp,
-          recipients = recipients,
-          batch = Batch.empty(protocolVersion),
-          submissionTraceContext = TraceContext.createNew("emit_tick"),
-          trafficReceiptO = None,
-          inFlightAggregation = None,
-        )
-      val chunkUpdate = ChunkUpdate(
-        acknowledgements = Map.empty,
-        invalidAcknowledgements = Seq.empty,
-        inFlightAggregationUpdates = Map.empty,
-        lastSequencerEventTimestamp = Some(tickSequencingTimestamp),
-        submissionsOutcomes = Seq(tickSubmissionOutcome),
-      )
+          val newState =
+            state.copy(
+              lastChunkTs = tickSequencingTimestamp,
+              latestSequencerEventTimestamp = Some(tickSequencingTimestamp),
+              inFlightAggregations = unexpiredInFlightAggregations,
+            )
+          val tickSubmissionOutcome =
+            SubmissionOutcome.Deliver(
+              SubmissionRequest.tryCreate(
+                sender = sequencerId,
+                messageId = MessageId.tryCreate(s"topology-tick-$height"),
+                batch = Batch.empty(protocolVersion),
+                maxSequencingTime = tickSequencingTimestamp,
+                aggregationRule = None,
+                submissionCost = None,
+                protocolVersion = protocolVersion,
+              ),
+              sequencingTime = tickSequencingTimestamp,
+              recipients = recipients,
+              batch = Batch.empty(protocolVersion),
+              submissionTraceContext = TraceContext.createNew("emit_tick"),
+              trafficReceiptO = None,
+              inFlightAggregation = None,
+            )
+          val chunkUpdate = ChunkUpdate(
+            acknowledgements = Map.empty,
+            invalidAcknowledgements = Seq.empty,
+            inFlightAggregationUpdates = Map.empty,
+            lastSequencerEventTimestamp = Some(tickSequencingTimestamp),
+            submissionsOutcomes = Seq(tickSubmissionOutcome),
+          )
 
-      (newState, chunkUpdate)
+          (newState, chunkUpdate)
+        }
     }
-  }
 
   private def fixTimestampsAndDropSendsAfterUpgradeTime(
       state: AccumulatedStateProcessingBlocks,

@@ -13,11 +13,15 @@ import pureconfig.{ConfigReader, ConfigWriter}
 
 /** Size limits for proto message `com.daml.ledger.api.v2.ContractIdFilter`.
   *
+  * @param contractIdSizeLimit
+  *   max number of elements in repeated field `contract_id`
+  *
   * @param includeInterfaceViewsSizeLimit
   *   max number of elements in repeated field `include_interface_views`
   */
 final case class ContractIdFilterSizeConfig(
-    includeInterfaceViewsSizeLimit: PositiveInt
+    contractIdSizeLimit: PositiveInt,
+    includeInterfaceViewsSizeLimit: PositiveInt,
 )
 
 object ContractIdFilterSizeConfig {

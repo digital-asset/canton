@@ -5,6 +5,7 @@ package com.digitalasset.canton.crypto.store.db
 
 import cats.data.EitherT
 import cats.syntax.bifunctor.*
+import cats.syntax.eq.*
 import com.daml.nameof.NameOf.functionFullName
 import com.digitalasset.canton.config.CantonRequireTypes.String300
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
@@ -18,6 +19,7 @@ import com.digitalasset.canton.logging.NamedLoggerFactory
 import com.digitalasset.canton.resource.DbStorage.DbAction
 import com.digitalasset.canton.resource.{DbStorage, DbStore}
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.EqInstances.eqByteString
 import com.digitalasset.canton.version.ReleaseProtocolVersion
 import com.digitalasset.nonempty.NonEmpty
 import com.google.common.annotations.VisibleForTesting
@@ -126,14 +128,14 @@ class DbCryptoPrivateStore(
 
     def equalKeys(existingKey: StoredPrivateKey, newKey: StoredPrivateKey): Boolean =
       if (existingKey.wrapperKeyId.isEmpty) {
-        existingKey.data == newKey.data &&
-        existingKey.name == newKey.name &&
-        existingKey.purpose == newKey.purpose
+        existingKey.data === newKey.data &&
+        existingKey.name === newKey.name &&
+        existingKey.purpose === newKey.purpose
       } else {
         // in the encrypted case we cannot compare the contents of data directly, we simply do not allow
         // keys having the same name and purpose
-        existingKey.name == newKey.name &&
-        existingKey.purpose == newKey.purpose
+        existingKey.name === newKey.name &&
+        existingKey.purpose === newKey.purpose
       }
 
     for {
@@ -141,7 +143,7 @@ class DbCryptoPrivateStore(
         storage.update(insertKeyUpdate(key), functionFullName)
       )
       res <-
-        if (inserted == 0) {
+        if (inserted === 0) {
           // If no key was inserted by the insert query, check that the existing value matches
           storage
             .querySingle(queryKey(key.id, key.purpose), functionFullName)
@@ -201,7 +203,7 @@ class DbCryptoPrivateStore(
   private[canton] def listPrivateKeys(purpose: KeyPurpose, encrypted: Boolean)(implicit
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, CryptoPrivateStoreError, Set[StoredPrivateKey]] =
-    listPrivateKeys(purpose).map(keys => keys.filter(_.isEncrypted == encrypted))
+    listPrivateKeys(purpose).map(keys => keys.filter(_.isEncrypted === encrypted))
 
   @VisibleForTesting
   private[canton] def listPrivateKeys(purpose: KeyPurpose)(implicit

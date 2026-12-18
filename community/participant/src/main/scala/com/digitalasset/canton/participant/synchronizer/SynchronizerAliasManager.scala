@@ -115,10 +115,21 @@ class SynchronizerAliasManager private (
       _ <- synchronizerAliasAndIdStore
         .addMapping(synchronizerAlias, synchronizerId)
         .leftMap(error => SynchronizerAliasManager.GenericError(error.message))
-      _ <- EitherT.right[SynchronizerAliasManager.Error](updateCaches)
+      _ <- EitherT.right[SynchronizerAliasManager.Error](refreshCache())
     } yield ()
 
-  private def updateCaches(implicit traceContext: TraceContext): FutureUnlessShutdown[Unit] =
+  /** Removes the mapping for the given physical synchronizer id. Does nothing if it is not
+    * registered.
+    */
+  def removeMapping(psid: PhysicalSynchronizerId)(implicit
+      traceContext: TraceContext
+  ): FutureUnlessShutdown[Unit] =
+    synchronizerAliasAndIdStore.removeMapping(psid).flatMap(_ => refreshCache())
+
+  /** Reloads the in-memory mapping from the store, e.g. when a replica becomes active and another
+    * replica may have changed the registered synchronizers in the meantime.
+    */
+  def refreshCache()(implicit traceContext: TraceContext): FutureUnlessShutdown[Unit] =
     synchronizerAliasAndIdStore.aliasToSynchronizerIdMap.map { aliasToIds =>
       val synchronizersNew = Synchronizers(aliasToIds)
       synchronizers.set(synchronizersNew)

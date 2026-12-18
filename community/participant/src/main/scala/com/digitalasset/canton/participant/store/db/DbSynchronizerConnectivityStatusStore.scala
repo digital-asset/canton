@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.store.db
 
+import cats.syntax.eq.*
 import com.daml.nameof.NameOf.functionFullName
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
@@ -46,7 +47,7 @@ class DbSynchronizerConnectivityStatusStore(
              on conflict do nothing"""
 
     storage.update(query, functionFullName).flatMap { rowCount =>
-      if (rowCount == 1) FutureUnlessShutdown.unit
+      if (rowCount === 1) FutureUnlessShutdown.unit
       else
         lastParameters.flatMap {
           case None =>
@@ -55,7 +56,7 @@ class DbSynchronizerConnectivityStatusStore(
                 "Insertion of synchronizer parameters failed even though no synchronizer parameters are present"
               )
             )
-          case Some(old) if old == newParameters => FutureUnlessShutdown.unit
+          case Some(old) if old === newParameters => FutureUnlessShutdown.unit
           case Some(old) =>
             FutureUnlessShutdown.failed(
               new IllegalArgumentException(

@@ -21,9 +21,11 @@ import org.scalatestplus.scalacheck.{
   ScalaCheckPropertyChecks,
 }
 
+import scala.annotation.nowarn
 import scala.language.implicitConversions
 import scala.util.{Failure, Try}
 
+@nowarn("msg=match may not be exhaustive")
 class OrderingSpec
     extends AnyWordSpec
     with Checkers

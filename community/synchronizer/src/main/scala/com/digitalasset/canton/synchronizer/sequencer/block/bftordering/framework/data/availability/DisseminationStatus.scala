@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.availability
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.logging.pretty.{
   Pretty,
   PrettyPrintingCompanion,
@@ -392,7 +393,7 @@ object DisseminationStatus extends PrettyPrintingCompanion[DisseminationStatus] 
       nodeId: BftNodeId,
       acks: Set[AvailabilityAck],
   ): Option[AvailabilityAck] =
-    acks.find(_.from == nodeId)
+    acks.find(_.from === nodeId)
 
   private def computeSendTo(
       membership: Membership,

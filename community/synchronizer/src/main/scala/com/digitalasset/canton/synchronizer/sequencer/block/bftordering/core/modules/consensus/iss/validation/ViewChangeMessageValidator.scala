@@ -5,6 +5,7 @@ package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.mo
 
 import cats.data.Validated
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.foldable.*
 import cats.syntax.functor.*
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.BftOrderingIdentifiers.BlockNumber
@@ -20,6 +21,7 @@ import com.digitalasset.nonempty.NonEmpty
 class ViewChangeMessageValidator(
     membership: Membership,
     segmentBlockNumbers: NonEmpty[Seq[BlockNumber]],
+    pbftMessageValidator: PbftMessageValidator,
 )(implicit synchronizerProtocolVersion: ProtocolVersion) {
   private val strongQuorum = membership.orderingTopology.strongQuorum
   private val consensusCertificateValidator = new ConsensusCertificateValidator(strongQuorum)
@@ -39,7 +41,7 @@ class ViewChangeMessageValidator(
       _ <- {
         val blockNumber = viewChange.blockMetadata.blockNumber
         Either.cond(
-          blockNumber == segmentBlockNumbers.head1,
+          blockNumber === segmentBlockNumbers.head1,
           (),
           s"the blockNumber $blockNumber is not the first block in segment ${segmentBlockNumbers.head1}",
         )
@@ -47,7 +49,7 @@ class ViewChangeMessageValidator(
       _ <- {
         val wrongEpochs = certs
           .map(_.prePrepare.message.blockMetadata.epochNumber)
-          .filter(_ != epochNumber)
+          .filter(_ =!= epochNumber)
           .toSet
         Either.cond(
           wrongEpochs.isEmpty,
@@ -117,7 +119,7 @@ class ViewChangeMessageValidator(
     for {
       _ <- {
         Either.cond(
-          segmentNumber == segmentBlockNumbers.head1,
+          segmentNumber === segmentBlockNumbers.head1,
           (),
           s"the blockNumber $segmentNumber is not the first block in segment ${segmentBlockNumbers.head1}",
         )
@@ -125,7 +127,7 @@ class ViewChangeMessageValidator(
       _ <- {
         val wrongEpochs = newView.viewChanges
           .map(_.message.blockMetadata.epochNumber)
-          .filter(_ != epochNumber)
+          .filter(_ =!= epochNumber)
           .toSet
         Either.cond(
           wrongEpochs.isEmpty,
@@ -136,7 +138,7 @@ class ViewChangeMessageValidator(
       _ <- {
         val wrongSegments = newView.viewChanges
           .map(_.message.blockMetadata.blockNumber)
-          .filter(_ != segmentNumber)
+          .filter(_ =!= segmentNumber)
           .toSet
         Either.cond(
           wrongSegments.isEmpty,
@@ -148,7 +150,7 @@ class ViewChangeMessageValidator(
       _ <- {
         val wrongViewNumbers = newView.viewChanges
           .map(_.message.viewNumber)
-          .filter(_ != currentViewNumber)
+          .filter(_ =!= currentViewNumber)
           .toSet
         Either.cond(
           wrongViewNumbers.isEmpty,
@@ -175,7 +177,7 @@ class ViewChangeMessageValidator(
       _ <- {
         val quorumSize = newView.viewChanges.size
         Either.cond(
-          quorumSize == strongQuorum,
+          quorumSize === strongQuorum,
           (),
           s"expected $strongQuorum view-change messages, but got $quorumSize",
         )
@@ -189,7 +191,7 @@ class ViewChangeMessageValidator(
       _ <- {
         val blockNumbers = newView.prePrepares.map(_.message.blockMetadata.blockNumber)
         Either.cond(
-          blockNumbers == segmentBlockNumbers,
+          blockNumbers === segmentBlockNumbers,
           (),
           s"expected pre-prepares to be for blocks (in-order) ${segmentBlockNumbers
               .mkString(", ")} but instead they were for ${blockNumbers.mkString(", ")}",
@@ -198,7 +200,7 @@ class ViewChangeMessageValidator(
       _ <- {
         val wrongEpochs = newView.prePrepares
           .map(_.message.blockMetadata.epochNumber)
-          .filter(_ != epochNumber)
+          .filter(_ =!= epochNumber)
           .toSet
         Either.cond(
           wrongEpochs.isEmpty,
@@ -207,27 +209,37 @@ class ViewChangeMessageValidator(
         )
       }
       _ <- {
-        val definedPrePrepares = newView.computedCertificatePerBlock.fmap(_.prePrepare.message)
+        val certifiedPrePrepares = newView.computedCertificatePerBlock.fmap(_.prePrepare.message)
         newView.prePrepares
           .map(_.message)
           .map { prePrepare =>
-            definedPrePrepares.get(prePrepare.blockMetadata.blockNumber) match {
+            certifiedPrePrepares.get(prePrepare.blockMetadata.blockNumber) match {
               case Some(expectedPrePrepare) =>
-                if (expectedPrePrepare == prePrepare) valid
+                // A certificate selects the original pre-prepare, even if it is from an earlier view.
+                if (expectedPrePrepare === prePrepare) valid
                 else
                   invalid(
                     s"pre-prepare for block ${prePrepare.blockMetadata.blockNumber} does not match the one expected from consensus certificate"
                   )
               case None =>
+                // Without a certificate, the new-view leader must propose a bottom block.
                 if (prePrepare.block.proofs.nonEmpty)
                   invalid(
                     s"pre-prepare for block ${prePrepare.blockMetadata.blockNumber} should be for bottom block, but it contains proofs of availability"
                   )
-                else if (prePrepare.viewNumber != currentViewNumber)
+                else if (prePrepare.viewNumber =!= currentViewNumber)
                   invalid(
                     s"pre-prepare for bottom block ${prePrepare.blockMetadata.blockNumber} should be for view $currentViewNumber but it is for ${prePrepare.viewNumber}"
                   )
-                else valid
+                else if (prePrepare.from =!= newView.from)
+                  invalid(
+                    s"pre-prepare for bottom block ${prePrepare.blockMetadata.blockNumber} should be from ${newView.from} but it is from ${prePrepare.from}"
+                  )
+                else
+                  pbftMessageValidator
+                    .validatePrePrepare(prePrepare)
+                    .leftMap(error => NonEmpty(Seq, error))
+                    .toValidated
             }
           }
           .sequence_

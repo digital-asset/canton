@@ -1,0 +1,10 @@
+// Copyright (c) 2026 Digital Asset (Switzerland) GmbH and/or its affiliates. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package com.daml.resources
+
+import java.io.IOException
+
+@SuppressWarnings(Array("org.wartremover.warts.Null"))
+final class ResourceAcquisitionFilterException
+    extends IOException("Predicate failed during resource acquisition.", null)

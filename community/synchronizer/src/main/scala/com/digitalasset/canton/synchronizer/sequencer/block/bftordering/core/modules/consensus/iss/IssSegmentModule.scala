@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss
 
+import cats.syntax.eq.*
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
@@ -132,7 +133,7 @@ class IssSegmentModule[E <: Env[E]](
     SegmentInProgress.rehydrationMessages(segmentState.segment, epochInProgress)
 
   private val maybeOriginalLeaderSegmentState: Option[OriginalLeaderSegmentState] =
-    Option.when(thisNode == segmentState.segment.originalLeader)(
+    Option.when(thisNode === segmentState.segment.originalLeader)(
       new OriginalLeaderSegmentState(
         segmentState,
         epoch,
@@ -190,7 +191,8 @@ class IssSegmentModule[E <: Env[E]](
           messages.foreach { msg =>
             process(PbftSignedNetworkMessage(msg))
 
-            // Restore the in-memory state about these messages having already been stored (since they come from storage in the first place)
+            // Replay storage events to restore in-memory state. SegmentState.processMessagesStored
+            //  applies the same view-change advancement gate as for live completions.
             msg match {
               case SignedMessage(pp: ConsensusSegment.ConsensusMessage.PrePrepare, _) =>
                 process(pp.stored)
@@ -225,7 +227,7 @@ class IssSegmentModule[E <: Env[E]](
           )
         } { mySegmentState =>
           if (mySegmentState.canReceiveProposals) {
-            if (epoch.info.number == EpochNumber.First && mySegmentState.isNextSlotFirst) {
+            if (epoch.info.number === EpochNumber.First && mySegmentState.isNextSlotFirst) {
               // Order an empty block to populate the canonical commit set for the BFT time calculation.
               context.withNewTraceContext { implicit traceContext =>
                 orderBlock(
@@ -295,7 +297,7 @@ class IssSegmentModule[E <: Env[E]](
                 s"$logPrefix. Not the original leader for this segment, should not receive a proposal from availability."
               )
             } { segmentState =>
-              if (segmentState.segmentIsInProgress && forBlock == segmentState.nextBlockToPropose)
+              if (segmentState.segmentIsInProgress && forBlock === segmentState.nextBlockToPropose)
                 segmentState.receivedResponseFromAvailability()
               // Depending on the timing of events, it is possible that Consensus has an outstanding
               // proposal request to Availability when a view change occurs. A completed view change often
@@ -314,7 +316,7 @@ class IssSegmentModule[E <: Env[E]](
                 // An outstanding proposal, requested before a view change, could end up coming after the epoch changes.
                 // In that case we also want to discard it by detecting that this request was not made
                 // during the current epoch.
-                if (forBlock != segmentState.nextBlockToPropose) {
+                if (forBlock =!= segmentState.nextBlockToPropose) {
                   resetWaitingForProposal()
                   logger.info(
                     s"$logPrefix. Ignoring it because it is for block number $forBlock " +
@@ -339,7 +341,7 @@ class IssSegmentModule[E <: Env[E]](
 
       case ConsensusSegment.ConsensusMessage
             .CompletedLedSegment(epochNumber, timeWhenItCompleted) =>
-        if (epoch.info.number == epochNumber) {
+        if (epoch.info.number === epochNumber) {
           segmentLatencyMetric.recordSegmentLedByThisNodeCompleted(timeWhenItCompleted)
         }
 
@@ -398,6 +400,15 @@ class IssSegmentModule[E <: Env[E]](
         waitingForFutureIds.remove(futureId).discard
         event.foreach(receiveInternal(_))
 
+      case ConsensusSegment.Internal.PreparesStoredSendCommit(commit) =>
+        val message = commit.message
+        processPbftEvent(PreparesStored(message.blockMetadata, message.viewNumber))
+        // A view change may have started before the actor processed the prepare write completion,
+        //  so its ViewChange may lack the prepare certificate for this block. Sending the old commit
+        //  could then let another node commit a block that the new view does not preserve.
+        if (segmentState.currentView === message.viewNumber && !segmentState.isViewChangeInProgress)
+          sendPbftMessage(commit)
+
       case pbftEvent: ConsensusSegment.ConsensusMessage.PbftEvent =>
         processPbftEvent(pbftEvent)
 
@@ -432,15 +443,25 @@ class IssSegmentModule[E <: Env[E]](
         val orderedBlock = blockStored.orderedBlock
         val blockNumber = orderedBlock.metadata.blockNumber
         val orderedBatchIds = orderedBlock.batchRefs.map(_.batchId)
-        val viewNumber = commitCertificate.prePrepare.message.viewNumber
+        val viewNumber = commitCertificate.commits.headOption
+          .map(_.message.viewNumber)
+          .getOrElse(ViewNumber.Invalid)
 
         blockSpanMap.remove(blockNumber).foreach(_.end())
-
         emitSegmentBlockCommitLatency(blockNumber)
 
-        logger.debug(
-          s"$messageType: DB stored block w/ ${orderedBlock.metadata}, view number $viewNumber and batches $orderedBatchIds"
-        )
+        val logPrefix = s"$messageType: DB stored block w/ ${orderedBlock.metadata}, "
+        viewNumber match {
+          case ViewNumber.Invalid =>
+            logger.error(
+              logPrefix + s"but empty Seq[Commit] was found in the commit certificate! " +
+                s"This is unexpected: the certificate should already be validated before reaching " +
+                s"this point. Continuing progress nonetheless. Batches: $orderedBatchIds"
+            )
+          case _ =>
+            logger.debug(logPrefix + s"view number $viewNumber. Batches: $orderedBatchIds")
+        }
+
         segmentState.confirmCompleteBlockStored(orderedBlock.metadata.blockNumber)
 
         // If the segment is incomplete, push the segment-specific timeout into the future
@@ -516,7 +537,7 @@ class IssSegmentModule[E <: Env[E]](
         if (segmentState.isSegmentComplete) segmentLatencyMetric.recordThisSegmentCompleted()
 
       case ConsensusSegment.ConsensusMessage.CompletedEpoch(epochNumber) =>
-        if (epoch.info.number == epochNumber) {
+        if (epoch.info.number === epochNumber) {
           closeSegment(
             epochNumber,
             "completed",
@@ -529,7 +550,7 @@ class IssSegmentModule[E <: Env[E]](
           )
 
       case ConsensusSegment.ConsensusMessage.CancelEpoch(epochNumber) =>
-        if (epoch.info.number == epochNumber) {
+        if (epoch.info.number === epochNumber) {
           closeSegment(epochNumber, "cancelled", Consensus.SegmentCancelledEpoch)
         } else {
           abort(
@@ -645,6 +666,24 @@ class IssSegmentModule[E <: Env[E]](
       )
       .discard
 
+  private def sendPbftMessage(pbftMessage: SignedMessage[PbftNetworkMessage])(implicit
+      traceContext: TraceContext
+  ): Unit = {
+    val nodes = epoch.currentMembership.otherNodes
+    logger.debug(s"Sending PBFT message to $nodes: $pbftMessage")
+    pbftMessage.message match {
+      case PrePrepare(BlockMetadata(_, blockNumber), _, _, _, _, _) =>
+        runningBlocks.put(blockNumber, Instant.now()).discard
+      case _ =>
+    }
+    p2pNetworkOut.asyncSend(
+      P2PNetworkOut.Multicast(
+        P2PNetworkOut.BftOrderingNetworkMessage.ConsensusMessage(pbftMessage),
+        destinationBftNodeIds = nodes,
+      )
+    )
+  }
+
   private def processPbftEvent(
       pbftEvent: ConsensusSegment.ConsensusMessage.PbftEvent,
       storeMessages: Boolean = storePbftMessages,
@@ -655,7 +694,10 @@ class IssSegmentModule[E <: Env[E]](
   ): Unit = {
     val processResults = segmentState.processEvent(pbftEvent, rehydrated)
 
-    def handleStore(store: StoreResult, sendMsg: () => Unit): Unit = store match {
+    def handleStore(
+        store: StoreResult,
+        pbftMessage: Option[SignedMessage[PbftNetworkMessage]],
+    ): Unit = store match {
       case StorePrePrepare(prePrepare) =>
         pipeToSelfWithFutureTracking(epochStore.addPrePrepare(prePrepare)) {
           case Failure(exception) =>
@@ -667,37 +709,15 @@ class IssSegmentModule[E <: Env[E]](
               s"DB stored pre-prepare w/ ${prePrepare.message.blockMetadata} and batches ${prePrepare.message.block.proofs
                   .map(_.batchId)}"
             )
-            sendMsg()
+            pbftMessage.foreach(sendPbftMessage)
             Some(prePrepare.message.stored)
-        }
-      case StorePrepares(prepares) =>
-        pipeToSelfWithFutureTracking(
-          epochStore.addPreparesAtomically(
-            NonEmpty.from(prepares.map(Traced(_))).getOrElse(abort("No prepares to store"))
-          )
-        ) {
-          case Failure(exception) =>
-            Some(ConsensusSegment.Internal.AsyncException(exception))
-          case Success(_) =>
-            sendMsg()
-            prepares.headOption match {
-              case Some(head) =>
-                // We assume all prepares are for the same block, so we just need to look at one metadata.
-                val metadata = head.message.blockMetadata
-                logger.debug(s"DB stored ${prepares.size} prepares w/ $metadata")
-                Some(
-                  ConsensusSegment.ConsensusMessage
-                    .PreparesStored(metadata, head.message.viewNumber)
-                )
-              case None => None
-            }
         }
       case StoreViewChangeMessage(vcMessage) =>
         pipeToSelfWithFutureTracking(epochStore.addViewChangeMessage(vcMessage)) {
           case Failure(exception) =>
             Some(ConsensusSegment.Internal.AsyncException(exception))
           case Success(_) =>
-            sendMsg()
+            pbftMessage.foreach(sendPbftMessage)
             logger.debug(
               s"DB stored ${vcMessage.message match {
                   case _: ViewChange => "view change"
@@ -752,29 +772,36 @@ class IssSegmentModule[E <: Env[E]](
 
       case SendPbftMessage(pbftMessage, store, traceContextFromProcessResult) =>
         implicit val traceContext: TraceContext = traceContextFromProcessResult
-        def sendMessage(): Unit = {
-          val nodes = epoch.currentMembership.otherNodes
-          logger.debug(
-            s"Sending PBFT message to $nodes: $pbftMessage"
-          )
-          pbftMessage.message match {
-            case PrePrepare(BlockMetadata(_, blockNumber), _, _, _, _, _) =>
-              runningBlocks.put(blockNumber, Instant.now()).discard
-            case _ =>
-          }
-          p2pNetworkOut.asyncSend(
-            P2PNetworkOut.Multicast(
-              P2PNetworkOut.BftOrderingNetworkMessage.ConsensusMessage(pbftMessage),
-              destinationBftNodeIds = nodes,
-            )
-          )
-        }
-
         store match {
           case Some(storeResult) if storeMessages =>
-            handleStore(storeResult, () => sendMessage())
-          case _ => sendMessage()
+            handleStore(storeResult, Some(pbftMessage))
+          case _ => sendPbftMessage(pbftMessage)
         }
+
+      case StorePreparesAndSendCommit(commit, prepares, traceContextFromProcessResult) =>
+        implicit val traceContext: TraceContext = traceContextFromProcessResult
+        if (storeMessages) {
+          pipeToSelfWithFutureTracking(
+            epochStore.addPreparesAtomically(
+              NonEmpty.from(prepares.map(Traced(_))).getOrElse(abort("No prepares to store"))
+            )
+          ) {
+            case Failure(exception) =>
+              Some(ConsensusSegment.Internal.AsyncException(exception))
+            case Success(_) =>
+              // A view change may start while the write is in flight, so process its completion
+              //  on the actor before sending.
+              logger.debug(
+                s"DB stored ${prepares.size} prepares w/ ${commit.message.blockMetadata}"
+              )
+              Some(ConsensusSegment.Internal.PreparesStoredSendCommit(commit))
+          }
+        } else sendPbftMessage(commit)
+
+      case EarlyFetchPrePrepare(prePrepare) =>
+        parent.asyncSend(
+          Consensus.ConsensusMessage.EarlyFetchPrePrepare(prePrepare.message)
+        )
 
       case RequestMissingPrePrepare(blockMetadata, nodesThatHavePrePrepare) =>
         // A weak quorum of prepares has been reached for this block, but no pre-prepare has been received yet.
@@ -835,7 +862,7 @@ class IssSegmentModule[E <: Env[E]](
         logger.info(s"View change completed; metadata: $blockMetadata, view: $viewNumber")
         viewChangeTimeoutManager.scheduleTimeout(PbftNormalTimeout(blockMetadata, viewNumber))
         if (storeMessages)
-          storeOption.foreach(storeResult => handleStore(storeResult, () => ()))
+          storeOption.foreach(storeResult => handleStore(storeResult, None))
     }
 
     processResults.foreach(handleProcessResult)
@@ -969,7 +996,7 @@ class IssSegmentModule[E <: Env[E]](
           ViewNumber.First,
           segment.slotNumbers
             .map[BlockStatus](number =>
-              if (number == blockNumber)
+              if (number === blockNumber)
                 BlockStatus.InProgress(
                   prePrepared = false,
                   preparesPresent = Seq.fill(numberOfNodes)(true),
@@ -995,6 +1022,10 @@ class IssSegmentModule[E <: Env[E]](
     nextFutureId = FutureId(nextFutureId + 1)
     id
   }
+
+  @VisibleForTesting
+  private[iss] def getOriginalLeaderSegmentState: Option[OriginalLeaderSegmentState] =
+    maybeOriginalLeaderSegmentState
 
   @VisibleForTesting
   private[iss] def allFuturesHaveFinished: Boolean = waitingForFutureIds.isEmpty

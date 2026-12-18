@@ -18,8 +18,13 @@ service PackageService {
   // Get a list of DARs referencing a given package
   rpc GetPackageReferences(GetPackageReferencesRequest) returns (GetPackageReferencesResponse);
 
-  // Remove a package that is not vetted
-  // TODO(#17635): This operation is not safe as it can remove packages still in use by the Ledger API
+  // Remove a package from the participant.
+  //
+  // WARNING: Package removal is experimental and not supported in production. Removing a package
+  //          still in use can block transaction processing or disrupt Ledger API event rendering.
+  //          Removal can also leave in-memory caches out of sync with the package store.
+  //          Only remove a package if you are certain it is no longer needed
+  //          and restart the participant afterward.
   rpc RemovePackage(RemovePackageRequest) returns (RemovePackageResponse);
 
   // Validate a DAR file and all packages inside to the participant node
@@ -28,8 +33,14 @@ service PackageService {
   // Upload a DAR file and all packages inside to the participant node
   rpc UploadDar(UploadDarRequest) returns (UploadDarResponse);
 
-  // Remove a DAR that is not needed
-  // TODO(#17635): This operation is not safe as it can remove packages still in use by the Ledger API
+  // Remove a DAR and its packages that are not referenced by another DAR.
+  //
+  // WARNING: DAR removal is experimental and not supported in production. Removing a DAR
+  //          containing packages still in use can block transaction processing or disrupt
+  //          Ledger API event rendering.
+  //          Removal can also leave in-memory caches out of sync with the package store.
+  //          Only remove a DAR if you are certain its packages are no longer needed
+  //          and restart the participant afterward.
   rpc RemoveDar(RemoveDarRequest) returns (RemoveDarResponse);
 
   // Obtain a DAR file by hash -- for inspection & download

@@ -3,6 +3,8 @@
 
 package com.digitalasset.canton.data
 
+import cats.syntax.eq.*
+import com.digitalasset.canton.util.EqInstances.eqLfTimestamp
 import com.digitalasset.daml.lf.data.Time
 
 /** Time range wrapper that also provides accessors that return None where the values are
@@ -10,9 +12,9 @@ import com.digitalasset.daml.lf.data.Time
   */
 final case class LedgerTimeBoundaries(range: Time.Range) {
   def minConstraint: Option[Time.Timestamp] =
-    Option.when(range.min != Time.Range.unconstrained.min)(range.min)
+    Option.when(range.min =!= Time.Range.unconstrained.min)(range.min)
   def maxConstraint: Option[Time.Timestamp] =
-    Option.when(range.max != Time.Range.unconstrained.max)(range.max)
+    Option.when(range.max =!= Time.Range.unconstrained.max)(range.max)
 }
 
 object LedgerTimeBoundaries {

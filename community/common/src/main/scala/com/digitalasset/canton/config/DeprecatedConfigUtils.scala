@@ -3,13 +3,51 @@
 
 package com.digitalasset.canton.config
 
+import cats.Eq
+import cats.syntax.eq.*
 import com.digitalasset.canton.logging.ErrorLoggingContext
-import com.typesafe.config.{ConfigFactory, ConfigUtil, ConfigValue}
+import com.typesafe.config.{
+  Config,
+  ConfigException,
+  ConfigFactory,
+  ConfigObject,
+  ConfigUtil,
+  ConfigValue,
+}
+import pureconfig.error.FailureReason
 import pureconfig.{ConfigCursor, ConfigReader, PathSegment}
 
 import scala.jdk.CollectionConverters.*
 
 object DeprecatedConfigUtils {
+
+  /** Conditional migration across one or more fields in a config object.
+    *
+    * Prefer [[MovedConfigPath]] or [[DeprecatedConfigPath]] for simple single-field renames or
+    * removals. Use [[ConfigMigration]] when a migration needs to inspect multiple fields together,
+    * apply conditional transformations, or fail closed on invalid legacy configurations.
+    *
+    * @param since
+    *   canton version when the migration/deprecation was introduced
+    * @param description
+    *   human-readable summary logged at INFO level when the migration rewrites a config
+    * @param migrate
+    *   function transforming the raw config object:
+    *   - `Right(None)` leaves the config untouched (no log emitted)
+    *   - `Right(Some(newConfig))` replaces the config with `newConfig` and logs `description` at
+    *     INFO
+    *   - `Left(error)` aborts config loading with a PureConfig failure (fail-closed)
+    */
+  final case class ConfigMigration(
+      since: String,
+      description: String,
+      migrate: Config => Either[ConfigMigration.Error, Option[Config]],
+  )
+
+  object ConfigMigration {
+    final case class Error(description: String) extends FailureReason
+  }
+
   final case class MovedConfigPath(from: String, since: String, to: Seq[String])
 
   /** Deprecate a config path. A message will be logged at INFO level if the config path is used
@@ -28,24 +66,23 @@ object DeprecatedConfigUtils {
       valueFilter: Option[DeprecatedConfigPath.ValueFilter[?]],
   ) {
     def isDeprecatedValue(configValue: ConfigValue): Boolean =
-      valueFilter.forall { case (dValue, reader) =>
-        reader.from(configValue) match {
-          case Right(value) => dValue == value
-          case _ => false
-        }
-      }
+      valueFilter.forall(_.matches(configValue))
   }
 
   object DeprecatedConfigPath {
-    type ValueFilter[A] = (A, ConfigReader[A])
+
+    final case class ValueFilter[A: Eq](value: A, reader: ConfigReader[A]) {
+      def matches(configValue: ConfigValue): Boolean =
+        reader.from(configValue).exists(_ === value)
+    }
 
     def apply(path: String, since: String): DeprecatedConfigPath =
       new DeprecatedConfigPath(path, since, None)
 
-    def apply[T](path: String, since: String, value: T)(implicit
+    def apply[T: Eq](path: String, since: String, value: T)(implicit
         reader: ConfigReader[T]
     ): DeprecatedConfigPath =
-      new DeprecatedConfigPath(path, since, Some((value, reader)))
+      new DeprecatedConfigPath(path, since, Some(ValueFilter(value, reader)))
   }
 
   object DeprecatedFieldsFor {
@@ -54,6 +91,8 @@ object DeprecatedConfigUtils {
         override def movedFields: List[MovedConfigPath] = instances.flatMap(_.movedFields).toList
         override def deprecatePath: List[DeprecatedConfigPath] =
           instances.flatMap(_.deprecatePath).toList
+        override def migrations: List[ConfigMigration] =
+          instances.flatMap(_.migrations).toList
       }
   }
 
@@ -64,9 +103,47 @@ object DeprecatedConfigUtils {
   trait DeprecatedFieldsFor[-T] {
     def movedFields: List[MovedConfigPath] = List.empty
     def deprecatePath: List[DeprecatedConfigPath] = List.empty
+    def migrations: List[ConfigMigration] = List.empty
   }
 
   implicit class EnhancedConfigReader[T](val configReader: ConfigReader[T]) extends AnyVal {
+
+    /** Runs a conditional [[ConfigMigration]] on the raw config object before PureConfig parses it
+      * into `T`.
+      */
+    def migrateConfig(migration: ConfigMigration)(implicit
+        elc: ErrorLoggingContext
+    ): ConfigReader[T] =
+      ConfigReader.fromCursor[T] { cursor =>
+        cursor.valueOpt match {
+          case Some(obj: ConfigObject) =>
+            val migrationResult =
+              try {
+                migration.migrate(obj.toConfig)
+              } catch {
+                case e: ConfigException => Left(ConfigMigration.Error(e.getMessage))
+              }
+
+            migrationResult match {
+              // invalid legacy config, rejected by migration.migrate
+              case Left(err) =>
+                cursor.failed(err)
+              // nothing to migrate, config already valid
+              case Right(None) =>
+                configReader.from(cursor)
+              // valid legacy config rewritten by migration.migrate
+              case Right(Some(migrated)) =>
+                elc.info(
+                  s"Config migration applied (deprecated since ${migration.since}): ${migration.description}"
+                )
+                configReader.from(
+                  ConfigCursor(migrated.root().withOrigin(obj.origin()), cursor.pathElems)
+                )
+            }
+          // cursor is not a { ... } block -> hand untouched cursor to inner reader
+          case _ => configReader.from(cursor)
+        }
+      }
 
     /** Moves the value at 'from' to 'to' if 'to' is not already set, and removes 'from' from the
       * config.
@@ -139,7 +216,7 @@ object DeprecatedConfigUtils {
             .map { _ =>
               elc.info(
                 s"Config path '${deprecated.path}'${deprecated.valueFilter
-                    .map(v => s" with value '$v' ")
+                    .map(filter => s" with value '${filter.value}' ")
                     .getOrElse(" ")}is deprecated since ${deprecated.since}"
               )
               // Build a new config from scratch by adding all the values from the original config
@@ -154,9 +231,13 @@ object DeprecatedConfigUtils {
       }
     }
 
-    /** Applies a list of deprecation fallbacks to the configReader
-      * @return
-      *   config reader with fallbacks applied
+    /** Applies deprecation fallbacks and migrations to the `configReader`.
+      *
+      * Each wrapper intercepts the cursor before delegating to the inner reader (outermost runs
+      * first):
+      *   1. `migrations` wrap the outermost layer using `foldRight`, so they run first and in their
+      *      declared list order (`m1`, then `m2`, ...). 2. `deprecatePath` and `movedFields` run
+      *      after migrations, before PureConfig parses `T`.
       */
     def applyDeprecations(implicit
         elc: ErrorLoggingContext,
@@ -167,9 +248,14 @@ object DeprecatedConfigUtils {
           reader.moveDeprecatedField(field.from, field.since, field.to)
         }
 
-      deprecatedFieldsFor.deprecatePath
+      val deprecated = deprecatedFieldsFor.deprecatePath
         .foldLeft(moved) { case (reader, deprecated) =>
           reader.deprecateConfigPath(deprecated)
+        }
+
+      deprecatedFieldsFor.migrations
+        .foldRight(deprecated) { case (migration, reader) =>
+          reader.migrateConfig(migration)
         }
     }
   }

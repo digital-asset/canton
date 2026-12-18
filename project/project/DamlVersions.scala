@@ -7,7 +7,7 @@ object DamlVersions {
 
   /** The version of the daml compiler (and in most cases of the daml libraries as well).
     */
-  val version: String = "3.8.0-snapshot.20261104.14909.0.va65778bd"
+  val version: String = "3.9.0-snapshot.20261202.14956.0.ve8d5dd21"
 
   /** The dpm registry to install daml components from.
     */

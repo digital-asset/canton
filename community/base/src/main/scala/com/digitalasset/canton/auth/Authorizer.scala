@@ -4,11 +4,13 @@
 package com.digitalasset.canton.auth
 
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.traverse.*
 import com.daml.jwt.JwtTimestampLeeway
 import com.digitalasset.canton.LfLedgerString
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.tracing.{TraceContext, TraceContextGrpc}
+import com.digitalasset.canton.util.EqInstances.eqLfLedgerString
 import io.grpc.StatusRuntimeException
 import io.grpc.stub.{ServerCallStreamObserver, StreamObserver}
 import scalapb.lenses.Lens
@@ -48,8 +50,12 @@ final class Authorizer(
       identityProviderIdL: Lens[Req, String],
       claims: ClaimSet.Claims,
       req: Req,
+      requiredForCrossIDP: ClaimApiArea.Idps,
   ): Req =
-    if (identityProviderIdL.get(req) == "" && !claims.claims.contains(ClaimAdmin)) {
+    if (
+      identityProviderIdL.get(req) === ""
+      && !claims.canAccessApiArea(requiredForCrossIDP).isRight
+    ) {
       val impliedIdpId = claims.identityProviderId.getOrElse(ClaimSet.DefaultIdentityProviderId)
       identityProviderIdL.set(impliedIdpId)(req)
     } else req
@@ -67,13 +73,17 @@ final class Authorizer(
   private def validateRequestIdentityProviderId(
       requestIdentityProviderId: Option[LfLedgerString],
       claims: ClaimSet.Claims,
+      requiredForCrossIDP: ClaimApiArea.Idps,
   ): Either[AuthorizationError, Unit] = claims.identityProviderId match {
-    case Some(_) if requestIdentityProviderId != claims.identityProviderId =>
+    case Some(_) if requestIdentityProviderId =!= claims.identityProviderId =>
       // Claim is valid only for the specific Identity Provider,
       // and identity_provider_id in the request matches the one provided in the claim.
       Left(
         AuthorizationError.InvalidIdentityProviderId(requestIdentityProviderId.getOrElse("<empty>"))
       )
+    case None if requestIdentityProviderId.isDefined =>
+      // Must have idps:* to reach accross IDPs.
+      claims.canAccessApiArea(requiredForCrossIDP)
     case _ =>
       Either.unit
   }
@@ -200,7 +210,7 @@ final class Authorizer(
       userId: String,
   ): Either[AuthorizationError, Option[String]] =
     authenticatedUserId(claims).flatMap {
-      case Some(authUserId) if userId.isEmpty || userId == authUserId =>
+      case Some(authUserId) if userId.isEmpty || userId === authUserId =>
         // We include the case where the request userId is equal to the authenticated userId in the defaulting.
         Right(Some(authUserId))
 
@@ -249,11 +259,12 @@ final class Authorizer(
       case RequiredClaim.ListTrafficAccounts(acceptExecuteRights) =>
         claims.canListTrafficAccounts(acceptExecuteRights).map(_ => req)
 
-      case RequiredClaim.MatchIdentityProviderId(_) =>
+      case RequiredClaim.MatchIdentityProviderId(_, requiredForCrossIDP) =>
         val identityProviderIdL = requiredClaim.requestStringL
-        val modifiedRequest = implyIdentityProviderIdFromClaims(identityProviderIdL, claims, req)
+        val modifiedRequest =
+          implyIdentityProviderIdFromClaims(identityProviderIdL, claims, req, requiredForCrossIDP)
         sanitizeIdentityProviderId(identityProviderIdL.get(modifiedRequest))
-          .flatMap(validateRequestIdentityProviderId(_, claims))
+          .flatMap(validateRequestIdentityProviderId(_, claims, requiredForCrossIDP))
           .map(_ => modifiedRequest)
 
       case RequiredClaim.MatchUserId(_, skipUserIdValidationForAnyPartyReaders) =>
@@ -301,7 +312,7 @@ final class Authorizer(
           .flatMap { err =>
             val userId = requiredClaim.requestStringL.get(req)
             authenticatedUserId(claims).flatMap {
-              case Some(authUserId) if authUserId == userId =>
+              case Some(authUserId) if authUserId === userId =>
                 claims.canAccessApiArea(ClaimApiArea.partiesAllocate.area)
               case _ =>
                 Left(err)
@@ -436,8 +447,19 @@ object RequiredClaim {
   final case class ReadTrafficFrom[Req](accountId: String, acceptExecuteRights: Boolean)
       extends RequiredClaim[Req]
   final case class ListTrafficAccounts[Req](acceptExecuteRights: Boolean) extends RequiredClaim[Req]
-  final case class MatchIdentityProviderId[Req](override val requestStringL: Lens[Req, String])
-      extends RequiredClaim[Req]
+
+  /** Requires that the caller's IDP matches the IDP set in the request. The IDP in the request may
+    * be implicit (see `implyIdentityProviderIdFromClaims`).
+    *
+    * @param requiredForCrossIDP
+    *   If the caller's IDP does not match, the specified claim will allow the caller to break IDP
+    *   boundaries. These are permissions only assigned to a participant admin.
+    */
+  final case class MatchIdentityProviderId[Req](
+      override val requestStringL: Lens[Req, String],
+      requiredForCrossIDP: ClaimApiArea.Idps = ClaimApiArea.Idps(ClaimApiArea.ReadWrite.Read),
+  ) extends RequiredClaim[Req]
+
   final case class MatchUserId[Req](
       override val requestStringL: Lens[Req, String],
       skipUserIdValidationForAnyPartyReaders: Boolean = false,

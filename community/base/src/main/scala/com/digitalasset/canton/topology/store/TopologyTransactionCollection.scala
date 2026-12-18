@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.topology.store
 
+import cats.syntax.eq.*
 import cats.syntax.functorFilter.*
 import cats.syntax.traverse.*
 import com.digitalasset.canton.data.CantonTimestamp
@@ -95,7 +96,7 @@ final case class StoredTopologyTransactions[+Op <: TopologyChangeOp, +M <: Topol
     for {
       effectiveTime <- allEffectiveTimes
       // only care about effective times, which meet the criteria
-      if effectiveTime.value == fromEffectiveInclusive ||
+      if effectiveTime.value === fromEffectiveInclusive ||
         (!onlyAtEffective && effectiveTime.value > fromEffectiveInclusive)
       before = validUntilMap.getOrElse(Some(effectiveTime), Seq.empty)
       after = validFromMap.getOrElse(effectiveTime, Seq.empty)

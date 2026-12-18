@@ -27,6 +27,7 @@ import com.digitalasset.canton.participant.protocol.TransactionProcessingSteps
 import com.digitalasset.canton.participant.protocol.reassignment.UnassignmentProcessingSteps.SubmissionParam as UnassignmentSubmissionParam
 import com.digitalasset.canton.participant.protocol.reassignment.{
   AssignmentProcessor,
+  ReassignmentOrigin,
   ReassignmentSubmissionInfo,
   UnassignmentProcessor,
 }
@@ -216,6 +217,7 @@ class TrafficCostEstimator(
             submissionId = submitterInfo.submissionId,
             userId = submitterInfo.userId,
             workflowId = None,
+            origin = ReassignmentOrigin.Automatic,
           ),
           contractIds = contractIds,
           targetSynchronizer = targetSynchronizer,
@@ -268,6 +270,7 @@ class TrafficCostEstimator(
         submissionId = submitterInfo.submissionId,
         userId = submitterInfo.userId,
         workflowId = None,
+        origin = ReassignmentOrigin.Automatic,
       )
 
       estimateAssignmentRequestCost(

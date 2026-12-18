@@ -19,17 +19,19 @@ import com.digitalasset.canton.topology.store.{
   TopologyStore,
   TopologyStoreId,
 }
+import com.digitalasset.canton.topology.transaction.DelegationRestriction.CanSignAllButNamespaceDelegations
 import com.digitalasset.canton.topology.transaction.SignedTopologyTransaction.GenericSignedTopologyTransaction
 import com.digitalasset.canton.topology.transaction.{
   DecentralizedNamespaceDefinition,
   HostingParticipant,
+  NamespaceDelegation,
   ParticipantPermission,
   PartyToParticipant,
   SignedTopologyTransaction,
   TopologyChangeOp,
   TopologyTransaction,
 }
-import com.digitalasset.canton.validation.ProtoValidation
+import com.digitalasset.canton.validation.{ProtoValidation, ValidationParam}
 import com.digitalasset.canton.version.{HasTestCloseContext, ProtocolVersion}
 import com.digitalasset.canton.{FailOnShutdown, HasActorSystem}
 import com.digitalasset.nonempty.NonEmpty
@@ -56,6 +58,8 @@ abstract class InitialTopologySnapshotValidatorTest
       store: TopologyStore[TopologyStoreId.SynchronizerStore],
       validateInitialTopologySnapshot: Boolean = true,
       maxTopologyUpdateBatchSize: PositiveInt = TestBatchingConfig().maxTopologyUpdateBatchSize,
+      namespaceDelegationLimit: ValidationParam[PositiveInt] =
+        NamespaceDelegation.maxDelegationsPerNamespace,
   ): (InitialTopologySnapshotValidator, TopologyStore[TopologyStoreId.SynchronizerStore]) = {
 
     val validator = new InitialTopologySnapshotValidator(
@@ -71,6 +75,7 @@ abstract class InitialTopologySnapshotValidatorTest
       timeouts,
       futureSupervisor = futureSupervisor,
       loggerFactory,
+      namespaceDelegationLimit,
     )
     (validator, store)
   }
@@ -575,6 +580,70 @@ class InitialTopologySnapshotValidatorTestInMemory extends InitialTopologySnapsh
       loggerFactory.appendUnnamedKey("testName", testName),
       timeouts,
     )
+
+  "replaying a snapshot on a protocol version that limits the delegations per namespace" should {
+    import Factory.*
+
+    val limit = 10
+    val namespaceDelegationLimit = ValidationParam(
+      ProtocolVersion.namespaceDelegationLimit -> PositiveInt.tryCreate(limit)
+    )
+    // the root certificate and delegations to further keys, one more than a namespace can have
+    lazy val delegations = ns1k1_k1 +: (2 to limit + 1).map(i =>
+      mkAdd(
+        createNs(ns1, genSignKey(s"delegate-$i"), CanSignAllButNamespaceDelegations),
+        SigningKeys.key1,
+      )
+    )
+    def mkValidator(testName: String) = mk(
+      new InMemoryTopologyStore(
+        TopologyStoreId.SynchronizerStore(physicalSynchronizerId1a),
+        predecessor = None,
+        ProtocolVersion.namespaceDelegationLimit,
+        loggerFactory.appendUnnamedKey("testName", testName),
+        timeouts,
+      ),
+      namespaceDelegationLimit = namespaceDelegationLimit,
+    )
+    def stored(
+        transaction: GenericSignedTopologyTransaction,
+        timestamp: CantonTimestamp,
+        rejected: Boolean = false,
+    ) = StoredTopologyTransaction(
+      SequencedTime(timestamp),
+      EffectiveTime(timestamp),
+      validUntil = Option.when(rejected)(EffectiveTime(timestamp)),
+      transaction,
+      rejectionReason = Option.when(rejected)(String300.tryCreate("some rejection reason")),
+    )
+
+    "reject a delegation beyond the limit even if the snapshot records it as accepted" in {
+      val (validator, _) = mkValidator("accepted-beyond-limit")
+      val history = StoredTopologyTransactions(delegations.map(stored(_, ts(1))))
+
+      validator
+        .validateAndApplyInitialTopologySnapshot(history)
+        .value
+        .futureValueUS
+        .left
+        .value should include(
+        s"Mismatch between transactions at index $limit from the initial snapshot and the topology store"
+      )
+    }
+
+    "accept a snapshot that records the delegation beyond the limit as rejected" in {
+      val (validator, store) = mkValidator("rejected-beyond-limit")
+      val history = StoredTopologyTransactions(
+        delegations.dropRight(1).map(stored(_, ts(1))) :+
+          stored(delegations.last, ts(1), rejected = true)
+      )
+
+      validator.validateAndApplyInitialTopologySnapshot(history).futureValueUS shouldBe Right(())
+      val state = fetch(store, ts(1).immediateSuccessor)
+      state should have size limit.toLong
+      state should not contain delegations.last.mapping
+    }
+  }
 
 }
 class InitialTopologySnapshotValidatorTestPostgres

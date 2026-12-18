@@ -5,6 +5,7 @@ package com.digitalasset.canton.participant.store.memory
 
 import cats.data.NonEmptyChain
 import cats.kernel.Order
+import cats.syntax.eq.*
 import cats.syntax.foldable.*
 import cats.syntax.functor.*
 import cats.syntax.functorFilter.*
@@ -292,6 +293,7 @@ class InMemoryActiveContractStore(
     } yield ()
   }
 
+  @SuppressWarnings(Array("org.wartremover.warts.Equals"))
   override protected def doPrune(
       beforeAndIncluding: CantonTimestamp,
       lastPruning: Option[CantonTimestamp],
@@ -319,6 +321,7 @@ class InMemoryActiveContractStore(
     FutureUnlessShutdown.unit
   }
 
+  @SuppressWarnings(Array("org.wartremover.warts.Equals"))
   override def deleteSince(
       criterion: TimeOfChange
   )(implicit traceContext: TraceContext): FutureUnlessShutdown[Unit] =
@@ -424,7 +427,7 @@ class InMemoryActiveContractStore(
           val changeBeforeLast = sortedChangesTrimmed.takeRight(2).headOption
 
           if (
-            changeBeforeLast.map { case (_, change, _) => change.toc } == lastChange.map {
+            changeBeforeLast.map { case (_, change, _) => change.toc } === lastChange.map {
               case (_, change, _) => change.toc
             }
           ) {
@@ -437,14 +440,14 @@ class InMemoryActiveContractStore(
                   table.toList
                     .flatMap { case (coid, status) =>
                       status.changes
-                        .filter { case (ch, _) => ch.toc == lastTocNE }
+                        .filter { case (ch, _) => ch.toc === lastTocNE }
                         .toList
                         .map { case (activenessChange, activenessChangeDetail) =>
                           (coid, activenessChange, activenessChangeDetail)
                         }
                     }
                 sortedChangesTrimmed.reverse
-                  .dropWhile(change => change._2.toc == lastTocNE)
+                  .dropWhile(change => change._2.toc === lastTocNE)
                   .reverse ++ changesAtLastToc
               case None => List.empty
             }
@@ -567,7 +570,7 @@ object InMemoryActiveContractStore {
         detail2: ActivenessChangeDetail,
         contractId: LfContractId,
     ): Checked[AcsError, AcsWarning, Unit] =
-      if (detail1 == detail2) Checked.result(())
+      if (detail1 === detail2) Checked.result(())
       else {
         val irregularity =
           if (isActivation) SimultaneousActivation(contractId, toc, detail1, detail2)

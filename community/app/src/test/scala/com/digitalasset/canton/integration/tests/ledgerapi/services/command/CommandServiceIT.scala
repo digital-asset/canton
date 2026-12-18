@@ -66,7 +66,7 @@ sealed trait CommandServiceITBase extends CantonFixture with CreatesParties with
       minLedgerTimeRel: ProtoDuration,
   ): Assertion = {
     val avgLatency = Duration.ZERO
-    val expectedDuration = DurationConversion.fromProto(minLedgerTimeRel).minus(avgLatency)
+    val expectedDuration = DurationConversion.fromProto(minLedgerTimeRel).value.minus(avgLatency)
     val actualDuration = Duration.between(start, end)
     assert(
       actualDuration.compareTo(expectedDuration) != -1,

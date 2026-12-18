@@ -9,9 +9,17 @@ on:
         required: true
         type: string
       job_name:
-        description: Name reported to the flaky-test pipeline. Empty falls back to this workflow's own job id.
-        default: ""
+        description: Name used for test reporting, artifacts and timings.
+        default: external_parties_test
         type: string
+      failed_only_rerun:
+        description: Whether to rerun failed test classes.
+        default: true
+        type: boolean
+      include_only_requires_external_kms_tests:
+        description: Run only tests tagged RequiresExternalKms instead of ordinary tests.
+        default: false
+        type: boolean
       runner:
         required: true
         type: string
@@ -64,7 +72,7 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/utils/resolve_previous_artifact_run
         with:
-          artifact-name: external_parties_test-timings-latest
+          artifact-name: ${{ inputs.job_name }}-timings-latest
 
   external_parties_test:
     name: External Parties Test (shard ${{ matrix.shard }})
@@ -72,9 +80,10 @@ jobs:
     runs-on: ${{ inputs.runner }}
     strategy:
       fail-fast: false
-      max-parallel: 12
+      max-parallel: ${{ inputs.include_only_requires_external_kms_tests && 2 || 12 }}
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        # Keep in sync with num_test_buckets below.
+        shard: ${{ fromJSON(inputs.include_only_requires_external_kms_tests && '[0, 1]' || '[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]') }}
     timeout-minutes: 60
     env:
       DATADOG_API_KEY: ${{ secrets.DATADOG_API_KEY }}
@@ -96,7 +105,7 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
-        with: {fetch-depth: 0}
+        with: {fetch-depth: 1}
 
       - name: Start Postgres container
         id: postgres
@@ -113,7 +122,7 @@ jobs:
       - name: Prepare test inputs and timings
         uses: ./.github/actions/test/prepare_test_inputs_with_timings
         with:
-          timings-artifact-name: ${{ github.job }}-timings-latest
+          timings-artifact-name: ${{ inputs.job_name }}-timings-latest
           timings-path: ${{ github.job }}/.timings
           github-token: ${{ github.token }}
           previous-timings-run-id: ${{ needs.resolve_timings.outputs.run-id }}
@@ -124,10 +133,13 @@ jobs:
         with:
           execution_context_size: "8"
           exclude_unstable_tests: "true"
-          num_test_buckets: "12"
+          failed_only_rerun: ${{ inputs.failed_only_rerun }}
+          include_only_requires_external_kms_tests: ${{ inputs.include_only_requires_external_kms_tests }}
+          job_name: ${{ inputs.job_name }}
+          num_test_buckets: ${{ inputs.include_only_requires_external_kms_tests && '2' || '12' }}
           num_parallel_tasks: "4"
           override_java_version_for_tests: ${{ inputs.override_java_version_for_tests }}
-          setup_gcp_kms: "true"
+          setup_gcp_kms: ${{ inputs.include_only_requires_external_kms_tests }}
           shard_index: ${{ matrix.shard }}
           test_file: test-full-class-names.log
           timings_file: ${{ github.job }}/.timings/timings.json
@@ -146,6 +158,6 @@ jobs:
     uses: ./.github/workflows/_aggregate_test_shard_outputs.yml
     with:
       caller_job: external_parties_test
+      job_name: ${{ inputs.job_name }}
       shard_job_result: ${{ needs.external_parties_test.result }}
-      runner: ${{ inputs.runner }}
       protocol_version: ${{ inputs.protocol_version }}

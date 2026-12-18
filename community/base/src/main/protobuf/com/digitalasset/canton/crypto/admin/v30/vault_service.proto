@@ -6,6 +6,7 @@ syntax = "proto3";
 package com.digitalasset.canton.crypto.admin.v30;
 
 import "com/digitalasset/canton/crypto/v30/crypto.proto";
+import "scalapb/scalapb.proto";
 
 /**
  * Vault service providing programmatic access to locally stored keys and certificates
@@ -267,7 +268,7 @@ message ExportKeyPairRequest {
 
   // Optional password to use for encrypting the exported keypair
   // NOTE: The request should be made over a TLS connection to this service
-  string password = 3;
+  string password = 3 [(scalapb.field).type = "com.digitalasset.canton.validation.ProtoSecretString"];
 }
 
 message ExportKeyPairResponse {
@@ -281,7 +282,7 @@ message ImportKeyPairRequest {
 
   // Optional password to use for decrypting the exported keypair
   // NOTE: The request should be made over a TLS connection to this service
-  string password = 3;
+  string password = 3 [(scalapb.field).type = "com.digitalasset.canton.validation.ProtoSecretString"];
 }
 
 message ImportKeyPairResponse {}

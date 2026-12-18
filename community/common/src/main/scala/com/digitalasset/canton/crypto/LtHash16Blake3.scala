@@ -3,6 +3,8 @@
 
 package com.digitalasset.canton.crypto
 
+import cats.Eq
+import cats.syntax.eq.*
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.util.HexString
 import com.google.protobuf.ByteString
@@ -54,6 +56,9 @@ sealed trait LtHash16Blake3 {
 }
 
 object LtHash16Blake3 {
+
+  implicit val eqLtHash16Blake3Impl: Eq[LtHash16Blake3Impl] = Eq.fromUniversalEquals
+
   private val VECTOR_LENGTH = 1024
   private val SIZEOF_SHORT = 2
   private val BYTE_LENGTH = VECTOR_LENGTH * SIZEOF_SHORT
@@ -74,13 +79,13 @@ object LtHash16Blake3 {
       extends LtHash16Blake3 {
 
     require(
-      buffer.length == BYTE_LENGTH,
+      buffer.length === BYTE_LENGTH,
       s"Can't initialize LtHash16Blake3 from the given ${buffer.length} bytes",
     )
 
     def setBytes(bytes: ByteString): Unit = {
       require(
-        bytes.size() == BYTE_LENGTH,
+        bytes.size() === BYTE_LENGTH,
         s"Can't set LtHash16Blake3 from the given ${bytes.size()} bytes",
       )
       bytes.copyTo(buffer, 0)
@@ -156,7 +161,7 @@ object LtHash16Blake3 {
       ByteString.copyFrom(buffer)
 
     def isEmpty: Boolean =
-      buffer.forall(_ == 0)
+      buffer.forall(_ === 0.toByte)
 
     def hexString(): String = HexString.toHexString(buffer)
 

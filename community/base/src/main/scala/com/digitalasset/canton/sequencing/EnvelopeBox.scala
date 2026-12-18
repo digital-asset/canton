@@ -66,7 +66,7 @@ object EnvelopeBox {
   type PossiblyIgnoredSequencedEventOf[+E <: Envelope[?]] =
     PossiblyIgnoredSequencedEvent[Batch[E]]
 
-  @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
+  @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf", "org.wartremover.warts.Equals"))
   private def traverseOrdinarySequencedEvent[G[_], B <: GenBatch[?], C <: GenBatch[?]](
       ordinaryEvent: OrdinarySequencedEvent[B]
   )(f: B => G[C])(implicit G: Applicative[G]): G[OrdinarySequencedEvent[C]] = {
@@ -80,7 +80,7 @@ object EnvelopeBox {
     }
   }
 
-  @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
+  @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf", "org.wartremover.warts.Equals"))
   private def traverseIgnoredSequencedEvent[G[_], B <: GenBatch[?], C <: GenBatch[?]](
       event: IgnoredSequencedEvent[B]
   )(f: B => G[C])(implicit G: Applicative[G]): G[IgnoredSequencedEvent[C]] =

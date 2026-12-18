@@ -15,6 +15,7 @@ import org.scalacheck.Arbitrary.arbitrary
 import org.scalacheck.{Arbitrary, Gen}
 
 import java.time.{Duration, Instant, LocalDate}
+import scala.annotation.nowarn
 import scala.jdk.CollectionConverters.*
 import scala.util.chaining.scalaUtilChainingOps
 
@@ -529,6 +530,7 @@ object Generators {
       .setIncludeIncompleteReassignments(includeIncompleteReassignments)
       .build()
 
+  @nowarn("msg=setReassignmentCounter in class Builder is deprecated")
   def activeContractGen: Gen[v2.StateServiceOuterClass.ActiveContract] =
     for {
       createdEvent <- createdEventGen
@@ -541,6 +543,7 @@ object Generators {
       .setReassignmentCounter(reassignmentCounter)
       .build()
 
+  @nowarn("msg=setReassignmentCounter in class Builder is deprecated")
   def unassignedEventGen: Gen[v2.ReassignmentOuterClass.UnassignedEvent] =
     for {
       reassignmentId <- Arbitrary.arbString.arbitrary
@@ -565,6 +568,7 @@ object Generators {
       .addAllWitnessParties(witnessParties.asJava)
       .build()
 
+  @nowarn("msg=setReassignmentCounter in class Builder is deprecated")
   def assignedEventGen: Gen[v2.ReassignmentOuterClass.AssignedEvent] =
     for {
       source <- Arbitrary.arbString.arbitrary
@@ -705,6 +709,103 @@ object Generators {
       val builder = v2.StateServiceOuterClass.GetLatestPrunedOffsetsResponse.newBuilder()
       participantPruned.foreach(builder.setParticipantPrunedUpToInclusive)
       allDivulgedPruned.foreach(builder.setAllDivulgedContractsPrunedUpToInclusive)
+      builder.build()
+    }
+
+  def hostedPartiesFilterGen: Gen[v2.StateServiceOuterClass.HostedPartiesFilter] =
+    for {
+      partyFilter <- Gen.listOf(Arbitrary.arbString.arbitrary)
+      allParticipants <- Arbitrary.arbBool.arbitrary
+      synchronizerIdFilter <- Gen.listOf(Arbitrary.arbString.arbitrary)
+    } yield v2.StateServiceOuterClass.HostedPartiesFilter
+      .newBuilder()
+      .addAllPartyFilter(partyFilter.asJava)
+      .setAllParticipants(allParticipants)
+      .addAllSynchronizerIdFilter(synchronizerIdFilter.asJava)
+      .build()
+
+  def getHostedPartiesRequestGen: Gen[v2.StateServiceOuterClass.GetHostedPartiesRequest] =
+    for {
+      hostedAtOffset <- Gen.option(Arbitrary.arbLong.arbitrary)
+      filter <- Gen.option(hostedPartiesFilterGen)
+      streamContinuationToken <- Gen.option(byteStringGen)
+    } yield {
+      val builder = v2.StateServiceOuterClass.GetHostedPartiesRequest.newBuilder()
+      hostedAtOffset.foreach(builder.setHostedAtOffset)
+      filter.foreach(builder.setFilter)
+      streamContinuationToken.foreach(builder.setStreamContinuationToken)
+      builder.build()
+    }
+
+  def getHostedPartiesPageRequestGen: Gen[v2.StateServiceOuterClass.GetHostedPartiesPageRequest] =
+    for {
+      hostedAtOffset <- Gen.option(Arbitrary.arbLong.arbitrary)
+      filter <- Gen.option(hostedPartiesFilterGen)
+      pageToken <- Gen.option(byteStringGen)
+      maxPageSize <- Gen.option(Arbitrary.arbInt.arbitrary)
+    } yield {
+      val builder = v2.StateServiceOuterClass.GetHostedPartiesPageRequest.newBuilder()
+      hostedAtOffset.foreach(builder.setHostedAtOffset)
+      filter.foreach(builder.setFilter)
+      pageToken.foreach(builder.setPageToken)
+      maxPageSize.foreach(builder.setMaxPageSize)
+      builder.build()
+    }
+
+  def hostingParticipantGen: Gen[v2.StateServiceOuterClass.HostingParticipant] =
+    for {
+      participantId <- Arbitrary.arbString.arbitrary
+      synchronizerId <- Arbitrary.arbString.arbitrary
+      recordTime <- protoTimestampGen
+      offset <- Arbitrary.arbLong.arbitrary
+      participantPermission <- participantPermissionGen
+      hostingState <- Gen.oneOf(
+        v2.StateServiceOuterClass.HostingState.HOSTING_STATE_ONBOARDING,
+        v2.StateServiceOuterClass.HostingState.HOSTING_STATE_ACTIVE,
+      )
+    } yield v2.StateServiceOuterClass.HostingParticipant
+      .newBuilder()
+      .setParticipantId(participantId)
+      .setSynchronizerId(synchronizerId)
+      .setRecordTime(recordTime)
+      .setOffset(offset)
+      .setParticipantPermission(participantPermission)
+      .setHostingState(hostingState)
+      .build()
+
+  def hostedPartyGen: Gen[v2.StateServiceOuterClass.HostedParty] =
+    for {
+      party <- Arbitrary.arbString.arbitrary
+      hostingParticipants <- Gen.listOf(hostingParticipantGen)
+    } yield v2.StateServiceOuterClass.HostedParty
+      .newBuilder()
+      .setParty(party)
+      .addAllHostingParticipants(hostingParticipants.asJava)
+      .build()
+
+  def getHostedPartiesResponseGen: Gen[v2.StateServiceOuterClass.GetHostedPartiesResponse] =
+    for {
+      hostedParty <- hostedPartyGen
+      hostedAtOffset <- Arbitrary.arbLong.arbitrary
+      streamContinuationToken <- byteStringGen
+    } yield v2.StateServiceOuterClass.GetHostedPartiesResponse
+      .newBuilder()
+      .setHostedParty(hostedParty)
+      .setHostedAtOffset(hostedAtOffset)
+      .setStreamContinuationToken(streamContinuationToken)
+      .build()
+
+  def getHostedPartiesPageResponseGen: Gen[v2.StateServiceOuterClass.GetHostedPartiesPageResponse] =
+    for {
+      hostedParties <- Gen.listOf(hostedPartyGen)
+      hostedAtOffset <- Arbitrary.arbLong.arbitrary
+      nextPageToken <- Gen.option(byteStringGen)
+    } yield {
+      val builder = v2.StateServiceOuterClass.GetHostedPartiesPageResponse
+        .newBuilder()
+        .addAllHostedParties(hostedParties.asJava)
+        .setHostedAtOffset(hostedAtOffset)
+      nextPageToken.foreach(builder.setNextPageToken)
       builder.build()
     }
 
@@ -1391,12 +1492,12 @@ object Generators {
 
   val contractIdFilterGen: Gen[TransactionFilterOuterClass.ContractIdFilter] =
     for {
-      contractId <- contractIdValueGen.map(_.getContractId)
+      contractIds <- Gen.listOf(contractIdValueGen.map(_.getContractId))
       includeCreatedEventBlob <- Arbitrary.arbBool.arbitrary
       includeInterfaceViews <- Gen.listOf(identifierGen)
     } yield TransactionFilterOuterClass.ContractIdFilter
       .newBuilder()
-      .setContractId(contractId)
+      .addAllContractId(contractIds.asJava)
       .setIncludeCreatedEventBlob(includeCreatedEventBlob)
       .addAllIncludeInterfaceViews(includeInterfaceViews.asJava)
       .build()
@@ -1406,13 +1507,13 @@ object Generators {
       filtersByParty <- Gen.mapOf(partyWithFiltersGen)
       filterForAnyPartyO <- Gen.option(filtersGen)
       verbose <- Gen.oneOf(true, false)
-      contractIdFilters <- Gen.listOf(contractIdFilterGen)
+      contractIdFilter <- contractIdFilterGen
     } yield {
       val builder = TransactionFilterOuterClass.EventFormat
         .newBuilder()
         .putAllFiltersByParty(filtersByParty.asJava)
         .setVerbose(verbose)
-        .addAllFiltersByContractId(contractIdFilters.asJava)
+        .setFiltersByContractId(contractIdFilter)
 
       filterForAnyPartyO match {
         case None =>

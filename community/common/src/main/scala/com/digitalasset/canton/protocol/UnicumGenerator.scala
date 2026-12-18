@@ -4,6 +4,7 @@
 package com.digitalasset.canton.protocol
 
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.crypto.{Hash, HashOps, HashPurpose, HmacOps, Salt}
 import com.digitalasset.canton.serialization.DeterministicEncoding
 import com.digitalasset.canton.version.ProtocolVersionValidation
@@ -129,7 +130,7 @@ class UnicumGenerator(cryptoOps: HashOps & HmacOps) {
   ): ContractIdSuffixV1 = {
     val contractSaltSize = salt.unwrap.size
     require(
-      contractSaltSize.toLong == cryptoOps.defaultHmacAlgorithm.hashAlgorithm.length,
+      contractSaltSize.toLong === cryptoOps.defaultHmacAlgorithm.hashAlgorithm.length,
       s"Invalid contract salt size ($contractSaltSize)",
     )
     val unicum = computeUnicumHash(
@@ -151,7 +152,7 @@ class UnicumGenerator(cryptoOps: HashOps & HmacOps) {
       case CantonContractIdV2Version0 =>
         val contractSaltSize = salt.unwrap.size
         require(
-          contractSaltSize.toLong == cryptoOps.defaultHmacAlgorithm.hashAlgorithm.length,
+          contractSaltSize.toLong === cryptoOps.defaultHmacAlgorithm.hashAlgorithm.length,
           s"Invalid contract salt size ($contractSaltSize)",
         )
         val nonSignatoryStakeholders = metadata.stakeholders -- metadata.signatories
@@ -263,7 +264,7 @@ class UnicumGenerator(cryptoOps: HashOps & HmacOps) {
   ): Either[String, Unicum] = {
     val contractSaltSize = contractSalt.size
     Either.cond(
-      contractSaltSize.toLong == cryptoOps.defaultHmacAlgorithm.hashAlgorithm.length,
+      contractSaltSize.toLong === cryptoOps.defaultHmacAlgorithm.hashAlgorithm.length,
       Unicum(
         computeUnicumHash(
           ledgerCreateTime,

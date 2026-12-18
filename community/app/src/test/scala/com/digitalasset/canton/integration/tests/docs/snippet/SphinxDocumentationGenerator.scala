@@ -454,7 +454,7 @@ class ScenarioRunner(console: HeadlessConsole, scenario: SnippetScenario)(
   private def setupCapture(console: HeadlessConsole): Unit =
     // setup a capture method that runs pretty printing on any pretty printable canton class
     console.runLine("""
-val myPrinter = new pprint.PPrinter(additionalHandlers = { case p: com.digitalasset.canton.logging.pretty.PrettyPrinting => import com.digitalasset.canton.logging.pretty.Pretty._; p.toTree }, defaultHeight = 100)
+val myPrinter = new pprint.PPrinter(additionalHandlers = { case p: com.digitalasset.canton.logging.pretty.PrettyPrintingFromCompanion => import com.digitalasset.canton.logging.pretty.Pretty._; p.toTree }, defaultHeight = 100)
 def capture[T: pprint.TPrint](value: => T, ident: String)(implicit classTagT: scala.reflect.ClassTag[T] = null): Unit = {
   val tp = implicitly[pprint.TPrint[T]].render(pprint.TPrintColors.BlackWhite)
   val captured = value

@@ -21,6 +21,7 @@ import com.digitalasset.canton.console.{
 }
 import com.digitalasset.canton.integration.tests.manual.ConsoleCommandBackwardsCompatibilityReaderTest.checkForBreakingChanges
 import com.digitalasset.canton.integration.tests.manual.ConsoleCommandBackwardsCompatibilityTestBase.*
+import com.digitalasset.canton.integration.util.S3Synchronization
 import com.digitalasset.canton.version.ReleaseVersion
 import org.json4s.jackson.Serialization
 import org.json4s.jackson.Serialization.{read, write}
@@ -155,53 +156,38 @@ final class ConsoleCommandBackwardsCompatibilityReaderTest
     extends ConsoleCommandBackwardsCompatibilityTestBase {
 
   "console commands" should {
+    S3Dump
+      // Only test against current and previous minor
+      .getDumpBaseDirectoriesForVersion(applyVersionCap = true, numberOfMinorsOverride = Some(1))
+      .foreach { case (dumpRef, version) =>
+        s"be backwards compatible with commands of version $version" in {
 
-    // Test against previous patch versions of the current and the previous minor version
-    val versionsToTest =
-      Option(ReleaseVersion.current)
-        .filter(_.patch > 0)
-        .map(_.majorMinor)
-        .toList :+
-        (ReleaseVersion.current.major, ReleaseVersion.current.minor - 1)
+          // load the console command metadata
+          val metadataFile = better.files.File(dumpRef.localDownloadPath, metadataFileName)
+          val origCmds = read[Seq[NamedConsoleCommandSignature]](FileInput(metadataFile.toJava))
 
-    versionsToTest.foreach { case majorMinor @ (major, minor) =>
-      // check the backwards compatibility against the version of
-      s"be backwards compatible with commands in latest patch release of $major.$minor" in {
+          val currentCommands = generateCommandMetadata()
+          val allBreakingChanges = for {
+            origCmd <- origCmds
+            error <- checkForBreakingChanges(version, currentCommands, origCmd)
+          } yield error
 
-        // load the console command metadata for the latest release version of the given majorMinor
-        def metadataForVersion(): Option[(ReleaseVersion, Seq[NamedConsoleCommandSignature])] =
-          S3Dump
-            .getDumpBaseDirectoriesForVersion(latestFromMajorMinor = Some(majorMinor))
-            .maxByOption { case (_, version) => version }
-            .map { case (dumpRef, rv) =>
-              val file = better.files.File(dumpRef.localDownloadPath, metadataFileName)
-              val metadata = read[Seq[NamedConsoleCommandSignature]](FileInput(file.toJava))
-              rv -> metadata
-            }
-
-        val (versionOfDump, origCmds) = metadataForVersion().valueOrFail(
-          s"Unable to load console command metadata for $majorMinor"
-        )
-
-        val currentCommands = generateCommandMetadata()
-        val allBreakingChanges = for {
-          origCmd <- origCmds
-          error <- checkForBreakingChanges(versionOfDump, currentCommands, origCmd)
-        } yield error
-
-        if (allBreakingChanges.nonEmpty) {
-          val errorReportByCmd =
-            allBreakingChanges.groupBy(_.commandName).toSeq.sortBy { case (name, _) => name }.map {
-              case (cmdName, breakingChanges) =>
-                s"""$cmdName:
+          if (allBreakingChanges.nonEmpty) {
+            val errorReportByCmd =
+              allBreakingChanges
+                .groupBy(_.commandName)
+                .toSeq
+                .sortBy { case (name, _) => name }
+                .map { case (cmdName, breakingChanges) =>
+                  s"""$cmdName:
                    |${breakingChanges.mkString("\t", "\n\t", "\n")}""".stripMargin
-            }
-          logger.error(s"""Detected breaking changes since $versionOfDump:
+                }
+            logger.error(s"""Detected breaking changes since $version:
                           |${errorReportByCmd.mkString("\n")} """.stripMargin)
+          }
+          allBreakingChanges shouldBe empty
         }
-        allBreakingChanges shouldBe empty
       }
-    }
   }
 }
 

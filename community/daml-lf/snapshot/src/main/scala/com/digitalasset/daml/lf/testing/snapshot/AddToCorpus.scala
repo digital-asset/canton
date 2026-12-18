@@ -8,9 +8,11 @@ import com.digitalasset.daml.lf.testing.snapshot.Snapshot.CorpusManifest
 import scopt.{OptionParser, Read}
 
 import java.nio.file.{Path, Paths}
+import scala.annotation.nowarn
 import scala.jdk.CollectionConverters.*
 
 /** Command line for [[Corpus.add]], used by scripts/record-corpus.sh. */
+@nowarn("msg=unused value of type scopt.OptionDef")
 object AddToCorpus {
 
   final case class Config(

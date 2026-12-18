@@ -10,7 +10,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   BlockNumber,
   EpochNumber,
 }
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.topology.Membership
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.topology.MembershipForTesting
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.*
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.{
   BftSequencerBaseTest,
@@ -29,10 +29,10 @@ class AvailabilityModuleUpdateTopologyTest
 
     "update the topology during state transfer if it's more recent" in {
       val initialMembershipOtherNodes = Set(Node1, Node2)
-      val initialMembership = Membership.forTesting(Node0, initialMembershipOtherNodes)
+      val initialMembership = MembershipForTesting(Node0, initialMembershipOtherNodes)
       val initialCryptoProvider = failingCryptoProvider[IgnoringUnitTestEnv]
       val newMembershipOtherNodes = Set(Node1, Node2, Node3)
-      val newMembership = Membership.forTesting(Node0, newMembershipOtherNodes)
+      val newMembership = MembershipForTesting(Node0, newMembershipOtherNodes)
       val newEpochNumber = EpochNumber(100L)
       val newCryptoProvider = failingCryptoProvider[IgnoringUnitTestEnv]
       val disseminationProtocolState = new DisseminationProtocolState()
@@ -105,15 +105,14 @@ class AvailabilityModuleUpdateTopologyTest
     }
 
     "not update the topology to an outdated one" in {
-      val initialMembership = Membership
-        .forTesting(Node0)
+      val initialMembership = MembershipForTesting(Node0)
         .copy(orderingTopology =
           OrderingTopologyNode0
             .copy(activationTime = TopologyActivationTime(CantonTimestamp.MaxValue))
         )
       val initialOrderingTopology = initialMembership.orderingTopology
       val initialCryptoProvider = failingCryptoProvider[IgnoringUnitTestEnv]
-      val newMembership = Membership.forTesting(Node0, Set(Node1))
+      val newMembership = MembershipForTesting(Node0, Set(Node1))
       val newMembershipOutdated = newMembership.copy(orderingTopology =
         newMembership.orderingTopology.copy(activationTime =
           TopologyActivationTime(initialOrderingTopology.activationTime.value.minusSeconds(1))

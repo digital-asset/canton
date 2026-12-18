@@ -27,6 +27,7 @@ import com.digitalasset.transcode.codec.proto.ProtobufCodec
 import com.digitalasset.transcode.daml_lf.LfSchemaProcessor
 import com.digitalasset.transcode.schema.{Dictionary, IdentifierFilter, SchemaVisitor}
 import com.digitalasset.transcode.{Converter, schema}
+import io.circe.Json
 import io.grpc.StatusRuntimeException
 
 import java.util.concurrent.atomic.AtomicReference
@@ -44,7 +45,7 @@ class SchemaProcessorsImpl(
 
   override def contractArgFromJsonToProto(
       template: value.Identifier,
-      jsonArgsValue: ujson.Value,
+      jsonArgsValue: PreparedJson,
   )(implicit
       traceContext: TraceContext
   ): Future[value.Value] = {
@@ -53,7 +54,7 @@ class SchemaProcessorsImpl(
       templateId <- resolveIdentifier(template, signatures).toFuture
       protoDict <- prepareProtoDict(signatures)
       templateValueConverter <- extractTemplateValue(protoDict)(templateId)
-    } yield templateValueConverter.convert(jsonArgsValue)
+    } yield templateValueConverter.convert(jsonArgsValue.value)
   }
 
   override def contractArgFromProtoToJson(
@@ -61,7 +62,7 @@ class SchemaProcessorsImpl(
       protoArgs: value.Record,
   )(implicit
       traceContext: TraceContext
-  ): Future[ujson.Value] = {
+  ): Future[Json] = {
     val signatures = fetchSignatures(errorLoggingContext)
     for {
       templateId <- resolveIdentifier(template, signatures).toFuture
@@ -73,7 +74,7 @@ class SchemaProcessorsImpl(
   override def choiceArgsFromJsonToProto(
       template: value.Identifier,
       choiceName: IdString.Name,
-      jsonArgsValue: ujson.Value,
+      jsonArgsValue: PreparedJson,
   )(implicit
       traceContext: TraceContext
   ): Future[value.Value] = {
@@ -82,7 +83,7 @@ class SchemaProcessorsImpl(
       templateId <- resolveIdentifier(template, signatures).toFuture
       protoDict <- prepareProtoDict(signatures)
       choiceArgsConverter <- extractChoiceArgument(protoDict)(templateId, choiceName)
-    } yield choiceArgsConverter.convert(nullToEmpty(jsonArgsValue))
+    } yield choiceArgsConverter.convert(nullToEmpty(jsonArgsValue.value))
   }
 
   override def choiceArgsFromProtoToJson(
@@ -91,7 +92,7 @@ class SchemaProcessorsImpl(
       protoArgs: value.Value,
   )(implicit
       traceContext: TraceContext
-  ): Future[ujson.Value] = {
+  ): Future[Json] = {
     val signatures = fetchSignatures(errorLoggingContext)
     for {
       templateId <- resolveIdentifier(template, signatures).toFuture
@@ -105,7 +106,7 @@ class SchemaProcessorsImpl(
       protoArgs: value.Value,
   )(implicit
       traceContext: TraceContext
-  ): Future[ujson.Value] = {
+  ): Future[Json] = {
     val signatures = fetchSignatures(errorLoggingContext)
     for {
       templateId <- resolveIdentifier(template, signatures).toFuture
@@ -116,7 +117,7 @@ class SchemaProcessorsImpl(
 
   override def keyArgFromJsonToProto(
       template: value.Identifier,
-      jsonArgsValue: ujson.Value,
+      jsonArgsValue: PreparedJson,
   )(implicit
       traceContext: TraceContext
   ): Future[value.Value] = {
@@ -125,7 +126,7 @@ class SchemaProcessorsImpl(
       templateId <- resolveIdentifier(template, signatures).toFuture
       protoDict <- prepareProtoDict(signatures)
       templateKeyConverter <- extractTemplateKey(protoDict)(templateId)
-    } yield templateKeyConverter.convert(jsonArgsValue)
+    } yield templateKeyConverter.convert(jsonArgsValue.value)
   }
 
   override def exerciseResultFromProtoToJson(
@@ -134,7 +135,7 @@ class SchemaProcessorsImpl(
       v: value.Value,
   )(implicit
       traceContext: TraceContext
-  ): Future[ujson.Value] = {
+  ): Future[Json] = {
     val signatures = fetchSignatures(errorLoggingContext)
     for {
       templateId <- resolveIdentifier(template, signatures).toFuture
@@ -146,7 +147,7 @@ class SchemaProcessorsImpl(
   override def exerciseResultFromJsonToProto(
       template: value.Identifier,
       choiceName: IdString.Name,
-      jvalue: ujson.Value,
+      jvalue: PreparedJson,
   )(implicit
       traceContext: TraceContext
   ): Future[Option[value.Value]] = {
@@ -155,7 +156,7 @@ class SchemaProcessorsImpl(
       templateId <- resolveIdentifier(template, signatures).toFuture
       protoDict <- prepareProtoDict(signatures)
       choiceResultConverter <- extractChoiceResult(protoDict)(templateId, choiceName)
-    } yield Some(choiceResultConverter.convert(jvalue))
+    } yield Some(choiceResultConverter.convert(jvalue.value))
   }
 
   private def invalidChoiceException(templateId: schema.Identifier, choiceName: IdString.Name)(
@@ -205,12 +206,12 @@ class SchemaProcessorsImpl(
 
   private def prepareProtoDict(signatures: PackageSignatures)(implicit
       traceContext: TraceContext
-  ): Future[Dictionary[Converter[ujson.Value, value.Value]]] =
+  ): Future[Dictionary[Converter[Json, value.Value]]] =
     prepareDictionaries(signatures).map(_._1)
 
   private def prepareJsonDict(signatures: PackageSignatures)(implicit
       traceContext: TraceContext
-  ): Future[Dictionary[Converter[value.Value, ujson.Value]]] =
+  ): Future[Dictionary[Converter[value.Value, Json]]] =
     prepareDictionaries(signatures).map(_._2)
 
   private val memoizedDictionaries =
@@ -218,37 +219,38 @@ class SchemaProcessorsImpl(
   private def prepareDictionaries(
       signatures: PackageSignatures
   )(implicit traceContext: TraceContext): Future[(ProtoDict, JsonDict)] =
-    memoizedDictionaries.updateAndGet { prev =>
-      prev match {
-        // Use identity instead to avoid deep equality comparison of the packageMeta
-        case prev @ (prevSigs, _) if prevSigs eq signatures => prev
-        case _ =>
-          errorLoggingContext.debug(
-            "Package metadata view changed or not initialized. Recomputing converter dictionaries."
-          )
-          signatures -> Future(computeDictionaries(signatures))
-            // We allow "caching" a failed future since it's not clear that we can recover anyway
-            // We do not explicitly crash the participant to allow graceful degradation
-            // (gRPC API or other JSON endpoints could still be working fine)
-            .thereafter {
-              case Failure(error) =>
-                errorLoggingContext.error(
-                  "Failed to compute JSON API converter dictionaries. This is likely a programming error. Please contact support",
-                  error,
-                )
-              case Success(_) => ()
-            }
-      }
+    memoizedDictionaries.updateAndGet {
+      // Use identity instead to avoid deep equality comparison of the packageMeta
+      case prev @ (prevSigs, _) if prevSigs eq signatures => prev
+      case _ =>
+        errorLoggingContext.debug(
+          "Package metadata view changed or not initialized. Recomputing converter dictionaries."
+        )
+        signatures -> Future(computeDictionaries(signatures))
+          // We allow "caching" a failed future since it's not clear that we can recover anyway
+          // We do not explicitly crash the participant to allow graceful degradation
+          // (gRPC API or other JSON endpoints could still be working fine)
+          .thereafter {
+            case Failure(error) =>
+              errorLoggingContext.error(
+                "Failed to compute JSON API converter dictionaries. This is likely a programming error. Please contact support",
+                error,
+              )
+            case Success(_) => ()
+          }
     }._2
 
   private def computeDictionaries(
       signatures: PackageSignatures
   ): (
-      Dictionary[Converter[ujson.Value, value.Value]],
-      Dictionary[Converter[value.Value, ujson.Value]],
+      Dictionary[Converter[Json, value.Value]],
+      Dictionary[Converter[value.Value, Json]],
   ) = {
     val jsonCodec =
-      new JsonCodec(allowMissingFields = allowMissingFields, removeTrailingNonesInRecords = true)
+      new JsonCodec(
+        allowMissingFields = allowMissingFields,
+        removeTrailingNonesInRecords = true,
+      )
     val visitor = SchemaVisitor.compose(jsonCodec, ProtobufCodec)
 
     val (jsonDic, protoDic) = LfSchemaProcessor
@@ -260,10 +262,8 @@ class SchemaProcessorsImpl(
     )
   }
 
-  private def nullToEmpty(jsonVal: ujson.Value): ujson.Value = jsonVal match {
-    case ujson.Null => ujson.Obj()
-    case any => any
-  }
+  private def nullToEmpty(jsonVal: Json): Json =
+    if (jsonVal.isNull) Json.obj() else jsonVal
 
   private def extractTemplateValue[V](dict: Dictionary[V])(templateId: schema.Identifier)(implicit
       traceContext: TraceContext
@@ -312,8 +312,8 @@ class SchemaProcessorsImpl(
 }
 
 object SchemaProcessorsImpl {
-  type JsonDict = Dictionary[Converter[value.Value, ujson.Value]]
-  type ProtoDict = Dictionary[Converter[ujson.Value, value.Value]]
+  type JsonDict = Dictionary[Converter[value.Value, Json]]
+  type ProtoDict = Dictionary[Converter[Json, value.Value]]
   type PackageSignatures = Map[Ref.PackageId, Ast.PackageSignature]
   implicit class ResultOps[T](val result: Either[StatusRuntimeException, T]) extends AnyVal {
     def toFuture: Future[T] = result match {

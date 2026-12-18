@@ -70,10 +70,10 @@ trait TransactionTreeFactory {
 
   /** Reconstructs a transaction view from a reinterpreted action description, using the supplied
     * salts.
-    * @throws java.lang.IllegalArgumentException
-    *   if `transaction` does not contain exactly one root node
+    *
+    * Errors that depend on the content of `transaction` are reported as `Left`.
     */
-  def tryReconstruct(
+  def reconstruct(
       transaction: WellFormedTransaction[WithoutSuffixes],
       rootPosition: ViewPosition,
       mediator: MediatorGroupRecipient,
@@ -91,7 +91,7 @@ trait TransactionTreeFactory {
   ]
 
   /** Extracts the salts for the view from a transaction view tree. The salts appear in the same
-    * order as they are needed by [[tryReconstruct]].
+    * order as they are needed by [[reconstruct]].
     */
   def saltsFromView(view: TransactionView): Iterable[Salt]
 
@@ -185,6 +185,20 @@ object TransactionTreeFactory {
   object RolledBackEffect extends PrettyPrintingCompanion[RolledBackEffect] {
     override protected val pretty: Pretty[RolledBackEffect] = prettyOfClass(
       param("view position", _.viewPosition)
+    )
+  }
+
+  /** Indicates that the transaction to reconstruct a view from does not have exactly one root node.
+    */
+  final case class NotExactlyOneRootNode(numberOfRootNodes: Int)
+      extends TransactionTreeConversionError {
+    override def prettyCompanion: PrettyPrintingCompanion[NotExactlyOneRootNode] =
+      NotExactlyOneRootNode
+  }
+
+  object NotExactlyOneRootNode extends PrettyPrintingCompanion[NotExactlyOneRootNode] {
+    override protected val pretty: Pretty[NotExactlyOneRootNode] = prettyOfClass(
+      param("number of root nodes", _.numberOfRootNodes)
     )
   }
 

@@ -4,11 +4,12 @@
 package com.digitalasset.canton.sequencing.protocol
 
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.traverse.*
 import com.digitalasset.canton.config.RequireTypes.InvariantViolation
 import com.digitalasset.canton.crypto.{HashOps, HashPurpose}
 import com.digitalasset.canton.data.CantonTimestamp
-import com.digitalasset.canton.protocol.{SynchronizerLimits, v32, v33}
+import com.digitalasset.canton.protocol.{SynchronizerLimits, v32, v33, v34}
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.serialization.{
   DeterministicEncoding,
@@ -56,8 +57,8 @@ final case class SubmissionRequest private (
 
   @transient override protected lazy val companionObj: SubmissionRequest.type = SubmissionRequest
 
-  def isConfirmationRequest: Boolean = requestType == SubmissionRequestType.ConfirmationRequest
-  def isConfirmationResponse: Boolean = requestType == SubmissionRequestType.ConfirmationResponse
+  def isConfirmationRequest: Boolean = requestType === SubmissionRequestType.ConfirmationRequest
+  def isConfirmationResponse: Boolean = requestType === SubmissionRequestType.ConfirmationResponse
 
   lazy val requestType: SubmissionRequestType =
     SubmissionRequestType.submissionRequestType(batch.allRecipients, sender)
@@ -82,6 +83,16 @@ final case class SubmissionRequest private (
       sender = sender.toProtoPrimitive,
       messageId = messageId.toProtoPrimitive,
       batch = Some(batch.toProtoV32),
+      maxSequencingTime = maxSequencingTime.toProtoPrimitive,
+      aggregationRule = aggregationRule.map(_.toProtoV30),
+      submissionCost = submissionCost.map(_.toProtoV30),
+    )
+
+  lazy val toProtoV34: v34.SubmissionRequest =
+    v34.SubmissionRequest(
+      sender = sender.toProtoPrimitive,
+      messageId = messageId.toProtoPrimitive,
+      batch = Some(batch.toProtoV33),
       maxSequencingTime = maxSequencingTime.toProtoPrimitive,
       aggregationRule = aggregationRule.map(_.toProtoV30),
       submissionCost = submissionCost.map(_.toProtoV30),
@@ -180,7 +191,8 @@ final case class SubmissionRequest private (
       builder.addInt(uncompressedEnvelopes.length)
 
       uncompressedEnvelopes.foreach { uncompressedEnvelope =>
-        val ClosedUncompressedEnvelope(content, recipients, signatures) = uncompressedEnvelope
+        val ClosedUncompressedEnvelope(content, recipients, signatures, decompressedSize) =
+          uncompressedEnvelope
         builder.addByteString(DeterministicEncoding.encodeBytes(content))
         builder.addByteString(
           DeterministicEncoding.encodeBytes(
@@ -190,10 +202,12 @@ final case class SubmissionRequest private (
         builder.addByteString(
           DeterministicEncoding.encodeByte(if (signatures.isEmpty) 0x00 else 0x01)
         )
+        if (protocolVersion >= ProtocolVersion.declaredViewDecompressedSize)
+          builder.addInt(decompressedSize.unwrap)
       }
       builder.addLong(maxSequencingTime.underlying.micros)
 
-      if (protocolVersion == ProtocolVersion.v36) {
+      if (protocolVersion === ProtocolVersion.v36) {
         // For pv=36, for non-malicious senders, the topologyTimestamp is always empty
         // To preserve behavior across 3.6.0 snapshots, we add Long.MinvValue
         builder.addLong(Long.MinValue)
@@ -232,6 +246,13 @@ object SubmissionRequest
     )(v33.SubmissionRequest)(
       supportedProtoVersionMemoizedPVV(_)(fromProtoV33),
       _.toProtoV33, // Serialization of SubmissionRequest
+      _.toProtoV30, // Serialization of Recipients
+    ),
+    ProtoVersion(34) -> VersionedProtoCodec.withDependency(
+      ProtocolVersion.declaredViewDecompressedSize
+    )(v34.SubmissionRequest)(
+      supportedProtoVersionMemoizedPVV(_)(fromProtoV34),
+      _.toProtoV34, // Serialization of SubmissionRequest
       _.toProtoV30, // Serialization of Recipients
     ),
   )
@@ -294,6 +315,10 @@ object SubmissionRequest
       extends ProtoSubmissionRequest {
     def batch: Option[ProtoBatchV32] = wrapped.batch.map(ProtoBatchV32.apply)
   }
+  private final case class ProtoSubmissionRequestV34(wrapped: v34.SubmissionRequest)
+      extends ProtoSubmissionRequest {
+    def batch: Option[ProtoBatchV33] = wrapped.batch.map(ProtoBatchV33.apply)
+  }
 
   def fromProtoV32(
       pvv: ProtocolVersionValidation,
@@ -317,6 +342,17 @@ object SubmissionRequest
       ProtoSubmissionRequestV33(requestP),
     )(bytes)
 
+  private def fromProtoV34(
+      pvv: ProtocolVersionValidation,
+      context: SubmissionRequestDeserializationContext,
+      requestP: v34.SubmissionRequest,
+  )(bytes: ByteString): ParsingResult[SubmissionRequest] =
+    fromProtoGeneric(
+      pvv,
+      context,
+      ProtoSubmissionRequestV34(requestP),
+    )(bytes)
+
   private def fromProtoGeneric(
       pvv: ProtocolVersionValidation,
       context: SubmissionRequestDeserializationContext,
@@ -334,6 +370,12 @@ object SubmissionRequest
       case ProtoSubmissionRequestV33(wrapped) =>
         ProtoConverter.parseRequired(
           Batch.fromProtoV32(pvv, batchContext, _),
+          "SubmissionRequest.batch",
+          wrapped.batch,
+        )
+      case ProtoSubmissionRequestV34(wrapped) =>
+        ProtoConverter.parseRequired(
+          Batch.fromProtoV33(pvv, batchContext, _),
           "SubmissionRequest.batch",
           wrapped.batch,
         )
@@ -362,11 +404,20 @@ object SubmissionRequest
           wrapped.aggregationRule.traverse(AggregationRule.fromProtoV30(pvv, _)),
           wrapped.submissionCost,
         )
+      case ProtoSubmissionRequestV34(wrapped) =>
+        (
+          wrapped.sender,
+          wrapped.messageId,
+          wrapped.maxSequencingTime,
+          wrapped.aggregationRule.traverse(AggregationRule.fromProtoV30(pvv, _)),
+          wrapped.submissionCost,
+        )
     }
 
     val protoVersion = protoSubmissionRequest match {
       case ProtoSubmissionRequestV32(_) => ProtoVersion(32)
       case ProtoSubmissionRequestV33(_) => ProtoVersion(33)
+      case ProtoSubmissionRequestV34(_) => ProtoVersion(34)
     }
 
     for {

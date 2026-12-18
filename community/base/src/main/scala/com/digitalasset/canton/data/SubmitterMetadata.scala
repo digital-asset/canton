@@ -274,7 +274,7 @@ object SubmitterMetadata
         )
       dedupPeriod <- ProtoConverter
         .parseRequired(
-          SerializableDeduplicationPeriod.fromProtoV30,
+          SerializableDeduplicationPeriod.fromProtoV30(pvv, _),
           "SubmitterMetadata.deduplication_period",
           dedupPeriodOP,
         )

@@ -4,6 +4,7 @@
 package com.digitalasset.canton.synchronizer.mediator
 
 import cats.data.{EitherT, OptionT}
+import cats.syntax.eq.*
 import cats.syntax.foldable.*
 import cats.syntax.functorFilter.*
 import cats.syntax.semigroup.*
@@ -119,8 +120,8 @@ private[mediator] class ConfirmationRequestAndResponseProcessor(
           .findDynamicSynchronizerParameters()
           .flatMap(_.toFutureUS(new IllegalStateException(_)))
 
-        participantResponseDeadline <- FutureUnlessShutdown.outcomeF(
-          synchronizerParameters.participantResponseDeadlineForF(requestTimestamp)
+        participantResponseDeadline <- synchronizerParameters.participantResponseDeadlineForF(
+          requestTimestamp
         )
         decisionTime <- synchronizerParameters.decisionTimeForF(requestTimestamp)
         asyncProcessing <- event match {
@@ -408,6 +409,20 @@ private[mediator] class ConfirmationRequestAndResponseProcessor(
         )
       ).leftMap(Option.apply)
 
+      // This check is here because per-view checks cannot reject requests with no views.
+      _ <- EitherTUtil
+        .condUnitET[FutureUnlessShutdown](
+          request.informeesAndConfirmationParamsByViewPosition.nonEmpty, {
+            val rejection = MediatorError.MalformedMessage
+              .Reject(
+                s"Received a mediator confirmation request with id $requestId with no views. Rejecting request."
+              )
+              .reported()
+            MediatorVerdict.MediatorReject(rejection)
+          },
+        )
+        .leftMap(Option.apply)
+
       // Validate activeness of informee participants
       _ <- checkAndReportMaliciousParticipant(snapshot, submissionTimeTopologySnapshotO)(
         _.ipsSnapshot
@@ -415,7 +430,8 @@ private[mediator] class ConfirmationRequestAndResponseProcessor(
           .leftMap(informeesNoParticipant =>
             // The error is logged at the appropriate level by checkAndReportMaliciousParticipant
             MediatorError.InvalidMessage.Reject(
-              show"Received a mediator confirmation request with id $requestId with some informees not being hosted by an active participant: $informeesNoParticipant. Rejecting request..."
+              show"Received a mediator confirmation request with id $requestId with some informees not being hosted by an active participant: ${informeesNoParticipant.toSeq.sorted
+                  .mkString(",")}. Rejecting request..."
             )
           )
       ).leftMap(Option.apply)
@@ -511,7 +527,7 @@ private[mediator] class ConfirmationRequestAndResponseProcessor(
       )
       expectedRecipients = Recipients.cc(request.mediator)
       _ <- EitherTUtil.condUnitET[FutureUnlessShutdown](
-        requestEnvelope.recipients == expectedRecipients,
+        requestEnvelope.recipients === expectedRecipients,
         rejectWrongMediator(
           show"wrong recipients (expected $expectedRecipients, actual ${requestEnvelope.recipients})"
         ),
@@ -570,14 +586,14 @@ private[mediator] class ConfirmationRequestAndResponseProcessor(
     def wrongRootHashes(expectedRootHash: RootHash): Seq[RootHash] =
       rootHashMessages.mapFilter { envelope =>
         val rootHash = envelope.protocolMessage.rootHash
-        if (rootHash == expectedRootHash) None else Some(rootHash)
+        if (rootHash === expectedRootHash) None else Some(rootHash)
       }.distinct
 
     def distinctPayloads: Seq[SerializedRootHashMessagePayload] =
       rootHashMessages.map(_.protocolMessage.payload).distinct
 
     def wrongViewType(expectedViewType: ViewType): Seq[ViewType] =
-      rootHashMessages.map(_.protocolMessage.viewType).filterNot(_ == expectedViewType).distinct
+      rootHashMessages.map(_.protocolMessage.viewType).filterNot(_ === expectedViewType).distinct
 
     def reportedMediatorReject(reason: String): MediatorVerdict.MediatorReject =
       MediatorVerdict.MediatorReject(malformedMessage(reason).reported())
@@ -672,21 +688,15 @@ private[mediator] class ConfirmationRequestAndResponseProcessor(
         MonadUtil.parTraverseWithLimit_(batchingConfig.parallelism)(
           request.informeesAndConfirmationParamsByViewPosition.toList
         ) { case (viewPosition, viewConfirmationParameters) =>
-          // sorting parties to get deterministic error messages
-          val declaredConfirmingParties =
-            viewConfirmationParameters.confirmers.toSeq.sortBy(pId => pId)
+          val declaredConfirmingParties = viewConfirmationParameters.confirmers
 
           for {
             hostedConfirmingParties <- EitherT.right[MediatorError](
               snapshot.ipsSnapshot
                 .isHostedByAtLeastOneParticipantF(
-                  declaredConfirmingParties.toSet,
+                  declaredConfirmingParties,
                   (_, attr) => attr.canConfirm,
                 )
-            )
-
-            (authorized, unauthorized) = declaredConfirmingParties.partition(
-              hostedConfirmingParties.contains
             )
 
             // TODO(#30923): Remove unnecessary confirmer weight and quorum threshold parameters and simplify/correct check
@@ -694,7 +704,7 @@ private[mediator] class ConfirmationRequestAndResponseProcessor(
               // For the authorized informees that belong to each quorum, verify if their combined weight is enough
               // to meet the quorum's threshold.
               quorum.confirmers
-                .filter { case (partyId, _) => authorized.contains(partyId) }
+                .filter { case (partyId, _) => hostedConfirmingParties.contains(partyId) }
                 .values
                 .map(_.unwrap)
                 .sum >= quorum.threshold.unwrap
@@ -702,6 +712,11 @@ private[mediator] class ConfirmationRequestAndResponseProcessor(
 
             _ <- EitherTUtil.condUnitET[FutureUnlessShutdown][MediatorError](
               confirmed, {
+                // sorting parties to get deterministic error messages
+                val (authorized, unauthorized) = declaredConfirmingParties.toSeq
+                  .sortBy(identity)
+                  .partition(hostedConfirmingParties.contains)
+
                 val insufficientPermissionHint =
                   if (unauthorized.nonEmpty)
                     show"\nParties without participant having permission to confirm: $unauthorized"
@@ -777,7 +792,7 @@ private[mediator] class ConfirmationRequestAndResponseProcessor(
           // snapshot is queried at the sender-supplied request timestamp. Any of them discards a
           // message that we would not act upon anyway.
           _ <-
-            if (signedResponses.psid == psid)
+            if (signedResponses.psid === psid)
               OptionT.some[FutureUnlessShutdown](())
             else {
               MediatorError.MalformedMessage
@@ -850,7 +865,13 @@ private[mediator] class ConfirmationRequestAndResponseProcessor(
           )
           nextResponseAggregation <- OptionT(
             responseAggregation
-              .validateAndProgress(ts, responses, snapshot.ipsSnapshot, batchingConfig)
+              .validateAndProgress(
+                ts,
+                responses,
+                snapshot.ipsSnapshot,
+                batchingConfig,
+                psid.protocolVersion,
+              )
           )
           _ <- OptionT(
             mediatorState

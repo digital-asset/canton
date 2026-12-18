@@ -5,10 +5,12 @@ package com.digitalasset.canton.synchronizer.sequencer
 
 import cats.data.EitherT
 import cats.kernel.Semigroup
+import cats.syntax.eq.*
 import cats.syntax.functorFilter.*
 import cats.syntax.parallel.*
 import cats.syntax.traverse.*
 import com.digitalasset.canton.config.ProcessingTimeout
+import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
 import com.digitalasset.canton.connection.GrpcApiInfoService
 import com.digitalasset.canton.connection.v30.ApiInfoServiceGrpc
 import com.digitalasset.canton.crypto.{SigningKeyUsage, SynchronizerCryptoClient}
@@ -51,7 +53,10 @@ import com.digitalasset.canton.synchronizer.sequencer.time.{
 }
 import com.digitalasset.canton.synchronizer.sequencing.authentication.grpc.SequencerConnectServerInterceptor
 import com.digitalasset.canton.synchronizer.sequencing.service.*
-import com.digitalasset.canton.synchronizer.sequencing.service.channel.GrpcSequencerChannelService
+import com.digitalasset.canton.synchronizer.sequencing.service.channel.{
+  GrpcSequencerChannelCallEnd,
+  GrpcSequencerChannelService,
+}
 import com.digitalasset.canton.time.{Clock, SynchronizerTimeTracker}
 import com.digitalasset.canton.topology.*
 import com.digitalasset.canton.topology.client.SynchronizerTopologyClientWithInit
@@ -267,6 +272,11 @@ class SequencerRuntime(
     )
   }
 
+  /** Sets the inbound message size limit of the public gRPC server, which channel messages share.
+    */
+  def setSequencerChannelMaxRequestSize(size: NonNegativeInt): Unit =
+    sequencerChannelServiceO.foreach(_.setMaxRequestSize(size))
+
   def sequencerServices(implicit ec: ExecutionContext): Seq[ServerServiceDefinition] = {
     def interceptAuthentication(
         svcDef: ServerServiceDefinition
@@ -296,6 +306,7 @@ class SequencerRuntime(
             sanitizePublicErrorMessages = localNodeParameters.sanitizePublicErrorMessages,
             disableReleaseVersionHandshakeCheck =
               localNodeParameters.disableReleaseVersionHandshakeCheck,
+            minimumClientBinaryVersion = localNodeParameters.minimumClientBinaryVersion,
             metrics,
             loggerFactory,
           )(ec),
@@ -317,7 +328,10 @@ class SequencerRuntime(
     ) :++ sequencerChannelServiceO
       .map(svc =>
         interceptAuthentication(
-          v30.SequencerChannelServiceGrpc.bindService(svc, ec)
+          ServerInterceptors.intercept(
+            v30.SequencerChannelServiceGrpc.bindService(svc, ec),
+            new GrpcSequencerChannelCallEnd.Interceptor,
+          )
         )
       )
       .toList
@@ -378,7 +392,7 @@ class SequencerRuntime(
           .updateLsuSuccessor(
             tx.mapping.successor,
             effectiveTimestamp,
-            isReplace = tx.operation == Replace,
+            isReplace = tx.operation === Replace,
           )
       }
 
@@ -483,6 +497,8 @@ class SequencerRuntime(
 
   override def onClosed(): Unit =
     LifeCycle.close(
+      synchronizerOutbox,
+      synchronizerTopologyManager,
       LifeCycle.toCloseableOption(sequencer.rateLimitManager),
       timeTracker,
       syncCrypto,

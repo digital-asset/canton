@@ -228,6 +228,7 @@ object Thereafter {
     override type Shape = Unit
     override def withShape[A](shape: Unit, x: A): Try[A] = Success(x)
 
+    @SuppressWarnings(Array("org.wartremover.warts.Equals"))
     override def transformChaining[A](
         f: Try[A]
     )(empty: Try[Uninhabited] => Unit, single: (Shape, A) => A): Try[A] =
@@ -455,6 +456,7 @@ object ThereafterAsync {
       with ThereafterAsync[Future] {
     override def executionContext: ExecutionContext = ec
 
+    @SuppressWarnings(Array("org.wartremover.warts.Equals"))
     override def transformChainingF[A](
         f: Future[A]
     )(empty: Try[Uninhabited] => Future[Unit], single: (Unit, A) => Future[A]): Future[A] =

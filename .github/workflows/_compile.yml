@@ -20,13 +20,15 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
-        with: {fetch-depth: 0}
+        with: {fetch-depth: 1}
 
       - name: Restore compile and sbt caches
         id: cache_restore
         uses: ./.github/actions/build/restore_compile_sbt_caches
         with:
           reset_classes_if_requested: ${{ inputs.reset_classes_if_requested }}
+          # Only the cache restore report gets the key, not the sbt steps.
+          datadog_api_key: ${{ secrets.DATADOG_API_KEY }}
 
       - name: Truncate the file collecting the test names to prevent duplicate test runs
         run: |

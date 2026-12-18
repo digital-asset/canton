@@ -8,6 +8,7 @@ import com.daml.grpc.adapter.client.ResultAssertions
 import com.daml.grpc.adapter.client.pekko.ClientAdapter
 import com.daml.platform.hello.HelloRequest
 import com.daml.platform.hello.HelloServiceGrpc.HelloServiceStub
+import com.digitalasset.canton.concurrent.DirectExecutionContext
 import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.stream.scaladsl.Sink
 import org.apache.pekko.stream.{Materializer, ThrottleMode}
@@ -15,7 +16,7 @@ import org.scalatest.concurrent.ScalaFutures
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
-import scala.concurrent.ExecutionContext.Implicits.global
+import scala.concurrent.ExecutionContext
 import scala.concurrent.duration.*
 
 trait PekkoClientCompatibilityCheck {
@@ -42,6 +43,7 @@ trait PekkoClientCompatibilityCheck {
         .serverStreaming(HelloRequest(elemCount), helloStub.serverStreaming)
       val elemsF1 = source.runWith(Sink.seq)
       val elemsF2 = source.runWith(Sink.seq)
+      implicit val ec: ExecutionContext = DirectExecutionContext.directExecutionContext
 
       whenReady(for {
         elems1 <- elemsF1

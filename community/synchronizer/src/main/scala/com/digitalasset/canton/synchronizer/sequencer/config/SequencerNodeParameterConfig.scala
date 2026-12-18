@@ -8,12 +8,16 @@ import com.digitalasset.canton.config.*
 import com.digitalasset.canton.config.RequireTypes.{PositiveDouble, PositiveInt}
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.synchronizer.block.AsyncWriterParameters
-import com.digitalasset.canton.synchronizer.sequencer.config.AlphaSequencerChannelConfig.{
+import com.digitalasset.canton.synchronizer.sequencer.config.SequencerChannelConfig.{
   defaultMaxActiveSequencerChannels,
+  defaultMaxActiveSequencerChannelsPerMember,
   defaultMaxMetadataWaitingTime,
   defaultSequencerChannelTtl,
 }
+import com.digitalasset.canton.version.{ProtocolVersion, ReleaseVersion}
 import io.scalaland.chimney.dsl.*
+import pureconfig.error.CannotConvert
+import pureconfig.{ConfigReader, ConfigWriter}
 
 import scala.concurrent.duration.DurationInt
 
@@ -48,8 +52,8 @@ final case class AsyncWriterConfig(
   * @param maxConfirmationRequestsBurstFactor
   *   how forgiving the rate limit is in case of bursts (so rate limit starts after observing an
   *   initial burst of factor * max_rate commands)
-  * @param alphaSequencerChannelSupport
-  *   configures sequencer channels alpha support
+  * @param sequencerChannelSupport
+  *   configures sequencer channel support
   * @param asyncWriter
   *   controls the async writer
   * @param producePostOrderingTopologyTicks
@@ -70,6 +74,10 @@ final case class AsyncWriterConfig(
   *   If true, then we won't check whether the client binaries are really supported during
   *   handshake. This is normally only useful for unstable protocol versions to avoid accidental
   *   ledger forks.
+  * @param minimumClientBinaryVersion
+  *   Minimum client release version per protocol version. Clients below the configured minimum are
+  *   rejected during connect and authentication handshakes. Ignored when
+  *   disableReleaseVersionHandshakeCheck is enabled.
   * @param enablePrevalidation
   *   If true (as of 3.6), we will use pre-validation to move the signature validation into a
   *   separate parallel stage instead of the sequential step.
@@ -86,7 +94,7 @@ final case class SequencerNodeParameterConfig(
     override val batching: SequencerBatchingConfig = SequencerBatchingConfig(),
     override val caching: SequencerCachingConfigs = SequencerCachingConfigs(),
     override val watchdog: Option[WatchdogConfig] = None,
-    alphaSequencerChannelSupport: Option[AlphaSequencerChannelConfig] = None,
+    sequencerChannelSupport: Option[SequencerChannelConfig] = Some(SequencerChannelConfig()),
     asyncWriter: AsyncWriterConfig = AsyncWriterConfig(),
     timeAdvancingTopology: TimeAdvancingTopologyConfig = TimeAdvancingTopologyConfig(),
     lsuRepair: LsuRepair = LsuRepair(),
@@ -94,15 +102,37 @@ final case class SequencerNodeParameterConfig(
     delayRequestsBeforeLsuTrafficInit: Boolean = false,
     disableSubmissionChecksForTesting: Boolean = false,
     disableReleaseVersionHandshakeCheck: Boolean = false,
+    minimumClientBinaryVersion: Map[ProtocolVersion, ReleaseVersion] = Map.empty,
     enablePrevalidation: Boolean = true,
     enableAsyncSequencerLogging: Boolean = true,
 ) extends ProtocolConfig
     with LocalNodeParametersConfig
 
+object SequencerNodeParameterConfig {
+  implicit val minimumClientBinaryVersionReader
+      : ConfigReader[Map[ProtocolVersion, ReleaseVersion]] = {
+    implicit val releaseVersionReader: ConfigReader[ReleaseVersion] =
+      ConfigReader.fromString(str =>
+        ReleaseVersion.create(str).left.map(CannotConvert(str, "ReleaseVersion", _))
+      )
+    pureconfig.configurable.genericMapReader(str =>
+      ProtocolVersion.create(str).left.map(ProtocolVersion.InvalidProtocolVersion.apply)
+    )
+  }
+
+  implicit val minimumClientBinaryVersionWriter
+      : ConfigWriter[Map[ProtocolVersion, ReleaseVersion]] = {
+    implicit val releaseVersionWriter: ConfigWriter[ReleaseVersion] =
+      ConfigWriter.toString(_.toProtoPrimitive)
+    pureconfig.configurable.genericMapWriter(_.toProtoPrimitiveS)
+  }
+}
+
 /** @param lsuSequencingBoundsOverride
   *   Override the LSU sequencing bounds computed from the topology store. Should be used ONLY in a
   *   disaster recovery scenario (roll forward) and the value MUST be identical across sequencer
-  *   nodes.
+  *   nodes. Together with ignorePsidCheck on LSU successor initialization, permits initializing
+  *   from a topology snapshot without an LSU announcement.
   * @param globalMaxSequencingTimeExclusive
   *   Allows to specify an upper bound on the sequencing times: any message with sequencing time
   *   strictly greater to this value will not be delivered. Important notes:
@@ -145,10 +175,30 @@ final case class LsuSequencingBoundsOverride(
     upgradeTime: CantonTimestamp,
 )
 
-/** Sequencer channel alpha support configuration.
+/** Sequencer channel support configuration.
+  *
+  * A sequencer channel relays messages between two members through this sequencer. Members are gRPC
+  * clients, so the sequencer cannot call them: each of the two members makes its own
+  * `ConnectToSequencerChannel` call, and the sequencer forwards what one sends to the other's call.
+  * So a channel uses two calls, one per member.
+  *
+  * A call counts from when it arrives until gRPC has ended it, which can be after its channel is
+  * closed. A call has no TCP connection or thread of its own; it uses memory for the messages in
+  * transit: up to the synchronizer's maximum request size plus one HTTP/2 flow control window (at
+  * most 8 MiB with gRPC's defaults). So the limits below bound the memory that sequencer channels
+  * use, to about 380 MiB with the defaults.
   *
   * @param maxActiveSequencerChannels
-  *   The Maximum concurrently active sequencer channels that the sequencer node supports.
+  *   The maximum number of sequencer channels, whether waiting for their second member or not.
+  *   Their calls are limited to twice this number, including those of closed channels, so every
+  *   channel can get its second member.
+  * @param maxActiveSequencerChannelsPerMember
+  *   The maximum number of sequencer channels that one member may open at a time, counted by its
+  *   calls: a channel to itself counts twice. Calls that join a channel another member opened to it
+  *   do not count, so a member at its limit can still join such channels. All calls of a member are
+  *   limited to twice this number. Must be strictly below `maxActiveSequencerChannels`, so that one
+  *   member always leaves room for a channel between two other members; lower values spread the
+  *   capacity over more members.
   * @param sequencerChannelTtl
   *   The maximum lifetime of an individual sequencer channel, after which it is automatically
   *   closed. Measured from when the first member connects.
@@ -156,15 +206,20 @@ final case class LsuSequencingBoundsOverride(
   *   The maximum time a channel may stay pending before it sends its channel metadata. After this
   *   timeout it is automatically closed.
   */
-final case class AlphaSequencerChannelConfig(
+final case class SequencerChannelConfig(
     maxActiveSequencerChannels: config.RequireTypes.PositiveInt = defaultMaxActiveSequencerChannels,
+    maxActiveSequencerChannelsPerMember: config.RequireTypes.PositiveInt =
+      defaultMaxActiveSequencerChannelsPerMember,
     sequencerChannelTtl: config.PositiveFiniteDuration = defaultSequencerChannelTtl,
     maxMetadataWaitingTime: config.PositiveFiniteDuration = defaultMaxMetadataWaitingTime,
 )
 
-object AlphaSequencerChannelConfig {
+object SequencerChannelConfig {
   lazy val defaultMaxActiveSequencerChannels: PositiveInt =
     config.RequireTypes.PositiveInt.tryCreate(10)
+
+  lazy val defaultMaxActiveSequencerChannelsPerMember: PositiveInt =
+    config.RequireTypes.PositiveInt.tryCreate(4)
 
   lazy val defaultSequencerChannelTtl = config.PositiveFiniteDuration(10.minutes)
   lazy val defaultMaxMetadataWaitingTime = config.PositiveFiniteDuration(2.minutes)

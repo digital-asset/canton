@@ -4,7 +4,7 @@
 package com.digitalasset.canton.data
 
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
-import com.digitalasset.canton.crypto.Signature
+import com.digitalasset.canton.crypto.TestSignatures
 import com.digitalasset.canton.protocol.{ExternalAuthorization, TransactionProtocolLimits, v30, v32}
 import com.digitalasset.canton.topology.{PartyId, UniqueIdentifier}
 import com.digitalasset.canton.validation.ProtoUnvalidated.syntax.*
@@ -17,7 +17,7 @@ class ExternalAuthorizationTest extends AnyWordSpec with BaseTest {
 
   // The newest supported version on which the bounds of the next protocol version do not apply yet
   private lazy val pvBeforeNextValidationBound: ProtocolVersion =
-    ProtocolVersion.supported.forgetNE.filter(_ < ProtocolVersion.nextValidationBoundPV).max
+    ProtocolVersion.supported.forgetNE.filter(_ < ProtocolVersion.v38).max
 
   private val limits: TransactionProtocolLimits =
     TransactionProtocolLimits.default.copy(maxActAs = PositiveInt.two)
@@ -33,7 +33,7 @@ class ExternalAuthorizationTest extends AnyWordSpec with BaseTest {
         parties.map(p =>
           v30.ExternalPartyAuthorization(
             party = p.toProtoPrimitive.toProtoUnvalidated,
-            signatures = ProtoUnvalidatedSeq(Seq(Signature.noSignature.toProtoV30)),
+            signatures = ProtoUnvalidatedSeq(Seq(TestSignatures.noSignature.toProtoV30)),
           )
         )
       ),
@@ -84,7 +84,7 @@ class ExternalAuthorizationTest extends AnyWordSpec with BaseTest {
 
     "apply the limit from ProtocolVersion.nextValidationBoundPV" in {
       parse(
-        ProtocolVersionValidation(ProtocolVersion.nextValidationBoundPV),
+        ProtocolVersionValidation(ProtocolVersion.v38),
         distinctParties(max + 1),
       ).left.value shouldBe tooMany(max + 1)
     }

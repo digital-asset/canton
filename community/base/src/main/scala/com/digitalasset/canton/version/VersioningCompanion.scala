@@ -10,7 +10,7 @@ import com.digitalasset.canton.ProtoDeserializationError.OtherError
 import com.digitalasset.canton.serialization.ProtoConverter
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.store.db.DbDeserializationException
-import com.digitalasset.canton.util.{BinaryFileUtil, ReassignmentTag}
+import com.digitalasset.canton.util.BinaryFileUtil
 import com.digitalasset.nonempty.NonEmpty
 import com.google.protobuf.{ByteString, InvalidProtocolBufferException}
 import slick.jdbc.{GetResult, SetParameter}
@@ -24,6 +24,8 @@ import scala.util.control.NonFatal
   * Parameters and concepts are explained in
   * [[https://github.com/DACH-NY/canton/blob/main/contributing/how-to-choose-BaseVersioningCompanion.md contributing guide]]
   */
+// In the versioning framework, such calls are legitimate
+@SuppressWarnings(Array("com.digitalasset.canton.NoLiftedRepresentativeProtocolVersion"))
 trait BaseVersioningCompanionF[
     F[_],
     ValueClass <: HasRepresentativeProtocolVersion,
@@ -152,7 +154,14 @@ trait BaseVersioningCompanionF[
     )
   } yield valueClass
 
-  def admissibleRpvs(rpv: ProtocolVersion): Seq[ProtocolVersion] = Seq(rpv)
+  /** List the admissible representative protocol versions (rpvs) for a given `rpv`. Usually, the
+    * answer is `List(rpv)`. Returning more rpvs can be used to allow more versions of a given
+    * message on a synchronizer. This is useful to allow topology transaction with an older version
+    * on a recent synchronizer.
+    */
+  def admissibleRpvs(
+      rpv: ThisRepresentativeProtocolVersion
+  ): Seq[ThisRepresentativeProtocolVersion] = Seq(rpv)
 
   private def deserialize(
       protocolVersionValidation: ProtocolVersionValidation,
@@ -349,7 +358,7 @@ trait BaseVersioningCompanionF[
   ): ParsingResult[Unit] =
     protocolVersionValidation match {
       case ProtocolVersionValidation.PV(pv) =>
-        val expected = admissibleRpvs(protocolVersionRepresentativeFor(pv).representative)
+        val expected = admissibleRpvs(protocolVersionRepresentativeFor(pv)).map(_.representative)
         Either.cond(
           expected.contains(deserializedRepresentativeProtocolVersion),
           (),
@@ -533,24 +542,6 @@ trait VersioningCompanionContextPVValidation2F[F[
       bytes: OriginalByteString
   ): ParsingResult[ValueClass] =
     super.fromByteString(expectedProtocolVersion, (context, expectedProtocolVersion))(bytes)
-}
-
-/** Similar to [[VersioningCompanionContextPVValidation2]] but the deserialization context contains
-  * a Source or Target of [[com.digitalasset.canton.version.ProtocolVersion]] for validation.
-  */
-trait VersioningCompanionContextTaggedPVValidation2F[F[
-    _
-], ValueClass <: HasRepresentativeProtocolVersion, T[X] <: ReassignmentTag[X], RawContext]
-    extends VersioningCompanionContext2F[
-      F,
-      ValueClass,
-      ValueClass,
-      (RawContext, T[ProtocolVersion]),
-    ] {
-  def fromByteString(context: RawContext, expectedProtocolVersion: T[ProtocolVersion])(
-      bytes: OriginalByteString
-  ): ParsingResult[ValueClass] =
-    super.fromByteString(expectedProtocolVersion.unwrap, (context, expectedProtocolVersion))(bytes)
 }
 
 /** Trait to be mixed in to have the set parameters defined in terms of the `.toByteString`

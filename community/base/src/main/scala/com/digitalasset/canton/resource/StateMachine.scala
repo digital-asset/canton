@@ -3,7 +3,9 @@
 
 package com.digitalasset.canton.resource
 
+import cats.Eq
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.logging.NamedLogging
 import com.digitalasset.canton.tracing.TraceContext
@@ -14,6 +16,8 @@ import java.util.concurrent.atomic.AtomicReference
 import scala.reflect.ClassTag
 
 trait StateMachine[S] { self: NamedLogging =>
+
+  private implicit def eqS: Eq[S] = Eq.fromUniversalEquals
 
   protected val stateRef: AtomicReference[S]
 
@@ -52,7 +56,7 @@ trait StateMachine[S] { self: NamedLogging =>
       newState: S,
       error: S => E,
   ): Either[E, Unit] =
-    transition(s => Some(s).filter(_ == expectedState), newState, error).map(_ => ())
+    transition(s => Some(s).filter(_ === expectedState), newState, error).map(_ => ())
 
   protected def transitionOrFail[T <: S](
       expectedState: String,

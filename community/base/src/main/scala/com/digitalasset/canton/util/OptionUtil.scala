@@ -3,6 +3,8 @@
 
 package com.digitalasset.canton.util
 
+import cats.Eq
+import cats.syntax.eq.*
 import com.digitalasset.canton.config.CantonRequireTypes.LengthLimitedString
 
 /** Utility methods for `Option` tailored to specific domain requirements in Canton.
@@ -34,12 +36,15 @@ object OptionUtil {
     * Return `None` iff both `left` and `right` are defined and not equal. Otherwise, returns
     * `Some(Option[A])` containing whichever side was defined.
     */
+  @SuppressWarnings(Array("org.wartremover.warts.Equals"))
   def mergeEqual[A](left: Option[A], right: Option[A]): Option[Option[A]] =
     if (left eq right) Some(left)
-    else
+    else {
+      implicit val eqA: Eq[A] = Eq.fromUniversalEquals
       mergeWithO(left, right) { (x, y) =>
-        if (x == y) left else None
+        if (x === y) left else None
       }
+    }
 
   /** Combines two options using a provided function if both are defined, or returns the defined
     * one.
@@ -66,6 +71,6 @@ object OptionUtil {
   def noneAsEmptyString(strO: Option[String]): String = strO.getOrElse("")
 
   /** Maps a `0` integer to `None`. Useful for handling Protobuf default integer values. */
-  def zeroAsNone(n: Int): Option[Int] = if (n == 0) None else Some(n)
+  def zeroAsNone(n: Int): Option[Int] = if (n === 0) None else Some(n)
 
 }

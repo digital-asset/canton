@@ -4,6 +4,7 @@
 package com.digitalasset.canton.data
 
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.traverse.*
 import com.digitalasset.canton.*
 import com.digitalasset.canton.crypto.*
@@ -16,6 +17,7 @@ import com.digitalasset.canton.serialization.ProtoConverter.{ParsingResult, pars
 import com.digitalasset.canton.util.RoseTree
 import com.digitalasset.canton.validation.ProtoValidation
 import com.digitalasset.canton.version.*
+import com.digitalasset.nonempty.NonEmpty
 import monocle.PLens
 
 import scala.annotation.{tailrec, unused}
@@ -51,7 +53,8 @@ sealed abstract case class LightTransactionViewTree private[data] (
   // This sequence contains the references of the direct subviews.
   // By definition, all these subviews are blinded, therefore we can only store their references.
   // Depending on the protocol version, the reference can either be a view hash or a ciphertext ID (PV`transparency`+).
-  val subviewReferences: Seq[ViewReference] = subviewReferencesAndKeys.map(_.subviewReference)
+  private val subviewReferences: Seq[ViewReference] =
+    subviewReferencesAndKeys.map(_.subviewReference)
 
   @tailrec
   private[data] override def findTheView(
@@ -96,7 +99,7 @@ sealed abstract case class LightTransactionViewTree private[data] (
         view.subviewHashesConsistentWith(
           subviewReferences.collect { case ByViewHash(vh) => vh }
         )) &&
-        subviewReferences.isEmpty == view.subviews.subviews.rootHashO.isEmpty,
+        subviewReferences.isEmpty === view.subviews.subviews.rootHashO.isEmpty,
       (),
       s"The provided subview references are inconsistent with the provided view (view: ${view.viewHash} at position: $viewPosition)",
     )
@@ -296,94 +299,217 @@ object LightTransactionViewTree
     * To make the method more generic, light view trees are represented as `A` and full view trees
     * as `B` and the `lens` parameter is used to convert between these types, as needed.
     *
+    * For PV`transparency`+, the recipients check may tag a copy with an ancestor position p. This
+    * means that some informee participant of p did not receive this copy, so the copy can only be
+    * used in views strictly below p.
+    *
+    * A full view is built from its own copy plus one copy of each descendant, and it must contain
+    * all the descendants.
+    *
+    * For example, if a view's own copy is tagged with [[ViewPosition.root]], but the child is
+    * tagged with this view, the full view is not constructed. A full view is used as a subview of a
+    * parent only if its tag is strictly above the parent.
+    *
+    * Several copies of the same view (same ciphertext ID and key, e.g. from several envelopes)
+    * contain exactly the same view, so only one is kept: the one that can be used highest up. For
+    * example, a copy tagged with [[ViewPosition.root]] is kept over a copy that cannot be used
+    * inside the parent. On a tie, the first copy processed is kept. The other copies are dropped if
+    * the view is a subview, and reported as a duplicate if it is a root view. This is ok because,
+    * for a subview, currently nothing more is needed from it: (1) its recipients were already
+    * checked, and only root views make use of the submitter's signature.
+    *
+    * A full view that is not used as a subview is returned as a root view.
+    *
+    * '''WARNING:''' From PV`transparency`+, several envelopes may carry copies of the same view
+    * with different metadata (recipients, submitter signature). Which copy is kept depends on the
+    * validity tags, which are computed from this participant's projection of the recipients trees.
+    * Different participants may see different projections and therefore keep different copies. So
+    * the envelope metadata of the returned views MUST NOT be used for anything that must be
+    * consistent across participants. Only the view contents may be used. (The submitter signature
+    * of root views is still used; see TODO(#37604).)
+    *
     * @tparam C
     *   Additional data associated with [[LightTransactionViewTree]]s. Each
     *   [[FullTransactionViewTree]] in the result aggregates the data from all aggregated
     *   [[LightTransactionViewTree]]s in preorder.
     * @param lightViewTrees
-    *   the light transaction view trees to convert with optional ciphertext IDs (PV`transparency`+)
+    *   the light transaction view trees to convert, with the ciphertext ID and key they were
+    *   decrypted with (PV`transparency`+), and the position strictly below which the copy is valid
+    *   ([[ViewPosition.root]] if valid at all levels, as no view sits at the root)
     */
   def toFullViewTrees[A, B, C](
       lens: PLens[A, B, (LightTransactionViewTree, C), (FullTransactionViewTree, RoseTree[C])],
       protocolVersion: ProtocolVersion,
       hashOps: HashOps,
       // For PV`transparency`+, during decryption we assign a reference to each [[LightTransactionViewTree]]
-      // based on the ciphertext ID (hash) containing it and its relative position within that ciphertext.
-      // This identifier can then be used to reconstruct the corresponding
-      // [[FullTransactionViewTree]]. For other protocol versions lower than PV`transparency`,
-      // where no ciphertext ID is available, we must use the view hash instead.
+      // based on the ciphertext ID (hash) containing it, its relative position within that ciphertext
+      // and the key used to decrypt it. For protocol versions lower than PV`transparency`, where no
+      // ciphertext ID is available, we must use the view hash instead.
       // We prefer ciphertext IDs over view hashes because view hashes are not guaranteed
       // to be unique during decryption.
-      lightViewTrees: Seq[(A, Option[ByCiphertextId])],
+      lightViewTrees: Seq[(A, Option[ByCiphertextIdAndKey], ViewPosition)],
   ): ToFullViewTreesResult[A, B] = {
 
-    val lightViewTreesBoxedInPostOrder = lightViewTrees.sortBy { case (a, _) =>
+    // From PV`transparency`+, views are referenced by ciphertext ID, so further copies of a view
+    // used as a subview can be dropped silently.
+    val dropDuplicateSubviews = protocolVersion >= ProtocolVersion.transparencyAndCiphertextId
+
+    // Identifies a full view: the reference and, for PV`transparency`+, the key used to decrypt it.
+    type FullViewKey = (ViewReference, Option[SecureRandomness])
+
+    def subviewKey(subview: SubviewReferenceAndKey): FullViewKey = subview.subviewReference match {
+      case byCiphertextId: ByCiphertextId =>
+        (byCiphertextId, Some(subview.viewEncryptionKeyRandomness))
+      case byViewHash: ByViewHash => (byViewHash, None)
+    }
+
+    // A view is a subview of `parent` only if it is valid strictly below an ancestor of
+    // `parent`. The tag is an ancestor of the view, and the view is only used directly below
+    // `parent` (its position is checked when resolving the subview references). So the tag and
+    // `parent` are on the same path, and comparing the depths suffices.
+    def usableBelow(parent: ViewPosition)(validOnlyBelow: ViewPosition): Boolean =
+      validOnlyBelow.position.sizeCompare(parent.position.size) < 0
+
+    // A reconstructed full view, with the converted full view tree (boxed), the position
+    // below which it is valid, accounting for the views used for its descendants, and its own
+    // position.
+    final case class Converted(
+        fullView: TransactionView,
+        cs: RoseTree[C],
+        fullViewTreeBoxed: B,
+        validOnlyBelow: ViewPosition,
+        lightViewTreeBoxed: A,
+        position: ViewPosition,
+    )
+
+    val lightViewTreesBoxedInPostOrder = lightViewTrees.sortBy { case (a, _, _) =>
       lens.get(a)._1.viewPosition
     }(ViewPosition.orderViewPosition.toOrdering).reverse
 
-    // All reconstructed full views
-    val fullViewByReference = mutable.Map.empty[ViewReference, (TransactionView, RoseTree[C])]
-    // All reconstructed full view trees, boxed, paired with their view reference.
-    val allFullViewTreesInPreorderB = mutable.ListBuffer.empty[(ViewReference, B)]
-    // All light view trees, boxed, that could not be reconstructed to full view trees, due to missing descendants
+    // All reconstructed full views, in post-order. Replacing a value keeps its position.
+    val fullViewByKey = mutable.LinkedHashMap.empty[FullViewKey, Converted]
+    // All light view trees, boxed, that could not be reconstructed to full view trees, due to missing
+    // or inconsistent descendants
     val invalidLightViewTreesB = Seq.newBuilder[A]
-    // All duplicate light view trees, boxed.
-    val duplicateLightViewTreesB = Seq.newBuilder[A]
-    // All references of non-top level full view trees that could be reconstructed
-    val subviewReferencesB = Set.newBuilder[ViewReference]
+    // All further copies of a reconstructed view, boxed, paired with their view hash
+    val duplicateLightViewTreesB = mutable.ListBuffer.empty[(ViewHash, A)]
+    // The view hashes of all subviews of reconstructed full view trees
+    val subviewHashesB = Set.newBuilder[ViewHash]
+    // The keys of all converted views used as subviews of reconstructed full view trees
+    val usedSubviewKeys = mutable.Set.empty[FullViewKey]
 
-    for ((lightViewTreeBoxed, ciphertextIdO) <- lightViewTreesBoxedInPostOrder) {
-      val (lightViewTree, c) = lens.get(lightViewTreeBoxed)
-      val subviewReferences = lightViewTree.subviewReferences.toSet
-      val missingSubviews = subviewReferences -- fullViewByReference.keys
+    lightViewTreesBoxedInPostOrder.foreach {
+      case (lightViewTreeBoxed, referenceO, ownValidOnlyBelow) =>
+        val (lightViewTree, c) = lens.get(lightViewTreeBoxed)
+        val usable: ViewPosition => Boolean = usableBelow(lightViewTree.viewPosition)
+        val subviewReferences = lightViewTree.subviewReferencesAndKeys.toList
+        // A subview must sit at the position that its reference has in the parent. Otherwise, a
+        // view could be used several times, by one parent or by several, and the reconstructed
+        // views would no longer be bounded by the number of light view trees.
+        val fullSubviewsO =
+          subviewReferences.zip(TransactionSubviews.indices(subviewReferences.size)).traverse {
+            case (subview, index) =>
+              fullViewByKey
+                .get(subviewKey(subview))
+                .filter(sub =>
+                  usable(sub.validOnlyBelow) && sub.position === index +: lightViewTree.viewPosition
+                )
+          }
 
-      if (missingSubviews.isEmpty) {
-        val (fullSubviewsSeq, subviewCs) =
-          lightViewTree.subviewReferences.map(fullViewByReference).unzip
-        val fullSubviews = TransactionSubviews(fullSubviewsSeq)(protocolVersion, hashOps)
-        val fullView =
-          lightViewTree.view.tryCopy(validateKeys = true, subviews = fullSubviews)
-        val fullViewTree = FullTransactionViewTree.tryCreate(
-          lightViewTree.tree.mapUnblindedRootViews(
-            _.replace(fullView.viewHash, fullView, validateKeys = true)
-          )
-        )
-        val cs = RoseTree(c, subviewCs*)
-        val fullViewTreeBoxed = lens.replace(fullViewTree -> cs)(lightViewTreeBoxed)
+        fullSubviewsO match {
+          // A subview decrypted with the key listed in the parent always has the hash the parent
+          // committed to, unless the submitter is malicious.
+          case Some(fullSubviewsConverted)
+              if lightViewTree.view.subviewHashesConsistentWith(
+                fullSubviewsConverted.map(_.fullView.viewHash)
+              ) =>
+            val fullSubviewsSeq = fullSubviewsConverted.map(_.fullView)
+            val fullSubviews = TransactionSubviews(fullSubviewsSeq)(protocolVersion, hashOps)
+            val fullView =
+              lightViewTree.view.tryCopy(subviews = fullSubviews)
 
-        subviewReferencesB ++= subviewReferences
+            val fullViewKey: FullViewKey = referenceO match {
+              case Some(ByCiphertextIdAndKey(byCiphertextId, key)) => (byCiphertextId, Some(key))
+              case None => (ByViewHash(fullView.viewHash), None)
+            }
 
-        val fullViewReference: ViewReference = ciphertextIdO match {
-          case Some(ciphertextId) => ciphertextId
-          case None => ByViewHash(fullView.viewHash)
+            // Keeps the more restrictive tag (higher rank, i.e. deeper).
+            val validOnlyBelow =
+              NonEmpty(Seq, ownValidOnlyBelow, fullSubviewsConverted.map(_.validOnlyBelow)*)
+                .maxBy1(_.position.size)
+
+            subviewHashesB ++= fullSubviewsSeq.map(_.viewHash)
+            usedSubviewKeys ++= lightViewTree.subviewReferencesAndKeys.map(subviewKey)
+
+            def converted: Converted = {
+              val fullViewTree = FullTransactionViewTree.tryCreate(
+                lightViewTree.tree.mapUnblindedRootViews(
+                  _.replace(fullView.viewHash, fullView)
+                )
+              )
+              val cs = RoseTree(c, fullSubviewsConverted.map(_.cs)*)
+              val fullViewTreeBoxed = lens.replace(fullViewTree -> cs)(lightViewTreeBoxed)
+              Converted(
+                fullView,
+                cs,
+                fullViewTreeBoxed,
+                validOnlyBelow,
+                lightViewTreeBoxed,
+                lightViewTree.viewPosition,
+              )
+            }
+
+            fullViewByKey.get(fullViewKey) match {
+              // For PV`transparency`+, copies with the same ciphertext ID and key contain the same
+              // view, e.g. because several envelopes carry the same ciphertext. Keep the copy that
+              // is valid highest up and treat the other one as a duplicate.
+              case Some(existing)
+                  if validOnlyBelow.position.sizeCompare(existing.validOnlyBelow.position) < 0 =>
+                duplicateLightViewTreesB += (existing.fullView.viewHash -> existing.lightViewTreeBoxed)
+                fullViewByKey.update(fullViewKey, converted)
+              case Some(_) =>
+                duplicateLightViewTreesB += (fullView.viewHash -> lightViewTreeBoxed)
+              case None => fullViewByKey.update(fullViewKey, converted)
+            }
+
+          case _ => invalidLightViewTreesB += lightViewTreeBoxed
         }
-
-        if (fullViewByReference.contains(fullViewReference)) {
-          // Deduplicate views
-          duplicateLightViewTreesB += lightViewTreeBoxed
-        } else {
-          (fullViewReference -> fullViewTreeBoxed) +=: allFullViewTreesInPreorderB
-          fullViewByReference += fullViewReference -> (fullView -> cs)
-        }
-      } else {
-        invalidLightViewTreesB += lightViewTreeBoxed
-      }
     }
 
-    val allSubviewReferences = subviewReferencesB.result()
-    val allFullViewTreesInPreorder =
-      allFullViewTreesInPreorderB
-        .result()
-        .collect {
-          case (viewReference, fullViewTreeBoxed)
-              if !allSubviewReferences.contains(viewReference) =>
-            fullViewTreeBoxed
-        }
+    // A view used as a subview is not a root view.
+    val allSubviewHashes = subviewHashesB.result()
+    // For PV`transparency`+, copies of a view decrypted from a different ciphertext or with a
+    // different key (e.g., the same view re-encrypted into another envelope) are converted
+    // separately. An honest submitter encrypts each view only once, so such copies are reported as
+    // duplicates, whether the view is a subview or a root view. The copy used as a subview is kept;
+    // otherwise the first root copy is kept.
+    val (allRootsInPreorder, duplicateCopies, _) = fullViewByKey.toVector.reverseIterator
+      .foldLeft((Vector.empty[Converted], Vector.empty[A], Set.empty[ViewHash])) {
+        case (acc @ (roots, duplicates, seenRoots), (fullViewKey, converted)) =>
+          val viewHash = converted.fullView.viewHash
+          if (usedSubviewKeys.contains(fullViewKey)) acc
+          else if (!allSubviewHashes.contains(viewHash) && !seenRoots.contains(viewHash))
+            (roots :+ converted, duplicates, seenRoots + viewHash)
+          else (roots, duplicates :+ converted.lightViewTreeBoxed, seenRoots)
+      }
+    // TODO(#37121): Fix projection problem
+    val allFullViewTreesInPreorder = allRootsInPreorder.map(_.fullViewTreeBoxed)
+
+    // A duplicate is dropped silently only if both of these hold:
+    //   - it's droppable (PV`transparency`+), and
+    //   - its view was used as a subview.
+    // TODO(#37604): Copies of a root view from several envelopes may differ in their signature or
+    //  recipients. Reporting them is only seen by the nodes that received several copies.
+    val duplicateLightViewTrees = duplicateLightViewTreesB.result().collect {
+      case (viewHash, lightViewTreeBoxed)
+          if !(dropDuplicateSubviews && allSubviewHashes.contains(viewHash)) =>
+        lightViewTreeBoxed
+    }
 
     ToFullViewTreesResult(
       allFullViewTreesInPreorder,
       invalidLightViewTreesB.result().reverse,
-      duplicateLightViewTreesB.result().reverse,
+      duplicateLightViewTrees.reverse ++ duplicateCopies,
     )
   }
 
@@ -414,15 +540,15 @@ object LightTransactionViewTree
       protocolVersion: ProtocolVersion,
   ): Either[String, LightTransactionViewTree] = {
     val withBlindedSubviews =
-      tvt.view.tryCopy(validateKeys = true, subviews = tvt.view.subviews.blindFully)
+      tvt.view.tryCopy(subviews = tvt.view.subviews.blindFully)
     val genTransactionTree =
       tvt.tree.mapUnblindedRootViews(
-        _.replace(tvt.viewHash, withBlindedSubviews, validateKeys = true)
+        _.replace(tvt.viewHash, withBlindedSubviews)
       )
     // you must have one key for each subview (to be able to decrypt them)
     for {
       _ <- Either.cond(
-        subviewKeys.sizeCompare(tvt.subviewHashes) == 0,
+        subviewKeys.sizeCompare(tvt.subviewHashes) === 0,
         (),
         s"Expected ${tvt.subviewHashes.size} subview keys, but got ${subviewKeys.size}",
       )
@@ -499,5 +625,14 @@ object LightTransactionViewTree
   final case class SubviewReferenceAndKey(
       subviewReference: ViewReference,
       viewEncryptionKeyRandomness: SecureRandomness,
+  )
+
+  /** Identifies a decrypted view (PV`transparency`+) by the ciphertext that carried it and the key
+    * used to decrypt it. We have to use the key as an identifier because AES-GCM is not
+    * key-committing, the same ciphertext may decrypt to different views under different keys.
+    */
+  final case class ByCiphertextIdAndKey(
+      reference: ByCiphertextId,
+      key: SecureRandomness,
   )
 }

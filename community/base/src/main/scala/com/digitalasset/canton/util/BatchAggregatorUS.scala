@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.util
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.config.BatchAggregatorConfig
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
@@ -194,7 +195,7 @@ class BatchAggregatorUSImpl[A, B](
 
       NonEmpty.from(queueItems) match {
         case Some(queueItemsNE) =>
-          if (queueItemsNE.lengthCompare(1) == 0) {
+          if (queueItemsNE.lengthCompare(1) === 0) {
             val (tracedItem, promise) = queueItemsNE.head1
             tracedItem.withTraceContext { implicit traceContext => item =>
               promise

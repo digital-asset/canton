@@ -40,13 +40,13 @@ import com.digitalasset.canton.logging.SuppressionRule
 import com.digitalasset.canton.participant.admin.party.acsreplication.AcsReplicationAdminWorkflow
 import com.digitalasset.canton.participant.admin.workflows.java.canton.internal as M
 import com.digitalasset.canton.participant.config.{
-  AlphaAcsReplicationConfig,
+  AcsReplicationConfig,
   AlphaOnlinePartyReplicationConfig,
 }
 import com.digitalasset.canton.synchronizer.sequencer.BlockSequencerConfig.CircuitBreakerConfig
 import com.digitalasset.canton.synchronizer.sequencer.SequencerConfig.BftSequencer
 import com.digitalasset.canton.synchronizer.sequencer.config.{
-  AlphaSequencerChannelConfig,
+  SequencerChannelConfig,
   SequencerNodeConfig,
 }
 import com.digitalasset.canton.topology.transaction.ParticipantPermission
@@ -93,8 +93,8 @@ sealed trait OnlinePartyReplicationNegotiationTest
     // Enable channels on all sequencer except sequencer3 to test
     // that a usable sequencer is chosen.
     config
-      .focus(_.parameters.alphaSequencerChannelSupport)
-      .replace(Option.when(sequencer != "sequencer3")(AlphaSequencerChannelConfig()))
+      .focus(_.parameters.sequencerChannelSupport)
+      .replace(Option.when(sequencer != "sequencer3")(SequencerChannelConfig()))
 
   /** Flake prevention: Disables sequencer circuit breakers to prevent spurious test failures. In
     * resource-constrained CI environments, temporary CPU/memory throttling can trip the circuit
@@ -138,8 +138,8 @@ sealed trait OnlinePartyReplicationNegotiationTest
         ConfigTransforms.updateAllParticipantConfigs_(
           _.focus(_.parameters.alphaOnlinePartyReplicationSupport)
             .replace(Some(AlphaOnlinePartyReplicationConfig()))
-            .focus(_.parameters.alphaAcsReplicationSupport)
-            .replace(Some(AlphaAcsReplicationConfig()))
+            .focus(_.parameters.acsReplicationSupport)
+            .replace(Some(AcsReplicationConfig()))
         ),
         ConfigTransforms.updateAllSequencerConfigs(selectivelyEnableSequencerChannels),
         // Flake prevention: strip circuit breakers to prevent flaky sync rejections on slow CI runners.
@@ -475,10 +475,14 @@ sealed trait OnlinePartyReplicationNegotiationTest
 
       import scala.concurrent.duration.*
 
-      def enableFreshParty(label: String): PartyId =
+      def enableFreshParty(
+          label: String,
+          additionalSynchronizedParticipants: Seq[ParticipantReference] = Seq(),
+      ): PartyId =
         participant1.parties.enable(
           s"party-$label",
-          synchronizeParticipants = Seq(participant2, participant4),
+          synchronizeParticipants =
+            Seq(participant2, participant4) ++ additionalSynchronizedParticipants,
         )
 
       /** Creates an ACS replication proposal contract directly via the Ledger API of the target
@@ -550,15 +554,18 @@ sealed trait OnlinePartyReplicationNegotiationTest
       def testAgreementError(
           log: String,
           warningRegex: String,
-          sourceParticipant: LocalParticipantReference = participantWithParty,
-          targetParticipant: LocalParticipantReference = participantWithoutParty,
+          sourceParticipant: LocalParticipantReference,
+          targetParticipant: LocalParticipantReference,
           sequencerStringUids: Seq[String] = Seq(sequencer2.id.uid.toProtoPrimitive),
-          timestamp: CantonTimestamp = dummyTimestamp,
+          timestamp: CantonTimestamp,
           partyReplicationIdS: Option[String] = None,
+          partyIdO: Option[String] = None,
       ): Unit =
         clue(log) {
           val requestId = partyReplicationIdS.getOrElse(validOnPRId(log))
-          val partyId = enableFreshParty(log).toProtoPrimitive
+          val partyId = partyIdO.getOrElse(
+            enableFreshParty(log, Seq(sourceParticipant, targetParticipant)).toProtoPrimitive
+          )
           loggerFactory.assertEventuallyLogsSeq(SuppressionRule.LevelAndAbove(Level.WARN))(
             createProposalDirectly(
               requestId,
@@ -677,14 +684,32 @@ sealed trait OnlinePartyReplicationNegotiationTest
       testAgreementError(
         "bad-sequencer-uid",
         "None of the proposed sequencers are active on synchronizer",
+        participant1,
+        participant2,
         sequencerStringUids = Seq("wrong::sequencer"),
+        timestamp = participantWithParty.testing.fetch_synchronizer_time(daId),
+        partyIdO = Some(alice.toProtoPrimitive),
       )
 
       testProposalExceptionOnEmptySequencerUids("empty-sequencer-uids")
 
+      val partyIdNotOnSp =
+        enableFreshParty("source-participant-does-not-host-party", Seq(participantWithoutParty))
       testAgreementError(
         "source-participant-does-not-host-party",
-        "PartyToParticipant mapping for party .* doesn't exist for either source or target participant",
+        "Party .* is not hosted by source participant .* as of .*",
+        sourceParticipant = participantWithoutParty,
+        targetParticipant = participantWithParty,
+        timestamp = participantWithoutParty.testing.fetch_synchronizer_time(
+          participantWithoutParty.synchronizers.list_connected().head.synchronizerId
+        ),
+        partyIdO = Some(partyIdNotOnSp.toProtoPrimitive),
+      )
+
+      testAgreementError(
+        "replication-timestamp-in-the-future",
+        "Synchronizer .* topology is known until .* but the ACS replication of party " +
+          "party-replication-timestamp-in-the-future.* from SP .* to .* has a higher timestamp",
         sourceParticipant = participantWithoutParty,
         targetParticipant = participantWithParty,
         // timestamp after which the party is known to the synchronizer:
@@ -696,6 +721,8 @@ sealed trait OnlinePartyReplicationNegotiationTest
         "Source and target participants .* cannot match",
         sourceParticipant = participantWithParty,
         targetParticipant = participantWithParty,
+        timestamp = participantWithParty.testing.fetch_synchronizer_time(daId),
+        partyIdO = Some(alice.toProtoPrimitive),
       )
   }
 

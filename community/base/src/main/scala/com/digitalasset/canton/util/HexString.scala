@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.util
 
+import cats.syntax.eq.*
 import com.google.protobuf.ByteString
 
 /** Conversion functions to and from hex strings. */
@@ -46,10 +47,10 @@ object HexString {
       .grouped(2)
       .map(s2 =>
         for {
-          _ <- if (s2.lengthCompare(2) != 0) None else Some(())
+          _ <- if (s2.lengthCompare(2) =!= 0) None else Some(())
           b1 = Character.digit(s2.charAt(0), 16)
           b2 = Character.digit(s2.charAt(1), 16)
-          _ <- if (b1 == -1 || b2 == -1) None else Some(())
+          _ <- if (b1 === -1 || b2 === -1) None else Some(())
           b = ((b1 << 4) + b2).asInstanceOf[Byte]
         } yield b
       )

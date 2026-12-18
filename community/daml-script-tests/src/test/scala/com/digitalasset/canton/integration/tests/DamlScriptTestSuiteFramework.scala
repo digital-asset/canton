@@ -3,8 +3,8 @@
 
 package com.digitalasset.canton.integration.tests
 
+import com.digitalasset.canton.LfPackageId
 import com.digitalasset.canton.buildinfo.BuildInfo
-import com.digitalasset.canton.config
 import com.digitalasset.canton.config.RequireTypes.Port
 import com.digitalasset.canton.integration.plugins.{UseBftSequencer, UseH2}
 import com.digitalasset.canton.integration.tests.testsuite.DamlScriptTestSuite
@@ -17,16 +17,19 @@ import com.digitalasset.canton.integration.{
   SharedEnvironment,
 }
 import com.digitalasset.canton.logging.LogEntry
+import com.digitalasset.canton.participant.admin.PackageService.DarMainPackageId
+import com.digitalasset.canton.topology.transaction.VettedPackage
+import com.digitalasset.canton.util.SetupPackageVetting
 import com.digitalasset.canton.version.{InterpretationConfig, ProtocolVersion}
 import com.digitalasset.daml.lf.language.{LanguageFeaturesGenerated, LanguageVersion}
 import io.circe.*
 import io.circe.parser.*
-import monocle.macros.syntax.lens.*
 import org.apache.commons.io.FileUtils
 import org.scalatest.{Args, Assertion, BeforeAndAfterAll, Status}
 
 import java.nio.file.*
 import java.util.concurrent.atomic.AtomicReference
+import scala.concurrent.duration.DurationInt
 
 object LanguageFeatures extends LanguageFeaturesGenerated
 
@@ -49,24 +52,36 @@ abstract class DamlScriptTestSuiteFramework(
   import DamlScriptTestSuiteFramework.*
 
   registerPlugin(new UseH2(loggerFactory))
-  registerPlugin(new UseBftSequencer(loggerFactory))
-
-  private val testSuites = (firstTestSuite +: additionalTestSuites).map(testSuite =>
-    ConfiguredDamlScriptTestSuite(
-      testSuite,
-      testName = getClass.getSimpleName,
-      protocolVersion = testedProtocolVersion,
+  // Scripts submit commands one at a time, so the default minimum batch size and proposal creation
+  // delay make every sequencer send wait for a timer.
+  registerPlugin(
+    new UseBftSequencer(
+      loggerFactory,
+      minRequestsInBatch = 1,
+      availabilityMinProposalCreationDelay = 0.seconds,
     )
   )
+
+  private val testSuites: Seq[ConfiguredDamlScriptTestSuite] =
+    (firstTestSuite +: additionalTestSuites).map(testSuite =>
+      ConfiguredDamlScriptTestSuite(
+        testSuite,
+        testName = getClass.getSimpleName,
+        protocolVersion = testedProtocolVersion,
+      )
+    )
 
   // Resolve the conflict between BeforeAndAfterAll and BeforeAndAfterAllConfigMap
   override val invokeBeforeAllAndAfterAllEvenIfNoTestsAreExpected: Boolean = true
 
   private val debug = false
 
-  private val darFileUploaded: AtomicReference[Set[DamlScriptTestSuite]] = new AtomicReference(
-    Set.empty
-  )
+  if (debug) {
+    println(s"Daml project build directories for ${getClass.getSimpleName}:")
+    testSuites.foreach { testSuite =>
+      println(s"  ${testSuite.projectName}: ${testSuite.damlProjectBuildDir}")
+    }
+  }
 
   // As non-isolated daml-scripts are ran as a single batch, we use this var to cache the result of the first `dpm script --all` run
   // This allows non-isolated to then be treated as test cases on a per script ID basis
@@ -106,7 +121,7 @@ abstract class DamlScriptTestSuiteFramework(
       List("--ledger-port", port.unwrap.toString),
       List("--static-time"),
       List("--max-inbound-message-size", Int.MaxValue.toString),
-      List("--upload-dar", s"${!darFileUploaded.get().contains(testSuite)}"),
+      List("--upload-dar", "false"),
       List("--json-test-summary", outputFile.toString),
     ).flatten
     val (stdout, stderr) =
@@ -118,7 +133,6 @@ abstract class DamlScriptTestSuiteFramework(
     } yield result
     resultOrErr match {
       case Right(value) =>
-        darFileUploaded.updateAndGet(_ + testSuite)
         value
       case Left(err) =>
         scriptError(
@@ -131,24 +145,45 @@ abstract class DamlScriptTestSuiteFramework(
     }
   }
 
-  private lazy val lowerCommandTrackerDuration: ConfigTransform =
-    ConfigTransforms.updateAllParticipantConfigs_ {
-      _.focus(_.ledgerApi.commandService.defaultTrackingTimeout)
-        .replace(config.NonNegativeFiniteDuration.ofSeconds(15))
-    }
-
   private lazy val useTestingTimeService: ConfigTransform =
     ConfigTransforms.updateAllParticipantConfigs_(ConfigTransforms.useTestingTimeService)
 
+  private lazy val maybeEnableLfDev: Seq[ConfigTransform] =
+    // If any testSuite selects an LF=dev version, then Canton needs to be launched in dev mode
+    // otherwise dar uploads for LF=dev Daml projects will fail.
+    if (testSuites.exists(_.testedLanguageVersion.map(_.isDevVersion).getOrElse(false))) {
+      ConfigTransforms.enableDevVersionSupport
+    } else {
+      Seq.empty
+    }
+
   override def environmentDefinition: EnvironmentDefinition =
     EnvironmentDefinition.P1_S1M1
-      .addConfigTransforms(lowerCommandTrackerDuration)
+      .addConfigTransforms(maybeEnableLfDev*)
       .addConfigTransforms(useTestingTimeService)
       .addConfigTransforms(ConfigTransforms.useStaticTime)
       .withSetup { env =>
         import env.*
 
         participant1.synchronizers.connect_local(sequencer1, alias = daName)
+
+        val compiledTestSuites = testSuites.filter(_.testedLanguageVersion.isDefined)
+
+        // Upload the compilable testsuite DARs and vet their packages
+        SetupPackageVetting(
+          compiledTestSuites.map(_.damlProjectDarPath.toString).toSet,
+          targetTopology = Map(
+            daId -> participants.all
+              .map(
+                _ -> VettedPackage
+                  .unbounded(
+                    compiledTestSuites.flatMap(_.damlProjectPackageId)
+                  )
+                  .toSet
+              )
+              .toMap
+          ),
+        )
       }
 
   private def checkForSuccess(
@@ -425,51 +460,7 @@ object DamlScriptTestSuiteFramework {
           )
       }
 
-    val scriptIds: List[String] = {
-      def buildDamlScriptProject(): Unit = {
-        // compile the project
-        val _ = runProcess(
-          cmd = List("dpm", "build", "--output", darFilename),
-          testSuite = this,
-        )
-      }
-
-      testedLanguageVersion match {
-        case None =>
-          List.empty
-        case Some(_) =>
-          buildDamlScriptProject()
-
-          val outputFile = Files.createTempFile(
-            damlProjectBuildDir,
-            s"$projectName-script-ids",
-            ".json",
-          )
-          val cmd = List(
-            List("dpm", "script"),
-            List("--dar", darFilename),
-            List("--list-scripts-json", outputFile.toString),
-          ).flatten
-          val (stdout, stderr) = runProcess(cmd, this, ignoreExitCode = true)
-          val resultOrErr = for {
-            output <- scala.util.Try(Files.readString(outputFile)).toEither
-            json <- parse(output)
-            result <- json.as[List[String]]
-          } yield result
-          resultOrErr match {
-            case Right(value) =>
-              value
-            case Left(err) =>
-              scriptError(
-                cmd,
-                this,
-                stdout,
-                stderr,
-                s"failed to parse list script Id output: ${err.getMessage}",
-              )
-          }
-      }
-    }
+    val damlProjectDarPath: Path = Path.of(s"$damlProjectBuildDir/$darFilename")
 
     private val damlProjectScriptResultPathMap: AtomicReference[Map[Option[String], Path]] =
       new AtomicReference(Map.empty)
@@ -489,6 +480,53 @@ object DamlScriptTestSuiteFramework {
             pathMap
         }
       }(scriptId)
+
+    // All test suite members below depend on the Daml project first being successfully built
+    testedLanguageVersion.foreach { _ =>
+      runProcess(
+        cmd = List("dpm", "build", "--output", darFilename),
+        testSuite = this,
+      )
+    }
+
+    val damlProjectPackageId: Option[LfPackageId] =
+      testedLanguageVersion.map { _ =>
+        DarMainPackageId.tryFromDarPath(damlProjectDarPath).toLfPackageId
+      }
+
+    val scriptIds: List[String] = testedLanguageVersion match {
+      case None =>
+        List.empty
+      case Some(_) =>
+        val outputFile = Files.createTempFile(
+          damlProjectBuildDir,
+          s"$projectName-script-ids",
+          ".json",
+        )
+        val cmd = List(
+          List("dpm", "script"),
+          List("--dar", darFilename),
+          List("--list-scripts-json", outputFile.toString),
+        ).flatten
+        val (stdout, stderr) = runProcess(cmd, this, ignoreExitCode = true)
+        val resultOrErr = for {
+          output <- scala.util.Try(Files.readString(outputFile)).toEither
+          json <- parse(output)
+          result <- json.as[List[String]]
+        } yield result
+        resultOrErr match {
+          case Right(value) =>
+            value
+          case Left(err) =>
+            scriptError(
+              cmd,
+              this,
+              stdout,
+              stderr,
+              s"failed to parse list script Id output: ${err.getMessage}",
+            )
+        }
+    }
   }
 
   sealed abstract class ExpectedResult extends Product with Serializable {
@@ -582,7 +620,7 @@ object DamlScriptTestSuiteFramework {
          |  command: ${cmd.mkString(" ")}
          |  cause: $cause
          |  test suite: ${testSuite.projectName}
-         |  cwd: ${testSuite.damlProjectBuildDir} (switch DamlScriptId.debug to true to keep this temporary directory)
+         |  cwd: ${testSuite.damlProjectBuildDir} (switch DamlScriptTestSuiteFramework.debug to true to keep this temporary directory)
          |  DAML_VERSION=${getEnvValue("damlVersion", "<not set>")}
          |  DPM_REGISTRY=${getEnvValue("dpmRegistry", "<not set>")}
          |  stdout: $stdout

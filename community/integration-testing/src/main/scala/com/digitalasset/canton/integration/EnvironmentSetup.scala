@@ -3,17 +3,18 @@
 
 package com.digitalasset.canton.integration
 
-import com.digitalasset.canton.CloseableTest
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.config.{DefaultPorts, SharedCantonConfig, TestingConfigInternal}
 import com.digitalasset.canton.environment.{Environment, EnvironmentFactory}
 import com.digitalasset.canton.integration.plugins.{UseH2, UsePostgres}
 import com.digitalasset.canton.logging.{LogEntry, NamedLogging, SuppressingLogger}
 import com.digitalasset.canton.metrics.{MetricsFactoryType, ScopedInMemoryMetricsFactory}
+import com.digitalasset.canton.{CloseableTest, RequiresPostgres}
 import org.scalatest.concurrent.PatienceConfiguration.Timeout
 import org.scalatest.time.{Seconds, Span}
 import org.scalatest.{Assertion, BeforeAndAfterAll, Suite}
 
+import scala.util.Try
 import scala.util.control.NonFatal
 
 /** Provides an ability to create a canton environment when needed for test. Include
@@ -37,6 +38,10 @@ sealed trait EnvironmentSetup[C <: SharedCantonConfig[C], E <: Environment[C]]
 
   protected[integration] def registerPlugin(plugin: BaseEnvironmentSetupPlugin[C, E]): Unit =
     plugins = plugins :+ plugin
+
+  abstract override def tags: Map[String, Set[String]] =
+    if (plugins.exists(_.isInstanceOf[UsePostgres])) RequiresPostgres.addTo(testNames, super.tags)
+    else super.tags
 
   protected val enableAcsDigestConsistencyCheck: Boolean = true
   protected val acsDigestConsistencyCheckTimeout: Timeout = Timeout(Span(60, Seconds))
@@ -200,12 +205,15 @@ sealed trait EnvironmentSetup[C <: SharedCantonConfig[C], E <: Environment[C]]
 
   protected def manualDestroyEnvironment(environment: BaseTestConsoleEnvironment[C, E]): Unit = {
     val config = environment.actualConfig
-    plugins.foreach(_.beforeEnvironmentDestroyed(environment))
-    try {
-      environment.close()
-    } finally {
-      envDef.teardown(())
-      plugins.foreach(_.afterEnvironmentDestroyed(config))
+    val steps: Seq[() => Unit] =
+      plugins.map(plugin => () => plugin.beforeEnvironmentDestroyed(environment)) ++
+        Seq(() => environment.close(), () => envDef.teardown(())) ++
+        plugins.map(plugin => () => plugin.afterEnvironmentDestroyed(config))
+    steps.flatMap(step => Try(step()).toEither.left.toOption).distinct match {
+      case firstFailure +: laterFailures =>
+        laterFailures.foreach(firstFailure.addSuppressed)
+        throw firstFailure
+      case _ => ()
     }
   }
 
@@ -231,6 +239,7 @@ sealed trait EnvironmentSetup[C <: SharedCantonConfig[C], E <: Environment[C]]
     * this can be used for heavy tests to ensure that we have less other tests running concurrently
     */
   protected def numPermits: PositiveInt = PositiveInt.one
+
 }
 
 /** Starts an environment in a beforeAll test and uses it for all tests. Destroys it in an afterAll

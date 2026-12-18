@@ -6,6 +6,7 @@ package com.digitalasset.canton.participant.protocol.submission.routing
 import cats.data.EitherT
 import cats.syntax.bifunctor.*
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.parallel.*
 import cats.syntax.traverse.*
 import com.digitalasset.canton.LfPartyId
@@ -135,7 +136,6 @@ class TransactionRoutingProcessor(
                 wfTransaction.validatedContractPackageIds,
               ),
           )(traceContext)
-          .mapK(FutureUnlessShutdown.outcomeK)
       )
     } yield transactionSubmittedF
   }
@@ -308,7 +308,7 @@ class TransactionRoutingProcessor(
     if (inputSynchronizers.sizeCompare(2) >= 0) EitherT.rightT(true)
     else if (
       synchronizerIdO
-        .exists(targetSynchronizer => inputSynchronizers.exists(_ != targetSynchronizer))
+        .exists(targetSynchronizer => inputSynchronizers.exists(_ =!= targetSynchronizer))
     ) EitherT.rightT(true)
     else
       inputSynchronizers.toList

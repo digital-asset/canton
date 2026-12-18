@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.store.memory
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.logging.NamedLogging
@@ -36,11 +37,11 @@ trait InMemoryPrunableByTime extends PrunableByTime {
     val previousO =
       pruningStatusF.getAndAccumulate(
         Some(
-          PruningStatus(phase, timestamp, Option.when(phase == PruningPhase.Completed)(timestamp))
+          PruningStatus(phase, timestamp, Option.when(phase === PruningPhase.Completed)(timestamp))
         ),
         OptionUtil.mergeWith(_, _)(Ordering[PruningStatus].max),
       )
-    if (logger.underlying.isDebugEnabled && phase == PruningPhase.Started) {
+    if (logger.underlying.isDebugEnabled && phase === PruningPhase.Started) {
       previousO match {
         case Some(previous) if previous.timestamp > timestamp =>
           logger.debug(

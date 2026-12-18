@@ -68,9 +68,16 @@ private[apiserver] final class ApiTimeService(
     }
 
     val validatedInput: Either[StatusRuntimeException, (Instant, Instant)] = for {
-      expectedTime <- requirePresence(request.currentTime, "current_time")
-        .map(toInstant)
-      requestedTime <- requirePresence(request.newTime, "new_time").map(toInstant)
+      expectedTimeProto <- requirePresence(request.currentTime, "current_time")
+      expectedTime <- toInstant(expectedTimeProto).leftMap(err =>
+        invalidArgument(
+          s"current_time [$expectedTimeProto] is not a valid timestamp: ${err.message}"
+        )
+      )
+      requestedTimeProto <- requirePresence(request.newTime, "new_time")
+      requestedTime <- toInstant(requestedTimeProto).leftMap(err =>
+        invalidArgument(s"new_time [$requestedTimeProto] is not a valid timestamp: ${err.message}")
+      )
       _ <-
         if (!requestedTime.isBefore(expectedTime))
           Either.unit

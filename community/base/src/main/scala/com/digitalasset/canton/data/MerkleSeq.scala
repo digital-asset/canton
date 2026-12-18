@@ -3,7 +3,9 @@
 
 package com.digitalasset.canton.data
 
+import cats.Eval
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.traverse.*
 import com.digitalasset.canton.ProtoDeserializationError
 import com.digitalasset.canton.crypto.HashOps
@@ -152,6 +154,21 @@ final case class MerkleSeq[+M <: VersionedMerkleTree[?]](
       hashOps,
     )
 
+  def evalM[A <: VersionedMerkleTree[A]](f: M => Eval[A]): Eval[MerkleSeq[A]] = Eval.defer {
+    rootOrEmpty match {
+      case Some(root) =>
+        root.unwrap match {
+          case Left(hash) =>
+            Eval.now(MerkleSeq[A](Some(BlindedNode(hash)))(representativeProtocolVersion, hashOps))
+          case Right(seq) =>
+            seq
+              .evalM(f)
+              .map(newSeq => MerkleSeq(Some(newSeq))(representativeProtocolVersion, hashOps))
+        }
+      case None => Eval.now(MerkleSeq[A](None)(representativeProtocolVersion, hashOps))
+    }
+  }
+
   @transient override protected lazy val companionObj: MerkleSeq.type = MerkleSeq
 
   /** Calculates the parse depth for a tree that contains elements that may themselves contain a
@@ -250,6 +267,8 @@ object MerkleSeq
     ): MerkleSeqElement[A]
 
     def mapM[A <: VersionedMerkleTree[A]](f: M => A): MerkleSeqElement[A]
+
+    def evalM[A <: VersionedMerkleTree[A]](f: M => Eval[A]): Eval[MerkleSeqElement[A]]
 
     def toProtoV30: v30.MerkleSeqElement
   }
@@ -356,6 +375,24 @@ object MerkleSeq
       val newSecond = second.unwrap.fold(h => BlindedNode(h), _.mapM(f))
       Branch(newFirst, newSecond, representativeProtocolVersion)(hashOps)
     }
+
+    def evalM[A <: VersionedMerkleTree[A]](f: M => Eval[A]): Eval[MerkleSeqElement[A]] = {
+
+      def ev(m: MerkleTree[MerkleSeqElement[M]]): Eval[MerkleTree[MerkleSeqElement[A]]] =
+        Eval.defer(
+          m.unwrap match {
+            case Left(hash) => Eval.now(BlindedNode[MerkleSeqElement[A]](hash))
+            case Right(element) => element.evalM(f)
+          }
+        )
+
+      Eval.defer {
+        for {
+          newFirst <- ev(first)
+          newSecond <- ev(second)
+        } yield Branch(newFirst, newSecond, representativeProtocolVersion)(hashOps)
+      }
+    }
   }
 
   object Singleton extends PrettyPrintingCompanion[Singleton[VersionedMerkleTree[?]]] {
@@ -436,6 +473,17 @@ object MerkleSeq
       val newData: MerkleTree[A] = data.unwrap.fold(h => BlindedNode(h), f(_))
       Singleton(newData, representativeProtocolVersion)(hashOps)
     }
+
+    override def evalM[A <: VersionedMerkleTree[A]](f: M => Eval[A]): Eval[MerkleSeqElement[A]] =
+      Eval.defer {
+        val newData = data.unwrap match {
+          case Left(hash) => Eval.now(BlindedNode[A](hash))
+          case Right(element) => f(element)
+        }
+        newData.map[MerkleSeqElement[A]](a =>
+          Singleton[A](a, representativeProtocolVersion)(hashOps)
+        )
+      }
   }
 
   object MerkleSeqElement
@@ -645,7 +693,7 @@ object MerkleSeq
   private def mkTree[E](elements: Iterator[E], size: Int)(combine: (E, E) => E): E = {
     require(size > 0, "This method must be called with a positive size.")
 
-    if (size == 1) {
+    if (size === 1) {
       elements.next()
     } else {
       // size > 1
@@ -668,7 +716,7 @@ object MerkleSeq
   def indicesFromSeq(size: Int): Seq[MerkleSeqIndex] = {
     require(size >= 0, "A sequence cannot have negative size")
 
-    if (size == 0) Seq.empty[MerkleSeqIndex]
+    if (size === 0) Seq.empty[MerkleSeqIndex]
     else {
       val tree = mkTree[Node](Iterator.fill[Node](size)(Leaf), size)(Inner.apply)
       // enumerate all paths in the tree from left to right

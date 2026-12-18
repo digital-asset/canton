@@ -19,10 +19,13 @@ import com.digitalasset.canton.config.{
   *,
 }
 import com.digitalasset.canton.console.FeatureFlag
+import com.digitalasset.canton.crypto.{SigningAlgorithmSpec, SigningKeySpec}
 import com.digitalasset.canton.http.{JsonApiConfig, WebsocketConfig}
 import com.digitalasset.canton.participant.config.{
   AcsCommitmentConfig,
-  AlphaAcsReplicationConfig,
+  AcsReplicationConfig,
+  AcsReplicationSourceConfig,
+  AcsReplicationTargetConfig,
   AlphaOnlinePartyReplicationConfig,
   AlphaOnlinePartyReplicationTargetConfig,
   ParticipantNodeConfig,
@@ -35,13 +38,14 @@ import com.digitalasset.canton.sequencing.client.SequencerClientConfig
 import com.digitalasset.canton.synchronizer.mediator.MediatorNodeConfig
 import com.digitalasset.canton.synchronizer.sequencer.SequencerConfig.BftSequencer
 import com.digitalasset.canton.synchronizer.sequencer.config.{
-  AlphaSequencerChannelConfig,
+  SequencerChannelConfig,
   SequencerNodeConfig,
 }
 import com.digitalasset.canton.synchronizer.sequencer.{BlockSequencerConfig, SequencerConfig}
 import com.digitalasset.canton.time.{NonNegativeFiniteDuration, PositiveFiniteDuration}
 import com.digitalasset.canton.version.{ParticipantProtocolVersion, ProtocolVersion}
 import com.digitalasset.canton.{BaseTest, UniquePortGenerator, config}
+import com.digitalasset.nonempty.NonEmpty
 import com.typesafe.config.ConfigValueFactory
 import monocle.macros.syntax.lens.*
 import monocle.macros.{GenLens, GenPrism}
@@ -112,6 +116,18 @@ object ConfigTransforms {
     tmp
   }
 
+  private lazy val mlDsaDefaultSigning = {
+    val enabled = sys.env.get("CANTON_ML_DSA_DEFAULT_SIGNING").map(_.toLowerCase).contains("true")
+    if (enabled) {
+      LoggerFactory
+        .getLogger(getClass)
+        .info(
+          "CANTON_ML_DSA_DEFAULT_SIGNING is set. Using ML-DSA-65 as the default signing scheme."
+        )
+    }
+    enabled
+  }
+
   def toggleTopologyStateConsistencyChecks(enable: Boolean): ConfigTransform =
     ConfigTransforms
       .updateAllParticipantConfigs_(
@@ -130,6 +146,12 @@ object ConfigTransforms {
             .replace(enable)
         )
       )
+
+  def toggleCantonAcsConsistencyChecks(enable: Boolean): ConfigTransform =
+    ConfigTransforms.updateAllParticipantConfigs_(
+      _.focus(_.parameters.enableCantonAcsConsistencyChecks).replace(enable)
+    )
+
   val increaseTimeoutsInCI: ConfigTransform = if (BaseTest.isRunningInCI) {
     // Ensure that bounded timeouts are large enough to avoid spurious failures in CI due to resource starvation
     _.focus(_.parameters.timeouts.console.bounded)
@@ -166,9 +188,12 @@ object ConfigTransforms {
             .replace(true)
         ),
         toggleTopologyStateConsistencyChecks(nightlyExpensiveTest),
+        toggleCantonAcsConsistencyChecks(nightlyExpensiveTest),
         _.focus(_.parameters.enableAdditionalConsistencyChecks)
           .replace(true)
           .focus(_.monitoring.logging.logSlowFutures)
+          .replace(true)
+          .focus(_.monitoring.logging.capSlowFuturesLoggingAtInfo)
           .replace(true),
         enableSlowQueryLogging(),
         // turn off the warning message. can't set to None as None will simply be omitted
@@ -411,6 +436,7 @@ object ConfigTransforms {
             SessionSigningKeysConfig.enabled
           else SessionSigningKeysConfig.disabled
         ),
+        setMlDsaDefaultSigningSchemeOnNodes,
         ConfigTransforms.setAcsCommitmentSendDelay(0.0d, 0.0d),
         lowerMaxNumUpdatesBetweenDigestCheckpoints,
         disableOldAcsCommitmentProcessor,
@@ -537,6 +563,54 @@ object ConfigTransforms {
       case (_, config) => config
     }
 
+  /** Removes the ML-DSA-65 default signing scheme set by `CANTON_ML_DSA_DEFAULT_SIGNING`, so that a
+    * node falls back to the provider default.
+    *
+    * @param crypto
+    *   The crypto config of the node.
+    */
+  def dropMlDsaDefaultSigningScheme(crypto: CryptoConfig): CryptoConfig =
+    if (
+      mlDsaDefaultSigning &&
+      crypto.signing.algorithms.default.contains(SigningAlgorithmSpec.MlDsa65) &&
+      crypto.signing.keys.default.contains(SigningKeySpec.MlDsa65)
+    )
+      crypto
+        .focus(_.signing.algorithms.default)
+        .replace(None)
+        .focus(_.signing.keys.default)
+        .replace(None)
+    else crypto
+
+  /** Use ML-DSA-65 as the default signing key and algorithm spec if `CANTON_ML_DSA_DEFAULT_SIGNING`
+    * is set, the config configures neither default, allows ML-DSA-65 and has no encrypted private
+    * key store.
+    *
+    * @param crypto
+    *   The crypto config to update.
+    */
+  def setMlDsaDefaultSigningScheme(crypto: CryptoConfig): CryptoConfig =
+    if (
+      mlDsaDefaultSigning &&
+      crypto.signing.algorithms.default.isEmpty &&
+      crypto.signing.keys.default.isEmpty &&
+      crypto.signing.algorithms.allowed.forall(_.contains(SigningAlgorithmSpec.MlDsa65)) &&
+      crypto.signing.keys.allowed.forall(_.contains(SigningKeySpec.MlDsa65)) &&
+      crypto.privateKeyStore.encryption.isEmpty
+    )
+      crypto
+        .focus(_.signing.algorithms.default)
+        .replace(Some(SigningAlgorithmSpec.MlDsa65))
+        .focus(_.signing.keys.default)
+        .replace(Some(SigningKeySpec.MlDsa65))
+    else crypto
+
+  /** Applies [[setMlDsaDefaultSigningScheme]] to all nodes. */
+  def setMlDsaDefaultSigningSchemeOnNodes: ConfigTransform =
+    updateAllParticipantConfigs_(_.focus(_.crypto).modify(setMlDsaDefaultSigningScheme))
+      .compose(updateAllSequencerConfigs_(_.focus(_.crypto).modify(setMlDsaDefaultSigningScheme)))
+      .compose(updateAllMediatorConfigs_(_.focus(_.crypto).modify(setMlDsaDefaultSigningScheme)))
+
   /** Configure the environment with static time */
   def useStaticTime: ConfigTransform = {
     val newDelayLoggingThreshold = config.NonNegativeFiniteDuration.ofDays(1000)
@@ -623,6 +697,17 @@ object ConfigTransforms {
       update: ParticipantNodeConfig => ParticipantNodeConfig
   ): ConfigTransform =
     updateAllParticipantConfigs((_, participantConfig) => update(participantConfig))
+
+  def updateAllCryptoConfigs_(update: CryptoConfig => CryptoConfig): ConfigTransform =
+    updateAllParticipantConfigs((_, participantConfig) =>
+      participantConfig.focus(_.crypto).modify(update)
+    ).compose(
+      updateAllSequencerConfigs((_, sequencerConfig) =>
+        sequencerConfig.focus(_.crypto).modify(update)
+      )
+    ).compose(
+      updateAllMediatorConfigs((_, mediatorConfig) => mediatorConfig.focus(_.crypto).modify(update))
+    )
 
   def updateAllParticipantConfigs(
       update: (String, ParticipantNodeConfig) => ParticipantNodeConfig
@@ -770,9 +855,9 @@ object ConfigTransforms {
   /** For performance tests...
     */
   def disableAdditionalConsistencyChecks: ConfigTransform =
-    toggleTopologyStateConsistencyChecks(false).compose(
-      _.focus(_.parameters.enableAdditionalConsistencyChecks).replace(false)
-    )
+    toggleTopologyStateConsistencyChecks(false)
+      .compose(toggleCantonAcsConsistencyChecks(false))
+      .compose(_.focus(_.parameters.enableAdditionalConsistencyChecks).replace(false))
 
   def setParticipantMaxConnections(maxConnections: PositiveInt): ConfigTransform =
     modifyAllStorageConfigs { (nodeType, _, config) =>
@@ -994,7 +1079,7 @@ object ConfigTransforms {
   def enableAlphaOnlinePartyReplicationSupport(
       participantsWithAcsReplicationInterceptor: Map[
         String,
-        AlphaAcsReplicationConfig.TestInterceptor,
+        AcsReplicationConfig.TestInterceptor,
       ] = Map.empty,
       pauseIndexer: Boolean = true,
   ): Seq[ConfigTransform] = Seq(updateAllParticipantConfigs { case (name, config) =>
@@ -1011,31 +1096,41 @@ object ConfigTransforms {
           )
         )
       )
-      .focus(_.parameters.alphaAcsReplicationSupport)
-      .replace(Some(AlphaAcsReplicationConfig(testInterceptor = testInterceptor)))
+      .focus(_.parameters.acsReplicationSupport)
+      .replace(
+        Some(
+          AcsReplicationConfig(
+            testInterceptor = testInterceptor,
+            // Put in place batch sizes SP=10, TP=100 used for OnPR before ACS replication
+            // scale/performance tuning to avoid breaking OnPR tests.
+            source = AcsReplicationSourceConfig(
+              acsBatchSize = PositiveInt.tryCreate(10),
+              acsReaderMaxQueueSize = PositiveInt.tryCreate(100),
+            ),
+            target = AcsReplicationTargetConfig(
+              acsBatchSize = PositiveInt.tryCreate(100)
+            ),
+          )
+        )
+      )
   }) ++ Seq(
     updateAllSequencerConfigs_(
-      _.focus(_.parameters.alphaSequencerChannelSupport)
-        .replace(Some(AlphaSequencerChannelConfig()))
+      _.focus(_.parameters.sequencerChannelSupport)
+        .replace(Some(SequencerChannelConfig()))
     )
   )
 
-  def enableAlphaAcsReplicationSupport(
-      participantsWithAcsReplicationInterceptor: Map[
+  def setAcsReplicationTestInterceptors(
+      participantsWithAcsReplicationInterceptor: NonEmpty[Map[
         String,
-        AlphaAcsReplicationConfig.TestInterceptor,
-      ] = Map.empty
+        AcsReplicationConfig.TestInterceptor,
+      ]]
   ): Seq[ConfigTransform] = Seq(updateAllParticipantConfigs { case (name, config) =>
     val testInterceptor = participantsWithAcsReplicationInterceptor.get(name)
     config
-      .focus(_.parameters.alphaAcsReplicationSupport)
-      .replace(Some(AlphaAcsReplicationConfig(testInterceptor = testInterceptor)))
-  }) ++ Seq(
-    updateAllSequencerConfigs_(
-      _.focus(_.parameters.alphaSequencerChannelSupport)
-        .replace(Some(AlphaSequencerChannelConfig()))
-    )
-  )
+      .focus(_.parameters.acsReplicationSupport)
+      .modify(_.map(_.copy(testInterceptor = testInterceptor)))
+  })
 
   def setDelayLoggingThreshold(duration: config.NonNegativeFiniteDuration): ConfigTransform =
     _.focus(_.monitoring.logging.delayLoggingThreshold).replace(duration)

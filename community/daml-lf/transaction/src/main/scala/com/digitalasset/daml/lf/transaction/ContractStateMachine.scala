@@ -223,7 +223,7 @@ object ContractStateMachine {
 
   object Journal {
 
-    private[transaction] case class Impl(
+    private[transaction] final case class Impl(
         localContracts: immutable.VectorMap[ContractId, Option[GlobalKey]],
         override val inputContracts: Set[ContractId],
         internalKeyInputs: Map[GlobalKey, KeyInput],

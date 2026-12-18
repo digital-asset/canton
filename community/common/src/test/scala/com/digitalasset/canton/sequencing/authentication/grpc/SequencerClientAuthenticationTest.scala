@@ -16,6 +16,7 @@ import com.digitalasset.canton.sequencing.authentication.{
 }
 import com.digitalasset.canton.topology.{DefaultTestIdentities, SynchronizerId, UniqueIdentifier}
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.version.HasTestCloseContext
 import com.digitalasset.canton.{BaseTest, protobuf}
 import io.grpc.*
 import io.grpc.inprocess.{InProcessChannelBuilder, InProcessServerBuilder}
@@ -26,7 +27,10 @@ import org.scalatest.wordspec.FixtureAsyncWordSpec
 import java.util.concurrent.atomic.AtomicReference
 import scala.concurrent.{ExecutionContext, Future}
 
-class SequencerClientAuthenticationTest extends FixtureAsyncWordSpec with BaseTest {
+class SequencerClientAuthenticationTest
+    extends FixtureAsyncWordSpec
+    with BaseTest
+    with HasTestCloseContext {
 
   private val synchronizerId = SynchronizerId(
     UniqueIdentifier.tryFromProtoPrimitive("test::synchronizer")
@@ -66,7 +70,7 @@ class SequencerClientAuthenticationTest extends FixtureAsyncWordSpec with BaseTe
               CantonTimestamp.ofEpochSecond(100),
             )
           ),
-        false,
+        testCloseContext,
         AuthenticationTokenManagerConfig(),
         AuthenticationTokenManagerTest.mockClock,
         loggerFactory,

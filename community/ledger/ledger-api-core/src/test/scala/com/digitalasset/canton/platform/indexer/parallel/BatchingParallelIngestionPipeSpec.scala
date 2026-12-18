@@ -6,15 +6,13 @@ package com.digitalasset.canton.platform.indexer.parallel
 import com.daml.testing.utils.PekkoBeforeAndAfterAll
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.platform.indexer.parallel.BatchingParallelIngestionPipeSpec.*
+import com.digitalasset.canton.{BaseTest, HasExecutionContext}
 import org.apache.pekko.NotUsed
 import org.apache.pekko.stream.scaladsl.{Flow, Sink, Source}
-import org.scalatest.concurrent.{Eventually, ScalaFutures}
 import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
-import org.scalatest.time.{Millis, Seconds, Span}
 
 import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
-import scala.concurrent.{ExecutionContext, Future, Promise}
+import scala.concurrent.{Future, Promise}
 
 /** These tests do not depend on timing:
   *   - No stage sleeps or blocks a thread. A test holds back a stage by letting it wait for a
@@ -26,16 +24,9 @@ import scala.concurrent.{ExecutionContext, Future, Promise}
   */
 class BatchingParallelIngestionPipeSpec
     extends AnyFlatSpec
-    with Matchers
-    with ScalaFutures
-    with Eventually
-    with PekkoBeforeAndAfterAll {
-
-  // Only reached if the pipe is broken; the tests themselves take milliseconds.
-  implicit override val patienceConfig: PatienceConfig =
-    PatienceConfig(timeout = Span(30, Seconds), interval = Span(5, Millis))
-
-  private implicit val ec: ExecutionContext = system.dispatcher
+    with BaseTest
+    with PekkoBeforeAndAfterAll
+    with HasExecutionContext {
 
   behavior of "BatchingParallelIngestionPipe"
 
@@ -75,9 +66,9 @@ class BatchingParallelIngestionPipeSpec
     def tailed = run.ingestTailCalls.all.flatten.map(_.index)
 
     // Ingestion continues in parallel with the stuck element ...
-    eventually(ingested should contain(stuck + 1))
+    eventually()(ingested should contain(stuck + 1))
     // ... and everything before the stuck element reaches ingestTail ...
-    eventually(tailed should contain(stuck - 1))
+    eventually()(tailed should contain(stuck - 1))
     // ... but nothing after it.
     tailed.max shouldBe stuck - 1
     // The ingester does not run further ahead than its parallelism allows.
@@ -102,7 +93,7 @@ class BatchingParallelIngestionPipeSpec
     // Elements that left the source but have not reached contractReInsertion are in BatchN, except
     // for at most one still being handed over. So once there are MaxBatchSize + 1 of them, BatchN
     // holds a full batch. (BatchN takes one element beyond a full batch, so this is reached.)
-    eventually {
+    eventually() {
       run.contractReInsertionCalls.all should have size 1
       run.emitted.get() - run.contractReInsertionCalls.all.flatten.size should be >=
         MaxBatchSize + 1
@@ -132,7 +123,7 @@ class BatchingParallelIngestionPipeSpec
 
     // Same reasoning as for the first BatchN above, except that up to IngestionParallelism more batches can
     // wait in the ingester stage in front of the tailer.
-    eventually {
+    eventually() {
       run.batcherCalls.all.size should be >= 1
       run.dbPrepareCalls.all.size - run.batcherCalls.all.flatten.size should be >=
         MaxIngestionBatchSize + 1 + IngestionParallelism
@@ -208,11 +199,13 @@ class BatchingParallelIngestionPipeSpec
           contractReInsertionCalls.record(batch)
           contractReInsertionHook(batch).map(_ => batch)
         },
-        inputMapper = batch =>
+        persistedLedgerEnd = () => None,
+        inputMapper = { case (batch, _) =>
           Future {
             inputMapperHook()
             batch.map(value => SequencedItem(index = 0, value = value)).toList
-          },
+          }
+        },
         seqMapperZero = List(SequencedItem(index = 0, value = 0)),
         seqMapper = (previous, current) =>
           Future {

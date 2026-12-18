@@ -4,6 +4,7 @@
 package com.digitalasset.canton.crypto
 
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.ProtoDeserializationError
 import com.digitalasset.canton.logging.pretty.{
   Pretty,
@@ -12,6 +13,8 @@ import com.digitalasset.canton.logging.pretty.{
 }
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.serialization.{DefaultDeserializationError, DeterministicEncoding}
+import com.digitalasset.canton.validation.ProtoValidation
+import com.digitalasset.canton.version.ProtocolVersionValidation
 import com.google.common.annotations.VisibleForTesting
 import com.google.protobuf.ByteString
 
@@ -75,7 +78,7 @@ final case class Salt private (private val salt: ByteString, private val algorit
 
   require(!salt.isEmpty, "Salt must not be empty")
   require(
-    salt.size() == algorithm.length,
+    salt.size().toLong === algorithm.length,
     s"Salt size ${salt.size()} must match salt algorithm length ${algorithm.length}",
   )
 
@@ -98,7 +101,7 @@ object Salt extends PrettyPrintingCompanion[Salt] {
 
   private[crypto] def create(bytes: ByteString, algorithm: SaltAlgorithm): Either[SaltError, Salt] =
     Either.cond(
-      !bytes.isEmpty && bytes.size() == algorithm.length,
+      !bytes.isEmpty && bytes.size().toLong === algorithm.length,
       new Salt(bytes, algorithm),
       SaltError.InvalidSaltCreation(bytes, algorithm),
     )
@@ -129,15 +132,26 @@ object Salt extends PrettyPrintingCompanion[Salt] {
       throw new IllegalStateException(err.toString)
     )
 
-  def fromProtoV30(saltP: v30.Salt): ParsingResult[Salt] =
+  def fromProtoV30(pvv: ProtocolVersionValidation, saltP: v30.Salt): ParsingResult[Salt] =
     for {
       saltAlgorithm <- SaltAlgorithm.fromProtoOneOf("algorithm", saltP.algorithm)
-      salt <- create(saltP.salt, saltAlgorithm).leftMap(err =>
+      validatedBytes <- ProtoValidation.validateLength(
+        bytes = saltP.salt,
+        field = "salt",
+        pvv = pvv,
+        maxLength = CryptoLimits.MaxSaltSizeBytes,
+      )
+      salt <- create(validatedBytes, saltAlgorithm).leftMap(err =>
         ProtoDeserializationError.CryptoDeserializationError(
           DefaultDeserializationError(err.toString)
         )
       )
     } yield salt
+
+  // TODO(#37595): Remove backwards-compatibility bridge once downstream callers thread pvv
+  @SuppressWarnings(Array("com.digitalasset.canton.NoProtocolVersionValidation"))
+  def fromProtoV30(saltP: v30.Salt): ParsingResult[Salt] =
+    fromProtoV30(ProtocolVersionValidation.NoValidation, saltP)
 
 }
 

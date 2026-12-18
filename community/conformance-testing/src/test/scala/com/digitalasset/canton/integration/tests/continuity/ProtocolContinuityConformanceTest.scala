@@ -20,6 +20,7 @@ import com.digitalasset.canton.integration.tests.ledgerapi.SuppressionRules.{
 }
 import com.digitalasset.canton.integration.util.{TestUtils, TrafficControlUtils}
 import com.digitalasset.canton.integration.{
+  ConfigTransform,
   ConfigTransforms,
   EnvironmentDefinition,
   IsolatedEnvironments,
@@ -95,6 +96,7 @@ trait ProtocolContinuityConformanceTestMixedVersions extends ProtocolContinuityC
       externalMediators = Set("mediator1"),
       fileNameHint = this.getClass.getSimpleName,
       removeConfigPaths = ProtocolContinuityConformanceTest.removeConfigPaths,
+      configTransforms = Seq(ProtocolContinuityConformanceTest.enableExperimentalCrypto),
     )
 
   registerPlugin(external)
@@ -239,6 +241,7 @@ trait ProtocolContinuityConformanceTestPing extends ProtocolContinuityConformanc
     externalParticipants = Set("participant2"),
     fileNameHint = this.getClass.getSimpleName,
     removeConfigPaths = ProtocolContinuityConformanceTest.removeConfigPaths,
+    configTransforms = Seq(ProtocolContinuityConformanceTest.enableExperimentalCrypto),
   )
 
   registerPlugin(external)
@@ -353,6 +356,23 @@ private[continuity] object ProtocolContinuityConformanceTest {
     }
   }
 
+  /** Allows ML-DSA-65 on release nodes that only support it as an experimental scheme. Default
+    * synchronizers require ML-DSA-65.
+    */
+  private[continuity] val enableExperimentalCrypto: ConfigTransform =
+    ConfigTransforms
+      .updateAllParticipantConfigs_(_.focus(_.crypto.enableExperimental).replace(true))
+      .compose(
+        ConfigTransforms.updateAllSequencerConfigs_(
+          _.focus(_.crypto.enableExperimental).replace(true)
+        )
+      )
+      .compose(
+        ConfigTransforms.updateAllMediatorConfigs_(
+          _.focus(_.crypto.enableExperimental).replace(true)
+        )
+      )
+
   private[continuity] val removeConfigPaths: Set[(String, Option[(String, Any)])] = {
     /*
     For some unknown reason, the missing key is reported as
@@ -369,8 +389,7 @@ private[continuity] object ProtocolContinuityConformanceTest {
         s"$base.sequencer.block.circuit-breaker.messages.lsu-sequencing-test",
         // introduced with 3.5.2
         s"$base.parameters.enable-async-sequencer-logging",
-        s"$base.sequencer.block.throughput-cap.messages.confirmation-response", // Introduced with 3.6
-        s"$base.sequencer.block.throughput-cap.delayed-activation", // Introduced with 3.6
+        s"$base.sequencer.block.throughput-cap.messages", // Named settings are unknown to releases
       )
     }
 

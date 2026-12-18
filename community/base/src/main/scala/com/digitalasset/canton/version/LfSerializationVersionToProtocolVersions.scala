@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.version
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.protocol.LfSerializationVersion
 
 import scala.collection.immutable.SortedMap
@@ -47,7 +48,7 @@ object LfSerializationVersionToProtocolVersions {
       )
 
   require(
-    lfSerializationVersionToMinimumProtocolVersions.values.exists(_ == ProtocolVersion.minimum),
+    lfSerializationVersionToMinimumProtocolVersions.values.exists(_ === ProtocolVersion.minimum),
     "The minimum protocol version must support at least one LF serialization version",
   )
 

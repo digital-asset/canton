@@ -5,6 +5,7 @@ package com.digitalasset.canton.admin.api.client.commands
 
 import cats.syntax.either.*
 import com.digitalasset.canton.admin.api.client.data.StaticSynchronizerParameters as ConsoleStaticSynchronizerParameters
+import com.digitalasset.canton.protocol.StaticSynchronizerParameters
 import com.digitalasset.canton.sequencer.api.v30 as proto
 import com.digitalasset.canton.sequencer.api.v30.SequencerConnect.GetSynchronizerParametersResponse.Parameters
 import com.digitalasset.canton.sequencer.api.v30.SequencerConnectServiceGrpc.SequencerConnectServiceStub
@@ -101,16 +102,19 @@ object SequencerPublicCommands {
 
     override protected def handleResponse(
         response: proto.SequencerConnect.GetSynchronizerParametersResponse
-    ): Either[String, ConsoleStaticSynchronizerParameters] =
-      response.parameters match {
+    ): Either[String, ConsoleStaticSynchronizerParameters] = {
+      val staticSynchronizerParametersE = response.parameters match {
         case Parameters.Empty => Left("Synchronizer parameters should not be empty")
         case Parameters.V31(value) =>
-          ConsoleStaticSynchronizerParameters.fromProtoV31(value).leftMap(_.message)
+          StaticSynchronizerParameters.fromProtoV31(value).leftMap(_.message)
         case Parameters.V32(value) =>
-          ConsoleStaticSynchronizerParameters.fromProtoV32(value).leftMap(_.message)
+          StaticSynchronizerParameters.fromProtoV32(value).leftMap(_.message)
         case Parameters.V33(value) =>
-          ConsoleStaticSynchronizerParameters.fromProtoV33(value).leftMap(_.message)
+          StaticSynchronizerParameters.fromProtoV33(value).leftMap(_.message)
       }
+
+      staticSynchronizerParametersE.map(ConsoleStaticSynchronizerParameters.fromInternal)
+    }
   }
 
 }

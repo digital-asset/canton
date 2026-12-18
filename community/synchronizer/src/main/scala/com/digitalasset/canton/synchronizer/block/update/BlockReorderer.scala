@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.block.update
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.sequencing.protocol.SubmissionRequestType
@@ -75,7 +76,7 @@ object BlockReorderer {
         // the output timestamp may be lower or equal to the max timestamp of the input events
         if (consistencyChecks) {
           ErrorUtil.requireState(
-            result.map(_.value.timestamp).minOption == events.map(_.value.timestamp).minOption,
+            result.map(_.value.timestamp).minOption === events.map(_.value.timestamp).minOption,
             "min values mismatch!",
           )
         }

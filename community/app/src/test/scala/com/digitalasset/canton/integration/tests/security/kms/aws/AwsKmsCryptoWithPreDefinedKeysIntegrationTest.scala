@@ -13,7 +13,7 @@ import com.digitalasset.canton.integration.tests.security.kms.KmsCryptoWithPreDe
   * Consequently keys must be registered in Canton and nodes MUST be manually initialized.
   */
 @RequiresExternalKms
-class AwsKmsCryptoWithPreDefinedKeysReferenceIntegrationTestAllNodes
+class AwsKmsCryptoWithPreDefinedKeysIntegrationTestAllNodes
     extends CryptoIntegrationTest(
       AwsKmsCryptoIntegrationTestBase.defaultAwsKmsCryptoConfig
     )
@@ -37,7 +37,7 @@ class AwsKmsCryptoWithPreDefinedKeysReferenceIntegrationTestAllNodes
   * participant node MUST be manually initialized.
   */
 @RequiresExternalKms
-class AwsKmsCryptoWithPreDefinedCrossAccountKeysReferenceIntegrationTest
+class AwsKmsCryptoWithPreDefinedCrossAccountKeysIntegrationTest
     extends CryptoIntegrationTest(
       AwsKmsCryptoIntegrationTestBase.defaultAwsKmsCryptoConfig
     )
@@ -68,7 +68,7 @@ class AwsKmsCryptoWithPreDefinedCrossAccountKeysReferenceIntegrationTest
   * unexpected shutdown.
   */
 @RequiresExternalKms
-class AwsKmsCryptoWithPreDefinedKeysReferenceIntegrationTestPostgres
+class AwsKmsCryptoWithPreDefinedKeysIntegrationTestPostgres
     extends CryptoIntegrationTest(
       AwsKmsCryptoIntegrationTestBase.defaultAwsKmsCryptoConfig
     )

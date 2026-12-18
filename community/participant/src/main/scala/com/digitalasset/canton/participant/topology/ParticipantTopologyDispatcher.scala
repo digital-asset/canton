@@ -5,6 +5,7 @@ package com.digitalasset.canton.participant.topology
 
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.parallel.*
 import com.daml.nameof.NameOf.functionFullName
 import com.digitalasset.canton.SynchronizerAlias
@@ -448,7 +449,7 @@ private class SynchronizerOnboardingOutbox(
           )
       )
       wrongSynchronizer = applicable.map(_.mapping).collect {
-        case cert: SynchronizerTrustCertificate if cert.synchronizerId != psid.logical =>
+        case cert: SynchronizerTrustCertificate if cert.synchronizerId =!= psid.logical =>
           cert.synchronizerId
       }
       _ <- EitherT.fromEither[FutureUnlessShutdown](

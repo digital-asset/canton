@@ -4,11 +4,11 @@
 package com.digitalasset.canton.ledger.api.messages.update
 
 import com.digitalasset.canton.data.Offset
-import com.digitalasset.canton.ledger.api.UpdateFormat
+import com.digitalasset.canton.ledger.api.{FilterType, UpdateFormat}
 
 final case class GetUpdatesRequest(
     startExclusive: Option[Offset],
     endInclusive: Option[Offset],
-    updateFormat: UpdateFormat,
+    updateFormat: UpdateFormat[FilterType],
     descendingOrder: Boolean,
 )

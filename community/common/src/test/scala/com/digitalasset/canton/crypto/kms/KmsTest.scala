@@ -19,6 +19,7 @@ import com.digitalasset.canton.crypto.kms.KmsError.{
   KmsDecryptError,
   KmsDeleteKeyError,
   KmsEncryptError,
+  KmsInvalidCiphertextError,
   KmsSignError,
 }
 import com.digitalasset.canton.crypto.provider.jce.JcePureCrypto
@@ -73,6 +74,11 @@ trait KmsTest extends BaseTest with BeforeAndAfterAll {
 
   // Keep one KMS for all the tests
   protected lazy val defaultKms: KmsType = newKms(defaultKmsConfig)
+
+  /** Whether this KMS positively reports a malformed ciphertext as [[KmsInvalidCiphertextError]]
+    * (true) or only as a generic [[KmsDecryptError]] (false).
+    */
+  protected def reportsInvalidCiphertext: Boolean
 
   protected def newKms(config: KmsType#Config): KmsType
 
@@ -439,6 +445,40 @@ trait KmsTest extends BaseTest with BeforeAndAfterAll {
         signingKey <- kmsSigningKey.failOnShutdown
         _ <- signVerifyTest(fixture.pureCrypto, fixture.kms, signingKey).failOnShutdown
       } yield succeed
+    }
+
+    "fail with the right error class if we asymmetrically decrypt a malformed ciphertext" in {
+      fixture =>
+        for {
+          asymmetricKey <- kmsAsymmetricEncryptionKey.failOnShutdown
+          // A 256-byte blob that is not a valid ciphertext for the key
+          malformed = ByteString256.tryCreate(ByteString.copyFrom(Array.fill(256)(1.toByte)))
+          result <- fixture.kms
+            .decryptAsymmetric(
+              asymmetricKey.keyId,
+              malformed,
+              asymmetricKey.encryptionAlgorithmSpec,
+            )
+            .value
+            .failOnShutdown
+        } yield {
+          if (reportsInvalidCiphertext) result.left.value shouldBe a[KmsInvalidCiphertextError]
+          else result.left.value shouldBe a[KmsDecryptError]
+        }
+    }
+
+    "not report an invalid ciphertext error if the key is wrong" in { fixture =>
+      for {
+        asymmetricKey <- kmsAsymmetricEncryptionKey.failOnShutdown
+        ciphertext = ByteString256.tryCreate(ByteString.copyFrom(Array.fill(256)(1.toByte)))
+        result <- fixture.kms
+          .decryptAsymmetric(kmsKeyIdWrong, ciphertext, asymmetricKey.encryptionAlgorithmSpec)
+          .value
+          .failOnShutdown
+      } yield {
+        // A misconfigured key is a local failure and must never look like a bad ciphertext
+        result.left.value shouldBe a[KmsDecryptError]
+      }
     }
 
     "fail if we sign with an invalid key" in { fixture =>

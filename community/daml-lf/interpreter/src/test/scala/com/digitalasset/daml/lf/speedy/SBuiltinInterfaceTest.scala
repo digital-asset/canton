@@ -21,6 +21,7 @@ import org.scalatest.freespec.AnyFreeSpec
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.prop.TableDrivenPropertyChecks
 
+import scala.annotation.nowarn
 import scala.collection.immutable.ArraySeq
 import scala.util.{Failure, Success, Try}
 
@@ -35,6 +36,7 @@ class SBuiltinInterfaceTestDevLf
       Compiler.Config.Dev,
     )
 
+@nowarn("msg=match may not be exhaustive")
 class SBuiltinInterfaceUpgradeImplementationTest
     extends AnyFreeSpec
     with Matchers
@@ -211,6 +213,7 @@ class SBuiltinInterfaceUpgradeImplementationTest
   }
 }
 
+@nowarn("msg=match may not be exhaustive")
 class SBuiltinInterfaceUpgradeViewTest
     extends AnyFreeSpec
     with Matchers
@@ -434,6 +437,7 @@ class SBuiltinInterfaceUpgradeViewTest
   }
 }
 
+@nowarn("msg=match may not be exhaustive")
 class SBuiltinInterfaceTest(languageVersion: LanguageVersion, compilerConfig: Compiler.Config)
     extends AnyFreeSpec
     with Matchers
@@ -597,6 +601,7 @@ class SBuiltinInterfaceTest(languageVersion: LanguageVersion, compilerConfig: Co
   }
 }
 
+@nowarn("msg=match may not be exhaustive")
 final class SBuiltinInterfaceTestHelpers(
     val languageVersion: LanguageVersion,
     val compilerConfig: Compiler.Config,

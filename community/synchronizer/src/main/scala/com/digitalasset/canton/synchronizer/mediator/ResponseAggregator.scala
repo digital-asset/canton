@@ -4,6 +4,7 @@
 package com.digitalasset.canton.synchronizer.mediator
 
 import cats.data.OptionT
+import cats.syntax.eq.*
 import com.daml.metrics.api.MetricHandle.Timer
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.LfPartyId
@@ -21,6 +22,7 @@ import com.digitalasset.canton.topology.client.TopologySnapshot
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.ShowUtil.*
 import com.digitalasset.canton.util.{ErrorUtil, MonadUtil}
+import com.digitalasset.canton.version.ProtocolVersion
 import pprint.Tree
 
 import java.util.concurrent.TimeUnit
@@ -65,6 +67,7 @@ trait ResponseAggregator extends HasLoggerName with Product with Serializable {
       confirmationResponses: ConfirmationResponses,
       topologySnapshot: TopologySnapshot,
       batchingConfig: BatchingConfig,
+      protocolVersion: ProtocolVersion,
   )(implicit
       loggingContext: NamedLoggingContext,
       ec: ExecutionContext,
@@ -82,6 +85,7 @@ trait ResponseAggregator extends HasLoggerName with Product with Serializable {
             confirmationResponses.sender,
             topologySnapshot,
             batchingConfig,
+            protocolVersion,
           )
         case Some(aggregation) =>
           aggregation
@@ -92,6 +96,7 @@ trait ResponseAggregator extends HasLoggerName with Product with Serializable {
               confirmationResponses.sender,
               topologySnapshot,
               batchingConfig,
+              protocolVersion,
             )
             .map(_.orElse(Some(aggregation)))
       }
@@ -104,6 +109,7 @@ trait ResponseAggregator extends HasLoggerName with Product with Serializable {
       sender: ParticipantId,
       topologySnapshot: TopologySnapshot,
       batchingConfig: BatchingConfig,
+      protocolVersion: ProtocolVersion,
   )(implicit
       loggingContext: NamedLoggingContext,
       ec: ExecutionContext,
@@ -186,7 +192,7 @@ trait ResponseAggregator extends HasLoggerName with Product with Serializable {
 
     for {
       _ <- OptionT.fromOption[FutureUnlessShutdown](
-        if (request.rootHash == rootHash) Some(())
+        if (request.rootHash === rootHash) Some(())
         else {
           val cause =
             show"Received a confirmation response at $responseTimestamp by $sender for request $requestId with an invalid root hash $rootHash instead of ${request.rootHash}. Discarding response..."

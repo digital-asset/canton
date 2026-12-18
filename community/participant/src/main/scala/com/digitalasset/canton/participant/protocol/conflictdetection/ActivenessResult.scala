@@ -5,7 +5,6 @@ package com.digitalasset.canton.participant.protocol.conflictdetection
 
 import com.digitalasset.canton.logging.pretty.{
   Pretty,
-  PrettyPrinting,
   PrettyPrintingCompanion,
   PrettyPrintingFromCompanion,
 }
@@ -66,7 +65,7 @@ private[conflictdetection] final case class ActivenessCheckResult[
     notActive: Map[Key, Status],
     priorStates: Map[Key, Option[Status]],
 )(implicit val prettyK: Pretty[Key])
-    extends PrettyPrinting {
+    extends PrettyPrintingFromCompanion {
 
   private[conflictdetection] def isEmpty: Boolean = isSuccessful && priorStates.isEmpty
 
@@ -76,12 +75,23 @@ private[conflictdetection] final case class ActivenessCheckResult[
   def isSuccessful: Boolean =
     alreadyLocked.isEmpty && notFresh.isEmpty && unknown.isEmpty && notFree.isEmpty && notActive.isEmpty
 
-  override protected def pretty: Pretty[ActivenessCheckResult.this.type] = prettyOfClass(
-    paramIfNonEmpty("alreadyLocked", _.alreadyLocked),
-    paramIfNonEmpty("notFresh", _.notFresh),
-    paramIfNonEmpty("unknown", _.unknown),
-    paramIfNonEmpty("notFree", _.notFree),
-    paramIfNonEmpty("notActive", _.notActive),
-    paramIfNonEmpty("priorStates", _.priorStates),
-  )
+  override def prettyCompanion: PrettyPrintingCompanion[ActivenessCheckResult[?, ?]] =
+    ActivenessCheckResult
+}
+
+private[conflictdetection] object ActivenessCheckResult
+    extends PrettyPrintingCompanion[ActivenessCheckResult[?, ?]] {
+  // The evidence for `Key` is only available on the instance
+  override protected val pretty: Pretty[ActivenessCheckResult[?, ?]] = {
+    case result: ActivenessCheckResult[k, s] =>
+      implicit val prettyKey: Pretty[k] = result.prettyK
+      prettyOfClass[ActivenessCheckResult[k, s]](
+        paramIfNonEmpty("alreadyLocked", _.alreadyLocked),
+        paramIfNonEmpty("notFresh", _.notFresh),
+        paramIfNonEmpty("unknown", _.unknown),
+        paramIfNonEmpty("notFree", _.notFree),
+        paramIfNonEmpty("notActive", _.notActive),
+        paramIfNonEmpty("priorStates", _.priorStates),
+      ).treeOf(result)
+  }
 }

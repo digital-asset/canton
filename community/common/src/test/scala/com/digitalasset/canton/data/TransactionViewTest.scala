@@ -6,7 +6,7 @@ package com.digitalasset.canton.data
 import cats.syntax.either.*
 import com.digitalasset.canton.ProtoDeserializationError.NestingTooDeep
 import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
-import com.digitalasset.canton.crypto.{HashOps, Salt, TestSalt}
+import com.digitalasset.canton.crypto.{HashOps, Salt, TestHash, TestSalt}
 import com.digitalasset.canton.data.ViewParticipantData.InvalidViewParticipantData
 import com.digitalasset.canton.logging.NamedLoggingContext
 import com.digitalasset.canton.protocol.*
@@ -731,7 +731,14 @@ final class TransactionViewTest
         ).value
 
         ViewParticipantData
-          .fromByteString(testedProtocolVersion, (hashOps, testedProtocolVersion))(
+          .fromByteString(
+            testedProtocolVersion,
+            ViewParticipantDataDeserializationContext(
+              hashOps,
+              testedProtocolVersion,
+              testedTransactionLimits,
+            ),
+          )(
             vpd.getCryptographicEvidence
           )
           .map(_.unwrap) shouldBe Right(Right(vpd))
@@ -763,7 +770,14 @@ final class TransactionViewTest
         ).value
 
         ViewParticipantData
-          .fromByteString(testedProtocolVersion, (hashOps, testedProtocolVersion))(
+          .fromByteString(
+            testedProtocolVersion,
+            ViewParticipantDataDeserializationContext(
+              hashOps,
+              testedProtocolVersion,
+              testedTransactionLimits,
+            ),
+          )(
             vpd.getCryptographicEvidence
           )
           .map(_.unwrap) shouldBe Right(Right(vpd))
@@ -783,7 +797,14 @@ final class TransactionViewTest
         ).value
 
         ViewParticipantData
-          .fromByteString(testedProtocolVersion, (hashOps, testedProtocolVersion))(
+          .fromByteString(
+            testedProtocolVersion,
+            ViewParticipantDataDeserializationContext(
+              hashOps,
+              testedProtocolVersion,
+              testedTransactionLimits,
+            ),
+          )(
             vpd.getCryptographicEvidence
           )
           .map(_.unwrap) shouldBe Right(Right(vpd))
@@ -822,7 +843,14 @@ final class TransactionViewTest
         ).value
 
         ViewParticipantData
-          .fromByteString(testedProtocolVersion, (hashOps, testedProtocolVersion))(
+          .fromByteString(
+            testedProtocolVersion,
+            ViewParticipantDataDeserializationContext(
+              hashOps,
+              testedProtocolVersion,
+              testedTransactionLimits,
+            ),
+          )(
             vpd.getCryptographicEvidence
           )
           .map(_.unwrap) shouldBe Right(Right(vpd))
@@ -864,6 +892,7 @@ final class TransactionViewTest
         ViewParticipantData.ViewExternalCallResult
           .fromProtoV32(
             testedProtocolVersionValidation,
+            testedTransactionLimits,
             externalCallResultProto(exerciseIndex = -1),
           )
           .left
@@ -874,7 +903,11 @@ final class TransactionViewTest
 
       "reject an external call result with negative call_index" in {
         ViewParticipantData.ViewExternalCallResult
-          .fromProtoV32(testedProtocolVersionValidation, externalCallResultProto(callIndex = -1))
+          .fromProtoV32(
+            testedProtocolVersionValidation,
+            testedTransactionLimits,
+            externalCallResultProto(callIndex = -1),
+          )
           .left
           .value should matchPattern {
           case ProtoDeserializationError.InvariantViolation(Some("call_index"), _) =>
@@ -956,6 +989,36 @@ final class TransactionViewTest
           ),
         )(bytes) shouldBe Left(NestingTooDeep(expected))
       }
+
+      "allow the hash to be replaced in deep trees" in {
+
+        val actualDepth = 10000
+
+        val initView: TransactionView = TransactionView.tryCreate(hashOps)(
+          viewCommonData = BlindedNode[ViewCommonData](RootHash(TestHash.digest("common-data"))),
+          viewParticipantData =
+            BlindedNode[ViewParticipantData](RootHash(TestHash.digest("view-participant-data"))),
+          subviews = TransactionSubviews.empty(testedProtocolVersion, hashOps),
+          protocolVersion = testedProtocolVersion,
+        )
+
+        val deepView = (1 to actualDepth).foldLeft(initView) { (view, i) =>
+          TransactionView.tryCreate(hashOps)(
+            viewCommonData =
+              BlindedNode[ViewCommonData](RootHash(TestHash.digest(s"common-data-$i"))),
+            viewParticipantData = BlindedNode[ViewParticipantData](
+              RootHash(TestHash.digest(s"view-participant-data-$i"))
+            ),
+            subviews = TransactionSubviews(Seq(view))(testedProtocolVersion, hashOps),
+            protocolVersion = testedProtocolVersion,
+          )
+        }
+
+        deepView.replace(initView.viewHash, initView)
+        succeed
+
+      }
+
     }
   }
 }

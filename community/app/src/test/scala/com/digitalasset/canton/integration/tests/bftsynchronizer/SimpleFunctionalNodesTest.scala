@@ -7,7 +7,7 @@ import com.digitalasset.canton.concurrent.Threading
 import com.digitalasset.canton.config
 import com.digitalasset.canton.console.CommandFailure
 import com.digitalasset.canton.crypto.SigningKeyUsage
-import com.digitalasset.canton.integration.plugins.{UseBftSequencer, UseH2, UsePostgres}
+import com.digitalasset.canton.integration.plugins.{UseBftSequencer, UseH2}
 import com.digitalasset.canton.integration.{
   CommunityIntegrationTest,
   ConfigTransforms,
@@ -20,10 +20,13 @@ import com.digitalasset.canton.topology.transaction.DelegationRestriction.CanSig
 
 import scala.concurrent.duration.*
 
-trait SimpleFunctionalNodesTest
+final class SimpleFunctionalNodesTestH2
     extends CommunityIntegrationTest
     with SharedEnvironment
     with NodeTestingUtils {
+
+  registerPlugin(new UseH2(loggerFactory))
+  registerPlugin(new UseBftSequencer(loggerFactory))
 
   private val topologyTransactionRegistrationTimeout =
     config.NonNegativeFiniteDuration.tryFromDuration(5.seconds)
@@ -124,14 +127,4 @@ trait SimpleFunctionalNodesTest
     )
   }
 
-}
-
-class SimpleFunctionalNodesTestH2 extends SimpleFunctionalNodesTest {
-  registerPlugin(new UseH2(loggerFactory))
-  registerPlugin(new UseBftSequencer(loggerFactory))
-}
-
-class SimpleFunctionalNodesTestPostgres extends SimpleFunctionalNodesTest {
-  registerPlugin(new UsePostgres(loggerFactory))
-  registerPlugin(new UseBftSequencer(loggerFactory))
 }

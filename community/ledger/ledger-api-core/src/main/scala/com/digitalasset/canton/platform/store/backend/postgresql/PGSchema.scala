@@ -11,22 +11,21 @@ import com.digitalasset.canton.platform.store.backend.common.{
   Schema,
   Table,
 }
-import com.digitalasset.canton.platform.store.interning.StringInterning
 
 private[postgresql] object PGSchema {
   private val PGFieldStrategy = new FieldStrategy {
     override def stringArray[From](
-        extractor: StringInterning => From => Iterable[String]
+        extractor: From => Iterable[String]
     ): Field[From, Iterable[String], ?] =
       PGStringArray(extractor)
 
     override def smallint[From](
-        extractor: StringInterning => From => Int
+        extractor: From => Int
     ): Field[From, Int, ?] =
       PGSmallint(extractor)
 
     override def smallintOptional[From](
-        extractor: StringInterning => From => Option[Int]
+        extractor: From => Option[Int]
     ): Field[From, Option[Int], ?] =
       PGSmallintOptional(extractor)
 

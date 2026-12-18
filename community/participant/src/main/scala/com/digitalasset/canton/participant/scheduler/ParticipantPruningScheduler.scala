@@ -6,6 +6,7 @@ package com.digitalasset.canton.participant.scheduler
 import cats.Eval
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.daml.grpc.adapter.ExecutionSequencerFactory
 import com.digitalasset.canton.auth.CantonAdminTokenDispenser
 import com.digitalasset.canton.concurrent.ExecutionContextIdlenessExecutorService
@@ -151,7 +152,7 @@ final class ParticipantPruningScheduler(
               s"Pruned $internally up to offset $offsetToPruneUpTo ($pruneUpTo), submission id $submissionId"
             )
             // Done if we pruned up to the retention offset.
-            if (offsetDone.forall(_ == offsetToPruneUpTo)) Done else MoreWorkToPerform
+            if (offsetDone.forall(_ === offsetToPruneUpTo)) Done else MoreWorkToPerform
           }
 
           def pruneViaLedgerApi()

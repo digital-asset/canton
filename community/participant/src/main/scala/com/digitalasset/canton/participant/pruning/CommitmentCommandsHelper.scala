@@ -32,6 +32,7 @@ import com.digitalasset.canton.version.{
   HasVersionedWrapper,
   ProtoVersion,
   ProtocolVersion,
+  ProtocolVersionValidation,
 }
 import com.digitalasset.canton.{ProtoDeserializationError, ReassignmentCounter}
 import com.digitalasset.daml.lf.data.Bytes
@@ -41,7 +42,7 @@ import upickle.default.*
 
 import java.util.Base64
 import scala.annotation.unused
-import scala.concurrent.{ExecutionContext, Future}
+import scala.concurrent.ExecutionContext
 
 @SuppressWarnings(Array("org.wartremover.warts.Null"))
 object JsonCodecs {
@@ -74,10 +75,17 @@ object JsonCodecs {
       s => ReassignmentCounter(s.toLong),
     )
 
+  // Reads back the JSON the console writes from its own participant's inspection response.
+  @SuppressWarnings(Array("com.digitalasset.canton.NoProtocolVersionValidation"))
   implicit val reassignmentIdRW: ReadWriter[ReassignmentId] =
     readwriter[String].bimap[ReassignmentId](
       reassignmentId => reassignmentId.toProtoPrimitive,
-      ReassignmentId.tryCreate,
+      s =>
+        ReassignmentId
+          .fromProtoPrimitive(s, ProtocolVersionValidation.NoValidation)
+          .valueOr(err =>
+            throw new IllegalArgumentException(s"Invalid ReassignmentId: ${err.message}")
+          ),
     )
 }
 
@@ -104,7 +112,9 @@ object CommitmentContractMetadata
     ]
     with PrettyPrintingCompanion[CommitmentContractMetadata] {
   import JsonCodecs.*
-  @SuppressWarnings(Array("org.wartremover.warts.Null", "org.wartremover.warts.Var"))
+  @SuppressWarnings(
+    Array("org.wartremover.warts.Equals", "org.wartremover.warts.Null", "org.wartremover.warts.Var")
+  )
   implicit val rw: ReadWriter[CommitmentContractMetadata] = macroRW
 
   override def supportedProtoVersions: SupportedProtoVersions =
@@ -139,11 +149,11 @@ object CommitmentContractMetadata
   ): CompareCmtContracts = {
     // check that there are no contract id duplicates in each seq
     val localMap = localContracts.map(cmt => cmt.cid -> cmt.reassignmentCounter).toMap
-    require(localMap.keys.sizeIs == localContracts.size, "Duplicate contract ids in local sequence")
+    require(localMap.keys.size === localContracts.size, "Duplicate contract ids in local sequence")
 
     val remoteMap = remoteContracts.map(cmt => cmt.cid -> cmt.reassignmentCounter).toMap
     require(
-      remoteMap.keys.sizeIs == remoteContracts.size,
+      remoteMap.keys.size === remoteContracts.size,
       "Duplicate contract ids in remote sequence",
     )
 
@@ -151,7 +161,7 @@ object CommitmentContractMetadata
     val (_, cidsOnlyRemote) = remoteMap.keys.partition(cid => localMap.contains(cid))
 
     val (_sameContracts, diffReassignmentCounters) =
-      cidsInBoth.partition(cid => localMap(cid) == remoteMap(cid))
+      cidsInBoth.partition(cid => localMap(cid) === remoteMap(cid))
 
     CompareCmtContracts(cidsOnlyLocal.toSeq, cidsOnlyRemote.toSeq, diffReassignmentCounters.toSeq)
   }
@@ -178,7 +188,9 @@ final case class CompareCmtContracts(
 
 object CompareCmtContracts {
   import JsonCodecs.*
-  @SuppressWarnings(Array("org.wartremover.warts.Null", "org.wartremover.warts.Var"))
+  @SuppressWarnings(
+    Array("org.wartremover.warts.Equals", "org.wartremover.warts.Null", "org.wartremover.warts.Var")
+  )
   implicit val rw: ReadWriter[CompareCmtContracts] = macroRW
 
   def readFromFile(filename: String): CompareCmtContracts = {
@@ -212,7 +224,9 @@ object CommitmentInspectContract
     extends HasVersionedMessageCompanion[CommitmentInspectContract]
     with PrettyPrintingCompanion[CommitmentInspectContract] {
   import JsonCodecs.*
-  @SuppressWarnings(Array("org.wartremover.warts.Null", "org.wartremover.warts.Var"))
+  @SuppressWarnings(
+    Array("org.wartremover.warts.Equals", "org.wartremover.warts.Null", "org.wartremover.warts.Var")
+  )
   implicit val rw: ReadWriter[CommitmentInspectContract] = macroRW
 
   override def supportedProtoVersions: SupportedProtoVersions =
@@ -323,13 +337,9 @@ object CommitmentInspectContract
                   }
               }
             case _change: ActivenessChangeDetail.HasReassignmentCounter =>
-              FutureUnlessShutdown.outcomeF(
-                Future.successful(ContractCreated(): ContractState)
-              )
+              FutureUnlessShutdown.pure(ContractCreated(): ContractState)
             case _ =>
-              FutureUnlessShutdown.outcomeF(
-                Future.successful(ContractArchived(): ContractState)
-              )
+              FutureUnlessShutdown.pure(ContractArchived(): ContractState)
           }
         }.sequence
       }
@@ -355,7 +365,7 @@ object CommitmentInspectContract
             .map { case (cid2, changes2) => cid2 -> changes2.lastOption }
             .filter { case (_cid3, changes3) =>
               changes3.exists(c =>
-                c._2.name == ActivenessChangeDetail.create || c._2.name == ActivenessChangeDetail.assign
+                c._2.name === ActivenessChangeDetail.create || c._2.name === ActivenessChangeDetail.assign
               )
             }
         )
@@ -524,7 +534,9 @@ object ContractStateOnSynchronizer
     ]
     with PrettyPrintingCompanion[ContractStateOnSynchronizer] {
   import JsonCodecs.*
-  @SuppressWarnings(Array("org.wartremover.warts.Null", "org.wartremover.warts.Var"))
+  @SuppressWarnings(
+    Array("org.wartremover.warts.Equals", "org.wartremover.warts.Null", "org.wartremover.warts.Var")
+  )
   implicit val rw: ReadWriter[ContractStateOnSynchronizer] = macroRW
 
   override def supportedProtoVersions: SupportedProtoVersions =
@@ -594,6 +606,7 @@ object ContractCreated
     ]
     with PrettyPrintingCompanion[ContractCreated] {
 
+  @SuppressWarnings(Array("org.wartremover.warts.Equals"))
   implicit val rw: ReadWriter[ContractCreated] = macroRW
 
   override def supportedProtoVersions: SupportedProtoVersions =
@@ -640,7 +653,9 @@ object ContractAssigned
     ]
     with PrettyPrintingCompanion[ContractAssigned] {
   import JsonCodecs.*
-  @SuppressWarnings(Array("org.wartremover.warts.Null", "org.wartremover.warts.Var"))
+  @SuppressWarnings(
+    Array("org.wartremover.warts.Equals", "org.wartremover.warts.Null", "org.wartremover.warts.Var")
+  )
   implicit val rw: ReadWriter[ContractAssigned] = macroRW
 
   override def supportedProtoVersions: SupportedProtoVersions =
@@ -659,7 +674,10 @@ object ContractAssigned
     val reassignmentIdE = assigned.reassignmentId match {
       case Some(reassignmentId) =>
         for {
-          reassignmentId <- ReassignmentId.fromProtoPrimitive(reassignmentId.id)
+          reassignmentId <- ReassignmentId.fromProtoPrimitive(
+            reassignmentId.id,
+            ProtocolVersionValidation.AlwaysValidation,
+          )
         } yield Some(reassignmentId)
       case None => Right(None: Option[ReassignmentId])
     }
@@ -680,7 +698,7 @@ final case class ContractUnassigned(
     // the reassignment counter the contract had on the source synchronizer *before* the reassignment op
     // it represents the transfer data reassignment counter - 1
     reassignmentCounterSrc: ReassignmentCounter,
-    // None if the assignation was changed usign the repair service, or if the transfer store has been pruned
+    // None if the assignation was changed using the repair service, or if the transfer store has been pruned
     reassignmentId: Option[ReassignmentId],
 ) extends ContractInactive
     with HasVersionedWrapper[ContractUnassigned] {
@@ -703,7 +721,9 @@ object ContractUnassigned
     extends HasVersionedMessageCompanion[ContractUnassigned]
     with PrettyPrintingCompanion[ContractUnassigned] {
   import JsonCodecs.*
-  @SuppressWarnings(Array("org.wartremover.warts.Null", "org.wartremover.warts.Var"))
+  @SuppressWarnings(
+    Array("org.wartremover.warts.Equals", "org.wartremover.warts.Null", "org.wartremover.warts.Var")
+  )
   implicit val rw: ReadWriter[ContractUnassigned] = macroRW
 
   override def supportedProtoVersions: SupportedProtoVersions =
@@ -727,7 +747,10 @@ object ContractUnassigned
       reassignmentIdE = unassigned.reassignmentId match {
         case Some(reassignmentId) =>
           for {
-            reassignmentId <- ReassignmentId.fromProtoPrimitive(reassignmentId.id)
+            reassignmentId <- ReassignmentId.fromProtoPrimitive(
+              reassignmentId.id,
+              ProtocolVersionValidation.AlwaysValidation,
+            )
           } yield Some(reassignmentId)
         case None => Right(None: Option[ReassignmentId])
       }
@@ -764,6 +787,7 @@ object ContractArchived
       ContractArchived
     ]
     with PrettyPrintingCompanion[ContractArchived] {
+  @SuppressWarnings(Array("org.wartremover.warts.Equals"))
   implicit val rw: ReadWriter[ContractArchived] = macroRW
 
   override def supportedProtoVersions: SupportedProtoVersions =
@@ -801,6 +825,7 @@ object ContractUnknown
       ContractUnknown
     ]
     with PrettyPrintingCompanion[ContractUnknown] {
+  @SuppressWarnings(Array("org.wartremover.warts.Equals"))
   implicit val rw: ReadWriter[ContractUnknown] = macroRW
 
   override def supportedProtoVersions: SupportedProtoVersions =

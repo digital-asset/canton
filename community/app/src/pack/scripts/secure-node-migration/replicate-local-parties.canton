@@ -1,0 +1,122 @@
+// Copyright (c) 2026 Digital Asset (Switzerland) GmbH and/or its affiliates. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+//
+// Hosts local parties on an additional node, with the permission PERMISSION, and copies their contracts to it. The node
+// that hosts them keeps hosting them.
+//
+// Before you run it: NEW_NODE vets the packages of the contracts, is backed up, and is connected to SYNCHRONIZER_ALIAS
+// only, and nothing prunes OLD_NODE during the run. For a large ACS, raise canton.parameters.timeouts.console.bounded in
+// the console config first.
+//
+// While it runs, NEW_NODE is disconnected, and its auto-reconnect and the pruning of OLD_NODE are off. They are restored
+// at the end. If the run fails they stay off, and the script logs how to finish by hand and how to restore them.
+// Do not run two replication scripts at once.
+//
+// Runs on:   the consoles of both nodes
+// Parameters (environment variables):
+//   OLD_NODE            console name of the node that hosts the parties
+//   NEW_NODE            console name of the node that is to host them too
+//   SYNCHRONIZER_ALIAS  alias of the synchronizer, to which both are connected
+//   PERMISSION          Observation, Confirmation or Submission: the permission of NEW_NODE
+//   PARTIES             comma separated party ids; or ALL_LOCAL_PARTIES=yes for all the local parties of OLD_NODE
+//   NEW_NODE_BACKED_UP  must be "yes": NEW_NODE was backed up before the run
+//   WORK_DIR            where the contracts are written until they are imported (they hold contract data)
+//   CLEARANCE_TIMEOUT_SECONDS  optional, default 600 (1 to 86400): how long to wait for the onboarding flags to clear
+//
+//   export OLD_NODE=participant1 NEW_NODE=participant2 PERMISSION=Confirmation SYNCHRONIZER_ALIAS=mysync NEW_NODE_BACKED_UP=yes
+//   export PARTIES="alice::1220...,bob::1220..." WORK_DIR=/secure/tmp
+//   ./bin/canton run replicate-local-parties.canton -c remote-old.conf -c remote-new.conf --log-level-stdout=INFO
+
+import $file.replication_common, replication_common._
+import $file.script_support, script_support._
+import com.digitalasset.canton.topology.PartyId
+import com.digitalasset.canton.topology.transaction.HostingParticipant.HostingState
+
+val listedParties = partyList("PARTIES")
+val allLocalParties = sys.env.get("ALL_LOCAL_PARTIES").filter(_.nonEmpty) match {
+  case None => false
+  case Some("yes") => true
+  case Some(other) => sys.error(s"ALL_LOCAL_PARTIES must be \"yes\", or not set, not $other")
+}
+if (listedParties.isDefined == allLocalParties)
+  sys.error("Set exactly one of PARTIES or ALL_LOCAL_PARTIES=yes")
+
+val r = new Replication()
+import r.{newNode, oldNode, psid}
+r.requireNewNodeBackedUp()
+
+// The admin party of the old node is in its namespace, but its hosting cannot be changed
+def isLocal(party: PartyId): Boolean =
+  party.uid.namespace == oldNode.namespace && party != oldNode.id.adminParty
+
+// The parties to replicate, from PARTIES or, for ALL_LOCAL_PARTIES, from what the old participant hosts
+def partiesToReplicate(): Seq[PartyId] =
+  listedParties match {
+    case Some(listed) =>
+      val (local, others) = listed.partition(isLocal)
+      others.foreach(party =>
+        logger.warn(
+          s"$party is not a local party of ${oldNode.name}, it is not in its namespace or it is its admin party: skipped"
+        )
+      )
+      if (local.isEmpty)
+        sys.error(s"None of the parties is local to ${oldNode.name}: there is nothing to replicate")
+      local
+    case None =>
+      // The filter on the participant of the query matches a part of its name: check the host again
+      val local = oldNode.topology.party_to_participant_mappings
+        .list(psid, filterParticipant = oldNode.id.filterString)
+        .map(_.item)
+        .filter(m => m.participants.exists(_.participantId == oldNode.id))
+        .filter(m => isLocal(m.partyId))
+      // Any permission of the old node will do: Observation hosts can be replicated as well
+      val (hosted, unfit) = local.partition(
+        _.participants.exists(h => h.participantId == oldNode.id && h.state == HostingState.Active)
+      )
+      unfit.foreach(m =>
+        logger.warn(
+          s"${m.partyId} is not hosted by ${oldNode.name} as an active host: skipped"
+        )
+      )
+      // One that is not active on the new node is kept: requireReplicable refuses it
+      val (replicated, todo) = hosted.partition(
+        _.participants.exists(h => h.participantId == newNode.id && h.state == HostingState.Active)
+      )
+      replicated.foreach(m =>
+        logger.info(s"${m.partyId} is already replicated to ${newNode.name}: skipped")
+      )
+      if (todo.isEmpty)
+        sys.error(
+          s"There is no local party of ${oldNode.name} left to replicate to ${newNode.name}"
+        )
+      todo.map(_.partyId)
+  }
+
+// Nothing is changed before all of this is known to work, as the script can't undo what it does
+val parties = partiesToReplicate()
+progress(s"Parties to replicate: ${parties.mkString(", ")}")
+parties.foreach(r.requireReplicable(_, ", or use ALL_LOCAL_PARTIES=yes"))
+r.requireNewNodeConnected()
+
+r.withPruningAndAutoReconnectOff {
+  r.requireStillReplicable(parties, ", or use ALL_LOCAL_PARTIES=yes")
+  // Confirmation: raising the permission is not done by this script
+  parties.foreach { party =>
+    progress(s"${newNode.name} proposes to host $party")
+    newNode.topology.party_to_participant_mappings.propose_delta(
+      party = party,
+      adds = Seq(newNode.id -> r.newNodePermission),
+      store = psid,
+      requiresPartyToBeOnboarded = true,
+    )
+  }
+  // The old participant holds the namespace key of a local party: it authorizes the hosting itself
+  r.replicate(parties) { party =>
+    oldNode.topology.party_to_participant_mappings.propose_delta(
+      party = party,
+      adds = Seq(newNode.id -> r.newNodePermission),
+      store = psid,
+      requiresPartyToBeOnboarded = true,
+    )
+  }
+}

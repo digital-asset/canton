@@ -104,6 +104,7 @@ class PerformanceReplicatedMediatorDatabaseFaultIntegrationTest
       // Disable consistency checks as this test creates a lot of contracts and chokes Postgres in CI
       // Consistency checks are slow, so we should not use them in performance tests!
       _.focus(_.parameters.enableAdditionalConsistencyChecks).replace(false),
+      ConfigTransforms.toggleCantonAcsConsistencyChecks(false),
     )
     .withManualStart
     .withSetup(setupReplicas(_, external))
@@ -176,7 +177,7 @@ class PerformanceReplicatedMediatorDatabaseFaultIntegrationTest
             toxic.remove()
           }
 
-        (1 to 10).foreach(_ => failDbConnection(hasCompleted()))
+        (1 to 10).foreach(_ => failDbConnection(hasCompleted()._1))
       }
 
   }

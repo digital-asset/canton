@@ -8,6 +8,7 @@ import cats.syntax.option.*
 import com.digitalasset.canton.BaseTestWordSpec
 import com.digitalasset.canton.auth.AuthorizedUser
 import com.digitalasset.canton.config.CantonRequireTypes.{InstanceName, NonEmptyString}
+import com.digitalasset.canton.config.Confidential.Implicits.*
 import com.digitalasset.canton.config.ConfigValidations.*
 import com.digitalasset.canton.config.CryptoProvider.{Jce, Kms}
 import com.digitalasset.canton.config.RequireTypes.{Port, PositiveInt}
@@ -21,8 +22,8 @@ import com.digitalasset.canton.http.JsonApiConfig
 import com.digitalasset.canton.integration.ConfigTransforms
 import com.digitalasset.canton.networking.grpc.ClientChannelParams
 import com.digitalasset.canton.participant.config.{
-  AlphaAcsReplicationConfig,
-  AlphaAcsReplicationSourceConfig,
+  AcsReplicationConfig,
+  AcsReplicationSourceConfig,
   AlphaOnlinePartyReplicationConfig,
   CantonEngineConfig,
   ExtensionServiceConfig,
@@ -31,6 +32,7 @@ import com.digitalasset.canton.participant.config.{
   ParticipantNodeParameterConfig,
   RemoteParticipantConfig,
 }
+import com.digitalasset.canton.platform.config.CommandServiceConfig
 import com.digitalasset.canton.sequencing.client.SequencerClientConfig
 import com.digitalasset.canton.synchronizer.config.PublicServerConfig
 import com.digitalasset.canton.synchronizer.mediator.{
@@ -41,8 +43,8 @@ import com.digitalasset.canton.synchronizer.mediator.{
 import com.digitalasset.canton.synchronizer.sequencer.SequencerConfig
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.BftBlockOrdererConfig
 import com.digitalasset.canton.synchronizer.sequencer.config.{
-  AlphaSequencerChannelConfig,
   RemoteSequencerConfig,
+  SequencerChannelConfig,
   SequencerNodeConfig,
   SequencerNodeParameterConfig,
 }
@@ -559,6 +561,49 @@ class ConfigValidationsTest extends BaseTestWordSpec {
     }
   }
 
+  private def participantWithTrackingTimeouts(
+      defaultTrackingTimeout: NonNegativeFiniteDuration,
+      maxTrackingTimeout: PositiveFiniteDuration,
+  ): CantonConfig =
+    CantonConfig(
+      participants = Map(
+        InstanceName.tryCreate("p1") -> ParticipantNodeConfig(
+          ledgerApi = LedgerApiServerConfig(commandService =
+            CommandServiceConfig(
+              defaultTrackingTimeout = defaultTrackingTimeout,
+              maxTrackingTimeout = maxTrackingTimeout,
+            )
+          )
+        )
+      )
+    )
+
+  "command service tracking timeout checks" when {
+    "default-tracking-timeout exceeds max-tracking-timeout" should {
+      "fail" in {
+        assertErrors(
+          participantWithTrackingTimeouts(
+            defaultTrackingTimeout = NonNegativeFiniteDuration.ofMinutes(10),
+            maxTrackingTimeout = PositiveFiniteDuration.ofMinutes(5),
+          )
+        )(
+          "For participant p1, ledger-api.command-service.default-tracking-timeout (10m) must be less than or equal to max-tracking-timeout (5m)"
+        )
+      }
+    }
+
+    "default-tracking-timeout equals max-tracking-timeout" should {
+      "succeed" in {
+        assertValid(
+          participantWithTrackingTimeouts(
+            defaultTrackingTimeout = NonNegativeFiniteDuration.ofMinutes(5),
+            maxTrackingTimeout = PositiveFiniteDuration.ofMinutes(5),
+          )
+        )
+      }
+    }
+  }
+
   private def participantWithExtension(extension: ExtensionServiceConfig): CantonConfig =
     CantonConfig(
       participants = Map(
@@ -850,6 +895,48 @@ class ConfigValidationsTest extends BaseTestWordSpec {
 
     }
 
+  }
+
+  "nodes with an encrypted private key store" should {
+    def config(
+        defaultKeySpec: Option[SigningKeySpec],
+        reverted: Boolean = false,
+    ): CantonConfig =
+      CantonConfig(
+        participants = Map(
+          InstanceName.tryCreate("p1") -> ParticipantNodeConfig(
+            crypto = CryptoConfig(
+              signing = SigningSchemeConfig(
+                algorithms = CryptoSchemeConfig(
+                  default = defaultKeySpec.map(_ => SigningAlgorithmSpec.MlDsa65)
+                ),
+                keys = CryptoSchemeConfig(default = defaultKeySpec),
+              ),
+              kms = Some(KmsConfig.Aws.defaultTestConfig),
+              privateKeyStore = PrivateKeyStoreConfig(
+                encryption = Some(EncryptedPrivateStoreConfig.Kms(reverted = reverted))
+              ),
+            )
+          )
+        )
+      )
+
+    "fail config validation with ML-DSA-65 as default signing key specification" in {
+      assertErrors(config(Some(SigningKeySpec.MlDsa65)))(
+        s"participant p1: The default signing key specification ${SigningKeySpec.MlDsa65} is not " +
+          "supported with an encrypted private key store: its private keys exceed the 4096 bytes that " +
+          "the KMS can encrypt. To use ML-DSA-65 with a KMS, store the keys in the KMS " +
+          "(`crypto.provider = kms`) instead."
+      )
+    }
+
+    "pass config validation with ML-DSA-65 allowed but not the default" in {
+      assertValid(config(None))
+    }
+
+    "pass config validation with ML-DSA-65 as default when the encrypted store is reverted" in {
+      assertValid(config(Some(SigningKeySpec.MlDsa65), reverted = true))
+    }
   }
 
   "nodes using session signing keys" should {
@@ -1548,47 +1635,36 @@ class ConfigValidationsTest extends BaseTestWordSpec {
   }
 
   "sequencer channels and ACS replication" should {
-    "sequencer nodes reject sequencer channels in standard config" in {
+    "sequencer nodes reject sequencer channels that one member can block" in {
       val config = CantonConfig(
         sequencers = Map(
           InstanceName.tryCreate("s1") -> SequencerNodeConfig(
-            parameters = SequencerNodeParameterConfig(alphaSequencerChannelSupport =
-              Some(AlphaSequencerChannelConfig())
+            parameters = SequencerNodeParameterConfig(sequencerChannelSupport =
+              Some(
+                SequencerChannelConfig(
+                  maxActiveSequencerChannels = PositiveInt.tryCreate(5),
+                  // Could open all 5 channels
+                  maxActiveSequencerChannelsPerMember = PositiveInt.tryCreate(5),
+                )
+              )
             )
           )
         )
       )
 
       assertErrors(config)(
-        s"Sequencer node s1 can only enable sequencer channels in non-standard config"
-      )
-    }
-
-    "participant nodes reject ACS replication in standard config" in {
-      val config = CantonConfig(
-        participants = Map(
-          InstanceName.tryCreate("p1") -> ParticipantNodeConfig(
-            parameters = ParticipantNodeParameterConfig(alphaAcsReplicationSupport =
-              Some(AlphaAcsReplicationConfig())
-            )
-          )
-        )
-      )
-
-      assertErrors(config)(
-        s"Participant node p1 can only enable ACS replication in non-standard config"
+        "Sequencer node s1 sequencer channels: max-active-sequencer-channels-per-member must be below max-active-sequencer-channels, so that one member always leaves room for a channel between two others"
       )
     }
 
     "ACS replication source rejects max queue size below source batch size" in {
       val config = CantonConfig(
-        parameters = CantonParameters(nonStandardConfig = true),
         participants = Map(
           InstanceName.tryCreate("p1") -> ParticipantNodeConfig(
             parameters = ParticipantNodeParameterConfig(
-              alphaAcsReplicationSupport = Some(
-                AlphaAcsReplicationConfig(
-                  source = AlphaAcsReplicationSourceConfig(
+              acsReplicationSupport = Some(
+                AcsReplicationConfig(
+                  source = AcsReplicationSourceConfig(
                     acsBatchSize = PositiveInt.tryCreate(20),
                     acsReaderMaxQueueSize = PositiveInt.tryCreate(10),
                   )
@@ -1596,7 +1672,7 @@ class ConfigValidationsTest extends BaseTestWordSpec {
               )
             )
           )
-        ),
+        )
       )
 
       assertErrors(config)(
@@ -1618,8 +1694,7 @@ class ConfigValidationsTest extends BaseTestWordSpec {
       )
 
       assertErrors(config)(
-        s"Participant node p1 can only enable online party replication in non-standard config",
-        s"Participant node p1 can only enable online party replication along with ACS replication",
+        s"Participant node p1 can only enable online party replication in non-standard config"
       )
     }
 
@@ -1630,7 +1705,7 @@ class ConfigValidationsTest extends BaseTestWordSpec {
           InstanceName.tryCreate("p1") -> ParticipantNodeConfig(
             parameters = ParticipantNodeParameterConfig(
               alphaOnlinePartyReplicationSupport = Some(AlphaOnlinePartyReplicationConfig()),
-              alphaAcsReplicationSupport = None,
+              acsReplicationSupport = None,
             )
           )
         ),
@@ -1680,5 +1755,141 @@ class ConfigValidationsTest extends BaseTestWordSpec {
       s"sequencer s1: GCP KMS destroyScheduledDuration must be between 24 hours and 120 days, but is $tooLongDuration."
     )
 
+  }
+
+  "rateLimitingNeedsClientIpHeaders" should {
+
+    "accept rate limits naming a client IP header" in {
+      assertValid(
+        CantonConfig(
+          sequencers = Map(
+            InstanceName.tryCreate("s1") -> SequencerNodeConfig(
+              publicApi = PublicServerConfig(rateLimiting = Some(RateLimitersConfig()))
+            )
+          )
+        )
+      )
+    }
+
+    "reject rate limits without a client IP header" in {
+      val config = CantonConfig(
+        sequencers = Map(
+          InstanceName.tryCreate("s1") -> SequencerNodeConfig(
+            publicApi = PublicServerConfig(
+              rateLimiting = Some(RateLimitersConfig(clientIpHeaders = Seq.empty))
+            )
+          )
+        )
+      )
+      assertErrors(config)(
+        "gRPC server config ('s1', sequencer-api) configures rate-limiting with an empty " +
+          "client-ip-headers, which would fall back to the proxy's TCP socket IP and make all " +
+          "clients share a single per-IP limit. Name the proxy's client IP headers, omit " +
+          "client-ip-headers to use the defaults, or remove the rate-limiting section to " +
+          "disable rate limiting."
+      )
+    }
+
+    "reject a client IP header that is only whitespace" in {
+      val config = CantonConfig(
+        sequencers = Map(
+          InstanceName.tryCreate("s1") -> SequencerNodeConfig(
+            publicApi = PublicServerConfig(
+              rateLimiting = Some(RateLimitersConfig(clientIpHeaders = Seq(" ")))
+            )
+          )
+        )
+      )
+      assertErrors(config)(
+        "gRPC server config ('s1', sequencer-api) configures rate-limiting with an empty " +
+          "client-ip-headers, which would fall back to the proxy's TCP socket IP and make all " +
+          "clients share a single per-IP limit. Name the proxy's client IP headers, omit " +
+          "client-ip-headers to use the defaults, or remove the rate-limiting section to " +
+          "disable rate limiting."
+      )
+    }
+  }
+
+  "rateLimitingOverridesCanMatch" should {
+
+    def configWithOverrides(
+        overrides: Map[String, RateLimitConfig.Simple],
+        rateLimiters: Map[String, PerClientIpRateLimitConfig] = Map.empty,
+    ): CantonConfig = {
+      val perClientIp = PerAttributeRateLimitConfig(attributeOverrides = overrides)
+      CantonConfig(
+        sequencers = Map(
+          InstanceName.tryCreate("s1") -> SequencerNodeConfig(
+            publicApi = PublicServerConfig(
+              rateLimiting = Some(
+                RateLimitersConfig(
+                  global = RateLimitersConfig().global.copy(perClientIp = perClientIp),
+                  rateLimiters = rateLimiters,
+                )
+              )
+            )
+          )
+        )
+      )
+    }
+
+    def overrideError(network: String, problem: String, path: String = "global"): String =
+      s"gRPC server config ('s1', sequencer-api) configures rate-limiting with " +
+        s"$path.per-client-ip.attribute-overrides key '$network', which $problem"
+
+    val tooSpecific =
+      "is more specific than a /64. Clients are rate limited per IPv6 /64, so this override " +
+        "can never match. Use a /64 or a wider network. Note that a bare IPv6 address denotes " +
+        "a /128."
+
+    val limit = RateLimitConfig(ratePerSecond = 1)
+
+    "accept IPv4 networks and hosts" in {
+      assertValid(configWithOverrides(Map("10.0.0.0/8" -> limit, "203.0.113.5" -> limit)))
+    }
+
+    "accept an IPv6 /64 and wider" in {
+      assertValid(configWithOverrides(Map("2001:db8:1:2::/64" -> limit, "2001:db8::/32" -> limit)))
+    }
+
+    "reject a malformed network" in {
+      assertErrors(configWithOverrides(Map("10.0.0.0/33" -> limit)))(
+        overrideError("10.0.0.0/33", "is not an IP address or network in CIDR notation.")
+      )
+    }
+
+    "reject an IPv6 scope id naming an interface this host does not have" in {
+      assertErrors(configWithOverrides(Map("fe80::1%eth999/64" -> limit)))(
+        overrideError("fe80::1%eth999/64", "is not an IP address or network in CIDR notation.")
+      )
+    }
+
+    "reject an IPv6 network more specific than a /64" in {
+      assertErrors(configWithOverrides(Map("2001:db8:1:2::/96" -> limit)))(
+        overrideError("2001:db8:1:2::/96", tooSpecific)
+      )
+    }
+
+    "reject a bare IPv6 address" in {
+      assertErrors(configWithOverrides(Map("2001:db8:1:2::1234" -> limit)))(
+        overrideError("2001:db8:1:2::1234", tooSpecific)
+      )
+    }
+
+    "check the overrides of a per method limiter too" in {
+      val perMethod = PerClientIpRateLimitConfig(
+        ratePerSecond = 10,
+        perClientIp = PerAttributeRateLimitConfig(
+          attributeOverrides = Map("2001:db8:1:2::1234" -> limit)
+        ),
+      )
+      assertErrors(configWithOverrides(Map.empty, Map("com.example/Method" -> perMethod)))(
+        overrideError(
+          "2001:db8:1:2::1234",
+          tooSpecific,
+          path = "rate-limiters.'com.example/Method'",
+        )
+      )
+    }
   }
 }

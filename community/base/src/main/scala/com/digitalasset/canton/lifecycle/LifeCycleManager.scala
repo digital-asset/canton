@@ -4,6 +4,7 @@
 package com.digitalasset.canton.lifecycle
 
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.concurrent.DirectExecutionContext
 import com.digitalasset.canton.concurrent.DirectExecutionContext.directExecutionContext
 import com.digitalasset.canton.discard.Implicits.*
@@ -475,7 +476,7 @@ object LifeCycleManager {
         @tailrec def go(previousPriority: Option[TwoPhasePriorityAccumulator.Priority]): Unit =
           if (iterator.hasNext) {
             val (task, priority) = iterator.head
-            if (previousPriority.forall(_ == priority)) {
+            if (previousPriority.forall(_ === priority)) {
               drainedB.addOne(task)
               iterator.next().discard
               go(Some(priority))
@@ -581,7 +582,7 @@ object LifeCycleManager {
         traceContext: TraceContext
     ): A = {
       val closeTraceContext =
-        if (traceContext == TraceContext.empty) TraceContext.createNew("close") else traceContext
+        if (traceContext === TraceContext.empty) TraceContext.createNew("close") else traceContext
       f(closeTraceContext)
     }
 

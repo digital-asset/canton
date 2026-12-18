@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.commitment
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.checked
 import com.digitalasset.canton.concurrent.{FutureSupervisor, SupervisedPromise}
 import com.digitalasset.canton.discard.Implicits.*
@@ -128,7 +129,7 @@ class WatermarkTracker[Mark: Pretty](
       val count = Option(runningTasks.get(mark)).getOrElse(
         ErrorUtil.internalError(new IllegalStateException(s"No running tasks for $mark"))
       )
-      if (count == 1) runningTasks.remove(mark).discard
+      if (count === 1) runningTasks.remove(mark).discard
       else runningTasks.put(mark, count - 1).discard
       drainAndNotify()
     }

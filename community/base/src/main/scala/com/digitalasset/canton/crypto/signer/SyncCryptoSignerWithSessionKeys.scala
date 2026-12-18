@@ -5,6 +5,7 @@ package com.digitalasset.canton.crypto.signer
 
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.daml.metrics.api.noop.NoOpMetricsFactory
 import com.daml.metrics.api.{HistogramInventory, MetricName, MetricsContext}
 import com.digitalasset.canton.concurrent.{ExecutorServiceExtensions, FutureSupervisor, Threading}
@@ -356,7 +357,7 @@ class SyncCryptoSignerWithSessionKeys(
           skD.signatureDelegation.validityPeriod,
           signingInfo.validityIntervalToCover,
         ) &&
-        activeLongTermKey.id == skD.signatureDelegation.delegatingKeyId
+        activeLongTermKey.id === skD.signatureDelegation.delegatingKeyId
       }
 
       NonEmpty.from(validUsableSessionKeysInCache) match {
@@ -369,7 +370,7 @@ class SyncCryptoSignerWithSessionKeys(
                 existingValidityPeriod,
                 signingInfo.validityIntervalToCover,
               ) &&
-              activeLongTermKey.id == signedBy
+              activeLongTermKey.id === signedBy
             }.toMap
 
           val targetValidityPeriod = determineValidityPeriod(signingInfo)
@@ -595,7 +596,7 @@ class SyncCryptoSignerWithSessionKeys(
   ): EitherT[FutureUnlessShutdown, SyncCryptoError, Signature] =
     for {
       _ <- EitherTUtil.condUnitET[FutureUnlessShutdown](
-        usage == SigningKeyUsage.ProtocolOnly,
+        usage === SigningKeyUsage.ProtocolOnly,
         SyncCryptoError.UnsupportedDelegationSignatureError(
           s"Session signing keys are not supposed to be used for non-protocol messages. Requested usage: $usage"
         ),

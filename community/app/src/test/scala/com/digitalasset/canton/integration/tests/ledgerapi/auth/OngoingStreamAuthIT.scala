@@ -3,7 +3,7 @@
 
 package com.digitalasset.canton.integration.tests.ledgerapi.auth
 
-import com.daml.jwt.StandardJWTTokenFormat
+import com.daml.jwt.{StandardJWTTokenFormat, WithExecuteUnsafe}
 import com.daml.ledger.api.v2.admin as admin_proto
 import com.daml.ledger.api.v2.admin.identity_provider_config_service.UpdateIdentityProviderConfigRequest
 import com.daml.ledger.api.v2.admin.user_management_service as user_management_service_proto
@@ -40,6 +40,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import scala.concurrent.duration.*
 import scala.concurrent.{ExecutionContext, Future, Promise}
 import scala.jdk.CollectionConverters.*
+import scala.util.matching.Regex
 
 final class OngoingStreamAuthIT
     extends ServiceCallAuthTests
@@ -326,7 +327,8 @@ final class OngoingStreamAuthIT
             .futureValue,
           _.warningMessage should fullyMatch regex raw"Authorization failed: the provided token was not verified by any configured authentication service: " +
             // one entry per AuthServiceJWT configured by the fixture
-            raw"(\(\d+\) \[AuthServiceJWT\] Authorization error: Could not verify JWT token: The provided Algorithm doesn't match the one defined in the JWT's Header\.; )+" +
+            raw"(\(\d+\) \[AuthServiceJWT\] Authorization error: Could not verify JWT token: " +
+            Regex.quote(WithExecuteUnsafe.AlgorithmMismatchMessage) + "; )+" +
             raw"\(\d+\) \[IdentityProviderAwareAuthService\] Failed to authorize the token: Identity Provider \S+ is deactivated\.",
           _.shouldBeCantonError(
             Unauthenticated,

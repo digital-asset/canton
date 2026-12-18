@@ -3,7 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework
 
-import cats.Traverse
+import cats.{Eq, Traverse}
 import com.daml.metrics.api.MetricHandle.Timer
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.DoNotDiscardLikeFuture
@@ -192,11 +192,35 @@ trait P2PNetworkRef[-P2PMessageT] extends FlagCloseable {
   */
 trait P2PConnectionEventListener {
 
-  def onConnect(maybeP2pEndpointId: Option[P2PEndpoint.Id])(implicit
+  /** Returns the runtime generation of the configured endpoint, or None if it is not configured. A
+    * generation lasts until removal, across connection attempts, and changes on re-addition. It
+    * allows a self-connection result, including one from an incoming setup, to be attributed to the
+    * configuration observed before asynchronous work began.
+    */
+  def getEndpointConfigurationGeneration(p2pEndpointId: P2PEndpoint.Id): Option[java.util.UUID]
+
+  def onSelfConnection(p2pEndpointId: P2PEndpoint.Id, generation: Option[java.util.UUID])(implicit
       traceContext: TraceContext
   ): Unit
 
-  def onDisconnect(p2pEndpointId: P2PEndpoint.Id)(implicit traceContext: TraceContext): Unit
+  def onConnect(
+      setupId: P2PConnectionSetupId,
+      maybeP2pEndpointId: Option[P2PEndpoint.Id],
+  )(implicit
+      traceContext: TraceContext
+  ): Unit
+
+  def onDisconnect(
+      setupId: P2PConnectionSetupId,
+      p2pEndpointId: P2PEndpoint.Id,
+  )(implicit traceContext: TraceContext): Unit
+
+  /** A connection setup ended without any endpoint known for it, e.g. a PV36/37 incoming peer whose
+    * advertised endpoint is not trusted. It only requires refreshing connectivity.
+    */
+  def onNodeDisconnect(setupId: P2PConnectionSetupId)(implicit
+      traceContext: TraceContext
+  ): Unit
 
   def onNodeId(bftNodeId: BftNodeId, maybeP2PEndpoint: Option[P2PEndpoint])(implicit
       traceContext: TraceContext
@@ -208,11 +232,30 @@ object P2PConnectionEventListener {
   val NoOp: P2PConnectionEventListener =
     new P2PConnectionEventListener {
 
-      override def onConnect(maybeP2pEndpointId: Option[P2PEndpoint.Id])(implicit
+      override def getEndpointConfigurationGeneration(
+          p2pEndpointId: P2PEndpoint.Id
+      ): Option[java.util.UUID] = None
+
+      override def onSelfConnection(
+          p2pEndpointId: P2PEndpoint.Id,
+          generation: Option[java.util.UUID],
+      )(implicit traceContext: TraceContext): Unit = ()
+
+      override def onConnect(
+          setupId: P2PConnectionSetupId,
+          maybeP2pEndpointId: Option[P2PEndpoint.Id],
+      )(implicit
           traceContext: TraceContext
       ): Unit = ()
 
-      override def onDisconnect(p2pEndpointId: P2PEndpoint.Id)(implicit
+      override def onDisconnect(
+          setupId: P2PConnectionSetupId,
+          p2pEndpointId: P2PEndpoint.Id,
+      )(implicit
+          traceContext: TraceContext
+      ): Unit = ()
+
+      override def onNodeDisconnect(setupId: P2PConnectionSetupId)(implicit
           traceContext: TraceContext
       ): Unit = ()
 
@@ -221,6 +264,18 @@ object P2PConnectionEventListener {
       ): Unit =
         ()
     }
+}
+
+/** Identifies one connection setup so its connect and disconnect notifications can be paired
+  * without consuming another setup's connected status. An outgoing attempt uses its attempt UUID as
+  * the setup ID; an incoming setup has its own ID. Unlike an endpoint configuration generation, a
+  * setup ID identifies a particular connection lifecycle rather than the configured lifetime shared
+  * by multiple setups.
+  */
+final case class P2PConnectionSetupId(id: java.util.UUID = java.util.UUID.randomUUID())
+
+object P2PConnectionSetupId {
+  implicit val eqP2PConnectionSetupId: Eq[P2PConnectionSetupId] = Eq.fromUniversalEquals
 }
 
 sealed trait P2PAddress extends Product with Serializable {
@@ -275,7 +330,13 @@ trait P2PNetworkManager[E <: Env[E], -P2PMessageT] extends FlagCloseable {
       p2pAddress: P2PAddress,
   )(implicit traceContext: TraceContext): P2PNetworkRef[P2PMessageT]
 
-  def shutdownOutgoingConnection(p2pEndpointId: P2PEndpoint.Id)(implicit
+  /** Operator removal closes the connection and clears its endpoint identity bindings. */
+  def shutdownConnection(p2pEndpointId: P2PEndpoint.Id)(implicit
+      traceContext: TraceContext
+  ): Unit
+
+  /** Stop a self-resolving endpoint without clearing existing identity bindings. */
+  def shutdownSelfConnection(p2pEndpointId: P2PEndpoint.Id)(implicit
       traceContext: TraceContext
   ): Unit
 }

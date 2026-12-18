@@ -45,6 +45,7 @@ pkgs.mkShell {
     ripgrep
     ruff
     openssh
+    sqlfluff
     toxiproxy
     unzip
     util-linux

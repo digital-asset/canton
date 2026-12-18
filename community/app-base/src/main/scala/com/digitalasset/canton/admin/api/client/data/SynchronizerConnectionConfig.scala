@@ -215,8 +215,10 @@ final case class SynchronizerConnectionConfig(
   def withCertificates(
       sequencerAlias: SequencerAlias,
       certificates: ValidatedPemCertificate,
-  ): SynchronizerConnectionConfig =
-    copy(sequencerConnections = sequencerConnections.withCertificates(sequencerAlias, certificates))
+  ): Either[String, SynchronizerConnectionConfig] =
+    sequencerConnections
+      .withCertificates(sequencerAlias, certificates)
+      .map(sequencerConnections => copy(sequencerConnections = sequencerConnections))
 
   def tryWithSequencerTrustThreshold(
       threshold: PositiveInt

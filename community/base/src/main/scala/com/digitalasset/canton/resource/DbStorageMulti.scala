@@ -162,7 +162,7 @@ final class DbStorageMulti private (
     val nextCheckTime = now.add(checkPeriod.unwrap)
     logger.trace(s"Scheduling the next health check at $nextCheckTime")
     FutureUnlessShutdownUtil.doNotAwaitUnlessShutdown(
-      clock.scheduleAtCancelledOnShutdown(
+      clock.scheduleAt(
         checkHealth,
         s"${getClass.getName}: scheduling health check",
         nextCheckTime,
@@ -253,7 +253,8 @@ final class DbStorageMulti private (
       CloseContext.withCombinedContext(this.closeContext, closeContext, timeouts, logger)(
         _.context.synchronizeWithClosing(functionFullName)(
           DbLockedConnectionPool.recoverPassiveInstanceException(
-            writeDb.run(action)
+            writeDb.run(action),
+            storageIsPassive = !active.get(),
           )
         )
       )
@@ -280,7 +281,8 @@ final class DbStorageMulti private (
     runIfSessionIsOpen("writing", "runGenericJdbcWrite", 0)(
       closeContext.context.synchronizeWithClosing(functionFullName)(
         DbLockedConnectionPool.recoverPassiveInstanceException(
-          writeDb.run(SimpleJdbcAction(c => body(c.connection)))
+          writeDb.run(SimpleJdbcAction(c => body(c.connection))),
+          storageIsPassive = !active.get(),
         )
       )
     )

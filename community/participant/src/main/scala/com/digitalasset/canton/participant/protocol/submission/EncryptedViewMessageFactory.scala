@@ -7,6 +7,7 @@ import cats.data.EitherT
 import cats.syntax.either.*
 import cats.syntax.functor.*
 import com.digitalasset.canton.LfPartyId
+import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
 import com.digitalasset.canton.crypto.*
 import com.digitalasset.canton.data.ViewType
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
@@ -93,9 +94,11 @@ object EncryptedViewMessageFactory {
     def createMultiView()(implicit
         traceContext: TraceContext,
         ec: ExecutionContext,
-    ): EitherT[FutureUnlessShutdown, EncryptedViewMessageCreationError, EncryptedMultipleViews[
-      VT
-    ]] = {
+    ): EitherT[
+      FutureUnlessShutdown,
+      EncryptedViewMessageCreationError,
+      (EncryptedMultipleViews[VT], NonNegativeInt),
+    ] = {
       val (sessionKey, _) = viewKeyData
 
       for {
@@ -116,7 +119,7 @@ object EncryptedViewMessageFactory {
     }
 
     val (_, sessionKeyRandomnessMap) = viewKeyData
-    val psid = viewTrees.head1.psid
+    val psid = cryptoSnapshot.psid
 
     for {
       sessionKeyRandomnessMapNE <- EitherT.fromEither[FutureUnlessShutdown](
@@ -128,7 +131,8 @@ object EncryptedViewMessageFactory {
             )
           )
       )
-      multiView <- createMultiView()
+      multiViewAndSize <- createMultiView()
+      (multiView, decompressedSize) = multiViewAndSize
     } yield EncryptedViewMessage[VT](
       multiView,
       viewTrees.map(_.viewHash),
@@ -137,6 +141,7 @@ object EncryptedViewMessageFactory {
       cryptoSnapshot.pureCrypto.defaultSymmetricKeyScheme,
       viewTrees.head1.toBeSigned.map(_ => submittingParticipantSignature),
       protocolVersion,
+      decompressedSize,
     )
   }
 

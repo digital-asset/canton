@@ -41,11 +41,7 @@ object SequencerTestUtils extends BaseTest {
   def aggregate[A <: HasCryptographicEvidence](
       signed: SignedContent[A]
   ): AggregatedSignedContent[A] =
-    AggregatedSignedContent(
-      signed.content,
-      signed.signature,
-      signed.representativeProtocolVersion.representative,
-    )
+    AggregatedSignedContent(signed.content, signed.signature, testedProtocolVersion)
 
   @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
   def mockDeliverClosedEnvelope(

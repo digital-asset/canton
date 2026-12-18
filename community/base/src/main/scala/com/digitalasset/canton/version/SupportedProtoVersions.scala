@@ -4,6 +4,7 @@
 package com.digitalasset.canton.version
 
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.functor.*
 import com.digitalasset.canton.Errors.raiseCannotSerialize
 import com.digitalasset.canton.ProtoDeserializationError.{OtherError, UnknownProtoVersion}
@@ -17,6 +18,8 @@ import scala.collection.immutable
 import scala.collection.immutable.SortedMap
 import scala.math.Ordered.orderingToOrdered
 
+// In the versioning framework, such calls are legitimate
+@SuppressWarnings(Array("com.digitalasset.canton.NoLiftedRepresentativeProtocolVersion"))
 final case class SupportedProtoVersions[F[
     _
 ], ValueClass, Context, DeserializedValueClass, Comp, Dependency] private (
@@ -65,7 +68,7 @@ final case class SupportedProtoVersions[F[
         // Converters are sorted in descending order, so the lowest supported version is the last one
         val (lowestSupportedProtoVersion, lowestProtoCodec) = converters.last1
 
-        if (name == TopologyTransaction.name && protoVersion < lowestSupportedProtoVersion)
+        if (name === TopologyTransaction.name && protoVersion < lowestSupportedProtoVersion)
           lowestProtoCodec.deserializer.asRight
         else
           OtherError(
@@ -110,6 +113,8 @@ final case class SupportedProtoVersions[F[
     converters.forgetNE.fmap(_.fromInclusive)
 }
 
+// In the versioning framework, such calls are legitimate
+@SuppressWarnings(Array("com.digitalasset.canton.NoLiftedRepresentativeProtocolVersion"))
 object SupportedProtoVersions {
 
   def apply[F[_], ValueClass, Context, DeserializedValueClass, Comp, Dependency](name: String)(
@@ -200,7 +205,7 @@ object SupportedProtoVersions {
     // remember to specify that explicitly by adding to the SupportedProtoVersions:
     // ProtoVersion(-1) -> UnsupportedProtoCodec(ProtocolVersion.minimum),
     require(
-      lowestCodec.fromInclusive.representative == expectedMinimumPv,
+      lowestCodec.fromInclusive.representative === expectedMinimumPv,
       s"ProtocolVersion corresponding to lowest proto version should be $expectedMinimumPv, found ${lowestCodec.fromInclusive}",
     )
 

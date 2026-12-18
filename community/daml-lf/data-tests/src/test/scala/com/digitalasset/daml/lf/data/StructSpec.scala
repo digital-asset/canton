@@ -7,6 +7,9 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 import org.scalatestplus.scalacheck.ScalaCheckPropertyChecks
 
+import scala.annotation.nowarn
+
+@nowarn("msg=match may not be exhaustive")
 class StructSpec extends AnyWordSpec with Matchers with ScalaCheckPropertyChecks {
 
   private[this] val List(f1, f2, f3) = List("f1", "f2", "f3").map(Ref.Name.assertFromString)

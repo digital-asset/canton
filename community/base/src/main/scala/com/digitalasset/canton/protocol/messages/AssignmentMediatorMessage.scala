@@ -3,7 +3,9 @@
 
 package com.digitalasset.canton.protocol.messages
 
-import com.digitalasset.canton.ProtoDeserializationError.OtherError
+import cats.syntax.either.*
+import cats.syntax.eq.*
+import com.digitalasset.canton.ProtoDeserializationError.{OtherError, ValueConversionError}
 import com.digitalasset.canton.crypto.{HashOps, Signature}
 import com.digitalasset.canton.data.{AssignmentCommonData, AssignmentViewTree, ViewType}
 import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrintingCompanion}
@@ -29,12 +31,16 @@ import java.util.UUID
   *
   * @param tree
   *   The assignment view tree blinded for the mediator
+  * @param psid
+  *   The physical id of the target synchronizer of the tree, checked by
+  *   [[AssignmentMediatorMessage.create]]
   * @throws java.lang.IllegalArgumentException
   *   if the common data is blinded or the view is not blinded
   */
-final case class AssignmentMediatorMessage(
+final case class AssignmentMediatorMessage private (
     tree: AssignmentViewTree,
     override val submittingParticipantSignature: Signature,
+    override val psid: PhysicalSynchronizerId,
 )(
     override val representativeProtocolVersion: RepresentativeProtocolVersion[
       AssignmentMediatorMessage.type
@@ -48,8 +54,6 @@ final case class AssignmentMediatorMessage(
   override def submittingParticipant: ParticipantId = tree.submittingParticipant
 
   protected[this] val commonData: AssignmentCommonData = tree.commonData.tryUnwrap
-
-  override def psid: PhysicalSynchronizerId = commonData.targetSynchronizerId.unwrap
 
   override def mediator: MediatorGroupRecipient = commonData.targetMediatorGroup
 
@@ -93,6 +97,24 @@ object AssignmentMediatorMessage
     )
   )
 
+  /** Creates the message after checking that `psid` is the target synchronizer of `tree`. */
+  def create(
+      tree: AssignmentViewTree,
+      submittingParticipantSignature: Signature,
+      psid: PhysicalSynchronizerId,
+  )(
+      representativeProtocolVersion: RepresentativeProtocolVersion[AssignmentMediatorMessage.type]
+  ): Either[String, AssignmentMediatorMessage] = {
+    val treeTargetSynchronizerId = tree.commonData.unwrap.value.targetSynchronizerId.unwrap
+    Either.cond(
+      psid.opaque === treeTargetSynchronizerId,
+      AssignmentMediatorMessage(tree, submittingParticipantSignature, psid)(
+        representativeProtocolVersion
+      ),
+      s"The physical synchronizer id $psid is not the target synchronizer $treeTargetSynchronizerId of the tree",
+    )
+  }
+
   def fromProtoV30(
       pvv: ProtocolVersionValidation,
       hashOps: HashOps,
@@ -104,16 +126,17 @@ object AssignmentMediatorMessage
       tree <- ProtoConverter
         .required("AssignmentMediatorMessage.tree", treePO)
         .flatMap(AssignmentViewTree.fromProtoV30((hashOps, Target(pvv))))
-      _ <- Either.cond(
-        tree.commonData.isFullyUnblinded,
-        (),
-        OtherError(s"Assignment common data is blinded in request ${tree.rootHash}"),
+      commonData <- tree.commonData.unwrap.leftMap(_ =>
+        OtherError(s"Assignment common data is blinded in request ${tree.rootHash}")
       )
       _ <- Either.cond(
         tree.view.isBlinded,
         (),
         OtherError(s"Assignment view data is not blinded in request ${tree.rootHash}"),
       )
+      targetPsid <- commonData.targetSynchronizerId.unwrap
+        .parseAsPhysical()
+        .leftMap(ValueConversionError("target_physical_synchronizer_id", _))
       submittingParticipantSignature <- ProtoConverter
         .required(
           "AssignmentMediatorMessage.submittingParticipantSignature",
@@ -121,7 +144,9 @@ object AssignmentMediatorMessage
         )
         .flatMap(Signature.fromProtoV30(pvv, _))
       rpv <- protocolVersionRepresentativeFor(ProtoVersion(30))
-    } yield AssignmentMediatorMessage(tree, submittingParticipantSignature)(rpv)
+      message <- create(tree, submittingParticipantSignature, targetPsid)(rpv)
+        .leftMap(OtherError(_))
+    } yield message
   }
 
   override def name: String = "AssignmentMediatorMessage"

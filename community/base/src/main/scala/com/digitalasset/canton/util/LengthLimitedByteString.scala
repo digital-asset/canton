@@ -4,10 +4,12 @@
 package com.digitalasset.canton.util
 
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.ProtoDeserializationError.InvariantViolation
 import com.digitalasset.canton.checked
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
+import com.digitalasset.canton.util.EqInstances.eqByteString
 import com.digitalasset.canton.validation.{
   ProtoUnvalidatedByteString,
   ProtoValidation,
@@ -39,8 +41,8 @@ sealed trait LengthLimitedByteString {
   override def equals(that: Any): Boolean =
     that match {
       case that: LengthLimitedByteString =>
-        canEqual(this) && this.str == that.str && this.maxLength == that.maxLength
-      case that: ByteString => canEqual(this) && this.str == that
+        canEqual(this) && this.str === that.str && this.maxLength === that.maxLength
+      case that: ByteString => canEqual(this) && this.str === that
       case _ => false
     }
 

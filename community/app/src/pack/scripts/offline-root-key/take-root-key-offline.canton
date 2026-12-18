@@ -1,0 +1,371 @@
+// Take the DB-stored root namespace key of a node offline.
+//
+//   1. create an intermediate namespace key and delegate to it with the root key, on every
+//      synchronizer the node knows (the Authorized store isn't used)
+//   2. wait until the delegation is effective on each of these synchronizers
+//   3. pre-sign with the root key a revocation of the intermediate delegation for each
+//      synchronizer, encrypt them with a separate password and store them in a separate directory
+//   4. export the root key as a password-encrypted PKCS#8 PEM (readable with openssl)
+//   5. delete the root key from the node (only with CONFIRM_DELETE=yes); the node must then be
+//      restarted, as the deleted key may still be cached in memory
+//
+// The pre-signed revocation lets you revoke a compromised intermediate key without bringing the
+// root key back online: decrypt and load it with revoke-intermediate-key.canton. It is only
+// valid while the delegation is unchanged. Keep it away from the root key export and use a
+// different password, so that access to one doesn't give access to the other.
+//
+// Usage (remote console config of the node with canton.features.enable-preview-commands = true,
+// and canton.parameters.enable-key-download = true on the node). Progress is logged at INFO:
+// pass --log-level-stdout=INFO to see it on stdout, otherwise it only goes to the log file.
+//
+//   read -rs ROOT_KEY_PASSWORD && export ROOT_KEY_PASSWORD
+//   export NODE_NAME=participant1          # console name of the node
+//   export EXPORT_DIR=/secure/tmp          # where the encrypted key file is written
+//   read -rs REVOCATION_PASSWORD && export REVOCATION_PASSWORD
+//   export REVOCATION_DIR=/other/secure    # where the encrypted revocations are written (not EXPORT_DIR)
+//   export CONFIRM_DELETE=no               # "yes" to actually delete the root key
+//
+//   ./bin/canton run take-root-key-offline.canton -c remote-<node>.conf --log-level-stdout=INFO
+//   or within a console REPL started with --log-level-stdout=INFO:
+//    $ val script = os.Path("/path/to/take-root-key-offline.canton")
+//    $ interp.load.module(script)
+//
+// The script is safe to re-run with the same environment variables: it resumes where a previous
+// run stopped. It reuses the intermediate delegation, and the revocations after checking them.
+// The root key export is overwritten if it already exists.
+// A dry run with CONFIRM_DELETE=no checks that everything works and leaves the root
+// key in place; the re-run with CONFIRM_DELETE=yes reuses the revocation files, exports the root
+// key again and deletes that key from the node.
+//
+// Once the root key is offline, the node's Authorized store can't authorize anything anymore:
+//   - pass `store = <synchronizer id>` to topology commands that default to the Authorized store
+//   - a participant can't join a new synchronizer with `connect`, which issues the synchronizer
+//     trust certificate in the Authorized store
+
+import better.files.File
+import com.digitalasset.canton.crypto.{Fingerprint, SigningKeyUsage, SigningPublicKey}
+import com.digitalasset.canton.topology.admin.grpc.TopologyStoreId
+import com.digitalasset.canton.topology.transaction.DelegationRestriction.CanSignAllButNamespaceDelegations
+import com.digitalasset.canton.topology.transaction.{
+  NamespaceDelegation,
+  TopologyChangeOp,
+  TopologyMapping,
+}
+
+import java.nio.file.{Files, StandardCopyOption}
+import java.time.LocalDate
+
+def env(name: String): String =
+  sys.env
+    .get(name)
+    .filter(_.nonEmpty)
+    .getOrElse(sys.error(s"Environment variable $name is not set"))
+
+// forces a file (or directory) to stable storage; ATOMIC_MOVE alone is not durable
+def forceToDisk(path: java.nio.file.Path): Unit = {
+  val channel = java.nio.channels.FileChannel.open(path, java.nio.file.StandardOpenOption.READ)
+  try channel.force(true)
+  finally channel.close()
+}
+
+// writes a new file atomically
+def writeNew(file: File, bytes: Array[Byte]): Unit = {
+  val tmp = file.sibling(s"${file.name}.tmp")
+  tmp.writeByteArray(bytes)
+  java.nio.file.Files.move(tmp.path, file.path, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+}
+
+val nodeName = env("NODE_NAME")
+val password = env("ROOT_KEY_PASSWORD")
+val exportDir = File(env("EXPORT_DIR"))
+val revocationPassword = env("REVOCATION_PASSWORD")
+val revocationDir = File(env("REVOCATION_DIR"))
+val confirmDelete = sys.env.get("CONFIRM_DELETE").contains("yes")
+
+if (revocationPassword == password)
+  sys.error("REVOCATION_PASSWORD must differ from ROOT_KEY_PASSWORD")
+locally {
+  exportDir.createDirectories()
+  revocationDir.createDirectories()
+  val (a, b) = (exportDir.path.toRealPath(), revocationDir.path.toRealPath())
+  if (a.startsWith(b) || b.startsWith(a))
+    sys.error(s"REVOCATION_DIR ($b) must not be the same as, inside or around EXPORT_DIR ($a)")
+}
+
+val node = nodes.all
+  .find(_.name == nodeName)
+  .getOrElse(
+    sys.error(
+      s"No node named $nodeName in the console config. Known: ${nodes.all.map(_.name).mkString(", ")}"
+    )
+  )
+
+def step(msg: String): Unit = logger.info(s"==> [$nodeName] $msg")
+def info(msg: String): Unit = logger.info(s"[$nodeName] $msg")
+
+// ---------------------------------------------------------------------------------------------
+step("1/6 Checking the root namespace key")
+
+val ns = node.namespace
+val rootKeyFp = ns.fingerprint
+
+val rootKey = node.keys.secret.list(filterFingerprint = rootKeyFp.unwrap) match {
+  case Seq(k) => k
+  case Seq() =>
+    sys.error(s"Root key $rootKeyFp is not in the vault (already offline?). Nothing to do.")
+  case other => sys.error(s"Unexpected keys for $rootKeyFp: $other")
+}
+
+if (rootKey.kmsKeyId.isDefined)
+  sys.error(s"Root key $rootKeyFp is a KMS key (${rootKey.kmsKeyId.get}). It can't be exported.")
+
+info(s"namespace: $ns")
+
+// ---------------------------------------------------------------------------------------------
+step("2/6 Creating the intermediate key and namespace delegation")
+
+def delegationsTo(store: TopologyStoreId) =
+  node.topology.namespace_delegations
+    .list(store = store, filterNamespace = ns.toProtoPrimitive)
+    .filter(_.item.target.fingerprint != rootKeyFp)
+    .filter(_.item.restriction == CanSignAllButNamespaceDelegations)
+
+// One store for sequencers and mediators, one per synchronizer for participants
+val proposalStores: Seq[TopologyStoreId.Synchronizer] =
+  node.topology.stores.list().collect { case s: TopologyStoreId.Synchronizer => s }
+if (proposalStores.isEmpty)
+  sys.error(
+    "The node doesn't know any synchronizer. Connect it first, otherwise the delegation can't be verified."
+  )
+
+// reuse an intermediate key that is already delegated in some `proposal` store and present in the vault
+val existingIntermediate: Option[SigningPublicKey] =
+  proposalStores
+    .flatMap(store => delegationsTo(store).map(_.item.target))
+    .distinct
+    .find(k => node.keys.secret.list(filterFingerprint = k.fingerprint.unwrap).nonEmpty)
+
+val intermediateKey = existingIntermediate match {
+  case Some(k) =>
+    info(s"reusing existing intermediate key ${k.fingerprint}")
+    k
+  case None =>
+    val k =
+      node.keys.secret.generate_signing_key(
+        name = s"$nodeName-intermediate-namespace-${java.time.LocalDate.now}",
+        usage = SigningKeyUsage.NamespaceOnly,
+      )
+    info(s"created intermediate key ${k.fingerprint}")
+    k
+}
+
+def intermediateDelegation(store: TopologyStoreId) =
+  delegationsTo(store).find(_.item.target.fingerprint == intermediateKey.fingerprint)
+
+// propose the delegation in every proposal store that doesn't have it yet
+proposalStores
+  .filter(intermediateDelegation(_).isEmpty)
+  .foreach { store =>
+    node.topology.namespace_delegations.propose_delegation(
+      namespace = ns,
+      targetKey = intermediateKey,
+      delegationRestriction = CanSignAllButNamespaceDelegations,
+      store = store,
+      signedBy = Seq(rootKeyFp),
+    )
+    info(s"proposed delegation in $store")
+  }
+
+// ---------------------------------------------------------------------------------------------
+step(s"3/6 Waiting for the delegation in ${proposalStores.size} store(s)")
+
+val deadline = System.currentTimeMillis() + 5 * 60 * 1000L // 5 minutes
+def missing = proposalStores.filter(intermediateDelegation(_).isEmpty)
+var stillMissing = missing
+while (stillMissing.nonEmpty && System.currentTimeMillis() < deadline) {
+  info(s"waiting for: ${stillMissing.mkString(", ")}")
+  Thread.sleep(5000)
+  stillMissing = missing
+}
+if (stillMissing.nonEmpty)
+  sys.error(
+    s"Delegation not effective on: ${stillMissing.mkString(", ")}. Root key NOT exported or deleted."
+  )
+proposalStores.foreach(s => info(s"OK  $s"))
+
+// ---------------------------------------------------------------------------------------------
+step("4/6 Pre-signing the revocation of the intermediate delegation")
+
+def psid(store: TopologyStoreId.Synchronizer) =
+  store.id.getOrElse(sys.error(s"Expected a physical synchronizer id for $store"))
+
+def revocationSuffix(store: TopologyStoreId.Synchronizer): String =
+  psid(store).toProtoPrimitive.replaceAll("[^A-Za-z0-9._-]", "_")
+
+// Loads a revocation written by a previous run in a temporary store holding a copy of the
+// namespace delegations. The store only accepts it if the file decrypts with the revocation
+// password and the revocation is valid and authorized. Returns the key whose delegation it revokes.
+def revokedTarget(file: File, store: TopologyStoreId.Synchronizer): Fingerprint = {
+  val tempStore = node.topology.stores.create_temporary_topology_store(
+    s"$nodeName-check-revocation-${System.currentTimeMillis()}",
+    psid(store).protocolVersion,
+  )
+  try {
+    node.topology.transactions.load(
+      node.topology.transactions
+        .list(
+          store,
+          filterNamespace = ns.toProtoPrimitive,
+          filterMappings = Seq(TopologyMapping.Code.NamespaceDelegation),
+        )
+        .result
+        .map(_.transaction),
+      tempStore,
+    )
+    def targets = node.topology.namespace_delegations
+      .list(store = tempStore, filterNamespace = ns.toProtoPrimitive)
+      .map(_.item.target.fingerprint)
+      .toSet
+    val before = targets
+    scala.util
+      .Try(
+        node.topology.transactions
+          .load_single_from_file(file.pathAsString, tempStore, password = Some(revocationPassword))
+      )
+      .fold(
+        _ =>
+          sys.error(
+            s"$file can't be read with REVOCATION_PASSWORD or doesn't revoke a delegation in $store (see the log). Move it away and re-run."
+          ),
+        identity,
+      )
+    // What the temporary store accepted: a removal of a delegation of this namespace to another
+    // key, signed by the root key. The delegation is gone from the copy, and nothing else.
+    val removals = node.topology.transactions
+      .list(
+        tempStore,
+        operation = Some(TopologyChangeOp.Remove),
+        filterMappings = Seq(TopologyMapping.Code.NamespaceDelegation),
+        filterNamespace = ns.toProtoPrimitive,
+      )
+      .result
+      .map(_.transaction)
+    val target = removals match {
+      case Seq(tx) =>
+        tx.mapping match {
+          case nd: NamespaceDelegation
+              if nd.namespace == ns && nd.target.fingerprint != ns.fingerprint =>
+            if (!tx.signatures.exists(_.authorizingLongTermKey == ns.fingerprint))
+              sys.error(s"$file is not signed by the root key ${ns.fingerprint}")
+            nd.target.fingerprint
+          case other =>
+            sys.error(s"$file doesn't revoke an intermediate key of $ns: ${tx.operation} $other")
+        }
+      case other =>
+        sys.error(s"$file must hold exactly one revocation, but holds ${other.size}")
+    }
+    if ((before -- targets) != Set(target))
+      sys.error(s"$file doesn't remove the delegation to $target from the copy of $store")
+    target
+  } finally node.topology.stores.drop_temporary_topology_store(tempStore)
+}
+
+// The topology transaction doesn't reference the store, but the serial and the protocol version
+// can differ between synchronizers, so there is one revocation per synchronizer.
+val revocationFiles = proposalStores.map { store =>
+  // The temporary store only accepts transactions with the protocol version of the synchronizer
+  val protocolVersion = psid(store).protocolVersion
+  val file = revocationDir /
+    s"$nodeName-revoke-intermediate-${intermediateKey.fingerprint.unwrap}-${revocationSuffix(store)}.tx.enc"
+
+  if (file.exists) {
+    // Reuse it if it revokes the current delegation
+    val revoked = revokedTarget(file, store)
+    if (revoked != intermediateKey.fingerprint)
+      sys.error(
+        s"$file doesn't revoke the current delegation to ${intermediateKey.fingerprint} in $store, but to $revoked. Move it away and re-run."
+      )
+    info(s"reusing: $file ($store)")
+  } else {
+    // Sign the revocation in a temporary store holding a copy of the namespace delegations, so
+    // that it's authorized by the root key without being submitted.
+    val tempStore = node.topology.stores.create_temporary_topology_store(
+      s"$nodeName-revoke-intermediate-${System.currentTimeMillis()}",
+      protocolVersion,
+    )
+    val revocation =
+      try {
+        node.topology.transactions.load(
+          node.topology.transactions
+            .list(
+              store,
+              filterNamespace = ns.toProtoPrimitive,
+              filterMappings = Seq(TopologyMapping.Code.NamespaceDelegation),
+            )
+            .result
+            .map(_.transaction),
+          tempStore,
+        )
+        node.topology.namespace_delegations.propose_revocation(
+          namespace = ns,
+          targetKey = intermediateKey,
+          store = tempStore,
+          signedBy = Seq(rootKeyFp),
+          synchronize = None,
+        )
+      } finally node.topology.stores.drop_temporary_topology_store(tempStore)
+
+    val tmpFile = file.sibling(s"${file.name}.tmp")
+    node.topology.transactions
+      .export_single_to_file(revocation, tmpFile.pathAsString, Some(revocationPassword))
+    java.nio.file.Files.move(tmpFile.path, file.path, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+    info(s"written: $file (serial ${revocation.serial}, $store)")
+  }
+  file
+}
+
+// ---------------------------------------------------------------------------------------------
+step("5/6 Exporting the root key (password-encrypted)")
+
+val exportFile = exportDir / s"$nodeName-root-namespace-${rootKeyFp.unwrap}.key.enc"
+
+locally {
+  val tmp = exportFile.sibling(s"${exportFile.name}.tmp")
+  // Encrypted PKCS#8 PEM: can be used directly with openssl, no Canton proto wrapping
+  val pem = node.keys.secret.download_signing_private_key_pkcs8_encrypted(rootKeyFp, password)
+  tmp.write(pem)
+  java.nio.file.Files.move(
+    tmp.path,
+    exportFile.path,
+    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+    java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+  )
+  forceToDisk(exportFile.path)
+  forceToDisk(exportFile.parent.path)
+}
+info(s"written: $exportFile")
+
+// ---------------------------------------------------------------------------------------------
+if (!confirmDelete) {
+  step("6/6 SKIPPED: CONFIRM_DELETE is not 'yes'")
+  info(
+    s"Store $exportFile and the password separately, and the revocation(s) " +
+      s"${revocationFiles.mkString(", ")} and their password elsewhere, then re-run with the " +
+      "same variables and CONFIRM_DELETE=yes to delete the root key."
+  )
+} else {
+  step("6/6 Deleting the root key from the node")
+  // make sure the exports are durable before the only copy of the key is deleted
+  (exportFile +: revocationFiles).foreach { f =>
+    forceToDisk(f.path)
+    forceToDisk(f.parent.path)
+  }
+  node.keys.secret.delete(rootKeyFp, force = true)
+  if (node.keys.secret.list(filterFingerprint = rootKeyFp.unwrap).nonEmpty)
+    sys.error("Root key is still present after delete!")
+  info(s"deleted: $rootKeyFp")
+  info(
+    "IMPORTANT: restart the node now. The root key was used for signing, so a converted copy may " +
+      "still be cached in the running process; the key is only guaranteed offline once the node restarts."
+  )
+}

@@ -20,6 +20,12 @@ object Bootstrap {
 
   val BootstrapEpochNumber: EpochNumber = EpochNumber(-1L)
 
+  /** Honest nodes never use epoch numbers below the bootstrap epoch. The bootstrap epoch itself is
+    * valid: before the first epoch starts, the availability module's last known epoch is the
+    * bootstrap epoch, so batches and proofs of availability created then carry it.
+    */
+  def isValidEpochNumber(epochNumber: Long): Boolean = epochNumber >= BootstrapEpochNumber
+
   def bootstrapEpochInfo(activationTime: TopologyActivationTime): EpochInfo =
     EpochInfo(
       BootstrapEpochNumber,

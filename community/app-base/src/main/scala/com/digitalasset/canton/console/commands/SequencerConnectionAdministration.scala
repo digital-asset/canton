@@ -12,6 +12,7 @@ import com.digitalasset.canton.admin.api.client.data.{
   SequencerConnections,
 }
 import com.digitalasset.canton.console.{AdminCommandRunner, Help, Helpful, InstanceReference}
+import shapeless.ops.coproduct.Inject
 
 import scala.util.Try
 
@@ -70,13 +71,41 @@ trait SequencerConnectionAdministration extends Helpful {
       )
     }
 
-    @Help.Summary("Modify Default Sequencer Connection")
+    @Help.Summary("Modify the default Sequencer Connection")
     @Help.Description(
       """Modify sequencer connection details for this sequencer client node, by passing
-        |a modifier function that operates on the existing default connection."""
+        |a modifier function that operates on the connection with the default sequencer alias
+        |(SequencerAlias.Default).
+        |
+        |Parameters:
+        |- modifier: SequencerConnection modifier function.
+        |  It must not change the sequencer alias."""
     )
     def modify(modifier: SequencerConnection => SequencerConnection): Unit =
-      modify_connections(_.modify(SequencerAlias.Default, modifier))
+      modify(modifier, SequencerAlias.Default)
+
+    @Help.Summary("Modify a specified Sequencer Connection")
+    @Help.Description(
+      """Modify sequencer connection details for this sequencer client node, by passing
+        |a modifier function that operates on the connection selected by the given sequencer
+        |alias or sequencer id.
+        |
+        |Parameters:
+        |- modifier: SequencerConnection modifier function.
+        |  It must not change the sequencer alias.
+        |- sequencerSelector: Selector of the sequencer whose connection is to be modified.
+        |  Can be either SequencerAlias or SequencerId.
+        |  An error is returned if there is no sequencer connection with this alias or
+        |  sequencer id, or if several sequencer connections have this sequencer id."""
+    )
+    def modify[S](
+        modifier: SequencerConnection => SequencerConnection,
+        sequencerSelector: S,
+    )(implicit inj: Inject[SequencerConnections.SequencerSelector, S]): Unit =
+      modifyConnectionsE(
+        _.modifySelected(sequencerSelector, modifier),
+        SequencerConnectionValidation.All,
+      )
 
     @Help.Summary("Modify Sequencer Connections")
     @Help.Description(
@@ -87,6 +116,12 @@ trait SequencerConnectionAdministration extends Helpful {
         modifier: SequencerConnections => SequencerConnections,
         validation: SequencerConnectionValidation = SequencerConnectionValidation.All,
     ): Unit =
+      modifyConnectionsE(connections => Right(modifier(connections)), validation)
+
+    private def modifyConnectionsE(
+        modifier: SequencerConnections => Either[String, SequencerConnections],
+        validation: SequencerConnectionValidation,
+    ): Unit =
       consoleEnvironment.runE {
         for {
           connOption <- adminCommand(
@@ -95,6 +130,7 @@ trait SequencerConnectionAdministration extends Helpful {
           conn <- connOption.toRight("Node not yet initialized")
           newConn <- Try(modifier(SequencerConnections.fromInternal(conn))).toEither
             .leftMap(_.getMessage)
+            .flatten
           _ <- adminCommand(
             SequencerConnectionAdminCommands.SetConnection(
               newConn.toInternal,

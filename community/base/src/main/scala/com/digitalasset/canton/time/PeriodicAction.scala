@@ -33,7 +33,7 @@ class PeriodicAction(
   private def setupNextCheck()(implicit traceContext: TraceContext): Unit =
     synchronizeWithClosingSync(s"setup-$description") {
       val _ =
-        clock.scheduleAfterCancelledOnShutdown(_ => runCheck(), description, interval.duration)
+        clock.scheduleAfter(_ => runCheck(), description, interval.duration)
     }.discard
 
 }

@@ -11,6 +11,7 @@ import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.participant.protocol.ProcessingSteps
 import com.digitalasset.canton.participant.protocol.ProtocolProcessor.MalformedPayload
+import com.digitalasset.canton.participant.protocol.validation.AuthenticationError.MissingLegacyKeyPackage
 import com.digitalasset.canton.protocol.*
 import com.digitalasset.canton.protocol.messages.*
 import com.digitalasset.canton.topology.client.TopologySnapshot
@@ -18,6 +19,7 @@ import com.digitalasset.canton.topology.{ParticipantId, PhysicalSynchronizerId}
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.{LfPartyId, checked}
 import com.digitalasset.nonempty.NonEmpty
+import org.slf4j.event.Level
 
 import scala.concurrent.ExecutionContext
 
@@ -146,12 +148,20 @@ class TransactionConfirmationResponsesFactory(
         // Aborts are logged by the Engine callback when the abort happens
         modelConformanceRejections =
           modelConformanceResultE.swap.toSeq.flatMap(error =>
-            error.nonAbortErrors.map(cause =>
+            error.nonAbortErrors.map { cause =>
+              val overrideLogLevel = cause match {
+                case p: ModelConformanceChecker.UnvettedPackages if p.dueToTopologyChange =>
+                  Some(Level.INFO)
+                case _ => None
+              }
               logged(
                 requestId,
-                LocalRejectError.MalformedRejects.ModelConformance.Reject(cause.toString),
+                LocalRejectError.MalformedRejects.ModelConformance.Reject(
+                  cause.toString,
+                  overrideLogLevel = overrideLogLevel,
+                ),
               ).toLocalReject(protocolVersion)
-            )
+            }
           )
 
         contractKeyHashMismatchError = modelConformanceResultE.toOption.flatMap {
@@ -182,15 +192,22 @@ class TransactionConfirmationResponsesFactory(
                 )
 
               // Rejections due to a failed authentication check
-              val authenticationRejections =
+              val authenticationRejections: Option[LocalVerdict] =
                 transactionValidationResult.authenticationResult
                   .get(viewPosition)
-                  .map(err =>
-                    logged(
-                      requestId,
-                      LocalRejectError.MalformedRejects.MalformedRequest.Reject(err.message),
-                    ).toLocalReject(protocolVersion)
-                  )
+                  .map {
+                    case err: MissingLegacyKeyPackage =>
+                      logged(
+                        requestId,
+                        LocalAbstainError.CannotPerformAllValidations.Abstain(err.message),
+                      ).toLocalAbstain(protocolVersion)
+                    case err =>
+                      logged(
+                        requestId,
+                        LocalRejectError.MalformedRejects.MalformedRequest.Reject(err.message),
+                      ).toLocalReject(protocolVersion)
+
+                  }
 
               // Rejections due to a transaction detected as a replay
               val replayRejections =

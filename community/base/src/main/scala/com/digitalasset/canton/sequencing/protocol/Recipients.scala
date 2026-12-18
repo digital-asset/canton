@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.sequencing.protocol
 
+import cats.Eq
 import cats.syntax.reducible.*
 import com.digitalasset.canton.ProtoDeserializationError
 import com.digitalasset.canton.ProtoDeserializationError.InvariantViolation
@@ -64,6 +65,8 @@ final case class Recipients(trees: NonEmpty[Seq[RecipientsTree]])
 }
 
 object Recipients extends PrettyPrintingCompanion[Recipients] {
+  implicit val eqRecipients: Eq[Recipients] = Eq.fromUniversalEquals
+
   override protected val pretty: Pretty[Recipients] =
     prettyOfClass(param("Recipient trees", _.trees.toList))
 
@@ -95,7 +98,7 @@ object Recipients extends PrettyPrintingCompanion[Recipients] {
       recipients = Recipients(recipientsNonEmpty)
       _ <- ProtoValidation.validateCondition(
         pvv,
-        ValidationParam(ProtocolVersion.newBoundsOnPV37 -> maxRecipientsPerEnvelope),
+        ValidationParam(ProtocolVersion.v37 -> maxRecipientsPerEnvelope),
       )(
         max => recipients.allRecipients.sizeIs <= max.value,
         max =>

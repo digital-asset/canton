@@ -3,7 +3,9 @@
 
 package com.digitalasset.canton.sequencing.authentication.grpc
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.discard.Implicits.DiscardOps
+import com.digitalasset.canton.lifecycle.CloseContext
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.sequencing.authentication.MemberAuthentication.getToken
 import com.digitalasset.canton.sequencing.authentication.grpc.SequencerClientTokenAuthentication.{
@@ -18,6 +20,7 @@ import com.digitalasset.canton.sequencing.client.transports.GrpcSequencerClientA
 import com.digitalasset.canton.time.Clock
 import com.digitalasset.canton.topology.{Member, PhysicalSynchronizerId}
 import com.digitalasset.canton.tracing.{TraceContext, TraceContextGrpc}
+import com.digitalasset.canton.util.EqInstances.eqGrpcStatusCode
 import com.google.common.annotations.VisibleForTesting
 import io.grpc.*
 import io.grpc.ForwardingClientCall.SimpleForwardingClientCall
@@ -86,14 +89,14 @@ object SequencerClientTokenAuthentication {
       synchronizerId: PhysicalSynchronizerId,
       member: Member,
       tokenFetcher: TokenFetcher,
-      isClosed: => Boolean,
+      closeContext: CloseContext,
       tokenManagerConfig: AuthenticationTokenManagerConfig,
       clock: Clock,
       loggerFactory: NamedLoggerFactory,
   )(implicit executionContext: ExecutionContext): SequencerClientAuthentication = {
     val tokenManager = new AuthenticationTokenManager(
       tokenFetcher,
-      isClosed,
+      closeContext,
       tokenManagerConfig,
       clock,
       loggerFactory,
@@ -135,7 +138,7 @@ object SequencerClientTokenAuthentication {
           extends SimpleForwardingClientCallListener[RespT](responseListener) {
 
         override def onClose(status: Status, trailers: Metadata): Unit = {
-          if (status.getCode == Status.UNAUTHENTICATED.getCode) {
+          if (status.getCode === Status.UNAUTHENTICATED.getCode) {
             Option(trailers.get(Constant.AUTH_TOKEN_METADATA_KEY))
               .foreach(tokenManager.invalidateToken)
           }

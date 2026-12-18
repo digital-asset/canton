@@ -99,13 +99,15 @@ class ActiveMediatorGroupSelectionTest
     ).forOwnerAndSynchronizer(participant, psid)
     val chosen = TrieMap[Int, MediatorGroupRecipient]()
     val steps = new Steps(explicitGroup, chosen)
+    val sequencerClient = mock[SequencerClientSend]
+    when(sequencerClient.protocolVersion).thenReturn(testedProtocolVersion)
     val sut =
       new ProtocolProcessor[Int, Unit, TestViewType, TestProcessingSteps.TestProcessingError](
         steps,
         mock[InFlightSubmissionSynchronizerTracker],
         mock[SyncEphemeralState],
         crypto,
-        mock[SequencerClientSend],
+        sequencerClient,
         new WallClock(timeouts, loggerFactory),
         loggerFactory,
         FutureSupervisor.Noop,
@@ -117,7 +119,7 @@ class ActiveMediatorGroupSelectionTest
           ActiveMediatorGroupSelectionTest.this.timeouts
         override protected def metricsContextForSubmissionParam(p: Int): MetricsContext =
           MetricsContext.Empty
-        override protected def registerTrafficCost(p: Int, c: Long)(implicit
+        override protected def registerTrafficCost(p: Int, c: Long, mst: CantonTimestamp)(implicit
             traceContext: TraceContext
         ): EitherT[FutureUnlessShutdown, RpcError, Option[TrafficRegistration]] =
           EitherT.rightT(None)

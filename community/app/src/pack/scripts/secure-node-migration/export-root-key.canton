@@ -1,0 +1,96 @@
+// Copyright (c) 2026 Digital Asset (Switzerland) GmbH and/or its affiliates. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+//
+// Exports the root key of a node to an encrypted PKCS#8 file, to keep it offline. The key stays in the node.
+//
+// Needs canton.parameters.enable-key-download = true on the node, and openssl in the PATH. Refuses to overwrite a file,
+// to export a KMS key, or to run without a passphrase.
+//
+// Runs on:   the console of the node
+// Parameters (environment variables):
+//   NODE_NAME           console name of the node
+//   ROOT_KEY_FILE       where to write the encrypted key; must not exist
+//   ROOT_KEY_PASSWORD   the passphrase of the file (read it with `read -rs`, and store it apart from the file)
+//
+//   read -rs ROOT_KEY_PASSWORD && export ROOT_KEY_PASSWORD
+//   export NODE_NAME=participant1 ROOT_KEY_FILE=/secure/root-key.pem.enc
+//   ./bin/canton run export-root-key.canton -c remote-node.conf --log-level-stdout=INFO
+
+import better.files.File
+import cats.syntax.either._
+import com.digitalasset.canton.crypto.SigningPublicKey
+import com.google.protobuf.ByteString
+
+def env(name: String): String =
+  sys.env
+    .get(name)
+    .filter(_.nonEmpty)
+    .getOrElse(sys.error(s"Environment variable $name is not set"))
+
+val nodeName = env("NODE_NAME")
+val password = env("ROOT_KEY_PASSWORD")
+val keyFile = File(env("ROOT_KEY_FILE"))
+
+if (keyFile.exists) sys.error(s"$keyFile already exists. Move it away or choose another file.")
+
+val node = nodes.all
+  .find(_.name == nodeName)
+  .getOrElse(sys.error(s"No node named $nodeName. Known: ${nodes.all.map(_.name).mkString(", ")}"))
+
+val rootKeyFp = node.namespace.fingerprint
+val rootKey = node.keys.secret.list(filterFingerprint = rootKeyFp.unwrap) match {
+  case Seq(k) => k
+  case Seq() =>
+    sys.error(s"Root key $rootKeyFp is not in the vault of $nodeName (already offline?)")
+  case other => sys.error(s"Unexpected keys for $rootKeyFp: $other")
+}
+if (rootKey.kmsKeyId.isDefined)
+  sys.error(s"Root key $rootKeyFp is a KMS key (${rootKey.kmsKeyId.get}). It can't be exported.")
+
+logger.info(s"==> [$nodeName] Exporting root key $rootKeyFp of namespace ${node.namespace}")
+
+val encryptedPem = node.keys.secret
+  .download_signing_private_key_pkcs8_encrypted(rootKeyFp, password)
+  .getBytes("US-ASCII")
+
+// Runs openssl on the encrypted file, with the password in the environment, so that it doesn't show in the process list
+def openssl(args: Seq[String], input: Array[Byte]): Array[Byte] = {
+  val errors = java.nio.file.Files.createTempFile("openssl-errors", ".txt")
+  try {
+    val builder = new ProcessBuilder((Seq("openssl") ++ args): _*)
+    builder.environment().put("KEY_PASSWORD", password)
+    builder.redirectError(errors.toFile)
+    val process = builder.start()
+    process.getOutputStream.write(input)
+    process.getOutputStream.close()
+    val output = process.getInputStream.readAllBytes()
+    val code = process.waitFor()
+    if (code != 0)
+      sys.error(
+        s"openssl ${args.take(2).mkString(" ")} failed: ${new String(java.nio.file.Files.readAllBytes(errors), "UTF-8")}"
+      )
+    output
+  } finally java.nio.file.Files.deleteIfExists(errors)
+}
+
+// Check that the file gives back the node's key before keeping it: openssl reads it with the passphrase
+val derivedPublicKey = openssl(
+  Seq("pkey", "-inform", "PEM", "-passin", "env:KEY_PASSWORD", "-pubout", "-outform", "DER"),
+  encryptedPem,
+)
+val nodePublicKey = rootKey.publicKey match {
+  case k: SigningPublicKey =>
+    k.toProtoV30.valueOr(err => sys.error(s"Can't serialize the public key: $err")).publicKey
+  case other => sys.error(s"Not a signing key: $other")
+}
+if (ByteString.copyFrom(derivedPublicKey) != nodePublicKey)
+  sys.error("The exported key doesn't match the root key of the node. Nothing was written.")
+
+// Only now that the key is read and checked, so that a failure leaves nothing behind
+keyFile.parent.createDirectories()
+val tmp = keyFile.sibling(s"${keyFile.name}.tmp")
+tmp.writeByteArray(encryptedPem)
+java.nio.file.Files.move(tmp.path, keyFile.path, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+logger.info(
+  s"==> [$nodeName] Root key $rootKeyFp written to $keyFile (encrypted PKCS#8). It is still in the node."
+)

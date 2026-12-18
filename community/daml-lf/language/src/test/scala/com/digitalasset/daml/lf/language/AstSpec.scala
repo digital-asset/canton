@@ -11,11 +11,13 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.prop.TableDrivenPropertyChecks
 import org.scalatest.wordspec.AnyWordSpec
 
+import scala.annotation.nowarn
 import scala.collection.immutable.VectorMap
 
 // TODO https://github.com/digital-asset/daml/issues/12051
 //  Test Interface logic
 
+@nowarn("msg=match may not be exhaustive")
 class AstSpec extends AnyWordSpec with TableDrivenPropertyChecks with Matchers {
 
   private def defaultVersion = LanguageVersion.defaultLfVersion

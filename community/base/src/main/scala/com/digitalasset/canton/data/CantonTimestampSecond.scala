@@ -5,6 +5,7 @@ package com.digitalasset.canton.data
 
 import cats.kernel.Order
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.serialization.ProtoConverter
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.time.PositiveSeconds
@@ -24,13 +25,18 @@ final case class CantonTimestampSecond private (underlying: LfTimestamp)
     extends Ordered[CantonTimestampSecond]
     with Timestamp {
 
-  require(microsOverSecond() == 0, s"Timestamp $underlying must be rounded to the second")
+  require(microsOverSecond() === 0, s"Timestamp $underlying must be rounded to the second")
 
   def forgetRefinement: CantonTimestamp = CantonTimestamp(underlying)
 
+  /** Throws an `IllegalArgumentException` if the result is out of bounds. Prefer `safeAddSeconds`.
+    */
   def plusSeconds(seconds: Long): CantonTimestampSecond =
     CantonTimestampSecond(underlying.add(Duration.ofSeconds(seconds)))
 
+  /** Throws an `IllegalArgumentException` if the result is out of bounds. For `Long.MinValue`, it
+    * adds instead of subtracting (and then throws). Prefer `safeSubtractSeconds`.
+    */
   def minusSeconds(seconds: Long): CantonTimestampSecond = plusSeconds(-seconds)
 
   override def compare(that: CantonTimestampSecond): Int = underlying.compare(that.underlying)
@@ -38,15 +44,58 @@ final case class CantonTimestampSecond private (underlying: LfTimestamp)
   override def compareTo(other: CantonTimestampSecond): Int = underlying.compareTo(other.underlying)
 
   def -(other: CantonTimestampSecond): Duration =
-    Duration.ofNanos(1000L * (this.underlying.micros - other.underlying.micros))
+    Duration.between(other.toInstant, this.toInstant)
 
+  /** Throws an `IllegalArgumentException` if the result is out of bounds. Prefer `safeAdd`. */
   def +(duration: PositiveSeconds): CantonTimestampSecond = CantonTimestampSecond(
     underlying.add(duration.duration)
   )
 
+  /** Throws an `IllegalArgumentException` if the result is out of bounds. Prefer `safeSubtract`. */
   def -(duration: PositiveSeconds): CantonTimestampSecond = CantonTimestampSecond(
     underlying.add(Duration.ZERO.minus(duration.duration))
   )
+
+  /** Adds `duration` to this timestamp.
+    *
+    * @return
+    *   Left if the result is not a valid [[CantonTimestampSecond]], either because it is out of
+    *   bounds or because the computation overflows.
+    */
+  def safeAdd(duration: PositiveSeconds): Either[String, CantonTimestampSecond] =
+    forgetRefinement.safeAdd(duration).flatMap(CantonTimestampSecond.fromCantonTimestamp)
+
+  /** Subtracts `duration` from this timestamp.
+    *
+    * @return
+    *   Left if the result is not a valid [[CantonTimestampSecond]], either because it is out of
+    *   bounds or because the computation overflows.
+    */
+  def safeSubtract(duration: PositiveSeconds): Either[String, CantonTimestampSecond] =
+    forgetRefinement.safeSubtract(duration).flatMap(CantonTimestampSecond.fromCantonTimestamp)
+
+  /** Adds `seconds` (which may be negative) to this timestamp.
+    *
+    * @return
+    *   Left if the result is not a valid [[CantonTimestampSecond]], either because it is out of
+    *   bounds or because the computation overflows.
+    */
+  def safeAddSeconds(seconds: Long): Either[String, CantonTimestampSecond] =
+    forgetRefinement
+      .safeAdd(Duration.ofSeconds(seconds))
+      .flatMap(CantonTimestampSecond.fromCantonTimestamp)
+
+  /** Subtracts `seconds` (which may be negative) from this timestamp.
+    *
+    * @return
+    *   Left if the result is not a valid [[CantonTimestampSecond]], either because it is out of
+    *   bounds or because the computation overflows.
+    */
+  def safeSubtractSeconds(seconds: Long): Either[String, CantonTimestampSecond] =
+    // Subtract the duration rather than adding `-seconds`, which overflows for `Long.MinValue`
+    forgetRefinement
+      .safeSubtract(Duration.ofSeconds(seconds))
+      .flatMap(CantonTimestampSecond.fromCantonTimestamp)
 
   def >(other: CantonTimestamp): Boolean = forgetRefinement > other
   def >=(other: CantonTimestamp): Boolean = forgetRefinement >= other
@@ -108,13 +157,13 @@ object CantonTimestampSecond {
 
   def fromInstant(i: Instant): Either[String, CantonTimestampSecond] =
     for {
-      _ <- Either.cond(i.getNano == 0, (), s"Timestamp $i is not rounded to the second")
+      _ <- Either.cond(i.getNano === 0, (), s"Timestamp $i is not rounded to the second")
       ts <- LfTimestamp.fromInstant(i)
     } yield CantonTimestampSecond(ts)
 
   def fromCantonTimestamp(ts: CantonTimestamp): Either[String, CantonTimestampSecond] =
     Either.cond(
-      ts.microsOverSecond() == 0,
+      ts.microsOverSecond() === 0,
       CantonTimestampSecond(ts.underlying),
       s"Timestamp $ts is not rounded to the second",
     )
@@ -124,7 +173,7 @@ object CantonTimestampSecond {
     *   `ts` if `ts` is already rounded to the second, the previous rounded timestamp otherwise.
     */
   def floor(ts: CantonTimestamp): CantonTimestampSecond =
-    if (ts.microsOverSecond() == 0) CantonTimestampSecond(ts.underlying)
+    if (ts.microsOverSecond() === 0) CantonTimestampSecond(ts.underlying)
     else CantonTimestampSecond.ofEpochSecond(ts.getEpochSecond)
 
   /** @param ts
@@ -132,7 +181,7 @@ object CantonTimestampSecond {
     *   `ts` if `ts` is already rounded to the second, the next rounded timestamp otherwise.
     */
   def ceil(ts: CantonTimestamp): CantonTimestampSecond =
-    if (ts.microsOverSecond() == 0) CantonTimestampSecond(ts.underlying)
+    if (ts.microsOverSecond() === 0) CantonTimestampSecond(ts.underlying)
     else CantonTimestampSecond.ofEpochSecond(ts.getEpochSecond + 1)
 
   def assertFromInstant(i: Instant) = CantonTimestampSecond(LfTimestamp.assertFromInstant(i))

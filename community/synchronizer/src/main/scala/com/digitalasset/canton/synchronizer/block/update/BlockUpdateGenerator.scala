@@ -4,6 +4,7 @@
 package com.digitalasset.canton.synchronizer.block.update
 
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.functorFilter.*
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.crypto.{SyncCryptoApi, SynchronizerCryptoClient}
@@ -203,7 +204,7 @@ class BlockUpdateGeneratorImpl(
         val isNotTimeProof = openEnvelopes.envelopes.nonEmpty
         val onlyLsuSequencingTestMessages = lsuSequencingTestMessages.sizeCompare(
           openEnvelopes.envelopes
-        ) == 0
+        ) === 0
 
         val hasNonMediatorGroupRecipient =
           signedSubmissionRequest.content.batch.allRecipients.exists {
@@ -226,8 +227,9 @@ class BlockUpdateGeneratorImpl(
           // At this point no sequencing timestamp is assigned yet, so we cannot resolve the
           // topology snapshot the dynamic `maxRequestSize` depends on. We therefore use the
           // hardcoded value, which only bounds the eager decompression of the recipients (needed
-          // for chunking). The envelope contents are decompressed later, in the block chunk
-          // processor, with the dynamic `maxRequestSize` value.
+          // for chunking). The envelope contents are decompressed later with the dynamic
+          // `maxRequestSize` value: in the signature prevalidation (from the approximate snapshot)
+          // and in the block chunk processor (from the snapshot at sequencing time).
           val decompressionPolicy = DecompressionPolicy.HardcodedDefault
           // Synchronizer limits for collection sizes are part of the static synchronizer parameters,
           // so they can be applied here before we resolve the topology snapshot for this event.
@@ -412,11 +414,15 @@ class BlockUpdateGeneratorImpl(
           // If the block orderer requests a tick at or after the effective time, that tick must be broadcast too:
           //  otherwise it would advance `lastBlockTs` to or past the effective time with only the sequencers
           //  observing it, and no later block would create a tick for this topology transaction.
-          val latestTopologyTransactionEffectiveTime = ts + epsilon
-          val blockEnd = state.lastChunkTs.immediateSuccessor.max(baseBlockSequencingTime)
-          state.lastBlockTs < latestTopologyTransactionEffectiveTime &&
-          (latestTopologyTransactionEffectiveTime < blockEnd ||
-            tickTopologyAtLeastAt.exists(latestTopologyTransactionEffectiveTime <= _))
+          // An effective time beyond the timestamp range is never reached, and a block end beyond it
+          // lies after every effective time.
+          val blockEndO =
+            state.lastChunkTs.safeImmediateSuccessor.toOption.map(_.max(baseBlockSequencingTime))
+          ts.safeAdd(epsilon).exists { latestTopologyTransactionEffectiveTime =>
+            state.lastBlockTs < latestTopologyTransactionEffectiveTime &&
+            (blockEndO.forall(latestTopologyTransactionEffectiveTime < _) ||
+              tickTopologyAtLeastAt.exists(latestTopologyTransactionEffectiveTime <= _))
+          }
         }
 
         getAnnouncedLsu match {

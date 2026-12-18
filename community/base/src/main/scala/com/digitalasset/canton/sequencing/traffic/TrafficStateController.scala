@@ -4,6 +4,7 @@
 package com.digitalasset.canton.sequencing.traffic
 
 import cats.data.OptionT
+import cats.syntax.eq.*
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeLong, PositiveInt}
 import com.digitalasset.canton.crypto.{SyncCryptoApi, SyncCryptoClient}
@@ -59,6 +60,8 @@ class TrafficStateController(
     "synchronizer" -> synchronizerId.toString,
   )
 
+  currentTrafficPurchased.get().foreach(updateExtraTrafficPurchasedMetric)
+
   def getTrafficConsumed: TrafficConsumed = trafficConsumedManager.getTrafficConsumed
 
   def getState: TrafficState = getTrafficConsumed.toTrafficState(currentTrafficPurchased.get())
@@ -97,13 +100,14 @@ class TrafficStateController(
         )
         Some(other)
     }
-    newState.foreach(state =>
-      metrics
-        .extraTrafficPurchased(memberMetricsContext)
-        .updateValue(state.extraTrafficPurchased.value)
-    )
+    newState.foreach(updateExtraTrafficPurchasedMetric)
     logger.debug(s"Updating traffic purchased entry $newState")
   }
+
+  private def updateExtraTrafficPurchasedMetric(trafficPurchased: TrafficPurchased): Unit =
+    metrics
+      .extraTrafficPurchased(memberMetricsContext)
+      .updateValue(trafficPurchased.extraTrafficPurchased.value)
 
   /** Used when we receive a deliver error receipt for an event that did not consume traffic. It
     * will still update the traffic state to reflect the base traffic remainder at the provided
@@ -120,7 +124,7 @@ class TrafficStateController(
     } yield trafficControlO.foreach { params =>
       val updated = trafficConsumedManager.updateAt(sequencingTimestamp, params, logger)
 
-      if (updated.sequencingTimestamp != sequencingTimestamp)
+      if (updated.sequencingTimestamp =!= sequencingTimestamp)
         logger.debug(
           "Skipped traffic update because the current state is more recent than the sequenced event." +
             s"Event timestamp: $sequencingTimestamp. Current state: $updated"

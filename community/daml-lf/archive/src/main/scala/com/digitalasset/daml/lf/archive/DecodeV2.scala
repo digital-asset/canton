@@ -20,6 +20,8 @@ import scala.collection.mutable
 import scala.jdk.CollectionConverters.*
 
 /** Decodes LF2 packages and modules. */
+// TODO(#37876): move off the deprecated Work to cats.Eval
+@nowarn("cat=deprecation")
 private[archive] class DecodeV2(minor: LV.Minor) {
 
   import DecodeV2.*

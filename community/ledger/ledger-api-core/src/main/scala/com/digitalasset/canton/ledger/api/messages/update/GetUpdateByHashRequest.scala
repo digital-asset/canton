@@ -3,10 +3,10 @@
 
 package com.digitalasset.canton.ledger.api.messages.update
 
-import com.digitalasset.canton.ledger.api.UpdateFormat
+import com.digitalasset.canton.ledger.api.{TemplatePartyFilter, UpdateFormat}
 import com.google.protobuf.ByteString
 
 final case class GetUpdateByHashRequest(
     hash: ByteString,
-    updateFormat: UpdateFormat,
+    updateFormat: UpdateFormat[TemplatePartyFilter],
 )

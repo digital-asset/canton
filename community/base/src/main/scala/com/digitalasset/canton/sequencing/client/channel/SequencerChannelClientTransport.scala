@@ -4,6 +4,7 @@
 package com.digitalasset.canton.sequencing.client.channel
 
 import cats.data.EitherT
+import cats.syntax.eq.*
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.lifecycle.{
@@ -114,7 +115,7 @@ private[channel] final class SequencerChannelClientTransport(
     )
 
     def isPoolCapacityExhausted(err: GrpcError): Boolean =
-      err.decodedCantonError.exists(_.code.id == SequencerChannelErrors.PoolCapacityExhausted.id)
+      err.decodedCantonError.exists(_.code.id === SequencerChannelErrors.PoolCapacityExhausted.id)
 
     response
       .map(_ => ())

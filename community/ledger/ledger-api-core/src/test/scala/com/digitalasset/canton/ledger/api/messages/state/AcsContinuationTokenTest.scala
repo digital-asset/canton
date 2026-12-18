@@ -25,7 +25,7 @@ class AcsContinuationTokenTest extends AnyWordSpec with SizeLimitTestUtils {
     filtersByParty = Map("party" -> Filters(Nil)),
     filtersForAnyParty = None,
     verbose = false,
-    filtersByContractId = Seq.empty,
+    filtersByContractId = None,
   )
   private val originalRequest =
     GetActiveContractsRequest(125, Some(eventFormat), None, includeIncompleteReassignments = false)
@@ -138,14 +138,14 @@ class AcsContinuationTokenTest extends AnyWordSpec with SizeLimitTestUtils {
           HashMap("party1" -> Filters(Nil), "party2" -> Filters(Nil), "party3" -> Filters(Nil)),
         filtersForAnyParty = None,
         verbose = false,
-        filtersByContractId = Seq.empty,
+        filtersByContractId = None,
       )
       val eventFormatTreeMap = EventFormat(
         filtersByParty =
           TreeMap("party1" -> Filters(Nil), "party2" -> Filters(Nil), "party3" -> Filters(Nil)),
         filtersForAnyParty = None,
         verbose = false,
-        filtersByContractId = Seq.empty,
+        filtersByContractId = None,
       )
       val originalRequest = GetActiveContractsRequest(
         125,
@@ -183,7 +183,7 @@ class AcsContinuationTokenTest extends AnyWordSpec with SizeLimitTestUtils {
 
     "calculate the same checksum all the time" in {
       originalRequestChecksum should equal(
-        Checksum(ByteString.copyFrom(Array[Byte](111, -68, -89, 79)))
+        Checksum(ByteString.copyFrom(Array[Byte](-30, 26, 99, 15)))
       )
     }
   }

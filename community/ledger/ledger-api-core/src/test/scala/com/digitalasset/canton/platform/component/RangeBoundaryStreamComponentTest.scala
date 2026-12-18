@@ -37,15 +37,16 @@ trait RangeBoundaryStreamComponentTest
 
   private def transactionUpdateFormat(
       includeTopologyEvents: Option[TopologyFormat] = None
-  ): UpdateFormat =
-    UpdateFormat(
+  ): UpdateFormat[TemplatePartyFilter] =
+    TemplatePartyUpdateFormat(
       includeTransactions = Some(
         TransactionFormat(
           eventFormat = EventFormat(
-            filtersByParty = Map(dsoParty.value -> CumulativeFilter.templateWildcardFilter(true)),
-            filtersForAnyParty = None,
+            filter = TemplatePartyFilter(
+              filtersByParty = Map(dsoParty.value -> CumulativeFilter.templateWildcardFilter(true)),
+              filtersForAnyParty = None,
+            ),
             verbose = false,
-            filtersByContractId = Seq.empty,
           ),
           transactionShape = LedgerEffects,
         )
@@ -59,7 +60,7 @@ trait RangeBoundaryStreamComponentTest
   private def readUpdates(
       fromExclusive: Option[Offset],
       endAt: Offset,
-      updateFormat: UpdateFormat,
+      updateFormat: UpdateFormat[FilterType],
       descendingOrder: Boolean,
   ) =
     index

@@ -107,7 +107,7 @@ object AuthInterceptor {
 
   def extractClaimSetFromContext(): Try[ClaimSet] = {
     val claimSet = contextKeyClaimSet.get()
-    if (claimSet == null)
+    if (Option(claimSet).isEmpty)
       Failure(
         new RuntimeException(
           "Thread local context unexpectedly does not store authorization claims. Perhaps a Future was used in some intermediate computation and changed the executing thread?"

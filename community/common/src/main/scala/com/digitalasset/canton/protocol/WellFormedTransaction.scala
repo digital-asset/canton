@@ -6,11 +6,13 @@ package com.digitalasset.canton.protocol
 import cats.data.NonEmptyChainImpl.*
 import cats.data.{NonEmptyChain, Validated}
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.foldable.*
 import cats.syntax.functor.*
 import com.digitalasset.canton.logging.ErrorLoggingContext
 import com.digitalasset.canton.protocol.WellFormedTransaction.Stage
 import com.digitalasset.canton.topology.PartyId
+import com.digitalasset.canton.util.EqInstances.eqLfNodeId
 import com.digitalasset.canton.util.ShowUtil.*
 import com.digitalasset.canton.util.{Checked, ErrorUtil, LfTransactionUtil}
 import com.digitalasset.canton.{LfPackageId, LfPartyId}
@@ -71,7 +73,7 @@ final case class WellFormedTransaction[+S <: Stage] private[protocol] (
 
     def adjustNodeId(nid: LfNodeId): LfNodeId = LfNodeId(Math.addExact(nid.index, offset))
 
-    if (offset == 0) (tx, metadata)
+    if (offset === 0) (tx, metadata)
     else {
       val adjustedTx = tx.mapNodeId(adjustNodeId)
       val adjustedMetadata = metadata.copy(
@@ -266,7 +268,7 @@ object WellFormedTransaction {
     } else Checked.unit
 
     val suffixProblems = tx.nodes.collect {
-      case (nid, nc: LfNodeCreate) if nc.coid.isLocal == stage.withSuffixes => nid
+      case (nid, nc: LfNodeCreate) if nc.coid.isLocal === stage.withSuffixes => nid
     }
 
     val suffixChecked =
@@ -432,7 +434,7 @@ object WellFormedTransaction {
           )
       // ensure all rollback nodes always have at least one child
       _ <- tx.nodes
-        .collect { case n @ (_, LfNodeRollback(children)) if children.length == 0 => n }
+        .collect { case n @ (_, LfNodeRollback(children)) if children.length === 0 => n }
         .to(LazyList)
         .traverse_ { case (nodeId, _) =>
           Checked.continue(s"Rollback node $nodeId does not have children")
@@ -584,7 +586,7 @@ object WellFormedTransaction {
           },
           exerciseEnd = { case (state, nodeId, _) =>
             // Exit keep-all-nodes scope when we see the nodeId again
-            if (state.keepNodesAtAndUnderO.contains(nodeId))
+            if (state.keepNodesAtAndUnderO.exists(_ === nodeId))
               state.copy(keepNodesAtAndUnderO = None)
             else state
           },

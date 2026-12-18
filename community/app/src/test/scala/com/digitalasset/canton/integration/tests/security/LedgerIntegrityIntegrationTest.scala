@@ -304,7 +304,7 @@ abstract sealed class LedgerIntegrityIntegrationTest
   )
 }
 
-final class ReferenceLedgerIntegrityIntegrationTestPostgres extends LedgerIntegrityIntegrationTest {
+final class LedgerIntegrityIntegrationTestPostgres extends LedgerIntegrityIntegrationTest {
   registerPlugin(new UsePostgres(loggerFactory))
   registerPlugin(new UseBftSequencer(loggerFactory))
   // we need to register the ProgrammableSequencer after the ReferenceBlockSequencer

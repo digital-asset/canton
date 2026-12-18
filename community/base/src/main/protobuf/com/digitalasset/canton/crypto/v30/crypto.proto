@@ -110,9 +110,10 @@ enum SignatureFormat {
   // Used for ECDSA signatures
   SIGNATURE_FORMAT_DER = 2;
 
-  // Concatenation of the integers `r || s` in little-endian form, as defined in https://datatracker.ietf.org/doc/html/rfc8032#section-3.3
-  // Note that this is different from the format defined in IEEE P1363, which uses concatenation in big-endian form.
-  // Used for EdDSA signatures
+  // Concatenation of the signature components as defined by the signature scheme:
+  // - EdDSA: `R || S` in little-endian form, as defined in https://datatracker.ietf.org/doc/html/rfc8032#section-3.3
+  //   Note that this is different from the format defined in IEEE P1363, which uses concatenation in big-endian form.
+  // - ML-DSA: the signature encoding defined in https://doi.org/10.6028/NIST.FIPS.204 (Algorithm 26, `sigEncode`)
   SIGNATURE_FORMAT_CONCAT = 3;
 
   // Symbolic crypto, must only be used for testing

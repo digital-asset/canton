@@ -60,14 +60,14 @@ final case class RootHashMessage[+Payload <: RootHashMessagePayload] private (
   override def prettyCompanion: PrettyPrintingCompanion[RootHashMessage[RootHashMessagePayload]] =
     RootHashMessage
 
-  @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
+  @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf", "org.wartremover.warts.Equals"))
   def map[Payload2 <: RootHashMessagePayload](f: Payload => Payload2): RootHashMessage[Payload2] = {
     val payload2 = f(payload)
     if (payload eq payload2) this.asInstanceOf[RootHashMessage[Payload2]]
     else this.copy(payload = payload2)
   }
 
-  @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
+  @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf", "org.wartremover.warts.Equals"))
   def traverse[F[_], Payload2 <: RootHashMessagePayload](
       f: Payload => F[Payload2]
   )(implicit F: Functor[F]): F[RootHashMessage[Payload2]] =

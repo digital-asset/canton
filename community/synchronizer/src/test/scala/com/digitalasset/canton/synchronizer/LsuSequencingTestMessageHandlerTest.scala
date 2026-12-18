@@ -15,6 +15,7 @@ import com.digitalasset.canton.crypto.{
   Signature,
   SynchronizerCryptoClient,
   SynchronizerSnapshotSyncCryptoApi,
+  TestSignatures,
 }
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
@@ -208,7 +209,7 @@ final class LsuSequencingTestMessageHandlerTest
 
       // incorrect signature
       loggerFactory.assertLogs(
-        createAndHandleMessage(signatureOverride = Some(Signature.noSignature)).futureValueUS,
+        createAndHandleMessage(signatureOverride = Some(TestSignatures.noSignature)).futureValueUS,
         _.warningMessage should include("INVALID_LSU_SEQUENCING_TEST_MESSAGE_SIGNATURE"),
       )
       // metric is not changed

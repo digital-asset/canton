@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core
 
+import cats.syntax.eq.*
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.crypto.HashOps
@@ -203,6 +204,7 @@ private[bftordering] class BftOrderingModuleSystemInitializer[
         mempool = { availabilityRef =>
           val cfg = MempoolModuleConfig(
             config.maxMempoolQueueSize,
+            config.maxMempoolQueueBytes,
             config.minRequestsInBatch,
             config.maxBatchCreationInterval,
             checkTags = config.standalone.isEmpty,
@@ -210,7 +212,11 @@ private[bftordering] class BftOrderingModuleSystemInitializer[
           new MempoolModule(
             cfg,
             bootstrapTopologyInfo.currentTopology,
-            new MempoolState(currentMembership.orderingTopology.weakQuorum),
+            new MempoolState(
+              currentMembership.orderingTopology.weakQuorum,
+              cfg.maxQueueSize,
+              cfg.maxQueueBytes,
+            ),
             metrics,
             availabilityRef,
             loggerFactory,
@@ -221,7 +227,7 @@ private[bftordering] class BftOrderingModuleSystemInitializer[
           new P2PNetworkInModule(
             metrics,
             ProtocolVersionValidation(synchronizerProtocolVersion),
-            synchronizerLimits.bftOrdererLimits,
+            synchronizerLimits.bftOrdererLimitsView,
             availabilityRef,
             consensusRef,
             loggerFactory,
@@ -246,7 +252,7 @@ private[bftordering] class BftOrderingModuleSystemInitializer[
           )
           val p2pNetworkOutModule = new P2PNetworkOutModule(
             bootstrapTopologyInfo.thisNode,
-            isGenesis = initialTopologyEpochNumber == Bootstrap.BootstrapEpochNumber,
+            isGenesis = initialTopologyEpochNumber === Bootstrap.BootstrapEpochNumber,
             p2pNetworkOutModuleStateFactory(bootstrapTopologyInfo.currentMembership),
             random,
             clock,

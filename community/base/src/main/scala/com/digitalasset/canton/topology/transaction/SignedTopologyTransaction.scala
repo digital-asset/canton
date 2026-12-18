@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.topology.transaction
 
+import cats.Eq
 import cats.data.EitherT
 import cats.instances.order.*
 import cats.instances.seq.*
@@ -23,7 +24,7 @@ import com.digitalasset.canton.logging.pretty.{
   PrettyPrintingCompanion,
   PrettyPrintingFromCompanion,
 }
-import com.digitalasset.canton.protocol.{TopologyLimits, v30}
+import com.digitalasset.canton.protocol.{TopologyLimitsView, v30}
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.store.db.DbSerializationException
 import com.digitalasset.canton.topology.TopologyManager.assignExpectedUsageToKeys
@@ -255,6 +256,9 @@ object SignedTopologyTransaction
       SignedTopologyTransaction[TopologyChangeOp, TopologyMapping]
     ] {
 
+  implicit def eqSignedTopologyTransaction[Op <: TopologyChangeOp, M <: TopologyMapping]
+      : Eq[SignedTopologyTransaction[Op, M]] = Eq.fromUniversalEquals
+
   override protected val pretty
       : Pretty[SignedTopologyTransaction[TopologyChangeOp, TopologyMapping]] =
     prettyOfClass(
@@ -455,7 +459,7 @@ object SignedTopologyTransaction
     ) = transactionP
     val topologyLimits = context.topologyLimits
     val maxSignatures = ValidationParam(
-      ProtocolVersion.nextValidationBoundPV -> topologyLimits.maxSignaturesPerTransaction
+      ProtocolVersion.v38 -> topologyLimits.maxSignaturesPerTransaction
     )
     for {
       // An entry needs at least one signature, so the signature bound also bounds the entries.
@@ -527,7 +531,7 @@ object SignedTopologyTransaction
     GetResult { r =>
       // Trusted bytes from the node's own store, so the validators pass the content through and
       // the limits in the context are never read.
-      fromTrustedByteString(TopologyTransactionDeserializationContext(TopologyLimits.default))(
+      fromTrustedByteString(TopologyTransactionDeserializationContext(TopologyLimitsView.default))(
         r.<<[ByteString]
       ).valueOr { err =>
         throw new DbSerializationException(
@@ -620,7 +624,7 @@ object SignedTopologyTransactions
         "signed_transactions",
         pvv,
         ValidationParam(
-          ProtocolVersion.nextValidationBoundPV -> context.topologyLimits.maxTransactionsPerBroadcast
+          ProtocolVersion.v38 -> context.topologyLimits.maxTransactionsPerBroadcast
         ),
       )
       transactions <- signedTransactionsP

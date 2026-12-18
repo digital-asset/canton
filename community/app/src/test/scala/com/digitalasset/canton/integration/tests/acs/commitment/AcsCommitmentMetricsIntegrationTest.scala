@@ -34,13 +34,24 @@ import monocle.Monocle.toAppliedFocusOps
 
 import java.time.Duration as JDuration
 
-trait AcsCommitmentMetricsIntegrationTest
+final class AcsCommitmentMetricsIntegrationTestPostgres
     extends CommunityIntegrationTest
     with SharedEnvironment
     with SortedReconciliationIntervalsHelpers {
 
+  registerPlugin(new UsePostgres(loggerFactory))
+  registerPlugin(
+    new UseBftSequencer(
+      loggerFactory,
+      sequencerGroups = MultiSynchronizer(
+        Seq(Set("sequencer1"), Set("sequencer2"))
+          .map(_.map(InstanceName.tryCreate))
+      ),
+    )
+  )
+
   // we have several test requirements for stopping and starting participants, since in memory, they do not persist the state
-  val isInMemory = true
+  val isInMemory = false
 
   private val aliceName = "Alice"
   private val bobName = "Bob"
@@ -806,30 +817,4 @@ trait AcsCommitmentMetricsIntegrationTest
       }
 
   }
-}
-
-class AcsCommitmentMetricsIntegrationTestDefault extends AcsCommitmentMetricsIntegrationTest {
-  registerPlugin(
-    new UseBftSequencer(
-      loggerFactory,
-      sequencerGroups = MultiSynchronizer(
-        Seq(Set("sequencer1"), Set("sequencer2"))
-          .map(_.map(InstanceName.tryCreate))
-      ),
-    )
-  )
-}
-
-class AcsCommitmentMetricsIntegrationTestPostgres extends AcsCommitmentMetricsIntegrationTest {
-  registerPlugin(new UsePostgres(loggerFactory))
-  registerPlugin(
-    new UseBftSequencer(
-      loggerFactory,
-      sequencerGroups = MultiSynchronizer(
-        Seq(Set("sequencer1"), Set("sequencer2"))
-          .map(_.map(InstanceName.tryCreate))
-      ),
-    )
-  )
-  override val isInMemory = false
 }

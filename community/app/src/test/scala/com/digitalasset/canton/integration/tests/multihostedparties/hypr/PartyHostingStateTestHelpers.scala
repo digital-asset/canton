@@ -246,7 +246,7 @@ private[multihostedparties] object PartyHostingStateTestHelpers extends PartyTop
     awaitUS(
       acsDigestStore(participant, synchronizerId).participant
         .lookup(
-          ledgerApiStore.stringInterningView.participantId.internalize(counterParticipant.id.toLf),
+          ledgerApiStore.stringInterning.participantId.internalize(counterParticipant.id.toLf),
           Offset.MaxValue,
         )
     ).value.digestUpdate.digestO.value

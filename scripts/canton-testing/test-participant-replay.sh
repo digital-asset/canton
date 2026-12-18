@@ -39,7 +39,7 @@ restore() {
 restore participant1 participant1.dump
 restore mediator mediator.dump
 restore sequencer sequencer.dump
-restore block_reference block_reference.dump
+restore block_bft block_bft.dump
 
 echo
 echo "***** Starting synchronizers..."

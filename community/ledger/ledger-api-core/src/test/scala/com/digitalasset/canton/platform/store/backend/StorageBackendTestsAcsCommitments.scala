@@ -10,6 +10,11 @@ import com.digitalasset.canton.platform.store.backend.EventStorageBackend.Sequen
   EventSeqIdRange,
   Ids,
 }
+import com.digitalasset.canton.platform.store.dao.PaginatingAsyncStream.{
+  IdPage,
+  PaginationFromTo,
+  PaginationInput,
+}
 import com.digitalasset.canton.protocol.UpdateId
 import com.digitalasset.canton.topology.SynchronizerId
 import com.digitalasset.daml.lf.data.Time.Timestamp
@@ -197,5 +202,57 @@ private[backend] trait StorageBackendTestsAcsCommitments
     )
 
     payloads shouldBe empty
+  }
+
+  private def fetchIdPage(
+      synchronizerId: SynchronizerId,
+      descendingOrder: Boolean,
+      startInclusive: Long,
+      endInclusive: Long,
+      limit: Int,
+  ): IdPage =
+    executeSql { connection =>
+      backend.event
+        .fetchAcsCommitmentIds(synchronizerId)
+        .fetchPage(connection)(
+          PaginationInput(
+            fromTo = PaginationFromTo.of(
+              eventSeqIdRange =
+                EventSeqIdRange(startInclusive = startInclusive, endInclusive = endInclusive),
+              descending = descendingOrder,
+            ),
+            limit = limit,
+          )
+        )
+    }
+
+  it should "return the ids of the acs commitments of the requested synchronizer in pages" in {
+    executeSql(backend.parameter.initializeParameters(someIdentityParams))
+    executeSql(ingest(multipleDtos, _))
+    executeSql(updateLedgerEnd(offset(4), ledgerEndSequentialId = 5L))
+
+    // synchronizerId1 has the commitments with seq ids 1, 3 and 4
+    fetchIdPage(synchronizerId1, descendingOrder = false, 1L, 5L, limit = 2) shouldBe
+      IdPage(ids = Vector(1L, 3L), lastPage = false)
+    fetchIdPage(synchronizerId1, descendingOrder = false, 4L, 5L, limit = 2) shouldBe
+      IdPage(ids = Vector(4L), lastPage = true)
+    fetchIdPage(synchronizerId1, descendingOrder = true, 1L, 5L, limit = 2) shouldBe
+      IdPage(ids = Vector(4L, 3L), lastPage = false)
+    fetchIdPage(synchronizerId1, descendingOrder = true, 1L, 2L, limit = 2) shouldBe
+      IdPage(ids = Vector(1L), lastPage = true)
+    fetchIdPage(synchronizerId1, descendingOrder = false, 2L, 3L, limit = 10) shouldBe
+      IdPage(ids = Vector(3L), lastPage = true)
+    // synchronizerId2 has the commitments with seq ids 2 and 5
+    fetchIdPage(synchronizerId2, descendingOrder = false, 1L, 5L, limit = 10) shouldBe
+      IdPage(ids = Vector(2L, 5L), lastPage = true)
+  }
+
+  it should "return no acs commitment ids for a synchronizer unknown to the participant" in {
+    executeSql(backend.parameter.initializeParameters(someIdentityParams))
+    executeSql(ingest(multipleDtos, _))
+    executeSql(updateLedgerEnd(offset(4), ledgerEndSequentialId = 5L))
+
+    fetchIdPage(unknownSynchronizerId, descendingOrder = false, 1L, 5L, limit = 10) shouldBe
+      IdPage(ids = Vector.empty, lastPage = true)
   }
 }

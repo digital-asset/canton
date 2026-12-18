@@ -3,9 +3,12 @@
 
 package com.digitalasset.canton.participant.store
 
+import cats.Eq
 import cats.data.EitherT
 import cats.syntax.apply.*
 import cats.syntax.either.*
+import cats.syntax.eq.*
+import cats.syntax.traverse.*
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.data.{CantonTimestamp, SynchronizerPredecessor}
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
@@ -16,13 +19,20 @@ import com.digitalasset.canton.logging.pretty.{
 }
 import com.digitalasset.canton.logging.{NamedLoggerFactory, TracedLogger}
 import com.digitalasset.canton.participant.store.SynchronizerConnectionConfigStore.{
+  Active,
   AtMostOnePhysicalActive,
   AtMostOnePhysicalLsuTarget,
   ConfigIdentifier,
   Error,
+  HardMigratingSource,
+  Inactive,
   InconsistentPredecessorLogicalSynchronizerIds,
+  LsuTarget,
   MissingConfigForSynchronizer,
   NoActiveSynchronizer,
+  Status,
+  StatusTransition,
+  UnexpectedSynchronizerStatus,
   UnknownAlias,
   UnknownId,
   UnknownPsid,
@@ -64,10 +74,15 @@ import scala.concurrent.ExecutionContext
   */
 final case class StoredSynchronizerConnectionConfig(
     config: SynchronizerConnectionConfig,
-    status: SynchronizerConnectionConfigStore.Status,
+    status: Status,
     configuredPsid: ConfiguredPhysicalSynchronizerId,
     predecessor: Option[SynchronizerPredecessor],
 )
+
+object StoredSynchronizerConnectionConfig {
+  implicit val eqStoredSynchronizerConnectionConfig: Eq[StoredSynchronizerConnectionConfig] =
+    Eq.fromUniversalEquals
+}
 
 /** The configured synchronizers and their connection configuration.
   *
@@ -90,7 +105,7 @@ trait SynchronizerConnectionConfigStore extends AutoCloseable {
     */
   def put(
       config: SynchronizerConnectionConfig,
-      status: SynchronizerConnectionConfigStore.Status,
+      status: Status,
       configuredPsid: ConfiguredPhysicalSynchronizerId,
       synchronizerPredecessor: Option[SynchronizerPredecessor],
   )(implicit
@@ -135,7 +150,7 @@ trait SynchronizerConnectionConfigStore extends AutoCloseable {
       psid: PhysicalSynchronizerId,
       insert: (
           SynchronizerConnectionConfig,
-          SynchronizerConnectionConfigStore.Status,
+          Status,
           Option[SynchronizerPredecessor],
       ),
       overrideSequencerConnections: Option[SequencerConnections] = None,
@@ -191,12 +206,12 @@ trait SynchronizerConnectionConfigStore extends AutoCloseable {
     */
   def getActive(
       alias: SynchronizerAlias
-  ): Either[SynchronizerConnectionConfigStore.Error, StoredSynchronizerConnectionConfig] =
+  ): Either[Error, StoredSynchronizerConnectionConfig] =
     for {
       allActive <- getAllFor(alias).map(_.filter(_.status.isActive))
       configs <- NonEmpty.from(allActive).toRight(NoActiveSynchronizer(alias))
       _ <- Either.cond(
-        configs.sizeIs == 1,
+        configs.size === 1,
         (),
         AtMostOnePhysicalActive(alias, configs.map(_.configuredPsid).toSet),
       )
@@ -209,7 +224,7 @@ trait SynchronizerConnectionConfigStore extends AutoCloseable {
     */
   def getActive(
       id: SynchronizerId
-  ): Either[SynchronizerConnectionConfigStore.Error, StoredSynchronizerConnectionConfig] =
+  ): Either[Error, StoredSynchronizerConnectionConfig] =
     for {
       alias <- aliasResolution.aliasForSynchronizerId(id).toRight(UnknownId(id))
       config <- getActive(alias)
@@ -230,13 +245,13 @@ trait SynchronizerConnectionConfigStore extends AutoCloseable {
   def getActiveAt(
       id: SynchronizerId,
       timestamp: CantonTimestamp,
-  ): Either[SynchronizerConnectionConfigStore.Error, StoredSynchronizerConnectionConfig] = {
+  ): Either[Error, StoredSynchronizerConnectionConfig] = {
     // Traverse the chain of predecessors of `current` until the upgrade time of its predecessor (if any)
     // is before the given timestamp. The search aborts if a predecessor is missing from the `candidates` map.
     @tailrec def find(
         candidates: Map[PhysicalSynchronizerId, StoredSynchronizerConnectionConfig],
         current: StoredSynchronizerConnectionConfig,
-    ): Either[SynchronizerConnectionConfigStore.Error, StoredSynchronizerConnectionConfig] =
+    ): Either[Error, StoredSynchronizerConnectionConfig] =
       current.predecessor match {
         case None => Right(current)
         case Some(predecessor) =>
@@ -258,8 +273,7 @@ trait SynchronizerConnectionConfigStore extends AutoCloseable {
       _ <- Either.cond(all.nonEmpty, (), UnknownAlias(alias))
       // Completely ignore inactive synchronizer configs, as they are no longer relevant.
       withoutInactive = all.collect {
-        case (KnownPhysicalSynchronizerId(psid), config)
-            if config.status != SynchronizerConnectionConfigStore.Inactive =>
+        case (KnownPhysicalSynchronizerId(psid), config) if config.status =!= Inactive =>
           psid -> config
       }
       actives = withoutInactive.values.filter { config =>
@@ -268,8 +282,8 @@ trait SynchronizerConnectionConfigStore extends AutoCloseable {
         // there can be at most one active or hard-migrating source config
         // (modulo race conditions between the checks),
         // as long as we don't perform a hard domain migration off an LsuSource.
-        config.status == SynchronizerConnectionConfigStore.Active ||
-        config.status == SynchronizerConnectionConfigStore.HardMigratingSource
+        config.status === Active ||
+        config.status === HardMigratingSource
       }
       _ <- Either.cond(
         actives.sizeIs <= 1,
@@ -277,7 +291,7 @@ trait SynchronizerConnectionConfigStore extends AutoCloseable {
         AtMostOnePhysicalActive(alias, actives.map(_.configuredPsid).toSet),
       )
       targets =
-        withoutInactive.values.filter(_.status == SynchronizerConnectionConfigStore.LsuTarget)
+        withoutInactive.values.filter(_.status === LsuTarget)
       _ <- Either.cond(
         targets.sizeIs <= 1,
         (),
@@ -286,7 +300,7 @@ trait SynchronizerConnectionConfigStore extends AutoCloseable {
       head <- targets.headOption.orElse(actives.headOption).toRight(NoActiveSynchronizer(alias))
       atTimestamp <- find(withoutInactive, head)
       _ <- Either.cond(
-        atTimestamp.status != SynchronizerConnectionConfigStore.LsuTarget,
+        atTimestamp.status =!= LsuTarget,
         (),
         NoActiveSynchronizer(alias),
       )
@@ -302,7 +316,7 @@ trait SynchronizerConnectionConfigStore extends AutoCloseable {
     */
   def deactivatePriorLsuTargets(upperBoundExclusive: PhysicalSynchronizerId)(implicit
       traceContext: TraceContext
-  ): EitherT[FutureUnlessShutdown, SynchronizerConnectionConfigStore.Error, Unit] = {
+  ): EitherT[FutureUnlessShutdown, Error, Unit] = {
     val configuredBound = KnownPhysicalSynchronizerId(upperBoundExclusive)
     for {
       alias <- EitherT.fromOption[FutureUnlessShutdown](
@@ -312,14 +326,25 @@ trait SynchronizerConnectionConfigStore extends AutoCloseable {
       allConfigs <- EitherT.fromEither[FutureUnlessShutdown](getAllFor(alias))
       priorsToDeactivate = allConfigs.filter { config =>
         import scala.math.Ordered.orderingToOrdered
-        config.status == SynchronizerConnectionConfigStore.LsuTarget && config.configuredPsid < configuredBound
+        config.status === LsuTarget && config.configuredPsid < configuredBound
       }
       _ = logger.info(
         s"Deactivating the synchronizer connection configs subsumed by the new LSU target $upperBoundExclusive: ${priorsToDeactivate
             .mkString(", ")}"
       )
       _ <- MonadUtil.sequentialTraverse_(priorsToDeactivate) { config =>
-        setStatus(alias, config.configuredPsid, SynchronizerConnectionConfigStore.Inactive)
+        // Allow Inactive in case a concurrent upgrade cancellation already deactivated this target
+        // between the read above and the update, while still rejecting other transitions (e.g., to Active).
+        setStatus(
+          alias,
+          config.configuredPsid,
+          expectedStatuses = NonEmpty(
+            Set,
+            LsuTarget,
+            Inactive,
+          ),
+          newStatus = Inactive,
+        )
       }
     } yield ()
   }
@@ -338,7 +363,7 @@ trait SynchronizerConnectionConfigStore extends AutoCloseable {
       .mapN((_, _))
       .map { case (psid, SynchronizerPredecessor(predecessorPsid, _, _)) =>
         Either.cond(
-          psid.logical == predecessorPsid.logical,
+          psid.logical === predecessorPsid.logical,
           (),
           InconsistentPredecessorLogicalSynchronizerIds(
             currentPsid = psid,
@@ -371,7 +396,7 @@ trait SynchronizerConnectionConfigStore extends AutoCloseable {
 
   def getAllStatusesFor(
       id: SynchronizerId
-  ): Either[UnknownId, NonEmpty[Seq[SynchronizerConnectionConfigStore.Status]]] =
+  ): Either[UnknownId, NonEmpty[Seq[Status]]] =
     getAllFor(id).map(_.map(_.status))
 
   /** Dump and refresh all connection configs. Used when a warm participant replica becomes active
@@ -383,14 +408,155 @@ trait SynchronizerConnectionConfigStore extends AutoCloseable {
     */
   def clearCache()(implicit traceContext: TraceContext): Unit
 
-  /** Set the synchronizer configuration status */
+  /** Atomically applies one or more status transitions for `alias`.
+    *
+    * All existence checks, `expectedStatuses` CAS checks, and the post-transition
+    * [[SynchronizerConnectionConfigStore.AtMostOnePhysicalActive]] invariant are validated before
+    * any config is updated, so a failure leaves all configs unchanged.
+    *
+    * Each transition must target a distinct `configuredPsid`.
+    */
+  def setStatuses(
+      alias: SynchronizerAlias,
+      transitions: NonEmpty[Seq[StatusTransition]],
+  )(implicit
+      traceContext: TraceContext
+  ): EitherT[FutureUnlessShutdown, Error, Unit] = {
+
+    // All transitions are validated against the same initial snapshot, so targeting the
+    // same config twice in one call would have ambiguous CAS semantics.
+    require(
+      transitions.forgetNE.distinctBy(_.configuredPsid).size === transitions.forgetNE.size,
+      s"Duplicate configuredPsid in status transitions for $alias: $transitions",
+    )
+    setStatusesInternal(alias, transitions)
+  }
+
+  protected def setStatusesInternal(
+      alias: SynchronizerAlias,
+      transitions: NonEmpty[Seq[StatusTransition]],
+  )(implicit
+      traceContext: TraceContext
+  ): EitherT[FutureUnlessShutdown, Error, Unit]
+
+  /** Atomically updates the status of `(alias, configuredPsid)` to `newStatus` if its current
+    * status is in `expectedStatuses`.
+    *
+    * Returns:
+    *   - [[SynchronizerConnectionConfigStore.MissingConfigForSynchronizer]] if no config exists for
+    *     `(alias, configuredPsid)`.
+    *   - [[SynchronizerConnectionConfigStore.UnexpectedSynchronizerStatus]] if the config exists
+    *     but its current status is not in `expectedStatuses`.
+    *   - [[SynchronizerConnectionConfigStore.AtMostOnePhysicalActive]] if `newStatus` is
+    *     [[SynchronizerConnectionConfigStore.Active]] and another config for `alias` is already
+    *     active.
+    */
   def setStatus(
       alias: SynchronizerAlias,
       configuredPsid: ConfiguredPhysicalSynchronizerId,
-      status: SynchronizerConnectionConfigStore.Status,
+      expectedStatuses: NonEmpty[Set[Status]],
+      newStatus: Status,
   )(implicit
       traceContext: TraceContext
-  ): EitherT[FutureUnlessShutdown, SynchronizerConnectionConfigStore.Error, Unit]
+  ): EitherT[FutureUnlessShutdown, Error, Unit] =
+    setStatuses(
+      alias,
+      NonEmpty(
+        Seq,
+        StatusTransition(
+          configuredPsid,
+          expectedStatuses,
+          newStatus,
+        ),
+      ),
+    )
+
+  /** Pre-validation for [[setStatuses]]. Evaluates all requested transitions against
+    * `currentStatuses` before any database or in-memory state is modified, so any failure aborts
+    * the entire update.
+    *
+    * Specifically:
+    *   1. **Existence and compare-and-set (CAS):** Every targeted configuration must exist for
+    *      `alias`, and its current status must belong to `expectedStatuses`. Callers use
+    *      `expectedStatuses` to guard against concurrent state changes (for example, preventing a
+    *      late LSU cancellation from deactivating a successor that has already become `Active`). 2.
+    *      **No-op filtering:** Transitions whose current status already equals `newStatus` are
+    *      accepted for idempotent retries, but omitted from the returned list so implementations
+    *      skip unnecessary database writes and cache updates. 3. **Single-active invariant on
+    *      combined post-state:** Rather than checking each transition in isolation,
+    *      `AtMostOnePhysicalActive` is checked against the final state after applying all
+    *      transitions together. This allows atomic handovers (such as deactivating the current
+    *      synchronizer to `LsuSource` while activating its successor to `Active`). 4.
+    *      **Deactivations before activations:** Returned changes are ordered with non-`Active`
+    *      updates first so sequential SQL statements never transiently leave two configurations
+    *      `Active` at the same time.
+    *
+    * @return
+    *   The non-no-op `(transition, previousStatus)` pairs to persist, ordered with deactivations
+    *   before activations.
+    */
+  protected def validateStatusTransitions(
+      alias: SynchronizerAlias,
+      currentStatuses: Map[
+        ConfiguredPhysicalSynchronizerId,
+        Status,
+      ],
+      transitions: NonEmpty[Seq[StatusTransition]],
+  ): Either[
+    Error,
+    Seq[
+      (StatusTransition, Status)
+    ],
+  ] =
+    for {
+      // 1. Verify every target exists and its current status matches expectedStatuses.
+      validated <- transitions.forgetNE.traverse { transition =>
+        for {
+          storedStatus <- currentStatuses
+            .get(transition.configuredPsid)
+            .toRight[Error](
+              MissingConfigForSynchronizer(
+                ConfigIdentifier.WithAlias(alias, transition.configuredPsid)
+              )
+            )
+          _ <- Either.cond(
+            transition.expectedStatuses.contains(storedStatus),
+            (),
+            UnexpectedSynchronizerStatus(
+              alias,
+              transition.configuredPsid,
+              transition.expectedStatuses,
+              storedStatus,
+            ): Error,
+          )
+        } yield (transition, storedStatus)
+      }
+
+      // 2. Drop idempotent no-ops so callers can safely retry without triggering redundant writes.
+      actualChanges = validated.filter { case (t, storedStatus) => storedStatus =!= t.newStatus }
+
+      // 3. Check AtMostOnePhysicalActive on the combined post-state so atomic handovers succeed.
+      _ <-
+        if (actualChanges.exists { case (transition, _) => transition.newStatus === Active }) {
+          val resultingActiveIds = actualChanges
+            .foldLeft(currentStatuses) { case (acc, (t, _)) =>
+              acc.updated(t.configuredPsid, t.newStatus)
+            }
+            .collect {
+              case (psid, status) if status === Active => psid
+            }
+            .toSet
+          Either.cond(
+            resultingActiveIds.sizeIs <= 1,
+            (),
+            AtMostOnePhysicalActive(alias, resultingActiveIds): Error,
+          )
+        } else Either.unit
+    } yield
+    // 4. Order deactivations before activations.
+    actualChanges.sortBy { case (t, _) =>
+      t.newStatus === Active
+    }
 }
 
 object SynchronizerConnectionConfigStore {
@@ -406,6 +572,9 @@ object SynchronizerConnectionConfigStore {
   }
 
   object Status extends PrettyPrintingCompanion[Status] {
+
+    implicit val eqStatus: Eq[Status] = Eq.fromUniversalEquals
+
     override protected val pretty: Pretty[Status] = prettyOfString(_.kind)
   }
 
@@ -618,6 +787,23 @@ object SynchronizerConnectionConfigStore {
     override def message: String =
       s"Synchronizer with id `$id` is unknown. Has the synchronizer been registered?"
   }
+
+  final case class UnexpectedSynchronizerStatus(
+      alias: SynchronizerAlias,
+      configuredPsid: ConfiguredPhysicalSynchronizerId,
+      expected: NonEmpty[Set[Status]],
+      actual: Status,
+  ) extends Error {
+    override def message: String =
+      s"Synchronizer connection ($alias, $configuredPsid) has status $actual, expected one of: ${expected
+          .mkString(", ")}."
+  }
+
+  final case class StatusTransition(
+      configuredPsid: ConfiguredPhysicalSynchronizerId,
+      expectedStatuses: NonEmpty[Set[Status]],
+      newStatus: Status,
+  )
 
   def create(
       storage: Storage,

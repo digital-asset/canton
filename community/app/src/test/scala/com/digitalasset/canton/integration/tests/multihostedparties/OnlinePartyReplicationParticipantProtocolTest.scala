@@ -33,8 +33,8 @@ import com.digitalasset.canton.participant.admin.party.{
   PartyReplicationStatus,
 }
 import com.digitalasset.canton.participant.config.{
-  AlphaAcsReplicationSourceConfig,
-  AlphaAcsReplicationTargetConfig,
+  AcsReplicationSourceConfig,
+  AcsReplicationTargetConfig,
   ParticipantBatchingConfig,
 }
 import com.digitalasset.canton.participant.party.AcsReplicationTestInterceptorImpl
@@ -211,7 +211,7 @@ sealed trait OnlinePartyReplicationParticipantProtocolTest
       asyncExec("ping1")(spClient.ping(sequencer1.id, ignorePoolCapacityExhaustion = false))
       asyncExec("ping2")(tpClient.ping(sequencer1.id, ignorePoolCapacityExhaustion = false))
 
-      val channelId = SequencerChannelId("channel1")
+      val channelId = SequencerChannelId.tryCreate("channel1")
       val requestId =
         TestHash.build.addString("OnlinePartyReplicationParticipantProtocolTest").finish()
 
@@ -253,11 +253,11 @@ sealed trait OnlinePartyReplicationParticipantProtocolTest
       // The SP's ACS queue holds 20 contracts, fewer than each TP request of 21. So the SP serves
       // each request in two parts: the 20 contracts of its full queue, then the single remaining
       // contract.
-      val sourceConfig = AlphaAcsReplicationSourceConfig(
+      val sourceConfig = AcsReplicationSourceConfig(
         acsBatchSize = PositiveInt.tryCreate(10),
         acsReaderMaxQueueSize = PositiveInt.tryCreate(20),
       )
-      val targetConfig = AlphaAcsReplicationTargetConfig(acsBatchSize = PositiveInt.tryCreate(21))
+      val targetConfig = AcsReplicationTargetConfig(acsBatchSize = PositiveInt.tryCreate(21))
 
       val agreedAt = env.environment.clock.now
       val sourceReplicationProgressState = inMemoryAcsReplicationStateManager(sourceParticipant.id)

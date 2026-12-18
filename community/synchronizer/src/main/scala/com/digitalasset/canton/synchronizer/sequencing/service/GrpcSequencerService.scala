@@ -12,6 +12,7 @@ import com.daml.metrics.api.MetricsContext
 import com.daml.nameof.NameOf.functionFullName
 import com.digitalasset.canton.ProtoDeserializationError
 import com.digitalasset.canton.ProtoDeserializationError.ProtoDeserializationFailure
+import com.digitalasset.canton.concurrent.FutureSupervisor
 import com.digitalasset.canton.config.CantonRequireTypes.String73
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, NonNegativeNumeric, PositiveInt}
 import com.digitalasset.canton.config.{PositiveFiniteDuration, ProcessingTimeout}
@@ -155,10 +156,12 @@ object GrpcSequencerService {
       topologyStateForInitializationService: TopologyStateForInitializationService,
       loggerFactory: NamedLoggerFactory,
       acknowledgementsConflateWindow: Option[PositiveFiniteDuration] = None,
+      futureSupervisor: FutureSupervisor,
   )(implicit
       executionContext: ExecutionContext,
       esf: ExecutionSequencerFactory,
       materializer: Materializer,
+      traceContext: TraceContext,
   ): GrpcSequencerService =
     new GrpcSequencerService(
       sequencer,
@@ -185,6 +188,7 @@ object GrpcSequencerService {
       topologyStateForInitializationService,
       protocolVersion,
       acknowledgementsConflateWindow = acknowledgementsConflateWindow,
+      futureSupervisor = futureSupervisor,
     )
 
   private sealed trait WrappedAcknowledgeRequest extends Product with Serializable {
@@ -219,6 +223,7 @@ class GrpcSequencerService(
     protocolVersion: ProtocolVersion,
     maxItemsInTopologyResponse: PositiveInt = PositiveInt.tryCreate(100),
     acknowledgementsConflateWindow: Option[PositiveFiniteDuration] = None,
+    futureSupervisor: FutureSupervisor,
 )(implicit ec: ExecutionContext, esf: ExecutionSequencerFactory, materializer: Materializer)
     extends v30.SequencerServiceGrpc.SequencerService
     with NamedLogging
@@ -325,15 +330,54 @@ class GrpcSequencerService(
         )
       snapshot <- EitherT.right(topologyClient.currentSnapshotApproximation)
       request <- parseAndValidate(synchronizerParameters.maxRequestSize, snapshot)
+      _ <-
+        if (parameters.disableSubmissionChecksForTesting) EitherTUtil.unitUS
+        else
+          EitherT(
+            isSubmissionSenderActive(request.content.sender, snapshot).map { active =>
+              Either.cond(
+                active,
+                (),
+                refuse(request.content.messageId.toProtoPrimitive, request.content.sender)(
+                  s"${request.content.sender} is not active or login is disabled"
+                ),
+              )
+            }
+          )
       _ <- checkRate(request.content)
       _ <- sequencer.sendAsyncSigned(request)
     } yield v30.SendAsyncResponse()
 
-    val resET = synchronizeWithClosing(functionFullName)(sendET.leftMap { err =>
+    lazy val supervisedSendET = EitherT(
+      futureSupervisor.supervisedUS(s"Sending submission request by $senderFromMetadata")(
+        sendET.value
+      )
+    )
+
+    val resET = synchronizeWithClosing(functionFullName)(supervisedSendET.leftMap { err =>
       logger.info(s"Rejecting submission request by $senderFromMetadata with $err")
       err.toCantonRpcError
     })
     CantonGrpcUtil.mapErrNewEUS(resET)
+  }
+
+  private def isSubmissionSenderActive(
+      sender: Member,
+      currentSnapshot: TopologySnapshot,
+  )(implicit traceContext: TraceContext): FutureUnlessShutdown[Boolean] = {
+    // Write admission must use topology directly, never the locally overridable login policy.
+    def isActive(snapshot: TopologySnapshot): FutureUnlessShutdown[Boolean] =
+      sender match {
+        case participant: ParticipantId =>
+          snapshot.isParticipantActiveAndCanLoginAt(participant, snapshot.timestamp)
+        case mediator: MediatorId => snapshot.isMediatorActive(mediator)
+        case sequencerId: SequencerId => snapshot.isSequencerActive(sequencerId)
+      }
+
+    for {
+      currentActive <- isActive(currentSnapshot)
+      headActive <- isActive(topologyClient.headSnapshot)
+    } yield currentActive && headActive
   }
 
   private def requestDeserializationError(
@@ -419,6 +463,9 @@ class GrpcSequencerService(
           request.batch.envelopes.forall(_.toClosedUncompressedEnvelopeResult.isRight),
           s"Batch contains envelope with max bytes exceeded. The limit is ${maxRequestSize.value.value} bytes.",
         )
+        _ <- SubmissionRequestValidations
+          .checkDeclaredDecompressedSize(request, maxRequestSize, protocolVersion)
+          .leftMap(maxBytesExceeded(messageId.toProtoPrimitive, sender, maxRequestSize))
         _ <- refuseUnless(sender)(
           SubmissionRequestValidations.checkToAtMostOneMediator(request),
           "Batch contains multiple mediators as recipients.",

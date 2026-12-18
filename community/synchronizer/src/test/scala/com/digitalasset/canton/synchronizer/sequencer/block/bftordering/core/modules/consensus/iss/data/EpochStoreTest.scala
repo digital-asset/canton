@@ -35,7 +35,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
 }
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.topology.{
   Membership,
-  OrderingTopology,
+  OrderingTopologyForTesting,
 }
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.ConsensusSegment.ConsensusMessage.{
   Commit,
@@ -59,7 +59,7 @@ trait EpochStoreTest extends AsyncWordSpec {
   private def aMembership: Membership =
     Membership(
       BftNodeId("self"),
-      OrderingTopology.forTesting(
+      OrderingTopologyForTesting(
         Set(BftNodeId("self"), BftNodeId("node1"))
       ),
       leaders = Seq(BftNodeId("self"), BftNodeId("node1")),

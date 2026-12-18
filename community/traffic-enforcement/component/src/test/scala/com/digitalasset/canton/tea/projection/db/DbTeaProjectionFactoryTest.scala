@@ -40,6 +40,7 @@ trait DbTeaProjectionFactoryTest extends AnyWordSpec with BaseTest with TeaProje
         sqlu"truncate table par_traffic_enforcement_correlations",
         sqlu"truncate table par_traffic_enforcement_uncharged_completions",
         sqlu"truncate table par_traffic_enforcement_state",
+        sqlu"truncate table par_traffic_enforcement_routing_budgets",
         // Double quotes to force H2 to use lower case table names
         sqlu"""truncate table "pekko_projection_offset_store"""",
         sqlu"""truncate table "pekko_projection_management"""",

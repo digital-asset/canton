@@ -1,3 +1,3 @@
 create database sequencer;
-create database block_reference;
+create database block_bft;
 create database mediator;

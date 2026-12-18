@@ -12,12 +12,13 @@ jobs:
     name: Send Slack Notification
     # Picked here rather than from the caller's pick_runner output, so the alert still runs
     # when pick_runner itself fails. github.repository is the caller's repository.
-    # Keep repo-to-runner labels in sync with .github/actions/utils/pick_runner/action.yml.
+    # The alert is light, so it uses the 2 CPU class and not the pick_runner default.
+    # The 2 CPU class has the same price in both repositories.
     runs-on: >-
       ${{
         case(
-          github.repository == 'DACH-NY/canton', 'dach-ny-canton',
-          github.repository == 'digital-asset/canton', 'digital-asset-canton',
+          github.repository == 'DACH-NY/canton', '0.14usd-02cpu-007gb',
+          github.repository == 'digital-asset/canton', '0.14usd-02cpu-007gb',
           'ubuntu-latest'
         )
       }}

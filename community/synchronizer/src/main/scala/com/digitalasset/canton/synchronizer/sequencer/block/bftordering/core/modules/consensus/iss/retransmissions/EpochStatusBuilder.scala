@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.retransmissions
 
+import cats.syntax.eq.*
 import cats.syntax.traverse.*
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.BftOrderingIdentifiers.{
   BftNodeId,
@@ -30,7 +31,7 @@ class EpochStatusBuilder(
     Array.fill[Option[ConsensusStatus.SegmentStatus]](numberOfSegments)(None)
 
   def receive(msg: Consensus.RetransmissionsMessage.SegmentStatus): Unit =
-    if (msg.epochNumber == epochNumber)
+    if (msg.epochNumber === epochNumber)
       segmentArray(msg.segmentIndex) = Some(msg.status)
     // if we change epochs before completing building a status, and we get a
     // delayed message from a previous epoch, we want to ignore it

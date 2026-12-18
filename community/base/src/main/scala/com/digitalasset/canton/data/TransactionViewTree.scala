@@ -4,10 +4,11 @@
 package com.digitalasset.canton.data
 
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.data.ViewPosition.MerklePathElement
 import com.digitalasset.canton.protocol.{RootHash, UpdateId, ViewHash}
 import com.digitalasset.canton.sequencing.protocol.MediatorGroupRecipient
-import com.digitalasset.canton.topology.PhysicalSynchronizerId
+import com.digitalasset.canton.topology.OpaquePhysicalSynchronizerId
 import com.digitalasset.canton.{LfPartyId, WorkflowId}
 
 import java.util.UUID
@@ -35,7 +36,7 @@ trait TransactionViewTree extends ViewTree {
   override lazy val viewPosition: ViewPosition = viewAndPosition._2
 
   /** Determines whether `view` is top-level. */
-  lazy val isTopLevel: Boolean = viewPosition.position.sizeCompare(1) == 0
+  lazy val isTopLevel: Boolean = viewPosition.position.sizeCompare(1) === 0
 
   def validated: Either[String, this.type] = for {
     _ <- viewAndPositionOrErr
@@ -67,7 +68,7 @@ trait TransactionViewTree extends ViewTree {
 
   lazy val transactionUuid: UUID = commonMetadata.uuid
 
-  override def psid: PhysicalSynchronizerId = commonMetadata.synchronizerId
+  override def psid: OpaquePhysicalSynchronizerId = commonMetadata.synchronizerId.opaque
 
   override def mediator: MediatorGroupRecipient = commonMetadata.mediator
 
@@ -95,7 +96,7 @@ object TransactionViewTree {
     )
 
     _ <- Either.cond(
-      isTopLevel == tree.submitterMetadata.isFullyUnblinded,
+      isTopLevel === tree.submitterMetadata.isFullyUnblinded,
       (),
       "The submitter metadata must be unblinded if and only if the represented view is top-level. " +
         s"Submitter metadata: ${tree.submitterMetadata.unwrap.fold(_ => "blinded", _ => "unblinded")}, " +

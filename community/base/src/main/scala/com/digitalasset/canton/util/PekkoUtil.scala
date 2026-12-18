@@ -3,7 +3,8 @@
 
 package com.digitalasset.canton.util
 
-import cats.{Functor, Id}
+import cats.syntax.eq.*
+import cats.{Eq, Functor, Id}
 import com.daml.grpc.adapter.{ExecutionSequencerFactory, PekkoExecutionSequencerPool}
 import com.daml.metrics.api.MetricHandle.Counter
 import com.daml.metrics.api.noop.NoOpGauge
@@ -162,13 +163,16 @@ object PekkoUtil extends HasLoggerName {
     )
 
   /** Create a new execution sequencer factory (mainly used to create a ledger client) with the
-    * existing actor system `actorSystem`
+    * existing actor system `actorSystem`. The execution context `ec` must still be running when the
+    * factory is closed.
     */
   def createExecutionSequencerFactory(namePrefix: String, logger: Logger)(implicit
-      actorSystem: ActorSystem
+      actorSystem: ActorSystem,
+      ec: ExecutionContext,
   ): ExecutionSequencerFactory =
     new PekkoExecutionSequencerPool(
       namePrefix + "-execution-sequencer",
+      executionContext = ec,
       actorCount = Threading.detectNumberOfThreads(logger).value,
     )
 
@@ -297,7 +301,7 @@ object PekkoUtil extends HasLoggerName {
     // For parallelism > 1, we do not have to stop immediately, as there is always a possible execution
     // where the future may have been started before the first one aborted.
     // So we just need to throw away the results of the futures and convert them into aborts.
-    if (parallelism == 1) {
+    if (parallelism === 1) {
       statefulMapAsync(graph, initial = false) { (aborted, next) =>
         if (aborted) Future.successful(true -> AbortedDueToShutdown)
         else f(next).unwrap.map(us => !us.isOutcome -> us)(directExecutionContext)
@@ -566,6 +570,7 @@ object PekkoUtil extends HasLoggerName {
   )(implicit
       loggingContext: NamedLoggingContext,
       materializer: Materializer,
+      ec: ExecutionContext,
   ): Source[WithKillSwitch[A], (KillSwitch, Future[Done])] = {
     // Use immediate acknowledgements and buffer size 1 to minimize the risk that
     // several materializations of the returned source concurrently restart stuff.
@@ -671,7 +676,6 @@ object PekkoUtil extends HasLoggerName {
         // So we make them accessible to the retry directly.
         def uponTermination(handleKillSwitch: killSwitchForSourceQueue.Handle, doneF: Future[Done])
             : NotUsed = {
-          implicit val ec: ExecutionContext = materializer.executionContext
           val afterTerminationF = doneF
             .thereafter { outcome =>
               ErrorUtil.requireArgument(
@@ -1010,7 +1014,7 @@ object PekkoUtil extends HasLoggerName {
           val elem = grab(in)
           val oldAcc = accumulator
           attempt {
-            accumulator = if (oldAcc == null) initial(elem) else aggregate(oldAcc, elem)
+            accumulator = if (Option(oldAcc).isEmpty) initial(elem) else aggregate(oldAcc, elem)
             if (!full(accumulator)) pull(in) else flush()
           }
         }
@@ -1019,7 +1023,7 @@ object PekkoUtil extends HasLoggerName {
           pull(in)
 
         override def onUpstreamFinish(): Unit = {
-          if (accumulator != null) flush()
+          if (Option(accumulator).isDefined) flush()
           completeStage()
         }
 
@@ -1596,7 +1600,7 @@ object PekkoUtil extends HasLoggerName {
       {
         consecutiveFailuresWithoutProgress.set(0)
         val oldStatus = consumerHealthStatus.getAndSet(HealthStatus.healthy)
-        if (oldStatus != HealthStatus.healthy) {
+        if (oldStatus =!= HealthStatus.healthy) {
           healthStateChanged()
         }
         recoveringQueue.commit(commit)
@@ -1704,7 +1708,7 @@ object PekkoUtil extends HasLoggerName {
         case Success(_) =>
           logger.info("Consumer successfully terminated")
         case Failure(failure)
-            if healthStatus.get() == HealthStatus.healthy && defaultLogLevelIsInfo(failure) =>
+            if healthStatus.get() === HealthStatus.healthy && defaultLogLevelIsInfo(failure) =>
           logger.info("Consumer terminated with a failure", failure)
         case Failure(failure) =>
           logger.warn("Consumer terminated with a failure", failure)
@@ -1867,7 +1871,7 @@ object PekkoUtil extends HasLoggerName {
             s"Uncommitted queue is growing too large ($uncommittedSize is above threshold $uncommittedWarnThreshold). Either commit operation is not implemented properly, or uncommittedWarnThreshold is set too low for the underlying stream processing. This can result in increased memory usage."
           )
         }
-        if (uncommittedSize < uncommittedWarnThreshold && uncommittedMax != 0) {
+        if (uncommittedSize < uncommittedWarnThreshold && uncommittedMax =!= 0) {
           uncommittedMax = 0
         }
         uncommitted.enqueue(index -> nextElem)
@@ -1923,7 +1927,7 @@ object PekkoUtil extends HasLoggerName {
       val ret = uncommitted.nonEmpty
       uncommitted.headOption.foreach { case (uncommittedHeadIndex, _) =>
         assert(
-          uncommittedHeadIndex == fromExclusive + 1,
+          uncommittedHeadIndex === fromExclusive + 1,
           s"Program error. The next uncommitted after recovery is not the next element. Recovery index:$fromExclusive next uncommitted index:$uncommittedHeadIndex. Perhaps commit is not wired correctly, and committing non-persisted elements?",
         )
       }
@@ -2130,7 +2134,7 @@ object PekkoUtil extends HasLoggerName {
             val previous = stash.getAndSet(Some(elem))
             // need to query state again because stage might have switched from Running -> NeedsActivation only after
             // the last state.get but before stash.set.
-            if (state.get() == NeedsActivation)
+            if (state.get() === NeedsActivation)
               // if this thread wins the race to toggle the flag, schedule async callback here
               if (clearNeedsActivation())
                 Logic.callback.invoke(())
@@ -2206,6 +2210,7 @@ object PekkoUtil extends HasLoggerName {
 
   private object StashSourceStage {
     sealed trait State extends Product with Serializable
+    implicit val eqState: Eq[State] = Eq.fromUniversalEquals
     case object NeedsActivation extends State
     case object Running extends State
     final case class Completed(result: StashCompletionResult) extends State
@@ -2401,6 +2406,7 @@ object PekkoUtil extends HasLoggerName {
       elc: ErrorLoggingContext,
   ): Source[A, Mat] = {
     import syntax.*
+    implicit val eqPoint: Eq[Point] = Eq.fromUniversalEquals
     def recursiveRecovery(point: Point, lastAttempt: Option[RecoverAttempt]): Source[A, Mat] =
       sourceFactory(point)
         .foldConcatF(point)((_, next) => pointOf(next)) {
@@ -2408,7 +2414,7 @@ object PekkoUtil extends HasLoggerName {
           case (Some(throwable), lastPoint) =>
             recoveryStrategy.recoverable(
               // only do exponential backoff, if the stream cannot progress
-              lastAttempt = lastAttempt.filter(_ => lastPoint == point),
+              lastAttempt = lastAttempt.filter(_ => lastPoint === point),
               throwable = throwable,
               elc = elc,
             ) match {

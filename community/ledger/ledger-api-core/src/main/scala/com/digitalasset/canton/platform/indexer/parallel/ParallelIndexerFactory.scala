@@ -45,7 +45,6 @@ object ParallelIndexerFactory {
 
   def apply(
       inputMappingParallelism: Int,
-      batchingParallelism: Int,
       dbConfig: DbConfig,
       haConfig: HaConfig,
       metrics: LedgerApiServerMetrics,
@@ -73,7 +72,7 @@ object ParallelIndexerFactory {
         loggerFactory,
       ).afterReleased(logger.debug("Input Mapping Threadpool released"))
       batcherExecutor <- asyncPool(
-        batchingParallelism,
+        parallelIndexerSubscription.ingestionParallelism,
         "batching-pool",
         metrics.indexer.batching.executor,
         loggerFactory,

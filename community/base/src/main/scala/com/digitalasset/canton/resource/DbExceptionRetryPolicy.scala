@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.resource
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.logging.{ErrorLoggingContext, TracedLogger}
 import com.digitalasset.canton.resource.DatabaseStorageError.DatabaseStorageDegradation.DatabaseTaskRejected
@@ -56,25 +57,25 @@ object DbExceptionRetryPolicy extends ExceptionRetryPolicy {
       if (error.startsWith("08")) {
         // Class 08 — Connection Exception
         TransientErrorKind()
-      } else if (error == "40001") {
+      } else if (error === "40001") {
         // Class 40 — Transaction Rollback: 40001	serialization_failure
         // Failure to serialize db accesses, happens due to contention
         TransientErrorKind()
-      } else if (error == "40P01") {
+      } else if (error === "40P01") {
         // Deadlock
         // See DatabaseDeadlockTestPostgres
         // This also covers deadlocks reported as BatchUpdateExceptions,
         // because they refer to a PSQLException has cause.
         TransientErrorKind()
-      } else if (error == "25006") {
+      } else if (error === "25006") {
         // Retry on read only transaction, which can occur on Azure
         TransientErrorKind()
-      } else if (error.startsWith("57P") && error != "57P014" && error != "57P04") {
+      } else if (error.startsWith("57P") && error =!= "57P014" && error =!= "57P04") {
         // Retry on operator invention errors, otherwise Canton components crash in an uncontrolled manner when
         // the exception bubbles up (don't retry on `query_canceled` and `database_dropped`)
         TransientErrorKind()
       } else if (
-        error == "53000" || error == "53100" || error == "53200" || error == "53300" || error == "53400"
+        error === "53000" || error === "53100" || error === "53200" || error === "53300" || error === "53400"
       ) {
         // Retry insufficient db resource errors
         TransientErrorKind()
@@ -98,10 +99,10 @@ object DbExceptionRetryPolicy extends ExceptionRetryPolicy {
     // Handle SQLException and all classes that derive from it (e.g. java.sql.BatchUpdateException)
     // Note that if the exception is not known but has a cause, we'll base the retry on the cause
     case ex: SQLException =>
-      if (ex.getMessage == "Connection is closed") {
+      if (ex.getMessage === "Connection is closed") {
         // May fail with a "Connection is closed" message if the db has gone down
         TransientErrorKind()
-      } else if (ex.getCause != null) {
+      } else if (Option(ex.getCause).isDefined) {
         logger.info("Unable to retry on exception, checking cause.")
         determineExceptionErrorKind(ex.getCause, logger)
       } else {
@@ -119,7 +120,7 @@ object DbExceptionRetryPolicy extends ExceptionRetryPolicy {
     case exception: PSQLException =>
       // Error codes documented here: https://www.postgresql.org/docs/9.6/errcodes-appendix.html
       val error = exception.getSQLState
-      if (error == "40001") {
+      if (error === "40001") {
         // Class 40 — Transaction Rollback: 40001	serialization_failure
         // Failure to serialize db accesses, happens due to contention
         Some(Level.INFO)

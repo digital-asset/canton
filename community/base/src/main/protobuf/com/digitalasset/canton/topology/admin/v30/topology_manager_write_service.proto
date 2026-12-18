@@ -31,6 +31,8 @@ service TopologyManagerWriteService {
   /** RPC to generate topology transactions that can be signed */
   rpc GenerateTransactions(GenerateTransactionsRequest) returns (GenerateTransactionsResponse);
 
+  rpc GenerateAndSignTransactions(GenerateAndSignTransactionsRequest) returns (GenerateAndSignTransactionsResponse);
+
   /** Creates a temporary topology store.
    * Trying to create a store with the same name results in an error.
    */
@@ -66,12 +68,16 @@ message GenerateTransactionsRequest {
     }
 
     // Target store
-    v30.StoreId store = 4;
+    // Deprecated: the store should be set on the request level instead of separately for each proposal
+    v30.StoreId store = 4 [deprecated = true];
   }
   // transaction proposals for which to generate topology transactions
   repeated Proposal proposals = 1;
 
   optional BaseWriteRequest base_request = 2;
+
+  // Target store on the request level. If provided, all proposals have to have the same store.
+  optional v30.StoreId store = 3;
 }
 
 message GenerateTransactionsResponse {
@@ -88,6 +94,53 @@ message GenerateTransactionsResponse {
   }
   // Generated transactions, in the same order as the mappings provided in the request
   repeated GeneratedTransaction generated_transactions = 1;
+}
+
+message GenerateAndSignTransactionsRequest {
+  // The proposals are the same as for GenerateTransactionsRequest,
+  // except they don't have the `store` field, which is set for the entire request.
+  message Proposal {
+    /** Replace / Remove */
+    com.digitalasset.canton.protocol.v30.Enums.TopologyChangeOp operation = 1;
+
+    /** Optionally, the serial number of this request (auto-determined if omitted)
+     * NOTE: omitting the serial MAY end up overwriting previous mappings processed concurrently.
+     * To avoid such cases, First read the state using the TopologyManagerReadService and update the mappings
+     * accordingly, incrementing the serial by one and setting it here explicitly.
+     */
+    uint32 serial = 2;
+
+    /** The mapping to be authorized */
+    oneof mapping {
+      com.digitalasset.canton.protocol.v30.TopologyMapping v30 = 3;
+      com.digitalasset.canton.protocol.v31.TopologyMapping v31 = 4;
+    }
+  }
+
+  // transaction proposals for which to generate topology transactions
+  repeated Proposal proposals = 1;
+
+  optional BaseWriteRequest base_request = 2;
+
+  /**
+   * Fingerprint of the keys signing the authorization
+   *
+   * The signing key is used to identify a particular `NamespaceDelegation` certificate,
+   * which is used to justify the given authorization.
+   * Optional, if empty, suitable signing keys available known to the node are automatically selected.
+   */
+  repeated string signed_by = 3;
+
+  // Target store
+  v30.StoreId store = 4;
+
+  /** Force specific changes even if dangerous */
+  repeated ForceFlag force_flags = 5;
+}
+
+message GenerateAndSignTransactionsResponse {
+  /** The transactions with the additional signatures from this node. */
+  repeated com.digitalasset.canton.protocol.v30.SignedTopologyTransaction transactions = 1;
 }
 
 message AuthorizeRequest {
@@ -217,6 +270,7 @@ message ImportTopologySnapshotV2Response {}
 message SignTransactionsRequest {
   /** The transactions to be signed, but will not be stored in the authorized store */
   repeated com.digitalasset.canton.protocol.v30.SignedTopologyTransaction transactions = 1;
+
   /**
    * Fingerprint of the keys signing the authorization
    *
@@ -231,6 +285,8 @@ message SignTransactionsRequest {
 
   /** Force specific changes even if dangerous */
   repeated ForceFlag force_flags = 4;
+
+  repeated bytes unsigned_transactions = 5;
 }
 
 message SignTransactionsResponse {

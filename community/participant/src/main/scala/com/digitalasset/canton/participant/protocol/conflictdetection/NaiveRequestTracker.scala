@@ -3,8 +3,10 @@
 
 package com.digitalasset.canton.participant.protocol.conflictdetection
 
+import cats.Eq
 import cats.data.{EitherT, NonEmptyChain}
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.traverse.*
 import com.daml.nameof.NameOf.functionFullName
 import com.digitalasset.canton.concurrent.FutureSupervisor
@@ -14,7 +16,7 @@ import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.lifecycle.*
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.lifecycle.UnlessShutdown.AbortedDueToShutdown
-import com.digitalasset.canton.logging.pretty.Pretty
+import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrintingCompanion}
 import com.digitalasset.canton.logging.{ErrorLoggingContext, NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.participant.admin.party.PartyReplicator.AddPartyRequestId
 import com.digitalasset.canton.participant.protocol.conflictdetection.ConflictDetector.ReplicatedContract
@@ -161,7 +163,7 @@ private[participant] class NaiveRequestTracker(
         Right(f)
 
       case Some(oldData) =>
-        if (oldData == data) {
+        if (oldData === data) {
           logger.debug(withRC(rc, s"Added a second time to the request tracker"))
           Right(
             FutureUnlessShutdown.pure(
@@ -224,7 +226,7 @@ private[participant] class NaiveRequestTracker(
             Either.unit
 
           case Some(oldData) =>
-            if (oldData == data) {
+            if (oldData === data) {
               logger.debug(withRC(rc, s"Result signalled a second time to the request tracker."))
               Either.unit
             } else {
@@ -270,7 +272,7 @@ private[participant] class NaiveRequestTracker(
                 withRC(rc, s"Completed commit set promise does not contain a value")
               )
             )
-          if (oldCommitSet == commitSet) {
+          if (oldCommitSet === commitSet) {
             logger.debug(withRC(rc, s"Commit set added a second time."))
             Right(EitherT(finalizationResult))
           } else if (oldCommitSet.toEither.contains(AbortedDueToShutdown)) {
@@ -303,7 +305,12 @@ private[participant] class NaiveRequestTracker(
     // (In practice using the immediateSuccessor does not matter in the context of replication,
     // as changes in contract activeness at precisely addPartyEffectiveTime would be reflected
     // in the set of replicated active contracts. Nevertheless, use the successor for simplicity.)
-    _ <- EitherT.right(awaitTimestampUS(addPartyEffectiveTime.immediateSuccessor).sequence)
+    barrier <- EitherT.right[NonEmptyChain[AcsError]](
+      ErrorUtil.invalidStateOnLeftAsyncShutdown(addPartyEffectiveTime.safeImmediateSuccessor)(
+        "Cannot determine the barrier after the add-party effective time"
+      )
+    )
+    _ <- EitherT.right(awaitTimestampUS(barrier).sequence)
 
     _ <- conflictDetector
       .addReplicatedContracts(addPartyRequestId, replicatedContracts)
@@ -386,13 +393,19 @@ private[participant] class NaiveRequestTracker(
         }
       }.tapOnShutdown(activenessResult.shutdown_())
 
-    override protected def pretty: Pretty[this.type] = prettyOfClass(
+    override def prettyCompanion: PrettyPrintingCompanion[CheckActivenessAndLock] =
+      CheckActivenessAndLock
+
+    override def close(): Unit = activenessResult.shutdown_()
+  }
+
+  private[this] object CheckActivenessAndLock
+      extends PrettyPrintingCompanion[CheckActivenessAndLock] {
+    override protected val pretty: Pretty[CheckActivenessAndLock] = prettyOfClass(
       param("timestamp", _.timestamp),
       param("sequencerCounter", _.sequencerCounter),
       param("rc", _.rc),
     )
-
-    override def close(): Unit = activenessResult.shutdown_()
   }
 
   /** The action for triggering a timeout.
@@ -440,15 +453,19 @@ private[participant] class NaiveRequestTracker(
         }
       } else { FutureUnlessShutdown.unit }
 
-    override protected def pretty: Pretty[this.type] =
+    override def prettyCompanion: PrettyPrintingCompanion[TriggerTimeout] = TriggerTimeout
+
+    override def close(): Unit = timeoutPromise.shutdown_()
+  }
+
+  private[this] object TriggerTimeout extends PrettyPrintingCompanion[TriggerTimeout] {
+    override protected val pretty: Pretty[TriggerTimeout] =
       prettyOfClass(
         param("timestamp", _.timestamp),
         param("sequencerCounter", _.sequencerCounter),
         param("requestTimestamp", _.requestTimestamp),
         param("rc", _.rc),
       )
-
-    override def close(): Unit = timeoutPromise.shutdown_()
   }
 
   /** The action for finalizing a request by committing and rolling back contract changes.
@@ -522,7 +539,13 @@ private[participant] class NaiveRequestTracker(
         }
       }
 
-    override protected def pretty: Pretty[this.type] =
+    override def prettyCompanion: PrettyPrintingCompanion[FinalizeRequest] = FinalizeRequest
+
+    override def close(): Unit = finalizationResult.shutdown_()
+  }
+
+  private[this] object FinalizeRequest extends PrettyPrintingCompanion[FinalizeRequest] {
+    override protected val pretty: Pretty[FinalizeRequest] =
       prettyOfClass(
         param("timestamp", _.timestamp),
         param("sequencerCounter", _.sequencerCounter),
@@ -530,8 +553,6 @@ private[participant] class NaiveRequestTracker(
         param("rc", _.rc),
         param("commitTime", _.commitTime),
       )
-
-    override def close(): Unit = finalizationResult.shutdown_()
   }
 }
 
@@ -637,6 +658,9 @@ private[conflictdetection] object NaiveRequestTracker {
   )
 
   private[NaiveRequestTracker] object RequestData {
+
+    implicit val eqRequestData: Eq[RequestData] = Eq.fromUniversalEquals
+
     def mk(
         sc: SequencerCounter,
         requestTimestamp: CantonTimestamp,
@@ -673,4 +697,11 @@ private[conflictdetection] object NaiveRequestTracker {
       resultTimestamp: CantonTimestamp,
       commitTime: CantonTimestamp,
   )(val result: FutureUnlessShutdown[Either[NonEmptyChain[RequestTrackerStoreError], Unit]])
+
+  private object FinalizationData {
+    implicit val eqFinalizationData: Eq[FinalizationData] = Eq.fromUniversalEquals
+  }
+
+  private implicit val eqCommitSetResult: Eq[Try[UnlessShutdown[CommitSet]]] =
+    Eq.fromUniversalEquals
 }

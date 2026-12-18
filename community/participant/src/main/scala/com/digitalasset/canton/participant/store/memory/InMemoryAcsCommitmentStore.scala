@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.store.memory
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.InternedPartyId
 import com.digitalasset.canton.data.{BufferedAcsCommitment, CantonTimestamp, CantonTimestampSecond}
 import com.digitalasset.canton.discard.Implicits.DiscardOps
@@ -88,7 +89,7 @@ class InMemoryAcsCommitmentStore(
           val ParticipantCommitmentData(counterParticipant, period, commitment) = item
           val oldMap = computed.getOrElse(counterParticipant, Map.empty)
           val oldCommitment = oldMap.getOrElse(period, commitment)
-          if (oldCommitment != commitment) {
+          if (oldCommitment =!= commitment) {
             ErrorUtil.internalError(
               new IllegalArgumentException(
                 s"Trying to store $commitment for $period and counter-participant $counterParticipant, but $oldCommitment is already stored"
@@ -166,9 +167,9 @@ class InMemoryAcsCommitmentStore(
       currentState: CommitmentPeriodStateInOutstanding,
       newState: CommitmentPeriodStateInOutstanding,
   ): CommitmentPeriodStateInOutstanding =
-    if (currentState == CommitmentPeriodState.Outstanding) newState
+    if (currentState === CommitmentPeriodState.Outstanding) newState
     else if (
-      currentState == CommitmentPeriodState.Mismatched && newState == CommitmentPeriodState.Matched
+      currentState === CommitmentPeriodState.Mismatched && newState === CommitmentPeriodState.Matched
     ) newState
     else currentState
 
@@ -182,7 +183,7 @@ class InMemoryAcsCommitmentStore(
       currentOutstanding.map {
         case (currentPeriod, currentCounterParticipant, currentState, multiHostedCleared)
             if periodSets.contains(currentPeriod) &&
-              currentCounterParticipant == counterParticipant =>
+              currentCounterParticipant === counterParticipant =>
           (
             currentPeriod,
             currentCounterParticipant,
@@ -219,7 +220,7 @@ class InMemoryAcsCommitmentStore(
                   case CommitmentPeriodState.Outstanding => true
                   case CommitmentPeriodState.Matched => false
                   case CommitmentPeriodState.Mismatched =>
-                    other != SafeToPruneCommitmentState.MatchOrMismatch
+                    other =!= SafeToPruneCommitmentState.MatchOrMismatch
                 }
 
               _outstanding
@@ -258,7 +259,7 @@ class InMemoryAcsCommitmentStore(
           counterParticipantsFilter.fold(true)(_.contains(participant)) &&
           period.fromExclusive < end &&
           period.toInclusive > start &&
-          (includeMatchedPeriods || state != CommitmentPeriodState.Matched)
+          (includeMatchedPeriods || state =!= CommitmentPeriodState.Matched)
         }
         .map { case (period, participant, state, _) => (period, participant, state) }
     )
@@ -552,7 +553,7 @@ class InMemoryCommitmentQueue(implicit val ec: ExecutionContext) extends Commitm
     sync {
       queue
         .filter(_.period.overlaps(period))
-        .filter(_.sender == counterParticipant)
+        .filter(_.sender === counterParticipant)
         .toSeq
     }
 

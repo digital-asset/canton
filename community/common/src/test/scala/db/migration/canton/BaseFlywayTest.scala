@@ -7,7 +7,7 @@ import com.digitalasset.canton.config.{DbConfig, PartitionConfig}
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.store.db.DbStorageSetup
 import com.digitalasset.canton.util.{LoggerUtil, ResourceUtil}
-import com.digitalasset.canton.{BaseTest, HasExecutionContext}
+import com.digitalasset.canton.{BaseTest, HasExecutionContext, RequiresPostgresSuite}
 import org.flywaydb.core.Flyway
 import org.flywaydb.core.api.MigrationVersion
 import org.scalatest.BeforeAndAfterAll
@@ -130,7 +130,7 @@ trait BaseFlywayTestH2 extends BaseFlywayTest {
 
 /** Runs a [[BaseFlywayTest]] against a Postgres database.
   */
-trait BaseFlywayTestPostgres extends BaseFlywayTest {
+trait BaseFlywayTestPostgres extends BaseFlywayTest with RequiresPostgresSuite {
 
   /** Name of the database derived from the suite's class name. */
   private def dbName: String =

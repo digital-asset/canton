@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.resource
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.logging.ErrorLoggingContext
 import com.digitalasset.canton.util.ErrorUtil
 
@@ -58,7 +59,7 @@ object IdempotentInsert {
       _ <-
         if (rowsInserted < expectedRowsInserted)
           assertExisting() // check all of our expected rows exist
-        else if (rowsInserted == expectedRowsInserted)
+        else if (rowsInserted === expectedRowsInserted)
           DbStorage.DbAction.unit // insert ran as expected
         else {
           // we inserted more than we were expecting. this likely suggests our query isn't behaving as we expect and is a bug.

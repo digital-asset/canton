@@ -15,7 +15,7 @@ import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.logging.{LoggingContextWithTrace, NamedLoggerFactory}
 import com.digitalasset.canton.metrics.{DbStorageMetrics, LedgerApiServerMetrics}
 import com.digitalasset.canton.participant.ledger.api.LedgerApiStore.LastSynchronizerOffset
-import com.digitalasset.canton.platform.config.ServerRole
+import com.digitalasset.canton.platform.config.{ServerRole, StringInterningConfig}
 import com.digitalasset.canton.platform.store.backend.EventStorageBackend.{
   RawParticipantAuthorization,
   SequentialIdBatch,
@@ -24,7 +24,10 @@ import com.digitalasset.canton.platform.store.backend.EventStorageBackend.{
 import com.digitalasset.canton.platform.store.backend.LedgerEnd
 import com.digitalasset.canton.platform.store.backend.postgresql.PostgresDataSourceConfig
 import com.digitalasset.canton.platform.store.cache.MutableLedgerEndCache
-import com.digitalasset.canton.platform.store.interning.StringInterningView
+import com.digitalasset.canton.platform.store.interning.{
+  PersistenceBasedRawStringInterningReader,
+  StringInterningImpl,
+}
 import com.digitalasset.canton.platform.store.{DbSupport, FlywayMigrations}
 import com.digitalasset.canton.platform.{ResourceCloseable, ResourceOwnerFlagCloseableOps}
 import com.digitalasset.canton.resource.{DbStorage, Storage}
@@ -32,6 +35,7 @@ import com.digitalasset.canton.topology.SynchronizerId
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.{LedgerParticipantId, config}
 import com.google.common.annotations.VisibleForTesting
+import org.apache.pekko.stream.Materializer
 
 import java.sql.Connection
 import java.util.concurrent.ScheduledExecutorService
@@ -41,7 +45,7 @@ class LedgerApiStore(
     val ledgerApiDbSupport: DbSupport,
     val ledgerApiStorage: LedgerApiStorage,
     val ledgerEndCache: MutableLedgerEndCache,
-    val stringInterningView: StringInterningView,
+    val stringInterning: StringInterningImpl,
     val metrics: LedgerApiServerMetrics,
     val loggerFactory: NamedLoggerFactory,
     val timeouts: ProcessingTimeout,
@@ -52,15 +56,12 @@ class LedgerApiStore(
   private val integrityStorageBackend =
     ledgerApiDbSupport.storageBackendFactory.createIntegrityStorageBackend
   private val parameterStorageBackend =
-    ledgerApiDbSupport.storageBackendFactory.createParameterStorageBackend(stringInterningView)
+    ledgerApiDbSupport.storageBackendFactory.createParameterStorageBackend(stringInterning)
   private val eventStorageBackend =
     ledgerApiDbSupport.storageBackendFactory.createEventStorageBackend(
       ledgerEndCache,
-      stringInterningView,
+      stringInterning,
     )
-  private val stringInterningStorageBackend =
-    ledgerApiDbSupport.storageBackendFactory.createStringInterningStorageBackend
-
   private def executeSql[T](databaseMetrics: DatabaseMetrics)(
       sql: Connection => T
   )(implicit traceContext: TraceContext): Future[T] =
@@ -238,7 +239,7 @@ class LedgerApiStore(
         )(connection)
       } yield LastSynchronizerOffset(
         ledgerEnd = ledgerEnd,
-        syncrhonizerIndex = synchronizerIndex,
+        synchronizerIndex = synchronizerIndex,
         lastSynchronizerOffset = lastSynchronizerOffset,
       )
     )
@@ -266,16 +267,7 @@ class LedgerApiStore(
         parameterStorageBackend.ledgerEnd
       )
       _ <- FutureUnlessShutdown.outcomeF(
-        stringInterningView.update(
-          currentLedgerEnd.map(_.lastStringInterningId)
-        )((fromExclusive, toInclusive) =>
-          executeSql(metrics.index.db.loadStringInterningEntries)(
-            stringInterningStorageBackend.loadStringInterningEntries(
-              fromExclusive,
-              toInclusive,
-            )
-          )
-        )
+        stringInterning.update(currentLedgerEnd.map(_.lastStringInterningId))
       )
     } yield {
       ledgerEndCache.set(currentLedgerEnd)
@@ -293,6 +285,7 @@ object LedgerApiStore {
       ledgerApiDatabaseConnectionTimeout: config.NonNegativeFiniteDuration,
       ledgerApiPostgresDataSourceConfig: PostgresDataSourceConfig,
       disableMergeAndHashJoins: Boolean,
+      stringInterningConfig: StringInterningConfig,
       timeouts: ProcessingTimeout,
       loggerFactory: NamedLoggerFactory,
       metrics: LedgerApiServerMetrics,
@@ -300,6 +293,7 @@ object LedgerApiStore {
   )(implicit
       traceContext: TraceContext,
       executionContext: ExecutionContextIdlenessExecutorService,
+      materializer: Materializer,
   ): FutureUnlessShutdown[LedgerApiStore] = {
     val initializationLogger = loggerFactory.getTracedLogger(LedgerApiStore.getClass)
     val ledgerApiStorage = LedgerApiStorage
@@ -353,19 +347,35 @@ object LedgerApiStore {
             loggerFactory = loggerFactory,
           )
       }
-      ledgerApiStoreOwner = dbSupportOwner.map(dbSupport =>
-        new LedgerApiStore(
-          ledgerApiDbSupport = dbSupport,
-          ledgerApiStorage = ledgerApiStorage,
-          ledgerEndCache = MutableLedgerEndCache(),
-          stringInterningView = new StringInterningView(loggerFactory),
-          metrics = metrics,
+      ledgerApiStoreOwner = for {
+        // Acquire first, so it is released last
+        storage <- ResourceOwner.forCloseable(() => ledgerApiStorage)
+        dbSupport <- dbSupportOwner
+        dbDispatcher = dbSupport.dbDispatcher
+        stringInterningStorageBackend =
+          dbSupport.storageBackendFactory.createStringInterningStorageBackend
+
+      } yield new LedgerApiStore(
+        ledgerApiDbSupport = dbSupport,
+        ledgerApiStorage = storage,
+        ledgerEndCache = MutableLedgerEndCache(),
+        stringInterning = new StringInterningImpl(
+          stringInterningReader = new PersistenceBasedRawStringInterningReader(
+            dbDispatcher = dbDispatcher,
+            stringInterningStorageBackend = stringInterningStorageBackend,
+            metrics = metrics,
+            executionContext = executionContext,
+            loggerFactory = loggerFactory,
+          ),
+          config = stringInterningConfig,
           loggerFactory = loggerFactory,
-          timeouts = timeouts,
-          storageMetricsOpt = storageMetricsOpt,
-          logQueryCostOpt = logQueryCostOpt,
-          schedulerOpt = schedulerOpt,
-        )
+        ),
+        metrics = metrics,
+        loggerFactory = loggerFactory,
+        timeouts = timeouts,
+        storageMetricsOpt = storageMetricsOpt,
+        logQueryCostOpt = logQueryCostOpt,
+        schedulerOpt = schedulerOpt,
       )
 
       ledgerApiStore <- FutureUnlessShutdown.outcomeF(
@@ -381,7 +391,7 @@ object LedgerApiStore {
 
   final case class LastSynchronizerOffset(
       ledgerEnd: LedgerEnd,
-      syncrhonizerIndex: SynchronizerIndex,
+      synchronizerIndex: SynchronizerIndex,
       lastSynchronizerOffset: Option[SynchronizerOffset],
   )
 }

@@ -20,6 +20,7 @@ import com.digitalasset.canton.integration.tests.upgrade.lsu.LsuBase.Fixture
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.logging.SuppressionRule
 import com.digitalasset.canton.networking.Endpoint
+import com.digitalasset.canton.participant.admin.data.LsuForceFlag.AllowNonConsecutiveSerial
 import com.digitalasset.canton.participant.event.RecordOrderPublisher
 import com.digitalasset.canton.participant.sync.CantonSyncService
 import com.digitalasset.canton.participant.topology.SequencerConnectionSuccessorListener
@@ -176,7 +177,7 @@ final class LsuAnnounceUnsupportedPvIntegrationTest extends LsuBase {
         managingNode.name,
         command,
         managingNode.config.clientAdminApi,
-        managingNode.config.adminApi.adminTokenConfig.fixedAdminToken,
+        managingNode.config.adminApi.adminTokenConfig.fixedAdminToken.map(_.unwrap),
       )
       ._2
       .mapK(FutureUnlessShutdown.outcomeK)
@@ -379,6 +380,8 @@ final class LsuAnnounceUnsupportedPvIntegrationTest extends LsuBase {
         upgradeTime = Some(upgradeTime),
         sequencerSuccessors =
           Map(sequencer1.id -> sequencer2.sequencerConnection.transformInto[GrpcConnection]),
+        // Old serial is 2, new serial is 2
+        forceFlags = Set(AllowNonConsecutiveSerial),
       )
 
       participant1.synchronizers.is_connected(fixture.newPsid) shouldBe true

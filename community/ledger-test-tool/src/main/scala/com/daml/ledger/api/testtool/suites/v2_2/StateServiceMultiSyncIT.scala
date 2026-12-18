@@ -21,6 +21,7 @@ import com.daml.ledger.test.java.model.test.Dummy
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.ledger.error.groups.RequestValidationErrors
 import com.digitalasset.canton.topology.SynchronizerId
+import com.google.protobuf.timestamp.Timestamp
 import org.scalatest.Inside.inside
 
 import scala.math.Ordered.orderingToOrdered
@@ -281,32 +282,40 @@ final class StateServiceMultiSyncIT extends LedgerTestSuite {
         synchronizer1 -> synchronizer2
       }
 
-    val requestForSynchronizer1a = ledger
-      .submitAndWaitForTransactionRequest(party, new Dummy(party).create.commands)
-      .update(_.commands.synchronizerId := synchronizer1)
+    def submitDummy(synchronizer: String) =
+      ledger.submitAndWaitForTransaction(
+        ledger
+          .submitAndWaitForTransactionRequest(party, new Dummy(party).create.commands)
+          .update(_.commands.synchronizerId := synchronizer)
+      )
+
+    // Record times on different synchronizers need not follow the real-time order of submission:
+    // Hence, resubmit until the record times are ordered as this test requires.
+    def submitDummyAfter(synchronizer: String, after: Timestamp) =
+      eventually(s"transaction on $synchronizer with record time after $after") {
+        submitDummy(synchronizer).map { tr =>
+          val recordTime = tr.transaction.value.recordTime.value
+          assert(
+            recordTime > after,
+            s"transaction on $synchronizer got record time $recordTime, not after $after",
+          )
+          tr
+        }
+      }
 
     for {
-      tr1a <- ledger.submitAndWaitForTransaction(requestForSynchronizer1a)
-      requestForSynchronizer2 = ledger
-        .submitAndWaitForTransactionRequest(party, new Dummy(party).create.commands)
-        .update(_.commands.synchronizerId := synchronizer2)
-      tr2 <- ledger.submitAndWaitForTransaction(requestForSynchronizer2)
-      requestForSynchronizer1b = ledger
-        .submitAndWaitForTransactionRequest(party, new Dummy(party).create.commands)
-        .update(_.commands.synchronizerId := synchronizer1)
-      tr1b <- ledger.submitAndWaitForTransaction(requestForSynchronizer1b)
+      tr1a <- submitDummy(synchronizer1)
+      tr2 <- submitDummyAfter(synchronizer2, tr1a.transaction.value.recordTime.value)
+      // Transactions of failed attempts on synchronizer1 are between tr1a and tr1b
+      tr1b <- submitDummyAfter(synchronizer1, tr2.transaction.value.recordTime.value)
 
       offsetBefore <- ledger.convertRecordTimeToOffset(
         SynchronizerId.tryFromString(synchronizer1),
         tr2.transaction.value.recordTime.value,
       )
     } yield {
-      // Verify test setup
-      assert(tr1a.transaction.value.recordTime.value < tr2.transaction.value.recordTime.value)
-      assert(tr2.transaction.value.recordTime.value < tr1b.transaction.value.recordTime.value)
-
-      // Actual test assertion
-      // If an ACS commitment tick from synchronizer arrived between tr1a and tr1b we won't hit exact tr1a time.
+      // If an ACS commitment tick or a retried transaction from synchronizer1 arrived between tr1a and tr1b,
+      // we won't hit exact tr1a time.
       assert(
         offsetBefore.unwrap >= tr1a.transaction.value.offset && offsetBefore.unwrap < tr1b.transaction.value.offset,
         s"convertRecordTimeToOffset before tr1b on synchronizer $synchronizer1: expected offset in range [${tr1a.transaction.value.offset}, ${tr1b.transaction.value.offset}) but got ${offsetBefore.unwrap}",

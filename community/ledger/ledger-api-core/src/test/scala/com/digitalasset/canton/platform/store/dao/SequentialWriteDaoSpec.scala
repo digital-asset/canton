@@ -3,12 +3,17 @@
 
 package com.digitalasset.canton.platform.store.dao
 
+import com.daml.metrics.DatabaseMetrics
+import com.digitalasset.canton.concurrent.DirectExecutionContext.directExecutionContext
 import com.digitalasset.canton.crypto.HashAlgorithm.Sha256
 import com.digitalasset.canton.crypto.{Hash, HashPurpose}
 import com.digitalasset.canton.data.{CantonTimestamp, Offset}
 import com.digitalasset.canton.ledger.participant.state
 import com.digitalasset.canton.ledger.participant.state.Update
 import com.digitalasset.canton.ledger.participant.state.Update.TopologyTransactionEffective
+import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
+import com.digitalasset.canton.logging.LoggingContextWithTrace
+import com.digitalasset.canton.metrics.LedgerApiServerMetrics
 import com.digitalasset.canton.platform.store.backend.ParameterStorageBackend.AchsLastPointers
 import com.digitalasset.canton.platform.store.backend.{
   DbDto,
@@ -21,12 +26,13 @@ import com.digitalasset.canton.platform.store.dao.SequentialWriteDaoSpec.*
 import com.digitalasset.canton.platform.store.interning.{
   ExternalStringLookup,
   InternalIdLookup,
-  InternizingStringInterningView,
+  LookupInternalIfExistsDomain,
   StringExternalizingProvider,
+  StringInternalizingBuilderDomainForIndexing,
+  StringInternalizingBuilderForIndexing,
   StringInternalizingProvider,
-  StringInterning,
   StringInterningDomain,
-  StringInterningProvider,
+  UpdatingStringInterning,
 }
 import com.digitalasset.canton.protocol.TestUpdateId
 import com.digitalasset.canton.topology.SynchronizerId
@@ -38,6 +44,7 @@ import com.digitalasset.daml.lf.data.Ref.{NameTypeConRef, PackageId, Party, User
 import com.digitalasset.daml.lf.value.Value.ContractId
 import com.google.protobuf.ByteString
 import org.mockito.MockitoSugar.mock
+import org.scalatest.concurrent.ScalaFutures
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -45,9 +52,11 @@ import java.sql.Connection
 import java.util.UUID
 import scala.concurrent.Future
 
-class SequentialWriteDaoSpec extends AnyFlatSpec with Matchers {
+class SequentialWriteDaoSpec extends AnyFlatSpec with Matchers with ScalaFutures {
 
   behavior of "SequentialWriteDaoImpl"
+
+  private implicit val loggingContext: LoggingContextWithTrace = LoggingContextWithTrace.ForTesting
   private val lock = new Mutex()
 
   it should "store correctly in a happy path case" in {
@@ -59,18 +68,20 @@ class SequentialWriteDaoSpec extends AnyFlatSpec with Matchers {
       ingestionStorageBackend = storageBackendCaptor,
       updateToDbDtos = updateToDbDtoFixture,
       ledgerEndCache = ledgerEndCache,
-      stringInterningView = stringInterningViewFixture,
-    )
-    testee.store(someConnection, offset(2L), singlePartyFixture)
+      stringInterning = new StringInterningFixture(lastStringInterningId = 1),
+      dbDispatcher = dbDispatcherFixture,
+      metrics = LedgerApiServerMetrics.ForTesting,
+    )(directExecutionContext)
+    testee.store(offset(2L), singlePartyFixture).futureValue
     ledgerEndCache().map(_.lastOffset) shouldBe Some(offset(2L))
     ledgerEndCache().map(_.lastEventSeqId) shouldBe Some(6L)
-    testee.store(someConnection, offset(3L), allEventsFixture)
+    testee.store(offset(3L), allEventsFixture).futureValue
     ledgerEndCache().map(_.lastOffset) shouldBe Some(offset(3L))
     ledgerEndCache().map(_.lastEventSeqId) shouldBe Some(8L)
-    testee.store(someConnection, offset(4L), None)
+    testee.store(offset(4L), None).futureValue
     ledgerEndCache().map(_.lastOffset) shouldBe Some(offset(4L))
     ledgerEndCache().map(_.lastEventSeqId) shouldBe Some(8L)
-    testee.store(someConnection, offset(5L), partyAndCreateFixture)
+    testee.store(offset(5L), partyAndCreateFixture).futureValue
     ledgerEndCache().map(_.lastOffset) shouldBe Some(offset(5L))
     ledgerEndCache().map(_.lastEventSeqId) shouldBe Some(10L)
 
@@ -147,12 +158,14 @@ class SequentialWriteDaoSpec extends AnyFlatSpec with Matchers {
       ingestionStorageBackend = storageBackendCaptor,
       updateToDbDtos = updateToDbDtoFixture,
       ledgerEndCache = ledgerEndCache,
-      stringInterningView = stringInterningViewFixture,
-    )
-    testee.store(someConnection, offset(3L), None)
+      stringInterning = new StringInterningFixture(lastStringInterningId = 0),
+      dbDispatcher = dbDispatcherFixture,
+      metrics = LedgerApiServerMetrics.ForTesting,
+    )(directExecutionContext)
+    testee.store(offset(3L), None).futureValue
     ledgerEndCache().map(_.lastOffset) shouldBe Some(offset(3L))
     ledgerEndCache().map(_.lastEventSeqId) shouldBe Some(0L)
-    testee.store(someConnection, offset(4L), partyAndCreateFixture)
+    testee.store(offset(4L), partyAndCreateFixture).futureValue
     ledgerEndCache().map(_.lastOffset) shouldBe Some(offset(4L))
     ledgerEndCache().map(_.lastEventSeqId) shouldBe Some(2L)
 
@@ -189,7 +202,7 @@ class SequentialWriteDaoSpec extends AnyFlatSpec with Matchers {
 
     var captured: Vector[Any] = Vector.empty
 
-    override def batch(dbDtos: Vector[DbDto], stringInterning: StringInterning): Vector[DbDto] =
+    override def batch(dbDtos: Vector[DbDto]): Vector[DbDto] =
       dbDtos
 
     override def insertBatch(connection: Connection, batch: Vector[DbDto]): Unit = (
@@ -333,6 +346,7 @@ object SequentialWriteDaoSpec {
     synchronizer_id = SynchronizerId.tryFromString("x::synchronizer"),
     record_time = 1,
     trace_context = serializableTraceContext,
+    builder = noOpBuilder,
   )
 
   private val someEventActivate = DbDto.EventActivate(
@@ -359,6 +373,7 @@ object SequentialWriteDaoSpec {
     participant_event_category = None,
     notPersistedContractId = hashCid("24"),
     notPersistedContractKey = None,
+    builder = noOpBuilder,
   )
 
   private val someEventDeactivate = DbDto.EventDeactivate(
@@ -397,6 +412,7 @@ object SequentialWriteDaoSpec {
     participant_event_category = None,
     target_synchronizer_id = None,
     notPersistedContractKey = None,
+    builder = noOpBuilder,
   )
 
   val singlePartyFixture: Option[Update.TopologyTransactionEffective] =
@@ -418,6 +434,7 @@ object SequentialWriteDaoSpec {
           Ref.NameTypeConRef.assertFromString("#p:m:t"),
           Ref.Party.assertFromString("party"),
           first_per_sequential_id = true,
+          builder = noOpBuilder,
         )
         .activateStakeholder,
       DbDto
@@ -426,75 +443,107 @@ object SequentialWriteDaoSpec {
           Ref.NameTypeConRef.assertFromString("#p:m:t"),
           Ref.Party.assertFromString("party"),
           first_per_sequential_id = false,
+          builder = noOpBuilder,
         )
         .activateStakeholder,
       someEventDeactivate,
     ),
   )
 
-  private val updateToDbDtoFixture: Offset => Update => Iterator[DbDto] =
-    _ => {
-      case r: Update.TopologyTransactionEffective =>
-        val party = r.events
-          .collectFirst {
-            case pa: Update.TopologyTransactionEffective.TopologyEvent.PartyToParticipantAuthorization =>
-              pa.party
-          }
-          .getOrElse(throw new IllegalStateException())
-        someUpdateToDbDtoFixture(party).iterator
-      case _ => throw new Exception
-    }
-
-  private val stringInterningViewFixture: StringInterning & InternizingStringInterningView =
-    new StringInterning with InternizingStringInterningView {
-      override def templateId: StringInterningDomain[NameTypeConRef] =
-        ???
-
-      override def packageId: StringInterningDomain[PackageId] =
-        ???
-
-      override def party: StringInterningDomain[Party] = ???
-
-      override def synchronizerId: StringInterningDomain[SynchronizerId] =
-        ???
-
-      override def userId: StringInterningDomain[UserId] = ???
-
-      override def participantId: StringInterningDomain[Ref.ParticipantId] =
-        ???
-
-      override def choiceName: StringInterningDomain[Ref.ChoiceName] =
-        ???
-
-      override def interfaceId: StringInterningDomain[Ref.Identifier] =
-        ???
-
-      override private[platform] def distinctNewRawStrings(
-          interningProviders: Iterable[StringInterningProvider]
-      ): Iterable[String] =
-        Nil
-
-      /** @return
-        *   If some of the entries were not part of the view: they will be added, and these will be
-        *   returned as a interned-id and raw, prefixed string pairs.
-        * @note
-        *   This method is thread-safe. This method should be called from Indexer, which maintains
-        *   consistency between StringInterning view and persistence.
-        */
-      override private[platform] def internize(
-          distinctRawStrings: Iterable[String]
-      ): Iterable[(Int, String)] =
-        Iterator.iterate(1)(_ + 1).zip(distinctRawStrings).toVector
-
-      override def externalize(providers: Iterable[StringExternalizingProvider])(implicit
-          traceContext: TraceContext
-      ): Future[ExternalStringLookup] = ???
-
-      override def internalize(providers: Iterable[StringInternalizingProvider])(implicit
-          traceContext: TraceContext
-      ): Future[InternalIdLookup] = ???
-    }
+  private val updateToDbDtoFixture
+      : StringInternalizingBuilderForIndexing => Offset => Update => Iterator[DbDto] =
+    _ =>
+      _ => {
+        case r: Update.TopologyTransactionEffective =>
+          val party = r.events
+            .collectFirst {
+              case pa: Update.TopologyTransactionEffective.TopologyEvent.PartyToParticipantAuthorization =>
+                pa.party
+            }
+            .getOrElse(throw new IllegalStateException())
+          someUpdateToDbDtoFixture(party).iterator
+        case _ => throw new Exception
+      }
 
   private val someConnection = mock[Connection]
 
+  private val dbDispatcherFixture: DbDispatcher = new DbDispatcher {
+    override def executeSql[T](databaseMetrics: DatabaseMetrics)(sql: Connection => T)(implicit
+        loggingContext: LoggingContextWithTrace
+    ): Future[T] = Future.fromTry(scala.util.Try(sql(someConnection)))
+
+    override def executeSqlUS[T](databaseMetrics: DatabaseMetrics)(sql: Connection => T)(implicit
+        loggingContext: LoggingContextWithTrace
+    ): FutureUnlessShutdown[T] =
+      FutureUnlessShutdown.outcomeF(executeSql(databaseMetrics)(sql))(directExecutionContext)
+  }
+
+  private def noOpBuilderWith(lastStringInterningId: Int): StringInternalizingBuilderForIndexing =
+    new StringInternalizingBuilderForIndexing {
+      private val noOpDomain: StringInternalizingBuilderDomainForIndexing[Any] =
+        new StringInternalizingBuilderDomainForIndexing[Any] {
+          override def add(t: Any): Unit = ()
+          override def lookup(t: Any): Int = ???
+        }
+      override def templateId: StringInternalizingBuilderDomainForIndexing[NameTypeConRef] =
+        noOpDomain
+      override def packageId: StringInternalizingBuilderDomainForIndexing[PackageId] = noOpDomain
+      override def party: StringInternalizingBuilderDomainForIndexing[Party] = noOpDomain
+      override def synchronizerId: StringInternalizingBuilderDomainForIndexing[SynchronizerId] =
+        noOpDomain
+      override def userId: StringInternalizingBuilderDomainForIndexing[UserId] = noOpDomain
+      override def participantId: StringInternalizingBuilderDomainForIndexing[Ref.ParticipantId] =
+        noOpDomain
+      override def choiceName: StringInternalizingBuilderDomainForIndexing[Ref.ChoiceName] =
+        noOpDomain
+      override def interfaceId: StringInternalizingBuilderDomainForIndexing[Ref.Identifier] =
+        noOpDomain
+
+      override def resolve(implicit traceContext: TraceContext): Future[InternalIdLookup] =
+        Future.successful(new InternalIdLookup {
+          override def templateId: LookupInternalIfExistsDomain[NameTypeConRef] = ???
+          override def packageId: LookupInternalIfExistsDomain[PackageId] = ???
+          override def party: LookupInternalIfExistsDomain[Party] = ???
+          override def synchronizerId: LookupInternalIfExistsDomain[SynchronizerId] = ???
+          override def userId: LookupInternalIfExistsDomain[UserId] = ???
+          override def participantId: LookupInternalIfExistsDomain[Ref.ParticipantId] = ???
+          override def choiceName: LookupInternalIfExistsDomain[Ref.ChoiceName] = ???
+          override def interfaceId: LookupInternalIfExistsDomain[Ref.Identifier] = ???
+        })
+
+      override def internNewRawStringsForIndexing(
+          recentlyInternedNewRawStrings: scala.collection.Map[String, Int]
+      ): (Iterable[(Int, String)], Int) = Vector.empty -> lastStringInterningId
+    }
+
+  private lazy val noOpBuilder: StringInternalizingBuilderForIndexing = noOpBuilderWith(0)
+
+  /** Interns no strings, so that the stored DbDtos are only the ones of the updates. Reports the
+    * given last string interning id, as the string interning is kept at the persisted ledger end.
+    */
+  private final class StringInterningFixture(lastStringInterningId: Int)
+      extends UpdatingStringInterning {
+    override def templateId: StringInterningDomain[NameTypeConRef] = ???
+    override def packageId: StringInterningDomain[PackageId] = ???
+    override def party: StringInterningDomain[Party] = ???
+    override def synchronizerId: StringInterningDomain[SynchronizerId] = ???
+    override def userId: StringInterningDomain[UserId] = ???
+    override def participantId: StringInterningDomain[Ref.ParticipantId] = ???
+    override def choiceName: StringInterningDomain[Ref.ChoiceName] = ???
+    override def interfaceId: StringInterningDomain[Ref.Identifier] = ???
+
+    override def externalize(providers: Iterable[StringExternalizingProvider])(implicit
+        traceContext: TraceContext
+    ): Future[ExternalStringLookup] = ???
+    override def internalize(providers: Iterable[StringInternalizingProvider])(implicit
+        traceContext: TraceContext
+    ): Future[InternalIdLookup] = ???
+
+    override def update(lastStringInterningId: Option[Int])(implicit
+        traceContext: TraceContext
+    ): Future[Unit] = Future.unit
+
+    override def internalizingBuilderForIndexing: StringInternalizingBuilderForIndexing =
+      noOpBuilderWith(lastStringInterningId)
+  }
 }

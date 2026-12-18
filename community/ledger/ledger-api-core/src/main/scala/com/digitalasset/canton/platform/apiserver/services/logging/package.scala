@@ -8,8 +8,11 @@ import com.daml.logging.entries.{LoggingEntries, LoggingEntry, LoggingKey, Loggi
 import com.digitalasset.canton.data.Offset
 import com.digitalasset.canton.ledger.api.{
   Commands,
+  ContractIdFilter,
   CumulativeFilter,
   EventFormat,
+  FilterType,
+  TemplatePartyFilter,
   TemplateWildcardFilter,
   TopologyFormat,
   TransactionFormat,
@@ -24,6 +27,9 @@ import com.digitalasset.daml.lf.value.Value.ContractId
 package object logging {
 
   private[services] def parties(partyNames: Iterable[Party]): LoggingEntry =
+    "parties" -> partyNames
+
+  private[services] def partiesOpt(partyNames: Option[Iterable[Party]]): LoggingEntry =
     "parties" -> partyNames
 
   @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
@@ -93,17 +99,24 @@ package object logging {
     "continueStreamFromIncl" -> offset
 
   private[services] def eventFormat(
-      eventFormat: EventFormat
+      eventFormat: EventFormat[FilterType]
   ): LoggingEntry =
     "filters" -> LoggingValue.Nested(
-      LoggingEntries.fromMap(
-        eventFormat.filtersByParty.view.map { case (party, partyFilters) =>
-          party.toLoggingKey -> filtersToLoggingValue(partyFilters)
-        }.toMap ++
-          eventFormat.filtersForAnyParty.fold(Map.empty[LoggingKey, LoggingValue])(filters =>
-            Map("anyParty" -> filtersToLoggingValue(filters))
+      eventFormat match {
+        case EventFormat(TemplatePartyFilter(filtersByParty, filtersForAnyParty), verbose) =>
+          LoggingEntries.fromMap(
+            filtersByParty.view.map { case (party, partyFilters) =>
+              party.toLoggingKey -> filtersToLoggingValue(partyFilters)
+            }.toMap ++
+              filtersForAnyParty.fold(Map.empty[LoggingKey, LoggingValue])(filters =>
+                Map("anyParty" -> filtersToLoggingValue(filters))
+              )
           )
-      )
+        case EventFormat(filtersByContractId: ContractIdFilter, verbose) =>
+          LoggingEntries.fromMap(
+            Map("contractId" -> contractFilterToLoggingValue(filtersByContractId))
+          )
+      }
     )
 
   private[services] def transactionShape(
@@ -117,7 +130,7 @@ package object logging {
     )
 
   private[services] def transactionFormat(
-      transactionFormat: TransactionFormat
+      transactionFormat: TransactionFormat[FilterType]
   ): LoggingEntry =
     "transaction format" -> LoggingValue.Nested(
       LoggingEntries.fromMap(
@@ -145,7 +158,7 @@ package object logging {
     )
 
   private[services] def updateFormat(
-      updateFormat: UpdateFormat
+      updateFormat: UpdateFormat[FilterType]
   ): LoggingEntry =
     "updateFormat" -> LoggingValue.Nested(
       LoggingEntries.fromMap(
@@ -189,6 +202,19 @@ package object logging {
               )
             case None => Map.empty
           })
+      )
+    )
+
+  private def contractFilterToLoggingValue(contractIdFilter: ContractIdFilter): LoggingValue =
+    LoggingValue.Nested(
+      LoggingEntries.fromMap(
+        Map(
+          "contractIds" -> LoggingValue.from(contractIdFilter.contractIds.map(_.coid)),
+          "includeInterfaceViews" -> LoggingValue.from(
+            contractIdFilter.includeInterfaceViews
+          ),
+          "created_event_blob" -> LoggingValue.from(contractIdFilter.includeCreatedEventBlob),
+        )
       )
     )
 

@@ -4,8 +4,6 @@
 package com.digitalasset.daml.lf.data
 package support.crypto
 
-import com.daml.crypto.MessageSignaturePrototypeUtil
-
 import java.security.spec.ECGenParameterSpec
 import java.security.{KeyPair, KeyPairGenerator, PrivateKey, SecureRandom}
 

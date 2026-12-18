@@ -7,7 +7,7 @@ import com.digitalasset.canton.concurrent.Threading
 import com.digitalasset.canton.config.CantonRequireTypes.InstanceName
 import com.digitalasset.canton.config.{DefaultProcessingTimeouts, ProcessingTimeout}
 import com.digitalasset.canton.data.CantonTimestamp
-import com.digitalasset.canton.lifecycle.UnlessShutdown
+import com.digitalasset.canton.lifecycle.{FlagCloseable, HasCloseContext, UnlessShutdown}
 import com.digitalasset.canton.logging.{LogEntry, NamedLoggerFactory, SuppressionRule}
 import com.digitalasset.canton.time.Clock.SystemClockRunningBackwards
 import com.digitalasset.canton.topology.admin.v30.IdentityInitializationServiceGrpc.IdentityInitializationService
@@ -38,6 +38,13 @@ import scala.jdk.CollectionConverters.*
 @SuppressWarnings(Array("org.wartremover.warts.Var"))
 class ClockTest extends AnyWordSpec with BaseTest with HasExecutionContext {
 
+  def withTestCaseCloseContext[R](f: FlagCloseable & HasCloseContext => R): R = {
+    val closable = FlagCloseable.withCloseContext(logger, DefaultProcessingTimeouts.testing)
+    try {
+      f(closable)
+    } finally closable.close()
+  }
+
   val sut = new WallClock(DefaultProcessingTimeouts.testing, loggerFactory)
   val timeout = Timeout(6.seconds)
   val taskName = "ClockTestTask"
@@ -45,9 +52,17 @@ class ClockTest extends AnyWordSpec with BaseTest with HasExecutionContext {
 
   "SimClock" should {
     val ref = CantonTimestamp.Epoch
-    val sim = new SimClock(ref, loggerFactory)
 
-    def testExecution(task: Future[Unit], timestamp: CantonTimestamp): Unit = {
+    def withSimClock[R](f: SimClock => R): R = {
+      val sim = new SimClock(ref, loggerFactory)
+      try {
+        f(sim)
+      } finally {
+        sim.close()
+      }
+    }
+
+    def testExecution(sim: SimClock, task: Future[Unit], timestamp: CantonTimestamp): Unit = {
       Threading.sleep(
         25
       ) // this will only lead to failures if there is something wrong with the scheduling
@@ -58,142 +73,321 @@ class ClockTest extends AnyWordSpec with BaseTest with HasExecutionContext {
       assert(res.isCompleted)
     }
 
-    "return correct time" in {
+    "return correct time" in withSimClock { sim =>
       assert(sim.uniqueTime().isAfter(ref))
       assert(sim.uniqueTime().isBefore(ref.plusMillis(1)))
     }
 
-    "allow task to be scheduled in future" in {
-      val task1 =
-        sim.scheduleAt(testTask(_), taskName, sim.uniqueTime().plusSeconds(1)).onShutdown(fail())
-      testExecution(task1, sim.uniqueTime().plusSeconds(2))
-    }
+    "allow task to be scheduled in future" in withSimClock { sim =>
+      withTestCaseCloseContext { closeable =>
+        import closeable.closeContext
 
-    "ensure that tasks are executed in proper order" in {
-      val now = sim.uniqueTime()
-      val task1 = sim.scheduleAt(testTask(_), taskName, now.plusSeconds(3)).onShutdown(fail())
-      val task2 = sim.scheduleAt(testTask(_), taskName, now.plusSeconds(1)).onShutdown(fail())
-      testExecution(task2, now.plusSeconds(2))
-      testExecution(task1, now.plusSeconds(4))
-    }
-
-    "ensure that multiple tasks are executed, again in proper order" in {
-      val now = sim.uniqueTime()
-      val task1 = sim.scheduleAt(testTask(_), taskName, now.plusSeconds(5)).onShutdown(fail())
-      val task2 = sim.scheduleAt(testTask(_), taskName, now.plusSeconds(3)).onShutdown(fail())
-      val task3 = sim.scheduleAt(testTask(_), taskName, now.plusSeconds(1)).onShutdown(fail())
-      testExecution(task3, now.plusSeconds(4))
-      val res = Await.ready(task2, timeout.value)
-      assert(res.isCompleted)
-      testExecution(task1, now.plusSeconds(6))
-    }
-
-    "ensure that a task scheduled for now executes" in {
-      val now = sim.uniqueTime()
-      val task = sim.scheduleAt(testTask(_), taskName, now).onShutdown(fail())
-      val res = Await.ready(task, timeout.value)
-      assert(res.isCompleted)
-    }
-
-    "support task cancellation" in {
-      val executed = new AtomicBoolean(false)
-      val (future, handle) = sim.scheduleAtCancellable(
-        _ => executed.set(true),
-        taskName,
-        sim.now.plusSeconds(10),
-      )
-
-      handle.cancel(UnlessShutdown.AbortedDueToShutdown)
-      sim.advanceTo(sim.now.plusSeconds(20))
-
-      executed.get() shouldBe false
-      future.unwrap.futureValue shouldBe UnlessShutdown.AbortedDueToShutdown
-    }
-
-    "remove cancelled tasks immediately from queue" in {
-      val handles = (1 to 100).map { i =>
-        sim.scheduleAtCancellable(_ => (), taskName, sim.now.plusSeconds(i.toLong))._2
+        val task1 =
+          sim
+            .scheduleAtCancellable(
+              testTask(_),
+              taskName,
+              sim.uniqueTime().plusSeconds(1),
+            )
+            ._1
+            .onShutdown(fail())
+        testExecution(sim, task1, sim.uniqueTime().plusSeconds(2))
       }
-
-      sim.numberOfScheduledTasks shouldBe 100
-      handles.take(50).foreach(_.cancel(UnlessShutdown.unit))
-
-      // Tasks removed immediately upon cancellation
-      sim.numberOfScheduledTasks shouldBe 50
-
-      // Flush executes remaining 50 tasks
-      sim.advanceTo(sim.now.plusSeconds(101))
-      sim.numberOfScheduledTasks shouldBe 0
     }
 
-    "handle mixed cancelled and active tasks" in {
-      val results = new ConcurrentLinkedQueue[Int]()
+    "ensure that tasks are executed in proper order" in withSimClock { sim =>
+      withTestCaseCloseContext { closeable =>
+        import closeable.closeContext
 
-      val (f1, h1) =
-        sim.scheduleAtCancellable(_ => results.add(1), taskName, sim.now.plusSeconds(1))
-      val (f2, h2) =
-        sim.scheduleAtCancellable(_ => results.add(2), taskName, sim.now.plusSeconds(2))
-      val (f3, h3) =
-        sim.scheduleAtCancellable(_ => results.add(3), taskName, sim.now.plusSeconds(3))
-
-      h2.cancel(UnlessShutdown.AbortedDueToShutdown)
-      sim.advanceTo(sim.now.plusSeconds(5))
-
-      results.asScala.toSet shouldBe Set(1, 3)
+        val now = sim.uniqueTime()
+        val task1 = sim
+          .scheduleAt(testTask(_), taskName, now.plusSeconds(3))
+          .onShutdown(fail())
+        val task2 = sim
+          .scheduleAt(testTask(_), taskName, now.plusSeconds(1))
+          .onShutdown(fail())
+        testExecution(sim, task2, now.plusSeconds(2))
+        testExecution(sim, task1, now.plusSeconds(4))
+      }
     }
 
-    "handle cancellation of immediately-executed tasks" in {
-      val (future, handle) = sim.scheduleAtCancellable(_ => 42, taskName, sim.now)
+    "ensure that multiple tasks are executed, again in proper order" in withSimClock { sim =>
+      withTestCaseCloseContext { closeable =>
+        import closeable.closeContext
 
-      handle.cancel(UnlessShutdown.AbortedDueToShutdown) // Should be no-op since task already ran
-      future.futureValueUS shouldBe 42
+        val now = sim.uniqueTime()
+        val task1 = sim
+          .scheduleAt(testTask(_), taskName, now.plusSeconds(5))
+          .onShutdown(fail())
+        val task2 = sim
+          .scheduleAt(testTask(_), taskName, now.plusSeconds(3))
+          .onShutdown(fail())
+        val task3 = sim
+          .scheduleAt(testTask(_), taskName, now.plusSeconds(1))
+          .onShutdown(fail())
+        testExecution(sim, task3, now.plusSeconds(4))
+        val res = Await.ready(task2, timeout.value)
+        assert(res.isCompleted)
+        testExecution(sim, task1, now.plusSeconds(6))
+      }
     }
 
-    "handle cancellation with scheduleAfterCancellable" in {
-      val executed = new AtomicBoolean(false)
-      val (future, handle) = sim.scheduleAfterCancellable(
-        action = _ => executed.set(true),
-        taskName = taskName,
-        delta = java.time.Duration.ofSeconds(10),
-      )
+    "ensure that a task scheduled for now executes" in withSimClock { sim =>
+      withTestCaseCloseContext { closeable =>
+        import closeable.closeContext
 
-      handle.cancel(UnlessShutdown.AbortedDueToShutdown)
-      sim.advanceTo(sim.now.plusSeconds(20))
-
-      executed.get() shouldBe false
-      future.unwrap.futureValue shouldBe UnlessShutdown.AbortedDueToShutdown
+        val task = sim
+          .scheduleAtCancellable(testTask(_), taskName, sim.now)
+          ._1
+          .onShutdown(fail())
+        val res = Await.ready(task, timeout.value)
+        assert(res.isCompleted)
+      }
     }
 
-    "independently cancel tasks with same action and timestamp" in {
-      val counter = new java.util.concurrent.atomic.AtomicInteger(0)
+    "support task cancellation" in withSimClock { sim =>
+      withTestCaseCloseContext { closeable =>
+        import closeable.closeContext
 
-      // Use the same action reference for both, this would make Queued instances equal if Queued was a case class
-      val sharedAction = (_: CantonTimestamp) => counter.incrementAndGet()
-      val timestamp = sim.now.plusSeconds(5)
+        val executed = new AtomicBoolean(false)
+        val (future, handle) = sim.scheduleAtCancellable(
+          _ => executed.set(true),
+          taskName,
+          sim.now.plusSeconds(10),
+        )
 
-      // Schedule the same action instance at the same timestamp twice
-      val (future1, handle1) = sim.scheduleAtCancellable(sharedAction, taskName, timestamp)
-      val (future2, handle2) = sim.scheduleAtCancellable(sharedAction, taskName, timestamp)
+        handle.cancel(UnlessShutdown.AbortedDueToShutdown)
+        sim.advanceTo(sim.now.plusSeconds(20))
 
-      // Each handle must be a distinct object so cancel() targets only the specific task.
-      // With case class: identical action/timestamp would make handle1 == handle2, causing
-      // cancel(handle1) to potentially remove handle2 instead.
-      handle1 should not equal handle2
+        executed.get() shouldBe false
+        future.unwrap.futureValue shouldBe UnlessShutdown.AbortedDueToShutdown
+      }
+    }
 
-      sim.numberOfScheduledTasks shouldBe 2
+    "cancel task upon close context close" in withSimClock { sim =>
+      withTestCaseCloseContext { closeable =>
+        import closeable.closeContext
 
-      // Cancel only the first handle
-      handle1.cancel(UnlessShutdown.AbortedDueToShutdown)
+        val executed = new AtomicBoolean(false)
+        val (future, _) = sim.scheduleAtCancellable(
+          _ => executed.set(true),
+          taskName,
+          sim.now.plusSeconds(10),
+        )
 
-      sim.numberOfScheduledTasks shouldBe 1
-      future1.unwrap.futureValue shouldBe UnlessShutdown.AbortedDueToShutdown
+        sim.numberOfScheduledTasks shouldBe 1
 
-      // Advance time, handle2 should execute
-      sim.advanceTo(timestamp.plusSeconds(1))
-      future2.futureValueUS shouldBe 1
+        closeable.close()
+        sim.numberOfScheduledTasks shouldBe 0
 
-      // Counter should be 1 (only handle2 executed, handle1 was cancelled)
-      counter.get() shouldBe 1
+        sim.advanceTo(sim.now.plusSeconds(20))
+
+        executed.get() shouldBe false
+        future.unwrap.futureValue shouldBe UnlessShutdown.AbortedDueToShutdown
+      }
+    }
+
+    "treat handle.cancel() after close context closed as a no-op" in withSimClock { sim =>
+      withTestCaseCloseContext { closeable =>
+        import closeable.closeContext
+
+        val executed = new AtomicBoolean(false)
+        val (future, handle) = sim.scheduleAtCancellable(
+          _ => executed.set(true),
+          taskName,
+          sim.now.plusSeconds(10),
+        )
+
+        sim.numberOfScheduledTasks shouldBe 1
+
+        closeable.close()
+        sim.numberOfScheduledTasks shouldBe 0
+
+        // This should effectively do nothing
+        handle.cancel(UnlessShutdown.unit)
+
+        sim.advanceTo(sim.now.plusSeconds(20))
+
+        executed.get() shouldBe false
+        future.unwrap.futureValue shouldBe UnlessShutdown.AbortedDueToShutdown
+      }
+    }
+
+    "cancel task scheduled in already closed context" in withSimClock { sim =>
+      withTestCaseCloseContext { closeable =>
+        import closeable.closeContext
+
+        val executed = new AtomicBoolean(false)
+
+        closeable.close()
+        val (future, _) = sim.scheduleAtCancellable(
+          _ => executed.set(true),
+          taskName,
+          sim.now.plusSeconds(10),
+        )
+        sim.numberOfScheduledTasks shouldBe 0
+
+        sim.advanceTo(sim.now.plusSeconds(20))
+
+        executed.get() shouldBe false
+        future.unwrap.futureValue shouldBe UnlessShutdown.AbortedDueToShutdown
+      }
+    }
+
+    "cancel task if context closes after queueing but before registering the lifecycle handle" in {
+      withTestCaseCloseContext { closeable =>
+        val sim = new SimClock(loggerFactory = loggerFactory) {
+          override protected def addToQueue(queue: Queued[?]): Unit = {
+            super.addToQueue(queue)
+            numberOfScheduledTasks shouldBe 1
+            closeable.close()
+          }
+        }
+        import closeable.closeContext
+
+        val executed = new AtomicBoolean(false)
+
+        val (future, _) = sim.scheduleAtCancellable(
+          _ => executed.set(true),
+          taskName,
+          sim.now.plusSeconds(10),
+        )
+        sim.numberOfScheduledTasks shouldBe 0
+
+        sim.advanceTo(sim.now.plusSeconds(20))
+
+        executed.get() shouldBe false
+        future.unwrap.futureValue shouldBe UnlessShutdown.AbortedDueToShutdown
+      }
+    }
+
+    "ignore past-due task scheduled in already closed context" in withSimClock { sim =>
+      withTestCaseCloseContext { closeable =>
+        import closeable.closeContext
+
+        val executed = new AtomicBoolean(false)
+
+        closeable.close()
+        val (future, _) = sim.scheduleAtCancellable(
+          _ => executed.set(true),
+          taskName,
+          sim.now.minusSeconds(10),
+        )
+        sim.numberOfScheduledTasks shouldBe 0
+
+        sim.advanceTo(sim.now.plusSeconds(20))
+
+        executed.get() shouldBe false
+        future.unwrap.futureValue shouldBe UnlessShutdown.AbortedDueToShutdown
+      }
+    }
+
+    "remove cancelled tasks immediately from queue" in withSimClock { sim =>
+      withTestCaseCloseContext { closeable =>
+        import closeable.closeContext
+
+        val handles = (1 to 100).map { i =>
+          sim
+            .scheduleAtCancellable(
+              _ => (),
+              taskName,
+              sim.now.plusSeconds(i.toLong),
+            )
+            ._2
+        }
+
+        sim.numberOfScheduledTasks shouldBe 100
+        handles.take(50).foreach(_.cancel(UnlessShutdown.unit))
+
+        // Tasks removed immediately upon cancellation
+        sim.numberOfScheduledTasks shouldBe 50
+
+        // Flush executes remaining 50 tasks
+        sim.advanceTo(sim.now.plusSeconds(101))
+        sim.numberOfScheduledTasks shouldBe 0
+      }
+    }
+
+    "handle mixed cancelled and active tasks" in withSimClock { sim =>
+      withTestCaseCloseContext { closeable =>
+        import closeable.closeContext
+
+        val results = new ConcurrentLinkedQueue[Int]()
+
+        val (f1, h1) =
+          sim.scheduleAtCancellable(
+            _ => results.add(1),
+            taskName,
+            sim.now.plusSeconds(1),
+          )
+        val (f2, h2) =
+          sim.scheduleAtCancellable(
+            _ => results.add(2),
+            taskName,
+            sim.now.plusSeconds(2),
+          )
+        val (f3, h3) =
+          sim.scheduleAtCancellable(
+            _ => results.add(3),
+            taskName,
+            sim.now.plusSeconds(3),
+          )
+
+        h2.cancel(UnlessShutdown.AbortedDueToShutdown)
+        sim.advanceTo(sim.now.plusSeconds(5))
+
+        results.asScala.toSet shouldBe Set(1, 3)
+      }
+    }
+
+    "handle cancellation of immediately-executed tasks" in withSimClock { sim =>
+      withTestCaseCloseContext { closeable =>
+        import closeable.closeContext
+
+        val (future, handle) =
+          sim.scheduleAtCancellable(_ => 42, taskName, sim.now)
+
+        handle.cancel(UnlessShutdown.AbortedDueToShutdown) // Should be no-op since task already ran
+        future.futureValueUS shouldBe 42
+      }
+    }
+
+    "independently cancel tasks with same action and timestamp" in withSimClock { sim =>
+      withTestCaseCloseContext { closeable =>
+        import closeable.closeContext
+
+        val counter = new java.util.concurrent.atomic.AtomicInteger(0)
+
+        // Use the same action reference for both, this would make Queued instances equal if Queued was a case class
+        val sharedAction = (_: CantonTimestamp) => counter.incrementAndGet()
+        val timestamp = sim.now.plusSeconds(5)
+
+        // Schedule the same action instance at the same timestamp twice
+        val (future1, handle1) =
+          sim.scheduleAtCancellable(sharedAction, taskName, timestamp)
+        val (future2, handle2) =
+          sim.scheduleAtCancellable(sharedAction, taskName, timestamp)
+
+        // Each handle must be a distinct object so cancel() targets only the specific task.
+        // With case class: identical action/timestamp would make handle1 == handle2, causing
+        // cancel(handle1) to potentially remove handle2 instead.
+        handle1 should not equal handle2
+
+        sim.numberOfScheduledTasks shouldBe 2
+
+        // Cancel only the first handle
+        handle1.cancel(UnlessShutdown.AbortedDueToShutdown)
+
+        sim.numberOfScheduledTasks shouldBe 1
+        future1.unwrap.futureValue shouldBe UnlessShutdown.AbortedDueToShutdown
+
+        // Advance time, handle2 should execute
+        sim.advanceTo(timestamp.plusSeconds(1))
+        future2.futureValueUS shouldBe 1
+
+        // Counter should be 1 (only handle2 executed, handle1 was cancelled)
+        counter.get() shouldBe 1
+      }
     }
 
   }
@@ -245,13 +439,19 @@ class ClockTest extends AnyWordSpec with BaseTest with HasExecutionContext {
       doCheck(10)
     }
 
-    "scheduling one task works and completes" in {
+    "scheduling one task works and completes" in withTestCaseCloseContext { closeable =>
+      import closeable.closeContext
+
       val now = sut.uniqueTime()
-      val task1 = sut.scheduleAt(testTask(_), taskName, now.plusMillis(50)).onShutdown(fail())
+      val task1 = sut
+        .scheduleAt(testTask(_), taskName, now.plusMillis(50))
+        .onShutdown(fail())
       assert(Await.ready(task1, timeout.value).isCompleted)
     }
 
-    "scheduling of three tasks works and completes" in {
+    "scheduling of five tasks works and completes" in withTestCaseCloseContext { closeable =>
+      import closeable.closeContext
+
       val now = sut.uniqueTime()
       val tasks = Seq(
         sut.scheduleAt(testTask, taskName, now.plusMillis(50)),
@@ -359,7 +559,9 @@ class ClockTest extends AnyWordSpec with BaseTest with HasExecutionContext {
       env.close()
     }
 
-    "handle network delays" in {
+    "handle network delays" in withTestCaseCloseContext { closeable =>
+      import closeable.closeContext
+
       val service = mock[IdentityInitializationService]
       when(service.currentTime(any[CurrentTimeRequest]))
         .thenReturn(Future.successful(CurrentTimeResponse(0L)))
@@ -440,7 +642,9 @@ class ClockTest extends AnyWordSpec with BaseTest with HasExecutionContext {
       env.close()
     }
 
-    "handle gRPC errors" in {
+    "handle gRPC errors" in withTestCaseCloseContext { closeable =>
+      import closeable.closeContext
+
       val service = mock[IdentityInitializationService]
       when(service.currentTime(any[CurrentTimeRequest]))
         .thenReturn(Future.successful(CurrentTimeResponse(0L)))

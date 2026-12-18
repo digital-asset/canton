@@ -22,5 +22,7 @@ final class ExecutionSequencerFactoryOwner(implicit actorSystem: ActorSystem)
   private val ActorCount = Runtime.getRuntime.availableProcessors() * 8
 
   override def acquire()(implicit context: ResourceContext): Resource[ExecutionSequencerFactory] =
-    Resource(Future(new PekkoExecutionSequencerPool(poolName, ActorCount)))(_.closeAsync())
+    Resource(
+      Future(new PekkoExecutionSequencerPool(poolName, context.executionContext, ActorCount))
+    )(_.closeAsync())
 }

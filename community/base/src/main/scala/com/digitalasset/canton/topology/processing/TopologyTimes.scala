@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.topology.processing
 
+import cats.Eq
 import com.digitalasset.canton.LfTimestamp
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
@@ -21,6 +22,8 @@ final case class EffectiveTime(value: CantonTimestamp) {
   def +(duration: RefinedDuration): EffectiveTime = EffectiveTime(value + duration)
 }
 object EffectiveTime {
+  implicit val eqEffectiveTime: Eq[EffectiveTime] = Eq.fromUniversalEquals
+
   val MinValue: EffectiveTime = EffectiveTime(CantonTimestamp.MinValue)
   val MaxValue: EffectiveTime = EffectiveTime(CantonTimestamp.MaxValue)
   implicit val orderingEffectiveTime: Ordering[EffectiveTime] =
@@ -51,6 +54,8 @@ final case class SequencedTime(value: CantonTimestamp) {
   def toLf: LfTimestamp = value.toLf
 }
 object SequencedTime {
+  implicit val eqSequencedTime: Eq[SequencedTime] = Eq.fromUniversalEquals
+
   val MinValue: SequencedTime = SequencedTime(CantonTimestamp.MinValue)
   val MaxValue: SequencedTime = SequencedTime(CantonTimestamp.MaxValue)
   implicit val orderingSequencedTime: Ordering[SequencedTime] =

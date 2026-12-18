@@ -53,7 +53,7 @@ sealed trait GzipCompressionTests extends AnyWordSpec with BaseTest {
         if (copyNBuffered(maxBytesLimit.limit.value, buf, decompressorStream, out)) {
           Right(out.toByteString()) // No need to close as data is in-memory.
         } else {
-          Left(maxBytesExceededError(maxBytesLimit.limit.value))
+          Left(maxBytesExceededError(out.size().toLong, maxBytesLimit.limit.value))
         }
       }
       .leftMap(errorMapping)
@@ -345,7 +345,9 @@ final class ByteStringUtilTest
         MaxBytesToDecompress(NonNegativeInt.tryCreate(777)),
       )
       res2 shouldBe Left(
-        MaxByteToDecompressExceeded("Max bytes to decompress is exceeded. The limit is 777 bytes.")
+        MaxByteToDecompressExceeded(
+          "Max bytes to decompress is exceeded. The size is 1000000 bytes and the limit is 777 bytes."
+        )
       )
     }
 

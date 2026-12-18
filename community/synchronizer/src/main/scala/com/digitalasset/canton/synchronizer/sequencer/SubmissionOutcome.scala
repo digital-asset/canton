@@ -4,6 +4,7 @@
 package com.digitalasset.canton.synchronizer.sequencer
 
 import cats.implicits.showInterpolator
+import cats.syntax.eq.*
 import com.digitalasset.base.error.ErrorCategory
 import com.digitalasset.base.error.ErrorCategory.UnredactedSecurityAlert
 import com.digitalasset.canton.data.CantonTimestamp
@@ -19,6 +20,7 @@ import com.digitalasset.canton.sequencing.protocol.{
 }
 import com.digitalasset.canton.sequencing.traffic.TrafficReceipt
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.EqInstances.eqErrorCategory
 import com.google.rpc.status.Status
 
 sealed trait SubmissionOutcome {
@@ -169,7 +171,7 @@ object SubmissionOutcome {
             .map(s => s" due to $s")
             .getOrElse("")
         if (
-          sequencerError.code.category == ErrorCategory.SecurityAlert || sequencerError.code.category == UnredactedSecurityAlert
+          sequencerError.code.category === ErrorCategory.SecurityAlert || sequencerError.code.category === UnredactedSecurityAlert
         )
           loggingContext.warn(message)
         else loggingContext.debug(message)

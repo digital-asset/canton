@@ -6,6 +6,7 @@ package com.digitalasset.canton.participant.protocol.submission
 import cats.data.EitherT
 import cats.syntax.bifunctor.*
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.parallel.*
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.*
@@ -64,7 +65,7 @@ class TransactionTreeFactoryImpl(
   private val protocolVersion = psid.protocolVersion
   private val contractIdSuffixer: ContractIdSuffixer =
     new ContractIdSuffixer(cryptoOps, cantonContractIdVersion)
-  private val transactionViewDecompositionFactory = TransactionViewDecompositionFactory
+  private val transactionViewDecompositionFactory = TransactionViewDecompositionFactory()
 
   /** Check parse depth on submission, at confirmation request time the parse depth is checked using
     * the DepthCounter
@@ -745,7 +746,7 @@ class TransactionTreeFactoryImpl(
   }
 
   @SuppressWarnings(Array("org.wartremover.warts.IterableOps"))
-  override def tryReconstruct(
+  override def reconstruct(
       transaction: WellFormedTransaction[WithoutSuffixes],
       rootPosition: ViewPosition,
       mediator: MediatorGroupRecipient,
@@ -768,11 +769,6 @@ class TransactionTreeFactoryImpl(
      * the shipped views.
      */
 
-    ErrorUtil.requireArgument(
-      transaction.unwrap.roots.length == 1,
-      s"Sub-action must have a single root node, but has ${transaction.unwrap.roots.iterator.mkString(", ")}",
-    )
-
     val metadata = transaction.metadata
     val state = stateForValidation(
       mediator,
@@ -781,27 +777,30 @@ class TransactionTreeFactoryImpl(
       viewSalts,
     )
 
-    val decompositionsF =
-      transactionViewDecompositionFactory.fromTransaction(
-        topologySnapshot,
-        transaction,
-        rbContext,
-        submittingParticipantO.map(_.adminParty.toLf),
-        None, // Transaction view limits are not applied on validation paths
-        metrics,
-      )
-
+    val numberOfRootNodes = transaction.unwrap.roots.length
     val rolledBackEffect = rbContext.inRollback && transactionEffectful(transaction.unwrap)
 
     for {
+      _ <- EitherT.cond[FutureUnlessShutdown](
+        numberOfRootNodes === 1,
+        (),
+        NotExactlyOneRootNode(numberOfRootNodes),
+      )
       _ <- EitherT.cond[FutureUnlessShutdown](
         !rolledBackEffect,
         (),
         RolledBackEffect(rootPosition),
       )
-      decompositions <- decompositionsF.leftMap[TransactionViewLimitError](
-        _.transformInto[TransactionViewLimitError]
-      )
+      decompositions <- transactionViewDecompositionFactory
+        .fromTransaction(
+          topologySnapshot,
+          transaction,
+          rbContext,
+          submittingParticipantO.map(_.adminParty.toLf),
+          None, // Transaction view limits are not applied on validation paths
+          metrics,
+        )
+        .leftMap[TransactionViewLimitError](_.transformInto[TransactionViewLimitError])
       decomposition = checked(decompositions.head)
       view <- createTransactionView(
         decomposition,

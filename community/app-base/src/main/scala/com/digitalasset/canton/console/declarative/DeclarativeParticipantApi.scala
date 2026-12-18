@@ -501,10 +501,12 @@ class DeclarativeParticipantApi(
             rights = DeclarativeUserRightsConfig(
               actAs = rights.actAs.map(_.toProtoPrimitive),
               readAs = rights.readAs.map(_.toProtoPrimitive),
+              executeAs = rights.executeAs.map(_.toProtoPrimitive),
+              actAsAnyParty = rights.actAsAnyParty,
+              readAsAnyParty = rights.readAsAnyParty,
+              executeAsAnyParty = rights.executeAsAnyParty,
               participantAdmin = rights.participantAdmin,
               identityProviderAdmin = rights.identityProviderAdmin,
-              readAsAnyParty = rights.readAsAnyParty,
-              actAsAnyParty = rights.actAsAnyParty,
             ),
             primaryPartyAuthentication = primaryPartyAuthentication,
           )(resourceVersion = metadata.resourceVersion)
@@ -623,18 +625,18 @@ class DeclarativeParticipantApi(
           existing.identityProviderAdmin,
           desired.identityProviderAdmin,
         )
+        val (grantActAs, revokeActAs) =
+          grantOrRevokeSet(existing.actAs, desired.actAs)
+        val (grantReadAs, revokeReadAs) =
+          grantOrRevokeSet(existing.readAs, desired.readAs)
+        val (grantExecuteAs, revokeExecuteAs) =
+          grantOrRevokeSet(existing.executeAs, desired.executeAs)
+        val (grantActAsAny, revokeActAsAny) =
+          grantOrRevoke(existing.actAsAnyParty, desired.actAsAnyParty)
         val (grantReadAsAny, revokeReadAsAny) =
           grantOrRevoke(existing.readAsAnyParty, desired.readAsAnyParty)
         val (grantExecuteAsAny, revokeExecuteAsAny) =
           grantOrRevoke(existing.executeAsAnyParty, desired.executeAsAnyParty)
-        val (grantActAsAny, revokeActAsAny) =
-          grantOrRevoke(existing.actAsAnyParty, desired.actAsAnyParty)
-        val (grantReadAs, revokeReadAs) =
-          grantOrRevokeSet(existing.readAs, desired.readAs)
-        val (grantExecuteAs, revokeExecuteAs) =
-          grantOrRevokeSet(existing.readAs, desired.readAs)
-        val (grantActAs, revokeActAs) =
-          grantOrRevokeSet(existing.actAs, desired.actAs)
         val grantE =
           if (
             grantParticipantAdmin || grantIdpAdmin || grantReadAsAny || grantReadAs.nonEmpty || grantActAs.nonEmpty || grantExecuteAsAny || grantExecuteAs.nonEmpty || grantActAsAny
@@ -899,18 +901,23 @@ class DeclarativeParticipantApi(
       ).map(_ => ())
 
     def update(config: DeclarativeIdpConfig): Either[String, Unit] =
-      queryLedgerApi(
-        LedgerApiCommands.IdentityProviderConfigs.Update(
-          identityProviderConfig = user.IdentityProviderConfig(
-            identityProviderId = config.apiIdentityProviderId,
-            isDeactivated = config.isDeactivated,
-            jwksUrl = config.apiJwksUrl,
-            issuer = config.issuer,
-            audience = config.audience,
-          ),
-          updateMask = FieldMask(Seq("is_deactivated", "jwks_url", "audience", "issuer")),
+      for {
+        jwksUrl <- user.JwksUrlLengthLimited.fromJwksUrl(config.apiJwksUrl)
+        issuer <- user.Issuer.create(config.issuer)
+        audience <- config.audience.traverse(user.Audience.create)
+        _ <- queryLedgerApi(
+          LedgerApiCommands.IdentityProviderConfigs.Update(
+            identityProviderConfig = user.IdentityProviderConfig(
+              identityProviderId = config.apiIdentityProviderId,
+              isDeactivated = config.isDeactivated,
+              jwksUrl = jwksUrl,
+              issuer = issuer,
+              audience = audience,
+            ),
+            updateMask = FieldMask(Seq("is_deactivated", "jwks_url", "audience", "issuer")),
+          )
         )
-      ).map(_ => ())
+      } yield ()
 
     def removeIdp(idpName: String): Either[String, Unit] =
       queryLedgerApi(
@@ -951,7 +958,11 @@ class DeclarativeParticipantApi(
         val output = new File(fetchDarDirectory, matched.matched)
         logger.info(s"Downloading ${dar.location} to $output")
         BinaryFileUtil
-          .downloadFile(dar.location, output.toString, dar.requestHeaders)
+          .downloadFile(
+            dar.location,
+            output.toString,
+            dar.requestHeaders.all,
+          )
           .leftMap { err =>
             logger.warn(s"Failed to download ${dar.location}: $err")
           }

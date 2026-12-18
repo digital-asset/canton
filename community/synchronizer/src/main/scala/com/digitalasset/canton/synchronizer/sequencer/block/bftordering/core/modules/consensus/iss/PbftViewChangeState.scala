@@ -4,6 +4,7 @@
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss
 
 import cats.instances.map.*
+import cats.syntax.eq.*
 import cats.syntax.functor.*
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.discard.Implicits.DiscardOps
@@ -76,7 +77,7 @@ class PbftViewChangeState(
           }
 
     (messagesRemoteDoesNotHave
-      .partition(_.from == membership.myId) match {
+      .partition(_.from === membership.myId) match {
       case (fromSelf, fromOthers) =>
         // we put our own message first to make sure it gets included
         fromSelf ++ fromOthers
@@ -124,10 +125,10 @@ class PbftViewChangeState(
   def reachedStrongQuorum: Boolean = membership.orderingTopology.hasStrongQuorum(viewChangeMap.size)
 
   def shouldCreateNewView: Boolean =
-    reachedStrongQuorum && newView.isEmpty && membership.myId == leader
+    reachedStrongQuorum && newView.isEmpty && membership.myId === leader
 
   def shouldSendNewView: Boolean =
-    newView.isDefined && membership.myId == leader
+    newView.isDefined && membership.myId === leader
 
   def haveSignedPrePrepares: Boolean =
     signedPrePreparesForSegment.isDefined
@@ -216,7 +217,7 @@ class PbftViewChangeState(
       nv: SignedMessage[NewView]
   )(implicit traceContext: TraceContext): Boolean = {
     var stateChange = false
-    if (nv.from != leader) { // Ensure the message is from the current primary (leader) of the new view
+    if (nv.from =!= leader) { // Ensure the message is from the current primary (leader) of the new view
       emitNonCompliance(metrics)(
         nv.from,
         metrics.security.noncompliant.labels.violationType.values.ConsensusRoleEquivocation,
@@ -241,7 +242,7 @@ class PbftViewChangeState(
       seq: Seq[SignedMessage[PrePrepare]],
   ): Boolean = {
     var stateChange = false
-    if (prePreparesViewNumber != view) {
+    if (prePreparesViewNumber =!= view) {
       abort(s"Signed PrePrepares from other view, ignoring $seq")
     } else if (signedPrePreparesForSegment.isDefined) {
       abort(s"Signed PrePrepares already exists, ignoring new one")

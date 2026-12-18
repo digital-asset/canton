@@ -37,7 +37,12 @@ final class RecordReplayIntegrationTest
   registerPlugin(postgresPlugin)
   registerPlugin(new UseBftSequencer(loggerFactory))
 
-  private val postgresDumpRestore = PostgresDumpRestore(postgresPlugin, forceLocal = false)
+  // lazy: the plugin's db setup is only known once its `beforeTests` ran
+  // With `DockerPostgresDumpRestore.MaxFailureOverhead`, the timeout is below `DatabaseRestoreTimeout`,
+  // so that a stuck dump or restore fails with its output and the sessions on the database rather
+  // than a bare timeout.
+  private lazy val postgresDumpRestore =
+    PostgresDumpRestore(postgresPlugin, forceLocal = false, dockerCommandTimeout = Some(35.seconds))
 
   private val sequencerDumpFilename: String = "sequencer.tar"
   private val mediatorDumpFilename: String = "mediator.tar"

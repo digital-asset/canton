@@ -14,12 +14,11 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   OrderingRequestBatch,
 }
 import com.digitalasset.canton.tracing.{TraceContext, Traced}
+import com.digitalasset.canton.version.ProtocolVersion
 import com.google.protobuf.ByteString
 import org.scalatest.wordspec.AsyncWordSpec
 
 trait AvailabilityStoreTest extends AsyncWordSpec with BftSequencerBaseTest {
-  def createStore(): AvailabilityStore[PekkoEnv]
-
   private val request1 = Traced(
     OrderingRequest(BlockFormat.SendTag, messageId = "mid1", ByteString.copyFromUtf8("payload1"))
   )
@@ -42,8 +41,16 @@ trait AvailabilityStoreTest extends AsyncWordSpec with BftSequencerBaseTest {
 
   private val missingBatchId1 = BatchId.createForTesting("A missing batchId")
 
-  "AvailbilityStore" should {
-    "fail retrieve non-inserted batchId" in {
+  /** @param reopenStore
+    *   returns a store backed by the same persistence as the given one but without its in-memory
+    *   state (e.g. caches), so that reads exercise deserialization.
+    */
+  private[bftordering] def availabilityStore(
+      createStore: () => AvailabilityStore[PekkoEnv],
+      reopenStore: AvailabilityStore[PekkoEnv] => AvailabilityStore[PekkoEnv] = identity,
+      protocolVersion: ProtocolVersion,
+  ): Unit = {
+    s"fail retrieve non-inserted batchId in protocol version $protocolVersion" in {
       val store = createStore()
       for {
         fetchedBatch <- store.fetchBatches(
@@ -56,7 +63,7 @@ trait AvailabilityStoreTest extends AsyncWordSpec with BftSequencerBaseTest {
       }
     }
 
-    "create and retrieve batches" in {
+    s"create and retrieve batches in protocol version $protocolVersion" in {
       val store = createStore()
 
       for {
@@ -69,7 +76,7 @@ trait AvailabilityStoreTest extends AsyncWordSpec with BftSequencerBaseTest {
       }
     }
 
-    "create and retrieve empty batches" in {
+    s"create and retrieve empty batches in protocol version $protocolVersion" in {
       val store = createStore()
 
       for {
@@ -84,7 +91,35 @@ trait AvailabilityStoreTest extends AsyncWordSpec with BftSequencerBaseTest {
       }
     }
 
-    "fetch empty set of batches" in {
+    // For DB-based stores, the test creates a new store for fetching the batches to ensure that
+    // the batches are read from the database and deserialized, instead of being returned from
+    // the in-memory cache
+    s"retrieve batches from a reopened store in protocol version $protocolVersion" in {
+      val store = createStore()
+
+      for {
+        _ <- store.addBatch(batch1Id, batch1)
+        _ <- store.addBatch(batch2Id, batch2)
+        _ <- store.addBatch(batchEmptyId, batchEmpty)
+        fetchedBatches <- reopenStore(store).fetchBatches(
+          Seq(
+            BatchIdAndEpochNumber(batch1Id, batch1Epoch),
+            BatchIdAndEpochNumber(batch2Id, batch2Epoch),
+            BatchIdAndEpochNumber(batchEmptyId, batchEmptyEpoch),
+          )
+        )
+      } yield {
+        fetchedBatches shouldBe AvailabilityStore.AllBatches(
+          Seq(
+            batch1Id -> batch1,
+            batch2Id -> batch2,
+            batchEmptyId -> batchEmpty,
+          )
+        )
+      }
+    }
+
+    s"fetch empty set of batches in protocol version $protocolVersion" in {
       val store = createStore()
 
       for {
@@ -93,7 +128,7 @@ trait AvailabilityStoreTest extends AsyncWordSpec with BftSequencerBaseTest {
     }
 
     "fetch several batches" should {
-      "return AllBatches if all are in store" in {
+      s"return AllBatches if all are in store in protocol version $protocolVersion" in {
         val store = createStore()
 
         for {
@@ -118,7 +153,7 @@ trait AvailabilityStoreTest extends AsyncWordSpec with BftSequencerBaseTest {
         }
       }
 
-      "return MissingBatches if some batches are missing" in {
+      s"return MissingBatches if some batches are missing in protocol version $protocolVersion" in {
         val store = createStore()
 
         for {
@@ -138,7 +173,7 @@ trait AvailabilityStoreTest extends AsyncWordSpec with BftSequencerBaseTest {
         }
       }
 
-      "can handle duplicate batch IDs" in {
+      s"can handle duplicate batch IDs in protocol version $protocolVersion" in {
         val store = createStore()
 
         for {
@@ -157,7 +192,7 @@ trait AvailabilityStoreTest extends AsyncWordSpec with BftSequencerBaseTest {
         }
       }
 
-      "addBatch twice keeps first one" in {
+      s"addBatch twice keeps first one in protocol version $protocolVersion" in {
         val store = createStore()
 
         for {
@@ -171,7 +206,7 @@ trait AvailabilityStoreTest extends AsyncWordSpec with BftSequencerBaseTest {
         }
       }
 
-      "prune batches" in {
+      s"prune batches in protocol version $protocolVersion" in {
         val store = createStore()
 
         val batch1 = OrderingRequestBatch.create(Seq(request1), EpochNumber.First)

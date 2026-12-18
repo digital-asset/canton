@@ -10,6 +10,7 @@ import com.digitalasset.canton.logging.NamedLoggerFactory
 import com.digitalasset.canton.synchronizer.metrics.BftOrderingMetrics
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.BftBlockOrdererConfig
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.HasDelayedInit
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.EpochState.Epoch
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.data.{
   Bootstrap,
   EpochStore,
@@ -25,13 +26,12 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.dependencies.ConsensusModuleDependencies
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.{Env, ModuleRef}
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.FairBoundedQueue
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.FairBoundedQueue.BudgetProvider
 import com.digitalasset.canton.time.Clock
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.collection.BoundedQueue.DropStrategy
 import com.digitalasset.canton.version.ProtocolVersion
 import com.google.common.annotations.VisibleForTesting
-
-import EpochState.Epoch
 
 final class PreIssConsensusModule[E <: Env[E]](
     bootstrapTopologyInfo: OrderingTopologyInfo[E],
@@ -121,6 +121,8 @@ final class PreIssConsensusModule[E <: Env[E]](
                 config.consensusQueuePerNodeQuota,
                 // Drop newest to ensure continuity of messages (and fall back to retransmissions or state transfer later if needed)
                 DropStrategy.DropNewest,
+                budgetProvider = BudgetProvider(config.consensusQueueMaxTotalItemSizePerNodeQuota),
+                itemSizeOf = _.underlyingNetworkMessage.toProtoV30.serializedSize,
               ),
           )(initTraceContext = traceContext)()
         context.become(consensus)

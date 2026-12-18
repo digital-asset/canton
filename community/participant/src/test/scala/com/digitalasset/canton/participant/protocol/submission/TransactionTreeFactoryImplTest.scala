@@ -459,7 +459,7 @@ final class TransactionTreeFactoryImplTest
               val submittedView = tree.rootViews.unblindedElements.drop(1).headOption.value
 
               validatingTreeFactory
-                .tryReconstruct(
+                .reconstruct(
                   transaction = reinterpretedTransaction,
                   rootPosition = tree.viewPosition(submittedView.viewHash.toRootHash).value,
                   mediator = factory.mediatorGroup,
@@ -613,7 +613,7 @@ final class TransactionTreeFactoryImplTest
 
             val expected = ViewPosition(List(MerkleSeqIndex(List(Direction.Left, Direction.Right))))
             treeFactory
-              .tryReconstruct(
+              .reconstruct(
                 transaction = wft,
                 rootPosition = expected,
                 mediator = factory.mediatorGroup,
@@ -633,9 +633,44 @@ final class TransactionTreeFactoryImplTest
               }
               .failOnShutdown
           }
+
+          "a transaction does not have exactly one root" must {
+            val treeFactory = createTransactionTreeFactory()
+            "reject the transaction" in {
+              val tx = TreeTransactionBuilder.toVersionedTransaction()
+              val meta = TransactionMetadata(
+                ledgerTime = factory.ledgerTime,
+                preparationTime = factory.ledgerTime,
+                seeds = Map.empty,
+                contractKeyHashMismatches = Map.empty,
+              )
+              val wft = WellFormedTransaction.createUnsafe(tx, meta)
+
+              treeFactory
+                .reconstruct(
+                  transaction = wft,
+                  rootPosition =
+                    ViewPosition(List(MerkleSeqIndex(List(Direction.Left, Direction.Right)))),
+                  mediator = factory.mediatorGroup,
+                  submittingParticipantO = Some(ExampleTransactionFactory.submittingParticipant),
+                  salts = Nil,
+                  transactionUuid = factory.transactionUuid,
+                  topologySnapshot = factory.topologySnapshot,
+                  contractOfId = cid => EitherT.leftT(ContractLookupError(cid, "")),
+                  rbContext = rolledBackContext,
+                  absolutizer = factory.absolutizer(UpdateId(TestHash.digest(1))),
+                )
+                .value
+                .map { result =>
+                  inside(result) { case Left(NotExactlyOneRootNode(actual)) =>
+                    actual shouldBe 0
+                  }
+                }
+                .failOnShutdown
+            }
+          }
         }
       }
-
     }
   }
 

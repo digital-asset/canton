@@ -4,8 +4,10 @@
 package com.digitalasset.canton.data
 
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.functor.*
 import cats.syntax.traverse.*
+import cats.{Eq, Eval}
 import com.digitalasset.canton.crypto.*
 import com.digitalasset.canton.data.ActionDescription.{
   ExerciseActionDescription,
@@ -25,6 +27,7 @@ import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrintingCompanion}
 import com.digitalasset.canton.logging.{HasLoggerName, NamedLoggingContext}
 import com.digitalasset.canton.protocol.{v30, *}
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
+import com.digitalasset.canton.util.EqInstances.eqLfGlobalKey
 import com.digitalasset.canton.util.collection.MapsUtil
 import com.digitalasset.canton.util.{ErrorUtil, RoseTree}
 import com.digitalasset.canton.version.*
@@ -80,7 +83,6 @@ final case class TransactionView private (
       viewParticipantData.doBlind(blindingCommandPerNode), // O(1)
       subviews.doBlind(blindingCommandPerNode), // O(#subviews)
       representativeProtocolVersion,
-      validateKeys = false,
     )(hashOps)
 
   private[data] def tryBlindForTransactionViewTree(
@@ -95,7 +97,6 @@ final case class TransactionView private (
         viewParticipantData.blindFully,
         subviews.tryBlindForTransactionViewTree(viewPos),
         representativeProtocolVersion,
-        validateKeys = false,
       )(hashOps)
     }
   }
@@ -143,25 +144,27 @@ final case class TransactionView private (
     )
 
   private[data] def tryCopy(
-      validateKeys: Boolean,
       viewCommonData: MerkleTree[ViewCommonData] = this.viewCommonData,
       viewParticipantData: MerkleTree[ViewParticipantData] = this.viewParticipantData,
       subviews: TransactionSubviews = this.subviews,
   ): TransactionView =
-    copy(viewCommonData, viewParticipantData, subviews).tryValidated(validateKeys)
+    copy(viewCommonData, viewParticipantData, subviews).tryValidated()
 
   /** If the view with the given hash appears either as this view or one of its unblinded
     * descendants, replace it by the given view.
-    *
-    * TODO(i26565): not stack safe unless we have limits on the depths of views.
     */
-  def replace(h: ViewHash, v: TransactionView, validateKeys: Boolean): TransactionView =
-    if (viewHash == h) v
-    else
-      this.tryCopy(
-        validateKeys = validateKeys,
-        subviews = subviews.mapUnblinded(_.replace(h, v, validateKeys)),
-      )
+  private def evalReplace(hash: ViewHash, view: TransactionView): Eval[TransactionView] =
+    Eval.defer {
+      if (viewHash === hash)
+        Eval.now(view)
+      else
+        subviews
+          .evalUnblinded(_.evalReplace(hash, view))
+          .map(mappedSubviews => tryCopy(subviews = mappedSubviews))
+    }
+
+  def replace(hash: ViewHash, view: TransactionView): TransactionView =
+    evalReplace(hash, view).value
 
   protected def toProtoV30: v30.ViewNode = v30.ViewNode(
     viewCommonData = Some(MerkleTree.toBlindableNodeV30(viewCommonData)),
@@ -319,10 +322,10 @@ final case class TransactionView private (
     consumedInputs ++ consumedCreates
   }
 
-  private def tryValidated(validateKeys: Boolean): TransactionView =
-    validated(validateKeys).valueOr(e => throw InvalidView(e))
+  private def tryValidated(): TransactionView =
+    validated().valueOr(e => throw InvalidView(e))
 
-  def validated(validateKeys: Boolean): Either[String, TransactionView] = {
+  def validated(): Either[String, TransactionView] = {
 
     lazy val childParticipantData = subviews.unblindedElementsWithIndex.flatMap(t =>
       t._1.viewParticipantData.unwrap.toOption.toList.map(WithPath(t._2, _))
@@ -334,8 +337,7 @@ final case class TransactionView private (
     for {
 
       // Key resolution validation can only be performed if the view is fully unblinded
-      inputContractsO <-
-        if (isFullyUnblinded && validateKeys) inputContractsE.map(Some(_)) else Right(None)
+      inputContractsO <- if (isFullyUnblinded) inputContractsE.map(Some(_)) else Right(None)
 
       _ <- viewParticipantData.unwrap match {
         case Left(_) => Either.unit
@@ -360,6 +362,9 @@ object TransactionView
       TransactionViewDeserializationContext,
     ]
     with PrettyPrintingCompanion[TransactionView] {
+
+  implicit val eqTransactionView: Eq[TransactionView] = Eq.fromUniversalEquals
+
   override def name: String = "TransactionView"
 
   override protected val pretty: Pretty[TransactionView] = prettyOfClass(
@@ -375,23 +380,18 @@ object TransactionView
     )
   )
 
+  /** throws @throws InvalidView if validation fails */
   private def tryCreate(
       viewCommonData: MerkleTree[ViewCommonData],
       viewParticipantData: MerkleTree[ViewParticipantData],
       subviews: TransactionSubviews,
       representativeProtocolVersion: RepresentativeProtocolVersion[TransactionView.type],
-      validateKeys: Boolean,
   )(hashOps: HashOps): TransactionView =
     new TransactionView(viewCommonData, viewParticipantData, subviews)(
       hashOps,
       representativeProtocolVersion,
-    ).tryValidated(validateKeys)
+    ).tryValidated()
 
-  /** Creates a view.
-    *
-    * @throws InvalidView
-    *   if the `viewCommonData` is unblinded and equals the `viewCommonData` of a direct subview
-    */
   def tryCreate(hashOps: HashOps)(
       viewCommonData: MerkleTree[ViewCommonData],
       viewParticipantData: MerkleTree[ViewParticipantData],
@@ -403,7 +403,6 @@ object TransactionView
       viewParticipantData,
       subviews,
       protocolVersionRepresentativeFor(protocolVersion),
-      validateKeys = true,
     )(hashOps)
 
   private def createFromRepresentativePV(hashOps: HashOps)(
@@ -411,7 +410,6 @@ object TransactionView
       viewParticipantData: MerkleTree[ViewParticipantData],
       subviews: TransactionSubviews,
       representativeProtocolVersion: RepresentativeProtocolVersion[TransactionView.type],
-      validateKeys: Boolean,
   ): Either[String, TransactionView] =
     Either
       .catchOnly[InvalidView](
@@ -420,7 +418,6 @@ object TransactionView
           viewParticipantData,
           subviews,
           representativeProtocolVersion,
-          validateKeys,
         )(hashOps)
       )
       .leftMap(_.message)
@@ -480,7 +477,15 @@ object TransactionView
       )
       participantData <- MerkleTree.fromProtoOptionV30NoMerkleSeq(
         protoView.viewParticipantData,
-        ViewParticipantData.fromByteString(pvv, (hashOps, expectedProtocolVersion), _),
+        ViewParticipantData.fromByteString(
+          pvv,
+          ViewParticipantDataDeserializationContext(
+            hashOps,
+            expectedProtocolVersion,
+            transactionLimits,
+          ),
+          _,
+        ),
       )
 
       subViews <- TransactionSubviews.fromProtoV30(
@@ -499,7 +504,6 @@ object TransactionView
         participantData,
         subViews,
         rpv,
-        validateKeys = true,
       ).leftMap(e =>
         ProtoDeserializationError.OtherError(s"Unable to create transaction views: $e")
       )
@@ -561,7 +565,9 @@ object TransactionView
           .traverse { case (cid, key) =>
             inputContracts.get(cid) match {
               case Some(contract)
-                  if contract.contract.inst.contractKeyWithMaintainers.exists(_.globalKey == key) =>
+                  if contract.contract.inst.contractKeyWithMaintainers.exists(
+                    _.globalKey === key
+                  ) =>
                 Right(())
               case Some(contract) =>
                 Left(
@@ -586,7 +592,7 @@ object TransactionView
   ): Either[String, Unit] =
     childData
       .collectFirst {
-        case d if d.value == parentData =>
+        case d if d.value === parentData =>
           s"The subview with index ${d.path} has equal viewCommonData to a parent."
       }
       .toLeft(())

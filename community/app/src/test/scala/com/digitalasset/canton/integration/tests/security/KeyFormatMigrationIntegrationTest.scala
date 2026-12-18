@@ -16,9 +16,11 @@ import com.digitalasset.canton.integration.plugins.{UseBftSequencer, UsePostgres
 import com.digitalasset.canton.integration.tests.security.kms.EncryptedCryptoPrivateStoreTestHelpers
 import com.digitalasset.canton.integration.{
   CommunityIntegrationTest,
+  ConfigTransforms,
   EnvironmentDefinition,
   SharedEnvironment,
 }
+import monocle.macros.syntax.lens.*
 import org.scalatest.Assertion
 
 /** Crypto keys that are in a legacy format are migrated upon deserialization. This can happen for
@@ -38,10 +40,23 @@ trait KeyFormatMigrationIntegrationTest
     with EncryptedCryptoPrivateStoreTestHelpers {
 
   override lazy val environmentDefinition: EnvironmentDefinition =
-    EnvironmentDefinition.P2_S1M1.withSetup { implicit env =>
-      import env.*
-      participants.all.synchronizers.connect_local(sequencer1, alias = daName)
-    }
+    EnvironmentDefinition.P2_S1M1
+      // ML-DSA keys have no legacy format to migrate from
+      .addConfigTransforms(
+        ConfigTransforms.updateAllParticipantConfigs_(
+          _.focus(_.crypto).modify(ConfigTransforms.dropMlDsaDefaultSigningScheme)
+        ),
+        ConfigTransforms.updateAllSequencerConfigs_(
+          _.focus(_.crypto).modify(ConfigTransforms.dropMlDsaDefaultSigningScheme)
+        ),
+        ConfigTransforms.updateAllMediatorConfigs_(
+          _.focus(_.crypto).modify(ConfigTransforms.dropMlDsaDefaultSigningScheme)
+        ),
+      )
+      .withSetup { implicit env =>
+        import env.*
+        participants.all.synchronizers.connect_local(sequencer1, alias = daName)
+      }
 
   "crypto store initializations perform key migration" in { implicit env =>
     import env.*

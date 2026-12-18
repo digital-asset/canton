@@ -4,18 +4,20 @@
 package com.digitalasset.canton.data
 
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.functor.*
 import cats.syntax.option.*
 import com.digitalasset.canton.ProtoDeserializationError.InvariantViolation
 import com.digitalasset.canton.protocol.{ReassignmentId, Stakeholders, v30, v31}
 import com.digitalasset.canton.serialization.ProtoConverter
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
-import com.digitalasset.canton.topology.{ParticipantId, PhysicalSynchronizerId}
+import com.digitalasset.canton.topology.{OpaquePhysicalSynchronizerId, ParticipantId}
 import com.digitalasset.canton.util.ReassignmentTag.{Source, Target}
 import com.digitalasset.canton.validation.ProtoUnvalidated.syntax.*
 import com.digitalasset.canton.validation.{
   ProtoUnvalidatedSeq,
   ProtoUnvalidatedString,
+  ProtoUnvalidatedTimestamp,
   ProtoValidation,
 }
 import com.digitalasset.canton.version.*
@@ -28,9 +30,9 @@ final case class UnassignmentData(
     submitterMetadata: ReassignmentSubmitterMetadata,
     contractsBatch: ContractsReassignmentBatch,
     reassigningParticipants: Set[ParticipantId],
-    sourcePsid: Source[PhysicalSynchronizerId],
-    targetPsid: Target[PhysicalSynchronizerId],
-    targetTimestamp: Target[CantonTimestamp],
+    sourcePsid: Source[OpaquePhysicalSynchronizerId],
+    targetPsid: Target[OpaquePhysicalSynchronizerId],
+    submitterTargetTimestamp: Target[CantonTimestamp],
     // Data unknown by the submitter
     unassignmentTs: CantonTimestamp,
 )(
@@ -53,9 +55,9 @@ final case class UnassignmentData(
       submitterMetadata: ReassignmentSubmitterMetadata = this.submitterMetadata,
       contractsBatch: ContractsReassignmentBatch = this.contractsBatch,
       reassigningParticipants: Set[ParticipantId] = this.reassigningParticipants,
-      sourcePsid: Source[PhysicalSynchronizerId] = this.sourcePsid,
-      targetPsid: Target[PhysicalSynchronizerId] = this.targetPsid,
-      targetTimestamp: Target[CantonTimestamp] = this.targetTimestamp,
+      sourcePsid: Source[OpaquePhysicalSynchronizerId] = this.sourcePsid,
+      targetPsid: Target[OpaquePhysicalSynchronizerId] = this.targetPsid,
+      targetTimestamp: Target[CantonTimestamp] = this.submitterTargetTimestamp,
       unassignmentTs: CantonTimestamp = this.unassignmentTs,
   ): UnassignmentData =
     UnassignmentData(
@@ -75,8 +77,8 @@ final case class UnassignmentData(
       reassigningParticipants.map(_.uid.toProtoPrimitive.toProtoUnvalidated).toSeq,
     sourcePhysicalSynchronizerId = sourcePsid.unwrap.toProtoPrimitive,
     targetPhysicalSynchronizerId = targetPsid.unwrap.toProtoPrimitive,
-    targetTimestamp = targetTimestamp.unwrap.toProtoTimestamp.some,
-    unassignmentTs = unassignmentTs.toProtoTimestamp.some,
+    targetTimestamp = submitterTargetTimestamp.unwrap.toProtoTimestamp.toProtoUnvalidated.some,
+    unassignmentTs = unassignmentTs.toProtoTimestamp.toProtoUnvalidated.some,
   )
 
   def toProtoV31: v31.UnassignmentData = v31.UnassignmentData(
@@ -86,8 +88,8 @@ final case class UnassignmentData(
       reassigningParticipants.map(_.uid.toProtoPrimitive.toProtoUnvalidated).toSeq,
     sourcePhysicalSynchronizerId = sourcePsid.unwrap.toProtoPrimitive,
     targetPhysicalSynchronizerId = targetPsid.unwrap.toProtoPrimitive,
-    targetTimestamp = targetTimestamp.unwrap.toProtoTimestamp.some,
-    unassignmentTs = unassignmentTs.toProtoTimestamp.some,
+    targetTimestamp = submitterTargetTimestamp.unwrap.toProtoTimestamp.toProtoUnvalidated.some,
+    unassignmentTs = unassignmentTs.toProtoTimestamp.toProtoUnvalidated.some,
   )
 }
 
@@ -120,10 +122,10 @@ object UnassignmentData
     submitterMetadata = unassignmentRequest.submitterMetadata.copy(maxSequencingTime = None),
     contractsBatch = unassignmentRequest.contracts,
     reassigningParticipants = unassignmentRequest.reassigningParticipants,
-    sourcePsid = unassignmentRequest.sourceSynchronizer,
+    sourcePsid = unassignmentRequest.sourceSynchronizer.map(_.opaque),
     targetPsid = unassignmentRequest.targetSynchronizer,
     unassignmentTs = unassignmentTs,
-    targetTimestamp = unassignmentRequest.targetTimestamp,
+    submitterTargetTimestamp = unassignmentRequest.submitterTargetTimestamp,
   )(
     UnassignmentData.protocolVersionRepresentativeFor(
       unassignmentRequest.sourceSynchronizer.unwrap.protocolVersion
@@ -137,8 +139,8 @@ object UnassignmentData
       reassigningParticipantUidsP: ProtoUnvalidatedSeq[ProtoUnvalidatedString],
       sourcePhysicalSynchronizerIdP: ProtoUnvalidatedString,
       targetPhysicalSynchronizerIdP: ProtoUnvalidatedString,
-      targetTimestampP: Option[com.google.protobuf.timestamp.Timestamp],
-      unassignmentTsP: Option[com.google.protobuf.timestamp.Timestamp],
+      targetTimestampP: Option[ProtoUnvalidatedTimestamp],
+      unassignmentTsP: Option[ProtoUnvalidatedTimestamp],
       parseContract: P => ParsingResult[ContractReassignment],
       representativeProtocolVersion: RepresentativeProtocolVersion[UnassignmentData.type],
   ): ParsingResult[UnassignmentData] = for {
@@ -176,7 +178,7 @@ object UnassignmentData
         sourcePhysicalSynchronizerIdP,
         "source_physical_synchronizer_id",
         pvv,
-      )(PhysicalSynchronizerId.fromProtoPrimitive)
+      )(OpaquePhysicalSynchronizerId.fromProtoPrimitive)
       .map(Source(_))
 
     targetSynchronizer <- ProtoValidation
@@ -184,29 +186,24 @@ object UnassignmentData
         targetPhysicalSynchronizerIdP,
         "target_physical_synchronizer_id",
         pvv,
-      )(PhysicalSynchronizerId.fromProtoPrimitive)
+      )(OpaquePhysicalSynchronizerId.fromProtoPrimitive)
       .map(Target(_))
 
     targetTimestamp <- ProtoConverter
-      .parseRequired(
-        CantonTimestamp.fromProtoTimestamp,
-        "target_timestamp",
-        targetTimestampP,
-      )
+      .required("target_timestamp", targetTimestampP)
+      .flatMap(CantonTimestamp.fromProtoTimestamp(pvv, "target_timestamp", _))
       .map(Target(_))
 
-    unassignmentTs <- ProtoConverter.parseRequired(
-      CantonTimestamp.fromProtoTimestamp,
-      "unassignment_ts",
-      unassignmentTsP,
-    )
+    unassignmentTs <- ProtoConverter
+      .required("unassignment_ts", unassignmentTsP)
+      .flatMap(CantonTimestamp.fromProtoTimestamp(pvv, "unassignment_ts", _))
   } yield new UnassignmentData(
     submitterMetadata = submitterMetadata,
     contractsBatch = contracts,
     reassigningParticipants = reassigningParticipants.toSet,
     sourcePsid = sourceSynchronizer,
     targetPsid = targetSynchronizer,
-    targetTimestamp = targetTimestamp,
+    submitterTargetTimestamp = targetTimestamp,
     unassignmentTs = unassignmentTs,
   )(representativeProtocolVersion)
 
@@ -277,7 +274,7 @@ object UnassignmentData
       other match {
         case UnassignmentGlobalOffset(newUnassignment) =>
           Either.cond(
-            offset == newUnassignment,
+            offset === newUnassignment,
             this,
             s"Unable to merge unassignment offsets $offset and $newUnassignment",
           )
@@ -285,7 +282,7 @@ object UnassignmentData
           ReassignmentGlobalOffsets.create(offset, newAssignment)
         case offsets @ ReassignmentGlobalOffsets(newUnassignment, _) =>
           Either.cond(
-            offset == newUnassignment,
+            offset === newUnassignment,
             offsets,
             s"Unable to merge unassignment offsets $offset and $newUnassignment",
           )
@@ -302,7 +299,7 @@ object UnassignmentData
       other match {
         case AssignmentGlobalOffset(newAssignment) =>
           Either.cond(
-            offset == newAssignment,
+            offset === newAssignment,
             this,
             s"Unable to merge assignment offsets $offset and $newAssignment",
           )
@@ -310,7 +307,7 @@ object UnassignmentData
           ReassignmentGlobalOffsets.create(newUnassignment, offset)
         case offsets @ ReassignmentGlobalOffsets(_, newAssignment) =>
           Either.cond(
-            offset == newAssignment,
+            offset === newAssignment,
             offsets,
             s"Unable to merge assignment offsets $offset and $newAssignment",
           )
@@ -325,7 +322,7 @@ object UnassignmentData
       assignmentOffset: Offset,
   ) extends ReassignmentGlobalOffset {
     require(
-      unassignmentOffset != assignmentOffset,
+      unassignmentOffset =!= assignmentOffset,
       s"Unassignment and assignment offsets should be different; got $unassignmentOffset",
     )
 
@@ -335,19 +332,19 @@ object UnassignmentData
       other match {
         case UnassignmentGlobalOffset(newUnassignment) =>
           Either.cond(
-            newUnassignment == unassignmentOffset,
+            newUnassignment === unassignmentOffset,
             this,
             s"Unable to merge unassignment offsets $unassignment and $newUnassignment",
           )
         case AssignmentGlobalOffset(newAssignment) =>
           Either.cond(
-            newAssignment == assignmentOffset,
+            newAssignment === assignmentOffset,
             this,
             s"Unable to merge assignment offsets $assignment and $newAssignment",
           )
         case ReassignmentGlobalOffsets(newUnassignment, newAssignment) =>
           Either.cond(
-            newUnassignment == unassignmentOffset && newAssignment == assignmentOffset,
+            newUnassignment === unassignmentOffset && newAssignment === assignmentOffset,
             this,
             s"Unable to merge reassignment offsets ($unassignment, $assignment) and ($newUnassignment, $newAssignment)",
           )
@@ -363,7 +360,7 @@ object UnassignmentData
         assignment: Offset,
     ): Either[String, ReassignmentGlobalOffsets] =
       Either.cond(
-        unassignment != assignment,
+        unassignment =!= assignment,
         ReassignmentGlobalOffsets(unassignment, assignment),
         s"Unassignment and assignment offsets should be different but got $unassignment",
       )

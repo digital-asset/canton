@@ -99,7 +99,7 @@ final class GetEventsByContractIdRequestAuthIT
                         filtersByParty = Map.empty,
                         filtersForAnyParty = Some(Filters(Nil)),
                         verbose = false,
-                        filtersByContractId = Seq.empty,
+                        filtersByContractId = None,
                       )
                     ),
                     transactionShape = TransactionShape.TRANSACTION_SHAPE_ACS_DELTA,
@@ -134,7 +134,7 @@ final class GetEventsByContractIdRequestAuthIT
                         filtersByParty = Map.empty,
                         filtersForAnyParty = Some(Filters(Nil)),
                         verbose = false,
-                        filtersByContractId = Seq.empty,
+                        filtersByContractId = None,
                       )
                     ),
                     transactionShape = TransactionShape.TRANSACTION_SHAPE_ACS_DELTA,

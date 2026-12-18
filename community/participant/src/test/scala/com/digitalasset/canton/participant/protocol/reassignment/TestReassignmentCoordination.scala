@@ -58,7 +58,10 @@ private[reassignment] object TestReassignmentCoordination {
       awaitTimestampOverride: Option[Option[Future[Unit]]] = None,
       loggerFactory: NamedLoggerFactory,
       packages: Seq[LfPackageId] = Seq.empty,
-      onStaticSynchronizerParameterLookup: () => Unit = () => (),
+      unknownPsids: Set[PhysicalSynchronizerId] = Set.empty,
+      assignmentBySubmission: PhysicalSynchronizerId => Option[ReassignmentSubmissionHandle] = {
+        (_: PhysicalSynchronizerId) => None
+      },
   )(implicit ec: ExecutionContext): ReassignmentCoordination = {
 
     val reassignmentStores =
@@ -72,17 +75,17 @@ private[reassignment] object TestReassignmentCoordination {
           )
         )
         .toMap
-    val assignmentBySubmission = { (_: PhysicalSynchronizerId) => None }
 
     val staticSynchronizerParametersGetter = new StaticSynchronizerParametersGetter {
       override def staticSynchronizerParameters(
           synchronizerId: PhysicalSynchronizerId
-      ): Option[StaticSynchronizerParameters] = Some(
-        BaseTest.defaultStaticSynchronizerParametersWith(
-          topologyChangeDelay = NonNegativeFiniteDuration.Zero,
-          protocolVersion = testedProtocolVersion,
-        )
-      )
+      ): Option[StaticSynchronizerParameters] =
+        Option.when(!unknownPsids.contains(synchronizerId)) {
+          BaseTest.defaultStaticSynchronizerParametersWith(
+            topologyChangeDelay = NonNegativeFiniteDuration.Zero,
+            protocolVersion = testedProtocolVersion,
+          )
+        }
 
       override def latestKnownPsid(synchronizerId: SynchronizerId): Option[PhysicalSynchronizerId] =
         ???
@@ -114,13 +117,6 @@ private[reassignment] object TestReassignmentCoordination {
       ),
       loggerFactory,
     ) {
-
-      override private[reassignment] def getStaticSynchronizerParameter[T[_]: SingletonTraverse](
-          psid: T[PhysicalSynchronizerId]
-      ): Either[UnknownPhysicalSynchronizer, T[StaticSynchronizerParameters]] = {
-        onStaticSynchronizerParameterLookup()
-        super.getStaticSynchronizerParameter(psid)
-      }
 
       override def awaitTimestamp[T[X] <: ReassignmentTag[X]: SameReassignmentType](
           synchronizerId: T[PhysicalSynchronizerId],

@@ -9,8 +9,10 @@ import com.digitalasset.daml.lf.data.Ref.PackageId
 import com.digitalasset.daml.lf.language.Ast.PackageSignature
 import com.digitalasset.daml.lf.language.Util
 import com.digitalasset.transcode.Codec
+import com.digitalasset.transcode.codec.json.JsonCodec
 import com.digitalasset.transcode.daml_lf.LfSchemaProcessor
 import com.digitalasset.transcode.schema.{IdentifierFilter, Template}
+import io.circe.Json
 import org.scalatest.LoneElement
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpecLike
@@ -28,7 +30,7 @@ class JsonCodecTest extends BaseTest with AnyWordSpecLike with Matchers with Lon
     .map { case (id, pkg) => id -> Util.toSignature(pkg) }
     .toMap
 
-  private val trailingNone: Template[Codec[ujson.Value]] = LfSchemaProcessor
+  private val trailingNone: Template[Codec[Json]] = LfSchemaProcessor
     .process(packages, IdentifierFilter.AcceptAll)(
       new JsonCodec(removeTrailingNonesInRecords = true)
     )
@@ -41,7 +43,7 @@ class JsonCodecTest extends BaseTest with AnyWordSpecLike with Matchers with Lon
 
     "keep populated trailing optional fields" in {
 
-      val expected = ujson.Obj("p" -> ujson.Str("alice"), "i" -> ujson.Str("123"))
+      val expected = Json.obj("p" -> Json.fromString("alice"), "i" -> Json.fromString("123"))
       val dyn = trailingNone.payload.toDynamicValue(expected)
       val actual = trailingNone.payload.fromDynamicValue(dyn)
 
@@ -50,7 +52,7 @@ class JsonCodecTest extends BaseTest with AnyWordSpecLike with Matchers with Lon
 
     "work with fields in any order" in {
 
-      val expected = ujson.Obj("i" -> ujson.Str("123"), "p" -> ujson.Str("alice"))
+      val expected = Json.obj("i" -> Json.fromString("123"), "p" -> Json.fromString("alice"))
       val dyn = trailingNone.payload.toDynamicValue(expected)
       val actual = trailingNone.payload.fromDynamicValue(dyn)
 
@@ -59,7 +61,7 @@ class JsonCodecTest extends BaseTest with AnyWordSpecLike with Matchers with Lon
 
     "drop unpopulated trailing optional fields" in {
 
-      val expected = ujson.Obj("p" -> ujson.Str("alice"))
+      val expected = Json.obj("p" -> Json.fromString("alice"))
       val dyn = trailingNone.payload.toDynamicValue(expected)
       val actual = trailingNone.payload.fromDynamicValue(dyn)
 
@@ -68,8 +70,8 @@ class JsonCodecTest extends BaseTest with AnyWordSpecLike with Matchers with Lon
 
     "drop empty trailing optional fields" in {
 
-      val input = ujson.Obj("p" -> ujson.Str("alice"), "i" -> ujson.Null)
-      val expected = ujson.Obj("p" -> ujson.Str("alice"))
+      val input = Json.obj("p" -> Json.fromString("alice"), "i" -> Json.Null)
+      val expected = Json.obj("p" -> Json.fromString("alice"))
       val dyn = trailingNone.payload.toDynamicValue(input)
       val actual = trailingNone.payload.fromDynamicValue(dyn)
 

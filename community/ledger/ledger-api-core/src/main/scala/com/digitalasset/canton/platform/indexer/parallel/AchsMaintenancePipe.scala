@@ -4,7 +4,11 @@
 package com.digitalasset.canton.platform.indexer.parallel
 
 import com.daml.logging.entries.LoggingEntries
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.logging.{LoggingContextWithTrace, TracedLogger}
 import com.digitalasset.canton.metrics.AchsProcessingMetrics
 import com.digitalasset.canton.platform.indexer.IndexerConfig.AchsConfig
@@ -120,7 +124,8 @@ object AchsMaintenancePipe {
   }
 
   /** Represents the accumulated work to be done, measured in event sequential id deltas. */
-  final case class AchsWorkDistance(populate: Long, remove: Long) extends PrettyPrinting {
+  final case class AchsWorkDistance(populate: Long, remove: Long)
+      extends PrettyPrintingFromCompanion {
     def +(other: AchsWorkDistance): AchsWorkDistance =
       AchsWorkDistance(populate = populate + other.populate, remove = remove + other.remove)
 
@@ -136,17 +141,26 @@ object AchsMaintenancePipe {
         remove = if (remove >= threshold) threshold else 0L,
       )
 
-    override protected def pretty: Pretty[AchsWorkDistance] = prettyOfClass(
+    override def prettyCompanion: PrettyPrintingCompanion[AchsWorkDistance] = AchsWorkDistance
+  }
+
+  object AchsWorkDistance extends PrettyPrintingCompanion[AchsWorkDistance] {
+    override protected val pretty: Pretty[AchsWorkDistance] = prettyOfClass(
       param("populate", _.populate),
       param("remove", _.remove),
     )
   }
 
-  /** Represents a concrete range of event sequential ids for population and removal. */
+  /** ACHS pointer snapshots before and after a unit of maintenance work. An unchanged pointer means
+    * there is no work in that dimension.
+    */
   final case class AchsWorkRange(
-      activationsPopulation: EventSeqIdRange,
-      deactivatedRemoval: EventSeqIdRange,
-  )
+      before: AchsLastPointers,
+      after: AchsLastPointers,
+  ) {
+    assert(before.lastPopulated <= after.lastPopulated)
+    assert(before.lastRemoved <= after.lastRemoved)
+  }
 
   private[platform] def maintenanceFlow[T](
       toAchsWork: T => AchsWorkDistance,
@@ -198,26 +212,14 @@ object AchsMaintenancePipe {
   private def applyWork(
       state: AchsState,
       work: AchsWorkDistance,
-  ): (AchsWorkRange, AchsState) = {
-    val workRange = AchsWorkRange(
-      activationsPopulation = EventSeqIdRange(
-        startInclusive = state.lastPointers.lastPopulated + 1L,
-        endInclusive = state.lastPointers.lastPopulated + work.populate,
-      ),
-      deactivatedRemoval = EventSeqIdRange(
-        startInclusive = state.lastPointers.lastRemoved + 1L,
-        endInclusive = state.lastPointers.lastRemoved + work.remove,
-      ),
-    )
-    val newState = AchsState(
-      validAt = state.validAt,
-      lastPointers = AchsLastPointers(
+  ): AchsWorkRange =
+    AchsWorkRange(
+      before = state.lastPointers,
+      after = AchsLastPointers(
         lastPopulated = state.lastPointers.lastPopulated + work.populate,
         lastRemoved = state.lastPointers.lastRemoved + work.remove,
       ),
     )
-    (workRange, newState)
-  }
 
   @scala.annotation.tailrec
   private[platform] def drain(
@@ -229,7 +231,8 @@ object AchsMaintenancePipe {
   ): (AchsState, AchsWorkDistance, Vector[AchsWorkRange]) =
     if (remaining.populate >= aggregationThreshold || remaining.remove >= aggregationThreshold) {
       val chunk = remaining.cap(aggregationThreshold)
-      val (workRange, newState) = applyWork(state, chunk)
+      val workRange = applyWork(state, chunk)
+      val newState = state.copy(lastPointers = workRange.after)
       drain(
         aggregationThreshold = aggregationThreshold,
         state = newState,
@@ -244,14 +247,15 @@ object AchsMaintenancePipe {
         populate = remaining.populate.max(0L),
         remove = remaining.remove.max(0L),
       )
-      val (workRange, newState) = applyWork(state, clamped)
+      val workRange = applyWork(state, clamped)
+      val newState = state.copy(lastPointers = workRange.after)
       (newState, remaining - clamped, acc :+ workRange)
     } else {
       (state, remaining, acc)
     }
 
   /** Bumps the ACHS validAt based on the maximum event sequential id seen (newValidAt =
-    * deactivatedRemoval.endInclusive).
+    * after.lastRemoved).
     */
   private[platform] def bumpAchsValidAt(
       persistAchsValidAt: Long => Future[Unit],
@@ -260,7 +264,7 @@ object AchsMaintenancePipe {
       logger: TracedLogger,
       metrics: AchsProcessingMetrics,
   )(workRange: AchsWorkRange)(implicit traceContext: TraceContext): Future[AchsWorkRange] = {
-    val newValidAt = workRange.deactivatedRemoval.endInclusive.max(0L)
+    val newValidAt = workRange.after.lastRemoved.max(0L)
     val currentValidAt = achsStateCache.get().validAt
 
     if (currentValidAt >= newValidAt) {
@@ -288,23 +292,21 @@ object AchsMaintenancePipe {
     val loggingContextWithTrace: LoggingContextWithTrace =
       new LoggingContextWithTrace(LoggingEntries.empty, traceContext)
 
-    val endInclusive = workRange.activationsPopulation.endInclusive
-    val startInclusive = workRange.activationsPopulation.startInclusive
     // the populations should be active at the latest validAt which is the end of the deactivated removal range
-    val activeAt = workRange.deactivatedRemoval.endInclusive
+    val activeAt = workRange.after.lastRemoved
+    val previousLastPopulated = workRange.before.lastPopulated
+    val lastPopulated = workRange.after.lastPopulated
 
-    if (endInclusive >= startInclusive) {
+    if (previousLastPopulated < lastPopulated) {
+      val range = EventSeqIdRange(
+        startInclusive = previousLastPopulated + 1L,
+        endInclusive = lastPopulated,
+      )
       logger.debug(
-        s"Adding activations to ACHS in range [$startInclusive, $endInclusive] active at $activeAt."
+        s"Adding activations to ACHS in range [${range.startInclusive}, ${range.endInclusive}] active at $activeAt."
       )
       persistActivations(
-        AchsAddActivationsParams(
-          range = EventSeqIdRange(
-            startInclusive = startInclusive,
-            endInclusive = endInclusive,
-          ),
-          activeAt = activeAt,
-        )
+        AchsAddActivationsParams(range = range, activeAt = activeAt)
       )(loggingContextWithTrace)
     } else Future.unit
   }.map(_ => workRange)(executionContext)
@@ -318,27 +320,26 @@ object AchsMaintenancePipe {
       executionContext: ExecutionContext,
       logger: TracedLogger,
   )(workRange: AchsWorkRange)(implicit traceContext: TraceContext): Future[AchsWorkRange] = {
-    val endInclusive = workRange.deactivatedRemoval.endInclusive
-    val startInclusive = workRange.deactivatedRemoval.startInclusive
-    val populationEnd = workRange.activationsPopulation.endInclusive
+    val populationEnd = workRange.after.lastPopulated
+    val previousLastRemoved = workRange.before.lastRemoved
+    val lastRemoved = workRange.after.lastRemoved
 
     if (populationEnd <= 0L) {
       logger.debug(
-        s"Skipping ACHS removal as no population has been assigned up to this point (populationEnd=$populationEnd, removalStart=$startInclusive, removalEnd=$endInclusive)."
+        s"Skipping ACHS removal as no population has been assigned up to this point (populationEnd=$populationEnd, previousLastRemoved=$previousLastRemoved, lastRemoved=$lastRemoved)."
       )
       Future.unit
-    } else if (endInclusive >= startInclusive) {
+    } else if (previousLastRemoved < lastRemoved) {
+      val range = EventSeqIdRange(
+        startInclusive = previousLastRemoved + 1L,
+        endInclusive = lastRemoved,
+      )
       val loggingContextWithTrace: LoggingContextWithTrace =
         new LoggingContextWithTrace(LoggingEntries.empty, traceContext)
       logger.debug(
-        s"Removing deactivated entries from ACHS in range [$startInclusive, $endInclusive]."
+        s"Removing deactivated entries from ACHS in range [${range.startInclusive}, ${range.endInclusive}]."
       )
-      persistRemoveDeactivated(
-        EventSeqIdRange(
-          startInclusive = startInclusive,
-          endInclusive = endInclusive,
-        )
-      )(loggingContextWithTrace)
+      persistRemoveDeactivated(range)(loggingContextWithTrace)
     } else Future.unit
   }.map(_ => workRange)(executionContext)
 
@@ -350,11 +351,11 @@ object AchsMaintenancePipe {
       logger: TracedLogger,
       metrics: AchsProcessingMetrics,
   )(workRange: AchsWorkRange)(implicit traceContext: TraceContext): Future[AchsWorkRange] = {
-    val lastPopulated = workRange.activationsPopulation.endInclusive
-    val lastRemoved = workRange.deactivatedRemoval.endInclusive
+    val lastPointers = workRange.after
+    val lastPopulated = lastPointers.lastPopulated
+    val lastRemoved = lastPointers.lastRemoved
 
     if (lastRemoved > 0L) {
-      val lastPointers = AchsLastPointers(lastRemoved = lastRemoved, lastPopulated = lastPopulated)
       // the in-memory state is used to determine whether the ACHS is valid to fetch from it, so it must be updated before persisting to the database
       achsStateCache.updateLastPointers(lastPointers)
       metrics.achsLastPopulated.updateValue(lastPopulated)

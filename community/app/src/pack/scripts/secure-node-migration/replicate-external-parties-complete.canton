@@ -1,0 +1,195 @@
+// Copyright (c) 2026 Digital Asset (Switzerland) GmbH and/or its affiliates. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+//
+// Second of the two scripts to migrate external parties from an old participant to a new one: the new participant
+// hosts them as well (offline party replication), as in the documented procedure, with Confirmation permission.
+// This script makes the hosting effective and copies the contracts of the parties, once the key of each party has
+// signed the proposal that replicate-external-parties-propose.canton made. For local parties, in the namespace of the
+// old participant, use replicate-local-parties.canton. Step numbers refer to the walkthrough of "Offline party
+// replication steps" in the documentation.
+//
+// Before you run it:
+//   - for every party of PARTIES, WORK_DIR holds <party>.replication.tx and <party>.replication.hash, which
+//     replicate-external-parties-propose.canton wrote, and <party>.replication.signed, which is that transaction
+//     signed with the key of the party and assembled (see README.md: sign-topology-transaction.sh, then
+//     assemble-signed-transaction.sh --proposal). In the file names, <party> is the party id with "::" replaced by "__".
+//     PARTIES lists the parties that are signed and not replicated yet
+//   - the new participant must vet the packages of the contracts of the parties (step 1: upload their DARs)
+//   - the new participant must have no connection to a synchronizer other than SYNCHRONIZER_ALIAS, and no other
+//     registered synchronizer that it reconnects to by itself (steps 4 and 5)
+//   - nothing may trigger the manual pruning of the old participant during the run: the script can't disable it
+//   - the new participant must be backed up (NEW_NODE_BACKED_UP)
+//   - keep replication_common.sc in the same directory: this script imports it
+//
+// Checks, before it changes anything:
+//   - the parameters, and that both participants can be used from this console
+//   - that every party can be replicated: a refused party means that no party is replicated. A party that the new
+//     participant hosts already is refused, so that it is never replicated twice
+//   - that the signed transaction of every party is the proposal of the new participant for it, as it stands now.
+//     Otherwise, run replicate-external-parties-propose.canton for the party and sign again
+//   - that the transaction is signed with the namespace key of its party. The script can't verify the signature: the
+//     old participant does, when it loads the transaction, and refuses a bad one
+//
+// What it does, for all the parties:
+//   - the new participant disconnects from the synchronizer, once
+//   - the old participant submits the signed transaction of each party, which completes its proposal
+//   - the active contracts of each party are exported from the old participant and imported on the new one
+//   - the new participant reconnects and waits until it can clear the onboarding flag of each party, then clears it
+//   The new participant stays disconnected until all the ACS are imported: expect a long run for many parties.
+//
+// Settings that the run changes:
+//   The automatic pruning of the old participant (step 2) and the auto-reconnect of the new participant (step 5) are
+//   off for the run, and restored when all parties are done. If the run fails, they stay off and the script logs how
+//   to finish by hand and how to restore them. Finish what the log says, then restore them, before you run the script
+//   again.
+//
+// Runs on:   the consoles of the old and the new participant
+// Changes:   the hosting of the parties. The old participant keeps hosting them until they are offboarded.
+//
+// Parameters (environment variables):
+//   OLD_NODE            console name of the old participant
+//   NEW_NODE            console name of the new participant
+//   SYNCHRONIZER_ALIAS  alias of the synchronizer, to which both are connected
+//   PARTIES             comma separated party ids to replicate
+//   NEW_NODE_BACKED_UP  must be "yes": the new participant was backed up before this run, to be reset if it can't be
+//                       completed (step 9). This backup is only a way back before the first ACS is imported: for one
+//                       before each import, replicate one party per run. A node reset from it must not reconnect to
+//                       the synchronizer before the ACS of every party is imported: turn its auto-reconnect off, or
+//                       disconnect it at once
+//   CLEARANCE_TIMEOUT_SECONDS  optional, default 600, from 1 to 86400: how long to wait for the onboarding flags to
+//                       clear, after the ACS are imported. The run fails if they don't. It is checked every 2
+//                       seconds, and at least once
+//   WORK_DIR            where the signed transactions are expected, and the ACS snapshots are written, until they
+//                       are imported. They hold contract data
+//
+// Do not run two of the replication scripts at once, and do not reconnect the new participant during a run.
+//
+// The console times out an import of the ACS after about a minute: for a large ACS, raise
+// canton.parameters.timeouts.console.bounded in the console config (remote-new.conf) first.
+//
+// Usage (remote console config of both participants):
+//
+//   export OLD_NODE=participant1 NEW_NODE=participant2 SYNCHRONIZER_ALIAS=mysync NEW_NODE_BACKED_UP=yes
+//   export PARTIES="alice::1220...,bob::1220..."
+//   export WORK_DIR=/secure/tmp
+//   ./bin/canton run replicate-external-parties-complete.canton -c remote-old.conf -c remote-new.conf --log-level-stdout=INFO
+
+import $file.replication_common, replication_common._
+import $file.script_support, script_support._
+import com.digitalasset.canton.protocol.TopologyLimitsView
+import com.digitalasset.canton.topology.PartyId
+import com.digitalasset.canton.topology.transaction.{
+  PartyToParticipant,
+  TopologyChangeOp,
+  TopologyMapping,
+  SignedTopologyTransaction,
+  TopologyTransactionDeserializationContext,
+}
+import com.google.protobuf.ByteString
+
+val r = new Replication()
+import r.{newNode, oldNode, psid}
+
+val parties = requiredPartyList("PARTIES")
+r.requireNewNodeBackedUp()
+// How long to wait for the hosting to show on the old participant after it loaded the signed transaction. It is
+// a wait for the topology to catch up, which no operator needs to tune; the clearance timeout is for the onboarding flag
+val hostingWaitMs = 60000L
+
+def startOver(party: PartyId) =
+  s"To start over for $party, run replicate-external-parties-propose.canton for it, then sign and assemble its transaction again"
+
+// Check that the signed file is our proposal for this party and the new participant. The old participant
+// submits whatever it is given, so a transaction for another party or participant would take effect. The file is read
+// once, and that copy is the one that is loaded, so a file that changes during the run has no effect
+def readSignedProposal(
+    party: PartyId
+): SignedTopologyTransaction[TopologyChangeOp, TopologyMapping] = {
+  val (file, tx, hashFile) = (r.signedFileOf(party), r.txFileOf(party), r.hashFileOf(party))
+  if (!file.exists)
+    sys.error(
+      s"$file is missing: run replicate-external-parties-propose.canton for $party, sign the transaction in $tx with the key of the party and assemble it into $file"
+    )
+  if (!hashFile.exists)
+    sys.error(s"$hashFile is missing: ${startOver(party)}")
+  val signed = SignedTopologyTransaction
+    .fromTrustedByteString(TopologyTransactionDeserializationContext(TopologyLimitsView.default))(
+      ByteString.copyFrom(file.byteArray)
+    )
+    .fold(
+      error => sys.error(s"$file is not a signed transaction: $error. ${startOver(party)}"),
+      identity,
+    )
+  if (
+    hex(
+      signed.transaction.hash.hash.getCryptographicEvidence.toByteArray
+    ) != hashFile.contentAsString.trim
+  )
+    sys.error(s"$file does not sign the transaction of $tx. ${startOver(party)}")
+  signed.transaction.mapping match {
+    case mapping: PartyToParticipant
+        if mapping.partyId == party && mapping.participants.exists(host =>
+          host.participantId == newNode.id && host.permission == r.newNodePermission && host.onboarding
+        ) =>
+    case _ =>
+      sys.error(
+        s"$file does not make ${newNode.name} host $party with ${r.newNodePermission} and the onboarding flag. ${startOver(party)}"
+      )
+  }
+  if (!signed.signatures.exists(_.authorizingLongTermKey == party.uid.namespace.fingerprint))
+    sys.error(
+      s"$file is not signed with the namespace key of $party. ${startOver(party)}"
+    )
+  signed
+}
+
+// The proposal follows the mapping that is current now. Checked here, as the old participant would reject a stale one
+// only after the new participant is disconnected
+def requireCurrentSerial(
+    party: PartyId,
+    signed: SignedTopologyTransaction[TopologyChangeOp, TopologyMapping],
+): Unit = {
+  val current = oldNode.topology.party_to_participant_mappings
+    .list(psid, filterParty = party.filterString)
+    .filter(_.item.partyId == party)
+  if (current.map(_.context.serial.value + 1).toSet != Set(signed.transaction.serial.value))
+    sys.error(
+      s"${r.signedFileOf(party)} is for serial ${signed.transaction.serial} of the hosting of $party, which is not the next one after the current " +
+        s"${current.map(_.context.serial).mkString(", ")}: the hosting changed since the proposal. ${startOver(party)}"
+    )
+}
+
+// The old participant submits the signed transaction, which completes the hosting
+def authorizeExternal(
+    party: PartyId,
+    signed: SignedTopologyTransaction[TopologyChangeOp, TopologyMapping],
+): Unit = {
+  // The old participant validates the transaction at once and a rejection fails the command. The script waits for
+  // the hosting itself, with its own bound
+  try oldNode.topology.transactions.load(Seq(signed), psid, synchronize = None)
+  catch {
+    case e: Exception =>
+      throw new AuthorizationRejected(
+        s"The old participant rejected ${r.signedFileOf(party)}: ${e.getMessage}",
+        e,
+      )
+  }
+  if (!waitUntil(hostingWaitMs)(r.hostsOf(party).exists(_.participantId == newNode.id)))
+    sys.error(
+      s"$party isn't hosted on ${newNode.name} after loading ${r.signedFileOf(party)}: is it signed by the " +
+        s"key of the party, for the transaction in ${r.txFileOf(party)}, and does its serial follow the current hosting?"
+    )
+}
+
+// Nothing is changed before all of this is known to work, as the script can't undo what it does
+r.requireExternal(parties)
+parties.foreach(r.requireReplicable(_))
+r.requireNewNodeConnected()
+val signedProposals = parties.map(party => party -> readSignedProposal(party)).toMap
+signedProposals.foreach((requireCurrentSerial _).tupled)
+
+r.withPruningAndAutoReconnectOff {
+  r.requireStillReplicable(parties)
+  signedProposals.foreach((requireCurrentSerial _).tupled)
+  r.replicate(parties)(party => authorizeExternal(party, signedProposals(party)))
+}

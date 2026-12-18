@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.ordering.iss
 
+import cats.Eq
 import com.digitalasset.canton.logging.pretty.{
   Pretty,
   PrettyPrintingCompanion,
@@ -47,6 +48,7 @@ final case class EpochInfo(
 }
 
 object EpochInfo extends PrettyPrintingCompanion[EpochInfo] {
+  implicit val eqEpochInfo: Eq[EpochInfo] = Eq.fromUniversalEquals
 
   override protected val pretty: Pretty[EpochInfo] =
     prettyOfClass(

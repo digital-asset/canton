@@ -4,6 +4,7 @@
 package com.digitalasset.canton.crypto.store
 
 import cats.data.{EitherT, OptionT}
+import cats.syntax.eq.*
 import com.digitalasset.canton.config.CantonRequireTypes.String300
 import com.digitalasset.canton.config.{CacheConfig, ProcessingTimeout}
 import com.digitalasset.canton.crypto.SigningKeyUsage.matchesRelevantUsages
@@ -109,7 +110,7 @@ class KmsCryptoPrivateStore(
   ): EitherT[FutureUnlessShutdown, CryptoPrivateStoreError, Boolean] =
     EitherT.right {
       lock.withReadLock {
-        getKeyMetadataInternal(keyId).exists(_.purpose == purpose)
+        getKeyMetadataInternal(keyId).exists(_.purpose === purpose)
       }
     }
 

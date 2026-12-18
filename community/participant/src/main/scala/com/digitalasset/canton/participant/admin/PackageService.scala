@@ -3,8 +3,10 @@
 
 package com.digitalasset.canton.participant.admin
 
+import cats.Eq
 import cats.data.{EitherT, OptionT}
 import cats.syntax.bifunctor.*
+import cats.syntax.eq.*
 import cats.syntax.foldable.*
 import cats.syntax.functorFilter.*
 import cats.syntax.parallel.*
@@ -725,6 +727,9 @@ object PackageService {
   }
 
   object DarDescription extends PrettyPrintingCompanion[DarDescription] {
+
+    implicit val eqDarDescription: Eq[DarDescription] = Eq.fromUniversalEquals
+
     implicit val getResult: GetResult[DarDescription] =
       GetResult(r =>
         DarDescription(
@@ -748,7 +753,7 @@ object PackageService {
       case that: Dar =>
         // Array equality only returns true when both are the same instance.
         // So by using sameElements to compare the bytes, we ensure that we compare the data, not the instance.
-        (bytes sameElements that.bytes) && descriptor == that.descriptor
+        (bytes sameElements that.bytes) && descriptor === that.descriptor
       case _ => false
     }
   }

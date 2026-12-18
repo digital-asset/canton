@@ -5,7 +5,7 @@ package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewo
 
 import cats.syntax.traverse.*
 import com.digitalasset.canton.ProtoDeserializationError
-import com.digitalasset.canton.protocol.BftOrdererLimits
+import com.digitalasset.canton.protocol.BftOrdererLimitsView
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.serialization.ProtocolVersionedMemoizedEvidence
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.integration.canton.SupportedVersions
@@ -27,10 +27,12 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.{
   MessageFrom,
   SignedMessage,
+  SignedMessageContentParser,
 }
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.ConsensusStatus.ConsensusStatusDeserializationContext
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.dependencies.ConsensusModuleDependencies
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.{Env, Module}
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.DeserializingOnlyCompanion
 import com.digitalasset.canton.synchronizer.sequencing.sequencer.bftordering.{
   v30 as v30,
   v31 as v31,
@@ -95,6 +97,9 @@ object Consensus {
         hasCompletedLedSegment: Boolean,
     ) extends ConsensusMessage
 
+    final case class EarlyFetchPrePrepare(prePrepare: ConsensusSegment.ConsensusMessage.PrePrepare)
+        extends ConsensusMessage
+
     final case class CompleteEpochStored(epoch: Epoch, commitCertificates: Seq[CommitCertificate])
         extends ConsensusMessage
 
@@ -121,32 +126,34 @@ object Consensus {
         extends RetransmissionsMessage
 
     sealed trait RetransmissionsNetworkMessage extends MessageFrom {
-      def toProto: v30.RetransmissionMessage
+      def toProtoV30: v30.RetransmissionMessage
     }
 
     final case class RetransmissionRequest(
         signedEpochStatus: SignedMessage[ConsensusStatus.EpochStatus]
     ) extends RetransmissionsNetworkMessage {
-      def toProto: v30.RetransmissionMessage =
+      def toProtoV30: v30.RetransmissionMessage =
         v30.RetransmissionMessage(
           v30.RetransmissionMessage.Message.RetransmissionRequest(
-            signedEpochStatus.toProtoV1
+            signedEpochStatus.toProtoV30
           )
         )
       override def from: BftNodeId = signedEpochStatus.from
     }
 
     object RetransmissionRequest {
-      def fromProto(
+      def fromProtoV30(
           pvv: ProtocolVersionValidation,
-          limits: BftOrdererLimits,
+          limits: BftOrdererLimitsView,
           sentBy: BftNodeId,
           request: v30.SignedMessage,
       ): ParsingResult[RetransmissionRequest] = {
         val context = ConsensusStatusDeserializationContext(sentBy, limits)
         SignedMessage
-          .fromProto(pvv, v30.EpochStatus, SupportedVersions.ProtoData30)(
-            ConsensusStatus.EpochStatus.fromProto(pvv, context, _)
+          .fromProtoV30(
+            pvv,
+            // The epoch status encodes its own origin, so the claimed origin in the wrapper is ignored.
+            SignedMessageContentParser.fromCompanion(ConsensusStatus.EpochStatus)(_ => context),
           )(request)
           .map(Consensus.RetransmissionsMessage.RetransmissionRequest.apply)
       }
@@ -156,18 +163,18 @@ object Consensus {
         from: BftNodeId,
         commitCertificates: Seq[CommitCertificate],
     ) extends RetransmissionsNetworkMessage {
-      def toProto: v30.RetransmissionMessage =
+      def toProtoV30: v30.RetransmissionMessage =
         v30.RetransmissionMessage(
           v30.RetransmissionMessage.Message.RetransmissionResponse(
-            v30.RetransmissionResponse(commitCertificates.map(_.toProto))
+            v30.RetransmissionResponse(commitCertificates.map(_.toProtoV30))
           )
         )
     }
 
     object RetransmissionResponse {
-      def fromProto(
+      def fromProtoV30(
           pvv: ProtocolVersionValidation,
-          limits: BftOrdererLimits,
+          limits: BftOrdererLimitsView,
           sentBy: BftNodeId,
           protoRetransmissionResponse: v30.RetransmissionResponse,
       ): ParsingResult[RetransmissionResponse] =
@@ -176,8 +183,10 @@ object Consensus {
             protoRetransmissionResponse.commitCertificates,
             "commit_certificates",
             pvv,
-            ValidationParam(ProtocolVersion.nextValidationBoundPV -> limits.maxCommitCertificates),
-          )((commitCertificate, _) => CommitCertificate.fromProto(pvv, limits, commitCertificate))
+            ValidationParam(ProtocolVersion.v38 -> limits.maxCommitCertificates),
+          )((commitCertificate, _) =>
+            CommitCertificate.fromProtoV30(pvv, limits, commitCertificate)
+          )
         } yield RetransmissionResponse(from = sentBy, commitCertificates)
     }
   }
@@ -189,6 +198,64 @@ object Consensus {
         extends HasRepresentativeProtocolVersion
         with ProtocolVersionedMemoizedEvidence
         with MessageFrom
+
+    /** Deserialization-only versioning companion for [[StateTransferMessage]] trait: it dispatches
+      * to the concrete message companions based on the message case.
+      */
+    object StateTransferNetworkMessage
+        extends VersioningCompanionContextMemoization[
+          StateTransferNetworkMessage,
+          ConsensusDeserializationContext,
+        ]
+        with DeserializingOnlyCompanion {
+
+      override def name: String = "StateTransferNetworkMessage"
+
+      override val versioningTable: VersioningTable = VersioningTable(
+        SupportedVersions.ProtoData30 ->
+          VersionedProtoCodec(ProtocolVersion.v36)(v30.StateTransferMessage)(
+            supportedProtoVersionMemoizedPVV(_)(fromProtoStateTransferMessageV30),
+            serializationNotSupported(SupportedVersions.ProtoData30),
+          ),
+        SupportedVersions.ProtoData31 ->
+          VersionedProtoCodec(ProtocolVersion.v37)(v31.StateTransferMessage)(
+            supportedProtoVersionMemoizedPVV(_)(fromProtoStateTransferMessageV31),
+            serializationNotSupported(SupportedVersions.ProtoData31),
+          ),
+      )
+
+      private def fromProtoStateTransferMessageV30(
+          pvv: ProtocolVersionValidation,
+          context: ConsensusDeserializationContext,
+          message: v30.StateTransferMessage,
+      )(originalByteString: OriginalByteString): ParsingResult[StateTransferNetworkMessage] =
+        message.message match {
+          case v30.StateTransferMessage.Message.BlockRequest(value) =>
+            BlockTransferRequest.fromProtoV30(context.from, value, SupportedVersions.ProtoData30)(
+              originalByteString
+            )
+          case v30.StateTransferMessage.Message.BlockResponse(value) =>
+            BlockTransferResponse30.fromProtoV30(pvv, context, value)(originalByteString)
+          case v30.StateTransferMessage.Message.Empty =>
+            Left(ProtoDeserializationError.FieldNotSet("block request/response"))
+        }
+
+      private def fromProtoStateTransferMessageV31(
+          pvv: ProtocolVersionValidation,
+          context: ConsensusDeserializationContext,
+          message: v31.StateTransferMessage,
+      )(originalByteString: OriginalByteString): ParsingResult[StateTransferNetworkMessage] =
+        message.message match {
+          case v31.StateTransferMessage.Message.BlockRequest(value) =>
+            BlockTransferRequest.fromProtoV30(context.from, value, SupportedVersions.ProtoData31)(
+              originalByteString
+            )
+          case v31.StateTransferMessage.Message.BlockResponse(value) =>
+            BlockTransferResponse31.fromProtoV30(pvv, context, value)(originalByteString)
+          case v31.StateTransferMessage.Message.Empty =>
+            Left(ProtoDeserializationError.FieldNotSet("block request/response"))
+        }
+    }
 
     final case class BlockTransferRequest private (
         epoch: EpochNumber,
@@ -238,7 +305,11 @@ object Consensus {
           None,
         )
 
-      def fromProto(from: BftNodeId, request: v30.BlockTransferRequest, protoVersion: ProtoVersion)(
+      def fromProtoV30(
+          from: BftNodeId,
+          request: v30.BlockTransferRequest,
+          protoVersion: ProtoVersion,
+      )(
           originalByteString: ByteString
       ): ParsingResult[BlockTransferRequest] =
         for {
@@ -255,7 +326,7 @@ object Consensus {
           protoBlockTransferRequest <- value.message.blockRequest.toRight(
             ProtoDeserializationError.OtherError(s"Not a $name message")
           )
-          result <- fromProto(from, protoBlockTransferRequest, SupportedVersions.ProtoData30)(
+          result <- fromProtoV30(from, protoBlockTransferRequest, SupportedVersions.ProtoData30)(
             originalByteString
           )
         } yield result
@@ -267,7 +338,7 @@ object Consensus {
           protoBlockTransferRequest <- value.message.blockRequest.toRight(
             ProtoDeserializationError.OtherError(s"Not a $name message")
           )
-          result <- fromProto(from, protoBlockTransferRequest, SupportedVersions.ProtoData31)(
+          result <- fromProtoV30(from, protoBlockTransferRequest, SupportedVersions.ProtoData31)(
             originalByteString
           )
         } yield result
@@ -275,12 +346,12 @@ object Consensus {
       override val versioningTable: VersioningTable =
         VersioningTable(
           SupportedVersions.ProtoData30 ->
-            VersionedProtoCodec(SupportedVersions.CantonProtocol36)(v30.StateTransferMessage)(
+            VersionedProtoCodec(ProtocolVersion.v36)(v30.StateTransferMessage)(
               supportedProtoVersionMemoized(_)(fromProtoStateTransferMessage30),
               _.toProtoV30,
             ),
           SupportedVersions.ProtoData31 ->
-            VersionedProtoCodec(SupportedVersions.CantonProtocol37)(v31.StateTransferMessage)(
+            VersionedProtoCodec(ProtocolVersion.v37)(v31.StateTransferMessage)(
               supportedProtoVersionMemoized(_)(fromProtoStateTransferMessage31),
               _.toProtoV31,
             ),
@@ -310,10 +381,10 @@ object Consensus {
 
       override def commitCertificates: Seq[CommitCertificate] = commitCertificate.toList
 
-      def toProto: v30.StateTransferMessage =
+      def toProtoV30: v30.StateTransferMessage =
         v30.StateTransferMessage(
           v30.StateTransferMessage.Message.BlockResponse(
-            v30.BlockTransferResponse(commitCertificate.map(_.toProto))
+            v30.BlockTransferResponse(commitCertificate.map(_.toProtoV30))
           )
         )
       override protected val companionObj: BlockTransferResponse30.type = BlockTransferResponse30
@@ -325,7 +396,7 @@ object Consensus {
     /** Deserialization context for BFT orderer consensus structures */
     final case class ConsensusDeserializationContext(
         from: BftNodeId,
-        limits: BftOrdererLimits,
+        limits: BftOrdererLimitsView,
     )
 
     object BlockTransferResponse30
@@ -348,7 +419,7 @@ object Consensus {
           None,
         )
 
-      private def fromProtoStateTransferMessage(
+      private def fromProtoStateTransferMessageV30(
           pvv: ProtocolVersionValidation,
           context: ConsensusDeserializationContext,
           value: v30.StateTransferMessage,
@@ -358,14 +429,14 @@ object Consensus {
         protoBlockTransferResponse <- value.message.blockResponse.toRight(
           ProtoDeserializationError.OtherError(s"Not a $name message")
         )
-        blockTransferResponse <- fromProto(
+        blockTransferResponse <- fromProtoV30(
           pvv,
           context,
           protoBlockTransferResponse,
         )(originalByteString)
       } yield blockTransferResponse
 
-      def fromProto(
+      def fromProtoV30(
           pvv: ProtocolVersionValidation,
           context: ConsensusDeserializationContext,
           protoResponse: v30.BlockTransferResponse,
@@ -376,7 +447,7 @@ object Consensus {
 
         for {
           commitCert <- protoResponse.commitCertificate
-            .map(CommitCertificate.fromProto(pvv, limits, _))
+            .map(CommitCertificate.fromProtoV30(pvv, limits, _))
             .sequence
           rpv <- protocolVersionRepresentativeFor(SupportedVersions.ProtoData30)
         } yield BlockTransferResponse30(commitCert, from)(rpv, Some(originalByteString))
@@ -384,9 +455,9 @@ object Consensus {
 
       override val versioningTable: VersioningTable = VersioningTable(
         SupportedVersions.ProtoData30 ->
-          VersionedProtoCodec(SupportedVersions.CantonProtocol36)(v30.StateTransferMessage)(
-            supportedProtoVersionMemoizedPVV(_)(fromProtoStateTransferMessage),
-            _.toProto,
+          VersionedProtoCodec(ProtocolVersion.v36)(v30.StateTransferMessage)(
+            supportedProtoVersionMemoizedPVV(_)(fromProtoStateTransferMessageV30),
+            _.toProtoV30,
           )
       )
     }
@@ -402,10 +473,10 @@ object Consensus {
     ) extends BlockTransferResponse
         with HasProtocolVersionedWrapper[BlockTransferResponse31] {
 
-      def toProto: v31.StateTransferMessage =
+      def toProtoV31: v31.StateTransferMessage =
         v31.StateTransferMessage(
           v31.StateTransferMessage.Message.BlockResponse(
-            v30.RetransmissionResponse(commitCertificates.map(_.toProto))
+            v30.RetransmissionResponse(commitCertificates.map(_.toProtoV30))
           )
         )
       override protected val companionObj: BlockTransferResponse31.type = BlockTransferResponse31
@@ -434,7 +505,7 @@ object Consensus {
           None,
         )
 
-      private def fromProtoStateTransferMessage(
+      private def fromProtoStateTransferMessageV31(
           pvv: ProtocolVersionValidation,
           context: ConsensusDeserializationContext,
           value: v31.StateTransferMessage,
@@ -444,12 +515,12 @@ object Consensus {
         protoBlockTransferResponse <- value.message.blockResponse.toRight(
           ProtoDeserializationError.OtherError(s"Not a $name message")
         )
-        blockTransferResponse <- fromProto(pvv, context, protoBlockTransferResponse)(
+        blockTransferResponse <- fromProtoV30(pvv, context, protoBlockTransferResponse)(
           originalByteString
         )
       } yield blockTransferResponse
 
-      def fromProto(
+      def fromProtoV30(
           pvv: ProtocolVersionValidation,
           context: ConsensusDeserializationContext,
           protoResponse: v30.RetransmissionResponse,
@@ -463,8 +534,10 @@ object Consensus {
             protoResponse.commitCertificates,
             "commit_certificates",
             pvv,
-            ValidationParam(ProtocolVersion.nextValidationBoundPV -> limits.maxCommitCertificates),
-          )((commitCertificate, _) => CommitCertificate.fromProto(pvv, limits, commitCertificate))
+            ValidationParam(ProtocolVersion.v38 -> limits.maxCommitCertificates),
+          )((commitCertificate, _) =>
+            CommitCertificate.fromProtoV30(pvv, limits, commitCertificate)
+          )
           rpv <- protocolVersionRepresentativeFor(SupportedVersions.ProtoData31)
         } yield BlockTransferResponse31(commitCerts, from)(rpv, Some(originalByteString))
       }
@@ -474,9 +547,9 @@ object Consensus {
         //  carry multiple commit certificates), so it's explicitly marked as unsupported for the minimum version.
         ProtoVersion(-1) -> UnsupportedProtoCodec(),
         SupportedVersions.ProtoData31 ->
-          VersionedProtoCodec(SupportedVersions.CantonProtocol37)(v31.StateTransferMessage)(
-            supportedProtoVersionMemoizedPVV(_)(fromProtoStateTransferMessage),
-            _.toProto,
+          VersionedProtoCodec(ProtocolVersion.v37)(v31.StateTransferMessage)(
+            supportedProtoVersionMemoizedPVV(_)(fromProtoStateTransferMessageV31),
+            _.toProtoV31,
           ),
       )
     }

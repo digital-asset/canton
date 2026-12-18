@@ -5,23 +5,43 @@ package com.digitalasset.canton.sequencing.protocol
 
 import com.digitalasset.canton.ProtoDeserializationError.InvariantViolation
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, PositiveInt}
-import com.digitalasset.canton.crypto.Signature
-import com.digitalasset.canton.protocol.{SynchronizerLimits, v31}
+import com.digitalasset.canton.crypto.{
+  AsymmetricEncrypted,
+  EncryptionAlgorithmSpec,
+  Fingerprint,
+  SecureRandomness,
+  SymmetricKeyScheme,
+  TestHash,
+  TestSignatures,
+}
+import com.digitalasset.canton.data.ViewType
+import com.digitalasset.canton.data.ViewType.TransactionViewType
+import com.digitalasset.canton.protocol.messages.{EncryptedViewMessage, EncryptedViewMessageUtils}
+import com.digitalasset.canton.protocol.{SynchronizerLimits, ViewHash, v31}
+import com.digitalasset.canton.topology.DefaultTestIdentities
 import com.digitalasset.canton.util.MaxBytesToDecompress
-import com.digitalasset.canton.validation.ProtoValidation
+import com.digitalasset.canton.validation.{ProtoUnvalidatedSeq, ProtoValidation}
 import com.digitalasset.canton.version.{
   CommonGenerators,
   ProtocolVersion,
   ProtocolVersionValidation,
 }
-import com.digitalasset.canton.{BaseTestWordSpec, ProtoDeserializationError}
+import com.digitalasset.canton.{
+  BaseTestWordSpec,
+  ProtoDeserializationError,
+  ProtocolVersionChecksAnyWordSpec,
+}
+import com.digitalasset.nonempty.NonEmpty
 import com.google.protobuf.ByteString
 import monocle.macros.syntax.lens.*
 import org.scalacheck.rng.Seed
 import org.scalacheck.{Arbitrary, Gen}
 import org.scalatestplus.scalacheck.ScalaCheckPropertyChecks
 
-final class EnvelopeOperationsTest extends BaseTestWordSpec with ScalaCheckPropertyChecks {
+final class EnvelopeOperationsTest
+    extends BaseTestWordSpec
+    with ScalaCheckPropertyChecks
+    with ProtocolVersionChecksAnyWordSpec {
   private val generators = new CommonGenerators(testedProtocolVersion)
 
   s"ClosedUncompressedEnvelope" should {
@@ -63,46 +83,149 @@ final class EnvelopeOperationsTest extends BaseTestWordSpec with ScalaCheckPrope
     }
   }
 
-  "Batch with closed compressed envelopes" should {
-    "not be created if the number of recipients is different from the number of envelopes" in {
-      // Creating proto from the domain object is easier
-      val batch = generators.generatorsProtocolSeq.batchArb.arbitrary
-        .pureApply(Gen.Parameters.default, Seed.random())
+  "The declared decompressed size of a closed envelope" should {
+    "survive compression" onlyRunWithOrGreaterThan ProtocolVersion.declaredViewDecompressedSize in {
+      val compressed = envelopeWithDecompressedSize(42).toClosedCompressedEnvelope
 
-      val protoBatch = batch.toProtoV32
-      val envelopes = ProtoValidation
-        .validateLength(
-          protoBatch.compressedEnvelopes,
-          "compressed_envelopes",
-          testedProtocolVersionValidation,
-          ProtoValidation.MaxCollectionSize,
-        )
+      compressed.decompressedSize shouldBe NonNegativeInt.tryCreate(42)
+      compressed.toClosedUncompressedEnvelopeUnsafe.decompressedSize shouldBe NonNegativeInt
+        .tryCreate(42)
+    }
+
+    "survive the serialization of its batch" onlyRunWithOrGreaterThan ProtocolVersion.declaredViewDecompressedSize in {
+      val protoBatch =
+        Batch.fromClosed(testedProtocolVersion, envelopeWithDecompressedSize(42)).toProtoV33
+
+      Batch
+        .fromProtoV33(testedProtocolVersionValidation, batchDeserializationContext, protoBatch)
         .value
-      val invalidProtoBatch = protoBatch.copy(compressedEnvelopes = envelopes ++ envelopes)
+        .envelopes
+        .loneElement
+        .decompressedSize shouldBe NonNegativeInt.tryCreate(42)
+    }
 
-      Batch.fromProtoV32(
+    "not be created with a declared decompressed size" onlyRunLessThan ProtocolVersion.declaredViewDecompressedSize in {
+      ClosedUncompressedEnvelope.create(
+        ByteString.copyFromUtf8("payload"),
+        recipients,
+        Seq.empty,
+        NonNegativeInt.tryCreate(42),
+        ProtocolVersionValidation.PV(testedProtocolVersion),
+      ) shouldBe Left(
+        s"Protocol version $testedProtocolVersion does not declare decompressed sizes, but the envelope declares 42 bytes."
+      )
+    }
+  }
+
+  "An envelope with an encrypted view message" should {
+    "pass the declared decompressed size to the opened message" onlyRunWithOrGreaterThan ProtocolVersion.declaredViewDecompressedSize in {
+      val declared = NonNegativeInt.tryCreate(42)
+      val envelope = ClosedUncompressedEnvelope.tryFromProtocolMessage(
+        encryptedViewMessage.copy(declaredDecompressedSize = declared),
+        recipients,
+        testedProtocolVersion,
+      )
+      val protoBatch = Batch.fromClosed(testedProtocolVersion, envelope).toProtoV33
+
+      envelope.decompressedSize shouldBe declared
+      val opened = Batch
+        .fromProtoV33(testedProtocolVersionValidation, batchDeserializationContext, protoBatch)
+        .value
+        .envelopes
+        .loneElement
+        .toOpenEnvelope(TestHash, testedSynchronizerLimits, testedProtocolVersion)
+        .value
+      inside(opened.protocolMessage) { case evm: EncryptedViewMessage[?] =>
+        evm.declaredDecompressedSize shouldBe declared
+      }
+    }
+
+    "not declare a decompressed size" onlyRunLessThan ProtocolVersion.declaredViewDecompressedSize in {
+      val envelope = ClosedUncompressedEnvelope.tryFromProtocolMessage(
+        encryptedViewMessage.copy(declaredDecompressedSize = NonNegativeInt.tryCreate(42)),
+        recipients,
+        testedProtocolVersion,
+      )
+      val protoBatch = Batch.fromClosed(testedProtocolVersion, envelope).toProtoV32
+
+      envelope.decompressedSize shouldBe NonNegativeInt.zero
+      val opened = Batch
+        .fromProtoV32(testedProtocolVersionValidation, batchDeserializationContext, protoBatch)
+        .value
+        .envelopes
+        .loneElement
+        .toOpenEnvelope(TestHash, testedSynchronizerLimits, testedProtocolVersion)
+        .value
+      inside(opened.protocolMessage) { case evm: EncryptedViewMessage[?] =>
+        evm.declaredDecompressedSize shouldBe NonNegativeInt.zero
+      }
+    }
+  }
+
+  "Batch with closed compressed envelopes" should {
+    "not be created if the number of recipients is different from the number of envelopes in a v33 batch" onlyRunWithOrGreaterThan ProtocolVersion.declaredViewDecompressedSize in {
+      val protoBatch = arbitraryBatch().toProtoV33
+      val envelopes = duplicated(protoBatch.compressedEnvelopes)
+
+      Batch.fromProtoV33(
         testedProtocolVersionValidation,
-        BatchDeserializationContext(
-          DecompressionPolicy.HardcodedDefault,
-          testedSynchronizerLimits,
+        batchDeserializationContext,
+        protoBatch.copy(
+          compressedEnvelopes = envelopes,
+          decompressedSizes = Seq.fill(envelopes.size)(0),
         ),
-        invalidProtoBatch,
+      ) shouldBe Left(differentNumberOfRecipientsAndEnvelopes)
+    }
+
+    "not be created if the number of decompressed sizes is different from the number of envelopes" onlyRunWithOrGreaterThan ProtocolVersion.declaredViewDecompressedSize in {
+      val protoBatch = arbitraryBatch().toProtoV33
+      val numberOfEnvelopes = protoBatch.compressedEnvelopes.size
+
+      Batch.fromProtoV33(
+        testedProtocolVersionValidation,
+        batchDeserializationContext,
+        protoBatch.copy(decompressedSizes = Seq.fill(numberOfEnvelopes + 1)(0)),
       ) shouldBe Left(
         InvariantViolation(
           None,
-          "The number of recipients is different from the number of envelopes.",
+          s"The number of decompressed sizes (${numberOfEnvelopes + 1}) is different from the number of envelopes ($numberOfEnvelopes).",
         )
       )
     }
 
-    "reject an envelope whose number of signatures exceeds maxSignaturesPerEnvelope (PV >= newBoundsOnPV37)" in {
+    "not be created if a decompressed size exceeds Int.MaxValue" onlyRunWithOrGreaterThan ProtocolVersion.declaredViewDecompressedSize in {
+      val protoBatch =
+        Batch.fromClosed(testedProtocolVersion, envelopeWithDecompressedSize(42)).toProtoV33
+
+      // A uint32 above Int.MaxValue arrives as a negative Int
+      Batch
+        .fromProtoV33(
+          testedProtocolVersionValidation,
+          batchDeserializationContext,
+          protoBatch.copy(decompressedSizes = Seq(-1)),
+        )
+        .left
+        .value shouldBe a[InvariantViolation]
+    }
+
+    "not be created if the number of recipients is different from the number of envelopes in a v32 batch" onlyRunLessThan ProtocolVersion.declaredViewDecompressedSize in {
+      val protoBatch = arbitraryBatch().toProtoV32
+
+      Batch.fromProtoV32(
+        testedProtocolVersionValidation,
+        batchDeserializationContext,
+        protoBatch.copy(compressedEnvelopes = duplicated(protoBatch.compressedEnvelopes)),
+      ) shouldBe Left(differentNumberOfRecipientsAndEnvelopes)
+    }
+
+    "reject an envelope whose number of signatures exceeds maxSignaturesPerEnvelope (PV >= v37)" in {
       val (batch, _) = envelopeBatchWithSignatures(3)
       val protoBatch = batch.toProtoV32
       val tightLimits = synchronizerLimitsWithMaxSignaturesPerEnvelope(2)
 
       Batch
         .fromProtoV32(
-          ProtocolVersionValidation.PV(ProtocolVersion.newBoundsOnPV37),
+          ProtocolVersionValidation.PV(ProtocolVersion.v37),
           BatchDeserializationContext(DecompressionPolicy.HardcodedDefault, tightLimits),
           protoBatch,
         )
@@ -114,14 +237,14 @@ final class EnvelopeOperationsTest extends BaseTestWordSpec with ScalaCheckPrope
       )
     }
 
-    "accept an envelope whose number of signatures is within maxSignaturesPerEnvelope (PV >= newBoundsOnPV37)" in {
+    "accept an envelope whose number of signatures is within maxSignaturesPerEnvelope (PV >= v37)" in {
       val (batch, _) = envelopeBatchWithSignatures(3)
       val protoBatch = batch.toProtoV32
       val sufficientLimits = synchronizerLimitsWithMaxSignaturesPerEnvelope(3)
 
       Batch
         .fromProtoV32(
-          ProtocolVersionValidation.PV(ProtocolVersion.newBoundsOnPV37),
+          ProtocolVersionValidation.PV(ProtocolVersion.v37),
           BatchDeserializationContext(DecompressionPolicy.HardcodedDefault, sufficientLimits),
           protoBatch,
         )
@@ -132,7 +255,7 @@ final class EnvelopeOperationsTest extends BaseTestWordSpec with ScalaCheckPrope
         .signatures should have size 3
     }
 
-    "not enforce maxSignaturesPerEnvelope in (PV < newBoundsOnPV37)" in {
+    "not enforce maxSignaturesPerEnvelope in (PV < v37)" in {
       val (batch, _) = envelopeBatchWithSignatures(3)
       val protoBatch = batch.toProtoV32
       val tightLimits = synchronizerLimitsWithMaxSignaturesPerEnvelope(2)
@@ -235,7 +358,7 @@ final class EnvelopeOperationsTest extends BaseTestWordSpec with ScalaCheckPrope
   /** A batch of two identical envelopes; also returns the decompressed size of one envelope. */
   private def twoIdenticalEnvelopeBatch: (Batch[ClosedUncompressedEnvelope], Int) = {
     val template = generators.generatorsProtocolSeq.closedUncompressedEnvelopeArb.arbitrary
-      .pureApply(Gen.Parameters.default, Seed.random())
+      .pureApply(Gen.Parameters.default, Seed(0L))
     val payload = ByteString.copyFrom(new Array[Byte](64 * 1024))
     val envelope =
       ClosedUncompressedEnvelope.create(
@@ -261,9 +384,9 @@ final class EnvelopeOperationsTest extends BaseTestWordSpec with ScalaCheckPrope
       numSignatures: Int
   ): (Batch[ClosedUncompressedEnvelope], Int) = {
     val template = generators.generatorsProtocolSeq.closedUncompressedEnvelopeArb.arbitrary
-      .pureApply(Gen.Parameters.default, Seed.random())
+      .pureApply(Gen.Parameters.default, Seed(0L))
     val payload = ByteString.copyFromUtf8("payload")
-    val signatures = Seq.fill(numSignatures)(Signature.noSignature)
+    val signatures = Seq.fill(numSignatures)(TestSignatures.noSignature)
     val envelope =
       ClosedUncompressedEnvelope.create(
         payload,
@@ -288,4 +411,62 @@ final class EnvelopeOperationsTest extends BaseTestWordSpec with ScalaCheckPrope
     testedSynchronizerLimits
       .focus(_.transactionProtocolLimits.maxSignaturesPerEnvelope)
       .replace(PositiveInt.tryCreate(max))
+
+  // Creating proto from the domain object is easier, and a fixed seed makes a failure reproducible
+  private def arbitraryBatch(): Batch[Envelope[?]] =
+    generators.generatorsProtocolSeq.batchArb.arbitrary
+      .pureApply(Gen.Parameters.default, Seed(0L))
+
+  private lazy val batchDeserializationContext = BatchDeserializationContext(
+    DecompressionPolicy.HardcodedDefault,
+    testedSynchronizerLimits,
+  )
+
+  private def duplicated(compressedEnvelopes: ProtoUnvalidatedSeq[ByteString]): Seq[ByteString] = {
+    val envelopes = ProtoValidation
+      .validateLength(
+        compressedEnvelopes,
+        "compressed_envelopes",
+        testedProtocolVersionValidation,
+        ProtoValidation.MaxCollectionSize,
+      )
+      .value
+    envelopes ++ envelopes
+  }
+
+  private lazy val differentNumberOfRecipientsAndEnvelopes = InvariantViolation(
+    None,
+    "The number of recipients is different from the number of envelopes.",
+  )
+
+  private lazy val recipients: Recipients = Recipients.cc(DefaultTestIdentities.participant1)
+
+  private def envelopeWithDecompressedSize(decompressedSize: Int): ClosedUncompressedEnvelope =
+    ClosedUncompressedEnvelope
+      .create(
+        ByteString.copyFromUtf8("payload"),
+        recipients,
+        Seq.empty,
+        NonNegativeInt.tryCreate(decompressedSize),
+        ProtocolVersionValidation.PV(testedProtocolVersion),
+      )
+      .value
+
+  private lazy val encryptedViewMessage: EncryptedViewMessage[ViewType] =
+    EncryptedViewMessageUtils.exampleEncryptedSingleView(TransactionViewType)(
+      None,
+      ViewHash(TestHash.digest(1)),
+      NonEmpty.mk(
+        Seq,
+        AsymmetricEncrypted[SecureRandomness](
+          ByteString.copyFromUtf8("ciphertext"),
+          EncryptionAlgorithmSpec.RsaOaepSha256,
+          Fingerprint.tryFromString("fingerprint"),
+        ),
+      ),
+      ByteString.copyFromUtf8("view"),
+      DefaultTestIdentities.physicalSynchronizerId,
+      SymmetricKeyScheme.Aes128Gcm,
+      testedProtocolVersion,
+    )
 }

@@ -6,7 +6,7 @@ package com.digitalasset.canton.participant.protocol.validation
 import cats.data.EitherT
 import cats.syntax.alternative.*
 import cats.syntax.either.*
-import com.digitalasset.canton.LfPartyId
+import cats.syntax.eq.*
 import com.digitalasset.canton.crypto.{
   Hash,
   InteractiveSubmission,
@@ -21,6 +21,7 @@ import com.digitalasset.canton.data.{
   ViewPosition,
   ViewTree,
 }
+import com.digitalasset.canton.interactive.InteractiveSubmissionEnricher
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.logging.TracedLogger
@@ -29,6 +30,7 @@ import com.digitalasset.canton.participant.protocol.reassignment.ReassignmentPro
 import com.digitalasset.canton.participant.protocol.validation.AuthenticationError.{
   FailedToComputeExternallySignedHash,
   InvalidSignature,
+  MissingLegacyKeyPackage,
   MissingTopLevelView,
   MultipleExternallySignedRootViews,
 }
@@ -43,6 +45,7 @@ import com.digitalasset.canton.topology.{ParticipantId, PhysicalSynchronizerId}
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.canton.util.ShowUtil.*
+import com.digitalasset.canton.{LfPackageId, LfPartyId}
 import com.digitalasset.nonempty.NonEmpty
 
 import scala.concurrent.ExecutionContext
@@ -66,7 +69,7 @@ private[protocol] object AuthenticationValidator {
       reInterpretedTopLevelViewsEval: LazyAsyncReInterpretationMap,
       synchronizerId: PhysicalSynchronizerId,
       transactionEnricher: TransactionEnricher,
-      createNodeEnricher: ContractEnricher,
+      contractEnricher: ContractEnricher,
       logger: TracedLogger,
       messagePayloadLoggingEnabled: Boolean,
   )(implicit
@@ -103,7 +106,7 @@ private[protocol] object AuthenticationValidator {
             requestId = parsedRequest.requestId,
             physicalSynchronizerId = synchronizerId,
             transactionEnricher = transactionEnricher,
-            createNodeEnricher = createNodeEnricher,
+            contractEnricher = contractEnricher,
             logger = logger,
             messagePayloadLoggingEnabled = messagePayloadLoggingEnabled,
           )
@@ -160,7 +163,7 @@ private[protocol] object AuthenticationValidator {
       val (additionalErrors, externalHash) = externalHashes match {
         case Nil => (List.empty, None)
         // We only support a single external transaction hash and only if there is a single top level view
-        case (_, hash) :: Nil if reInterpretedTopLevelViewsEval.sizeIs == 1 =>
+        case (_, hash) :: Nil if reInterpretedTopLevelViewsEval.size === 1 =>
           (List.empty, Some(hash))
         // A single hash with multiple top level views is an error
         case (viewPosition, _) :: Nil =>
@@ -268,7 +271,7 @@ private[protocol] object AuthenticationValidator {
       reInterpretationET: LazyAsyncReInterpretation,
       physicalSynchronizerId: PhysicalSynchronizerId,
       transactionEnricher: TransactionEnricher,
-      createNodeEnricher: ContractEnricher,
+      contractEnricher: ContractEnricher,
       requestId: RequestId,
       logger: TracedLogger,
       messagePayloadLoggingEnabled: Boolean,
@@ -309,12 +312,15 @@ private[protocol] object AuthenticationValidator {
               physicalSynchronizerId = physicalSynchronizerId,
               maxRecordTime = externalAuthorization.maxRecordTime,
               transactionEnricher = transactionEnricher,
-              contractEnricher = createNodeEnricher,
+              contractEnricher = contractEnricher,
               hashTracer = hashTracer.getOrElse[HashTracer](HashTracer.NoOp),
             )
-            .leftMap[AuthenticationError](error =>
-              FailedToComputeExternallySignedHash(requestId, error)
-            )
+            .leftMap[AuthenticationError] {
+              case InteractiveSubmissionEnricher.MissingLegacyKeyPackageError(packageId) =>
+                MissingLegacyKeyPackage(requestId, packageId)
+              case InteractiveSubmissionEnricher.GeneralEnrichmentError(cause) =>
+                FailedToComputeExternallySignedHash(requestId, cause)
+            }
             // If Hash computation is successful, verify the signature is valid
             .flatMap { hash =>
               verifyExternalSignaturesForActAs(
@@ -402,6 +408,18 @@ object AuthenticationError {
     override def message: String =
       err(requestId, s"Failed to compute externally signed hash: $cause")
   }
+
+  final case class MissingLegacyKeyPackage(
+      requestId: RequestId,
+      packageId: LfPackageId,
+  ) extends AuthenticationError {
+    override def message: String =
+      err(
+        requestId,
+        s"Failed to compute externally signed hash due to missing legacy key package: $packageId",
+      )
+  }
+
   final case class MissingTopLevelView(
       requestId: RequestId
   ) extends AuthenticationError {

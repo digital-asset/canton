@@ -11,7 +11,7 @@ import com.digitalasset.canton.data.{CantonTimestamp, Offset}
 import com.digitalasset.canton.ledger.participant.state.InternalIndexService
 import com.digitalasset.canton.lifecycle.FlagCloseable
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
-import com.digitalasset.canton.participant.admin.data.ActiveContract
+import com.digitalasset.canton.participant.admin.data.{AcsSnapshotFormat, ActiveContract}
 import com.digitalasset.canton.participant.admin.party.LapiAcsHelper
 import com.digitalasset.canton.participant.protocol.party.SourceParticipantStore
 import com.digitalasset.canton.participant.protocol.party.acsreplication.AcsReplicationAcsReader.flowControlBackoffMillis
@@ -26,7 +26,7 @@ import org.apache.pekko.stream.scaladsl.{Keep, Sink}
 import org.apache.pekko.stream.{KillSwitches, Materializer}
 
 import java.util.concurrent.atomic.AtomicBoolean
-import scala.annotation.tailrec
+import scala.annotation.{nowarn, tailrec}
 import scala.collection.mutable
 import scala.concurrent.{ExecutionContext, Future, blocking}
 import scala.util.chaining.scalaUtilChainingOps
@@ -99,6 +99,7 @@ private[party] final class AcsReplicationAcsReader(
   // Completed flag set only once/if the ACS reader stream has completed successfully.
   private val hasAcsReaderCompletedSuccessfully = new AtomicBoolean(false)
 
+  @nowarn("msg=Marked as deprecated in proto file")
   private val (killSwitch, doneF) =
     LapiAcsHelper
       .ledgerApiAcsSource(
@@ -107,6 +108,9 @@ private[party] final class AcsReplicationAcsReader(
         effectiveAtLapiOffset,
         excludedStakeholders,
         Some(psid.logical),
+        // Compact also cuts the uncompressed size of a channel message by up to half, which the
+        // receiving member's decompression limit (maxRequestSize) bounds.
+        format = AcsSnapshotFormat.Compact,
       )(traceContext)
       .viaMat(KillSwitches.single)(Keep.right)
       .zipWithIndex

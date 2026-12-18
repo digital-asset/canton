@@ -5,6 +5,7 @@ package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.perform
 
 import com.daml.metrics.ExecutorServiceMetrics
 import com.daml.metrics.api.noop.NoOpMetricsFactory
+import com.digitalasset.canton.BaseTest
 import com.digitalasset.canton.concurrent.Threading
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.discard.Implicits.DiscardOps
@@ -25,6 +26,8 @@ import com.digitalasset.canton.synchronizer.sequencing.sequencer.bftordering.sta
 }
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.Mutex
+import com.digitalasset.canton.validation.ProtoValidation
+import com.digitalasset.canton.version.{ProtocolVersion, ProtocolVersionValidation}
 import com.digitalasset.nonempty.NonEmpty
 import com.google.protobuf.ByteString
 import io.grpc.inprocess.InProcessChannelBuilder
@@ -70,6 +73,8 @@ final class DaBftBinding(
     with NamedLogging {
 
   implicit private val traceContext: TraceContext = TraceContext.empty
+
+  private val pvv: ProtocolVersionValidation = BaseTest.testedProtocolVersionValidation
 
   private val MaxReadGrpcBytes = 32 * 1024 * 1024
 
@@ -152,19 +157,38 @@ final class DaBftBinding(
           }
           .transform {
             case Success(response) =>
-              response.rejectionReason.fold {
-                logger.debug(s"Wrote txId $txId to node $node (payload size $payloadSize bytes)")
-                result.complete(()).discard
-              } { reason =>
-                val exception =
-                  new RuntimeException(
-                    s"Request $txId (payload size $payloadSize bytes) was rejected by node $node: $reason"
-                  )
-                logger.error(
-                  s"Rejected writing txId $txId to node $node (payload size $payloadSize bytes)",
-                  exception,
-                )
-                result.completeExceptionally(exception).discard
+              response.rejectionReason match {
+                case None =>
+                  logger.debug(s"Wrote txId $txId to node $node (payload size $payloadSize bytes)")
+                  result.complete(()).discard
+                case Some(unvalidatedReason) =>
+                  ProtoValidation
+                    .validateAfter(
+                      unvalidatedReason,
+                      "SendResponse.rejectionReason",
+                      pvv,
+                      ProtocolVersion.v38,
+                    )
+                    .fold(
+                      error => {
+                        val exception = new RuntimeException(
+                          s"Invalid rejection reason from node $node: ${error.message}"
+                        )
+                        logger.error("Received an invalid rejection reason", exception)
+                        result.completeExceptionally(exception).discard
+                      },
+                      reason => {
+                        val exception =
+                          new RuntimeException(
+                            s"Request $txId (payload size $payloadSize bytes) was rejected by node $node: $reason"
+                          )
+                        logger.error(
+                          s"Rejected writing txId $txId to node $node (payload size $payloadSize bytes)",
+                          exception,
+                        )
+                        result.completeExceptionally(exception).discard
+                      },
+                    )
               }
               Success(())
             case Failure(exception) =>
@@ -212,12 +236,27 @@ final class DaBftBinding(
                       override def run(): Unit = {
                         val result = new CompletableFuture[String]()
                         try {
-                          val txId = o.tag
-                          result.complete(txId).discard
-                          logger.debug(s"Read back UUID $txId")
+                          ProtoValidation
+                            .validateAfter(
+                              o.tag,
+                              "Ordered.tag",
+                              pvv,
+                              ProtocolVersion.v38,
+                            )
+                            .fold(
+                              error =>
+                                throw new RuntimeException(
+                                  s"Invalid Ordered.tag: ${error.message}"
+                                ),
+                              txId => {
+                                result.complete(txId).discard
+                                logger.debug(s"Read back UUID $txId")
+                              },
+                            )
                         } catch {
                           case t: Throwable =>
                             logger.error("Error while parsing request", t)
+                            result.completeExceptionally(t).discard
                         }
                         txConsumer(result)
                       }

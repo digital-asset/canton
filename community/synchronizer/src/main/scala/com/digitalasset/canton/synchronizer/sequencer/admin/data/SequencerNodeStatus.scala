@@ -17,7 +17,6 @@ import com.digitalasset.canton.health.{
 import com.digitalasset.canton.logging.pretty.{
   Pretty,
   PrettyInstances,
-  PrettyPrinting,
   PrettyPrintingCompanion,
   PrettyPrintingFromCompanion,
   PrettyUtil,
@@ -59,23 +58,7 @@ final case class SequencerNodeStatus(
     mediator
   }
 
-  override protected def pretty: Pretty[SequencerNodeStatus] =
-    prettyOfString(_ =>
-      Seq(
-        s"Sequencer id: ${uid.toProtoPrimitive}",
-        s"Synchronizer id: ${psid.toProtoPrimitive}",
-        show"Uptime: $uptime",
-        s"Ports: ${portsString(ports)}",
-        s"Connected participants: ${multiline(connectedParticipants.map(_.toString))}",
-        s"Connected mediators: ${multiline(connectedMediators.map(_.toString))}",
-        show"Sequencer: $sequencer",
-        s"Accepts admin changes: ${admin.acceptsAdminChanges}",
-        s"details-extra: ${sequencer.details}",
-        s"Components: ${multiline(components.map(_.toString))}",
-        s"Version: ${version.fullVersion}",
-        s"Protocol version: $protocolVersion",
-      ).mkString(System.lineSeparator())
-    )
+  override def prettyCompanion: PrettyPrintingCompanion[SequencerNodeStatus] = SequencerNodeStatus
 
   def toSequencerStatusProto: sequencerV30.SequencerStatusResponse.SequencerStatusResponseStatus = {
 
@@ -99,13 +82,33 @@ final case class SequencerNodeStatus(
   }
 }
 
+object SequencerNodeStatus extends PrettyPrintingCompanion[SequencerNodeStatus] {
+  override protected val pretty: Pretty[SequencerNodeStatus] =
+    prettyOfString(status =>
+      Seq(
+        s"Sequencer id: ${status.uid.toProtoPrimitive}",
+        s"Synchronizer id: ${status.psid.toProtoPrimitive}",
+        show"Uptime: ${status.uptime}",
+        s"Ports: ${portsString(status.ports)}",
+        s"Connected participants: ${multiline(status.connectedParticipants.map(_.toString))}",
+        s"Connected mediators: ${multiline(status.connectedMediators.map(_.toString))}",
+        show"Sequencer: ${status.sequencer}",
+        s"Accepts admin changes: ${status.admin.acceptsAdminChanges}",
+        s"details-extra: ${status.sequencer.details}",
+        s"Components: ${multiline(status.components.map(_.toString))}",
+        s"Version: ${status.version.fullVersion}",
+        s"Protocol version: ${status.protocolVersion}",
+      ).mkString(System.lineSeparator())
+    )
+}
+
 /** Health status of the sequencer component itself.
   * @param isActive
   *   implementation specific flag indicating whether the sequencer is active
   */
 final case class SequencerHealthStatus(isActive: Boolean, details: Option[String] = None)
     extends ToComponentHealthState
-    with PrettyPrinting {
+    with PrettyPrintingFromCompanion {
   def toProtoV30: sequencerV30.SequencerHealthStatus =
     sequencerV30.SequencerHealthStatus(isActive, details)
 
@@ -114,11 +117,14 @@ final case class SequencerHealthStatus(isActive: Boolean, details: Option[String
   else
     ComponentHealthState.Failed(UnhealthyState(details))
 
-  override protected def pretty: Pretty[SequencerHealthStatus] =
-    SequencerHealthStatus.prettySequencerHealthStatus
+  override def prettyCompanion: PrettyPrintingCompanion[SequencerHealthStatus] =
+    SequencerHealthStatus
 }
 
-object SequencerHealthStatus extends PrettyUtil with ShowUtil {
+object SequencerHealthStatus
+    extends PrettyUtil
+    with ShowUtil
+    with PrettyPrintingCompanion[SequencerHealthStatus] {
   val shutdownStatus: SequencerHealthStatus =
     SequencerHealthStatus(isActive = false, details = Some("Sequencer is closed"))
 
@@ -128,7 +134,8 @@ object SequencerHealthStatus extends PrettyUtil with ShowUtil {
     Right(SequencerHealthStatus(statusP.active, statusP.details))
 
   implicit val implicitPrettyString: Pretty[String] = PrettyInstances.prettyString
-  implicit val prettySequencerHealthStatus: Pretty[SequencerHealthStatus] =
+
+  override protected val pretty: Pretty[SequencerHealthStatus] =
     prettyOfClass[SequencerHealthStatus](
       param("active", _.isActive),
       paramIfDefined("details", _.details.map(_.unquoted)),

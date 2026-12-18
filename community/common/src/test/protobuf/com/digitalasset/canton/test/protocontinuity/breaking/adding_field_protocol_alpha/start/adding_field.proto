@@ -1,0 +1,12 @@
+// Copyright (c) 2026 Digital Asset (Switzerland) GmbH and/or its affiliates. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+syntax = "proto3";
+
+package com.digitalasset.canton.test.protocontinuity.parsing.adding_field_protocol_alpha;
+
+import "scalapb/scalapb.proto";
+
+message ProtoStable {
+  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.StableProtoVersion";
+}

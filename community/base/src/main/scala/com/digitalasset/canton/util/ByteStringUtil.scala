@@ -5,6 +5,7 @@ package com.digitalasset.canton.util
 
 import cats.Order
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
 import com.digitalasset.canton.serialization.{
   DefaultDeserializationError,
@@ -30,7 +31,7 @@ object ByteStringUtil {
         if (iterX.hasNext) {
           if (iterY.hasNext) {
             val cmp = iterX.next().compareTo(iterY.next())
-            if (cmp == 0) go() else cmp
+            if (cmp === 0) go() else cmp
           } else 1
         } else if (iterY.hasNext) -1
         else 0
@@ -65,19 +66,19 @@ object ByteStringUtil {
       .catchNonFatal {
         // Negative values signal an unknown content size (absent from the frame header); clamp
         // to 0 so that the decompress call below fails cleanly on non-empty content.
-        val declaredSize = Zstd.getFrameContentSize(input).max(0L)
-        if (declaredSize > limit.toLong)
-          Left(maxBytesExceededError(limit))
+        val size = Zstd.getFrameContentSize(input).max(0L)
+        if (size > limit.toLong)
+          Left(maxBytesExceededError(size, limit))
         else
-          Right(ByteString.copyFrom(Zstd.decompress(input, declaredSize.toInt)))
+          Right(ByteString.copyFrom(Zstd.decompress(input, size.toInt)))
       }
       .leftMap(errorMapping)
       .flatten
   }
 
-  def maxBytesExceededError(limit: Int): MaxByteToDecompressExceeded =
+  def maxBytesExceededError(size: Long, limit: Int): MaxByteToDecompressExceeded =
     MaxByteToDecompressExceeded(
-      s"Max bytes to decompress is exceeded. The limit is $limit bytes."
+      s"Max bytes to decompress is exceeded. The size is $size bytes and the limit is $limit bytes."
     )
 
   /** Copies `n` bytes from in to out. Returns false if the input contained more than `n` bytes.
@@ -127,13 +128,13 @@ object ByteStringUtil {
   /** Based on the final size we either truncate the bytes to fit in that size or pad with 0s
     */
   def padOrTruncate(bytes: ByteString, finalSize: NonNegativeInt): ByteString =
-    if (finalSize == NonNegativeInt.zero)
+    if (finalSize === NonNegativeInt.zero)
       ByteString.EMPTY
     else {
       val padSize = finalSize.value - bytes.size()
       if (padSize > 0)
         bytes.concat(ByteString.copyFrom(new Array[Byte](padSize)))
-      else if (padSize == 0) bytes
+      else if (padSize === 0) bytes
       else bytes.substring(0, bytes.size() + padSize)
     }
 

@@ -4,7 +4,7 @@
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.mempool
 
 import com.digitalasset.canton.BaseTest
-import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
+import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, PositiveInt}
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.synchronizer.block.BlockFormat
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.OrderingRequest
@@ -38,7 +38,11 @@ class MempoolStateTest extends AnyWordSpec with BaseTest {
   private def newSpan(): Span =
     NoReportingTracerProvider.tracer.spanBuilder("test").startSpan()
 
-  private def newState(): MempoolState = new MempoolState(weakQuorum = 1)
+  private def newState(
+      maxQueueSize: Int = 100,
+      maxQueueBytes: PositiveInt = PositiveInt.tryCreate(1000),
+  ): MempoolState =
+    new MempoolState(weakQuorum = 1, maxQueueSize = maxQueueSize, maxQueueBytes = maxQueueBytes)
 
   "dequeueForBatch" when {
 
@@ -275,6 +279,53 @@ class MempoolStateTest extends AnyWordSpec with BaseTest {
         state.receivedOrderRequests shouldBe empty
         e4Span.isRecording shouldBe false
       }
+    }
+  }
+
+  "enqueueRequest" should {
+    "reject a request that would exceed the byte limit, keeping the queue unchanged" in {
+      val state = newState(maxQueueBytes = PositiveInt.tryCreate(5))
+      val a = orderRequest(3, messageId = "a")
+      val c = orderRequest(2, messageId = "c")
+
+      state.enqueueRequest(a, newSpan()) shouldBe true
+      state.enqueueRequest(orderRequest(3, messageId = "b"), newSpan()) shouldBe false
+      state.enqueueRequest(c, newSpan()) shouldBe true
+
+      state.receivedOrderRequests.map(_.orderRequest) shouldBe Seq(a, c)
+      state.queuedBytes shouldBe 5L
+    }
+
+    "reject a request that would exceed the count limit" in {
+      val state = newState(maxQueueSize = 1)
+      val a = orderRequest(1, messageId = "a")
+
+      state.enqueueRequest(a, newSpan()) shouldBe true
+      state.enqueueRequest(orderRequest(1, messageId = "b"), newSpan()) shouldBe false
+
+      state.receivedOrderRequests.map(_.orderRequest) shouldBe Seq(a)
+      state.queuedBytes shouldBe 1L
+    }
+  }
+
+  "queuedBytes" should {
+    "track enqueued requests and be released by every kind of dequeue" in {
+      val state = newState()
+      state.queuedBytes shouldBe 0L
+
+      state.enqueueRequest(orderRequest(2, maxSequencingTime = Some(T)), newSpan()) // expired
+      state.enqueueRequest(orderRequest(20), newSpan()) // oversized
+      state.enqueueRequest(orderRequest(3), newSpan()) // batched
+      state.enqueueRequest(orderRequest(4), newSpan()) // left over
+      state.queuedBytes shouldBe 29L
+
+      state.updateLatestKnownSequencingTime(T)
+      state.dequeueForBatch(1, NonNegativeInt.tryCreate(8)) should have size 1
+      state.receivedOrderRequests should have size 1
+      state.queuedBytes shouldBe 4L
+
+      state.dequeueForBatch(1, generousBytes) should have size 1
+      state.queuedBytes shouldBe 0L
     }
   }
 }

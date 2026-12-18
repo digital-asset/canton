@@ -18,10 +18,12 @@ import org.scalatest.Inside
 import org.scalatest.freespec.AnyFreeSpec
 import org.scalatest.matchers.should.Matchers
 
+import scala.annotation.nowarn
 import scala.collection.immutable.ArraySeq
 import scala.util.{Failure, Success}
 
 // unpack_template behaves like fetch_template but skips the activeness and authorization checks.
+@nowarn("msg=match may not be exhaustive")
 class UnpackTest extends AnyFreeSpec with Matchers with Inside with SuppressingLogging {
 
   import EvalHelpers.*

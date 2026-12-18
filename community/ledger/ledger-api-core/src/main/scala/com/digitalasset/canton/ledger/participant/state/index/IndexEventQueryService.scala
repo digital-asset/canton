@@ -4,7 +4,7 @@
 package com.digitalasset.canton.ledger.participant.state.index
 
 import com.daml.ledger.api.v2.event_query_service.GetEventsByContractIdResponse
-import com.digitalasset.canton.ledger.api.EventFormat
+import com.digitalasset.canton.ledger.api.{EventFormat, TemplatePartyFilter}
 import com.digitalasset.canton.logging.LoggingContextWithTrace
 import com.digitalasset.daml.lf.value.Value.ContractId
 
@@ -17,15 +17,6 @@ trait IndexEventQueryService extends LedgerEndService {
 
   def getEventsByContractId(
       contractId: ContractId,
-      eventFormat: EventFormat,
+      eventFormat: EventFormat[TemplatePartyFilter],
   )(implicit loggingContext: LoggingContextWithTrace): Future[GetEventsByContractIdResponse]
-
-  // TODO(i16065): Re-enable getEventsByContractKey tests
-//  def getEventsByContractKey(
-//      contractKey: Value,
-//      templateId: Ref.Identifier,
-//      requestingParties: Set[Ref.Party],
-//      endExclusiveSeqId: Option[Long],
-//  )(implicit loggingContext: LoggingContextWithTrace): Future[GetEventsByContractKeyResponse]
-
 }

@@ -13,12 +13,9 @@ import com.digitalasset.canton.crypto.{
   CryptoPureApi,
   EncryptionPrivateKey,
   EncryptionPublicKey,
-  Fingerprint,
   KeyPurpose,
   SecureRandomness,
 }
-import com.digitalasset.canton.damltests.java.universal.UniversalContract
-import com.digitalasset.canton.data.ActionDescription.CreateActionDescription
 import com.digitalasset.canton.examples.java.iou.{Amount, Iou}
 import com.digitalasset.canton.integration.bootstrap.{
   NetworkBootstrapper,
@@ -38,18 +35,16 @@ import com.digitalasset.canton.integration.{
   SharedEnvironment,
 }
 import com.digitalasset.canton.logging.{LogEntry, SuppressionRule}
-import com.digitalasset.canton.participant.ledger.api.client.JavaDecodeUtil
 import com.digitalasset.canton.protocol.LocalRejectError.MalformedRejects
-import com.digitalasset.canton.protocol.ViewHash
 import com.digitalasset.canton.protocol.messages.EncryptedViewMessage
 import com.digitalasset.canton.synchronizer.config.SynchronizerParametersConfig
 import com.digitalasset.canton.synchronizer.sequencer.HasProgrammableSequencer
 import com.digitalasset.canton.util.MaliciousParticipantNode
 import com.digitalasset.canton.version.ProtocolVersion
-import com.google.protobuf.ByteString
+import com.digitalasset.nonempty.NonEmptyUtil
 import org.slf4j.event.Level
 
-import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
+import java.util.concurrent.atomic.AtomicReference
 import scala.jdk.CollectionConverters.*
 
 trait LedgerTransparencyIntegrationTest
@@ -231,17 +226,28 @@ trait LedgerTransparencyIntegrationTest
           ),
         )
 
-        val bogusRecipientKey = Fingerprint.tryFromString("Nudelsuppe")
-        val bogusCiphertext = ByteString.fromHex("DEADBEEFDEADBEEFDEADBEEFDEADBEEF")
+        // Encryption key of participant2, to encrypt a different randomness for it
+        val participant2KeyId = participant2.keys.public
+          .list(filterPurpose = Set(KeyPurpose.Encryption))
+          .loneElement
+          .id
+        val participant2PublicKey = CryptoKeyPair
+          .fromTrustedByteString(participant2.keys.secret.download(participant2KeyId))
+          .valueOrFail(s"parsing of encryption key pair of $participant2")
+          .publicKey
+          .asInstanceOf[EncryptionPublicKey]
+
         val ciphertextMismatchReason =
-          "Re-encrypted ciphertext does not match the view ciphertext"
-        val missingKeyReason =
-          s"No encryption key found for recipient key ID $bogusRecipientKey"
+          "Re-encrypted randomness does not match the encrypted randomness"
+        // The other participants fail the transparency check against the replaced entry.
         val malformedPayloadRegex =
-          raw"Rejected transaction due to malformed payload within views List\(TransparencyCheckError\(.+(?:$ciphertextMismatchReason|$missingKeyReason).+for message with hash\(es\).+"
+          raw"Rejected transaction due to malformed payload within views List\(TransparencyCheckError\(.+$ciphertextMismatchReason.+for message with hash\(es\).+"
         val decryptionErrorRegex =
-          raw"Decryption error: TransparencyCheckError\(.+(?:$ciphertextMismatchReason|$missingKeyReason).+for message with hash\(es\).+"
-        val rootViewIndex = new AtomicInteger(0)
+          raw"Decryption error: TransparencyCheckError\(.+$ciphertextMismatchReason.+for message with hash\(es\).+"
+        // The participant owning the replaced entry decrypts it without errors (so it does not
+        // crash), but gets a different randomness, so it fails to decrypt the view.
+        val ownerDecryptionFailureRegex =
+          raw"(?:Rejected transaction due to malformed payload within views|Decryption error:) .*SymmetricDecryptError.*"
 
         val (_, events) =
           loggerFactory.assertEventuallyLogsSeq(SuppressionRule.LevelAndAbove(Level.WARN))(
@@ -251,16 +257,39 @@ trait LedgerTransparencyIntegrationTest
                   commandsWithMetadata,
                   envelopeInterceptor = envelope => {
                     envelope.protocolMessage match {
-                      case v @ EncryptedViewMessage(_, _, rand, _, _, _) =>
-                        val mutatedRandomness = rootViewIndex.getAndIncrement() match {
-                          case 0 =>
-                            rand ++ Seq(rand.head1.copy(ciphertext = bogusCiphertext))
-                          case 1 =>
-                            rand ++ Seq(
-                              rand.head1.copy[SecureRandomness](encryptedFor = bogusRecipientKey)
-                            )
-                          case _ => rand
-                        }
+                      case v @ EncryptedViewMessage(
+                            _,
+                            _,
+                            viewEncryptionKeyRandomness,
+                            _,
+                            _,
+                            _,
+                            _,
+                          ) =>
+                        // Entries after the first one for a participant's key are ignored, so we
+                        // replace participant2's first entry with a valid encryption of a different
+                        // randomness.
+                        val otherRandomness = pureCrypto.generateSecureRandomness(
+                          EncryptedViewMessage.computeRandomnessLength(pureCrypto)
+                        )
+                        val entries = viewEncryptionKeyRandomness.forgetNE
+                        val participant2EntryIndex =
+                          entries.indexWhere(_.encryptedFor == participant2KeyId)
+                        // Same key and algorithm spec as the original entry: the result is a valid
+                        // entry for participant2, so it decrypts without error, but it yields a
+                        // randomness that does not match the one the view was encrypted with.
+                        // Deterministic encryption makes participant1's transparency check fail.
+                        val replacedEntry = pureCrypto
+                          .encryptDeterministicWith(
+                            otherRandomness,
+                            participant2PublicKey,
+                            viewEncryptionKeyRandomness.head1.encryptionAlgorithmSpec,
+                          )
+                          .valueOrFail("encrypt a different randomness")
+                        val mutatedRandomness =
+                          NonEmptyUtil.fromUnsafe(
+                            entries.updated(participant2EntryIndex, replacedEntry)
+                          )
                         envelope.copy(
                           protocolMessage = v.copy(viewEncryptionKeyRandomness = mutatedRandomness)
                         )
@@ -274,9 +303,7 @@ trait LedgerTransparencyIntegrationTest
               mustContainWithClue = Seq(
                 (
                   le => {
-                    le.loggerName should (
-                      include("participant=participant1") or include("participant=participant2")
-                    )
+                    le.loggerName should include("participant=participant1")
                     le.shouldBeCantonErrorCode(MalformedRejects.Payloads)
                     assertMatchesNormalizedRegex(
                       le.warningMessage,
@@ -287,168 +314,7 @@ trait LedgerTransparencyIntegrationTest
                 ),
                 (
                   le => {
-                    le.loggerName should (
-                      include("participant=participant1") or include("participant=participant2")
-                    )
-                    assertMatchesNormalizedRegex(
-                      le.warningMessage,
-                      decryptionErrorRegex,
-                    )
-                  },
-                  "decryption error",
-                ),
-              )
-            ),
-          )
-        events.assertNoTransactions()
-      }
-
-    // Tree shape used below:
-    //
-    //                 Transaction
-    //                /     |     \
-    //               /      |      \
-    //           View(#0) View(#2) View(#3)
-    //              |
-    //           View(#1)
-    //
-    // View details:
-    //   - #0 root view: UniversalContract.exerciseReplace(...)
-    //   - #1 nested subview: the child view whose transparency-check data we corrupt below
-    //   - #2 root view: Iou.create(300)
-    //   - #3 root view: Iou.create(400)
-    //
-    // Invalidating the nested subview should invalidate #0. We also invalidate one of the
-    // other IOU root views (#2). The transaction as a whole is rejected.
-    "propagates transparency-check failures from nested subviews" onlyRunWithOrGreaterThan
-      ProtocolVersion.transparencyAndCiphertextId in { implicit env =>
-        import env.*
-
-        def createIou(amount: Int) =
-          new Iou(
-            participant1.adminParty.toProtoPrimitive,
-            participant2.adminParty.toProtoPrimitive,
-            new Amount(amount.toBigDecimal, "USD"),
-            List.empty.asJava,
-          ).create.commands.asScala.toSeq
-
-        // only participant2 will receive the view for the universal contract
-        val createUniversalCmd = new UniversalContract(
-          List(participant2.adminParty.toProtoPrimitive).asJava,
-          List.empty.asJava,
-          List.empty.asJava,
-          List(participant2.adminParty.toProtoPrimitive).asJava,
-        ).create.commands.overridePackageId(UniversalContract.PACKAGE_ID).asScala.toSeq
-
-        val universalCid = JavaDecodeUtil
-          .decodeAllCreated(UniversalContract.COMPANION)(
-            participant2.ledger_api.javaapi.commands.submit(
-              Seq(participant2.adminParty),
-              createUniversalCmd,
-            )
-          )
-          .loneElement
-          .id
-
-        val replaceCmd = universalCid
-          .exerciseReplace(
-            List(participant2.adminParty.toProtoPrimitive).asJava,
-            List.empty.asJava,
-            List(participant1.adminParty.toProtoPrimitive).asJava,
-            List(participant1.adminParty.toProtoPrimitive).asJava,
-            List.empty.asJava,
-          )
-          .commands
-          .overridePackageId(UniversalContract.PACKAGE_ID)
-          .asScala
-          .toSeq
-
-        val bogusCiphertext = ByteString.fromHex("DEADBEEFDEADBEEFDEADBEEFDEADBEEF")
-        val ciphertextMismatchReason =
-          "Re-encrypted ciphertext does not match the view ciphertext"
-        val malformedPayloadRegex =
-          raw"Rejected transaction due to malformed payload within views List\(TransparencyCheckError\(.+$ciphertextMismatchReason.+for message with hash\(es\).+"
-        val decryptionErrorRegex =
-          raw"Decryption error: TransparencyCheckError\(.+$ciphertextMismatchReason.+for message with hash\(es\).+"
-
-        // Add extra root views to make the transaction larger while still containing subviews.
-        val complexTxCommands = replaceCmd ++ createIou(300) ++ createIou(400)
-
-        val commandsWithMetadata = CommandsWithMetadata(
-          actAs = Seq(participant2.adminParty),
-          commands = complexTxCommands.map(c =>
-            com.daml.ledger.api.v2.commands.Command.fromJavaProto(c.toProtoCommand)
-          ),
-        )
-
-        var childViewHashRef = Option.empty[ViewHash]
-        var iouRootViewHashRef = Option.empty[ViewHash]
-
-        val (_, events) =
-          loggerFactory.assertEventuallyLogsSeq(SuppressionRule.LevelAndAbove(Level.WARN))(
-            trackingLedgerEvents(participants.all, Seq.empty) {
-              maliciousP2
-                .submitCommand(
-                  commandsWithMetadata,
-                  transactionTreeInterceptor = tree => {
-                    childViewHashRef = tree.allTransactionViewTrees.collectFirst {
-                      case tvt if !tvt.isTopLevel => tvt.viewHash
-                    }
-
-                    // pick one of the IOUs
-                    iouRootViewHashRef = tree.allTransactionViewTrees.collectFirst {
-                      case tvt
-                          if tvt.isTopLevel &&
-                            tvt.viewParticipantData.actionDescription
-                              .isInstanceOf[CreateActionDescription] &&
-                            tvt.viewParticipantData.createdCore.headOption
-                              .exists(_.contract.inst.templateId.toString.contains(":Iou:Iou")) =>
-                        tvt.viewHash
-                    }
-                    tree
-                  },
-                  envelopeInterceptor = envelope => {
-                    envelope.protocolMessage match {
-                      case v @ EncryptedViewMessage(_, _, rand, _, _, _)
-                          if childViewHashRef.contains(v.viewHashes.head1) =>
-                        envelope.copy(
-                          protocolMessage = v.copy(viewEncryptionKeyRandomness =
-                            rand ++ Seq(rand.head1.copy(ciphertext = bogusCiphertext))
-                          )
-                        )
-                      case v @ EncryptedViewMessage(_, _, rand, _, _, _)
-                          if iouRootViewHashRef.contains(v.viewHashes.head1) =>
-                        envelope.copy(
-                          protocolMessage = v.copy(viewEncryptionKeyRandomness =
-                            rand ++ Seq(rand.head1.copy(ciphertext = bogusCiphertext))
-                          )
-                        )
-                      case _ => envelope
-                    }
-                  },
-                )
-                .futureValueUS
-            },
-            LogEntry.assertLogSeq(
-              mustContainWithClue = Seq(
-                (
-                  le => {
-                    le.loggerName should (
-                      include("participant=participant1") or include("participant=participant2")
-                    )
-                    le.shouldBeCantonErrorCode(MalformedRejects.Payloads)
-                    assertMatchesNormalizedRegex(
-                      le.warningMessage,
-                      malformedPayloadRegex,
-                    )
-                  },
-                  "malformed entry",
-                ),
-                (
-                  le => {
-                    le.loggerName should (
-                      include("participant=participant1") or include("participant=participant2")
-                    )
+                    le.loggerName should include("participant=participant1")
                     assertMatchesNormalizedRegex(
                       le.warningMessage,
                       decryptionErrorRegex,
@@ -459,11 +325,12 @@ trait LedgerTransparencyIntegrationTest
                 (
                   le => {
                     le.loggerName should include("participant=participant2")
-                    le.warningMessage should include(
-                      "is invalid because a subview is invalid"
+                    assertMatchesNormalizedRegex(
+                      le.warningMessage,
+                      ownerDecryptionFailureRegex,
                     )
                   },
-                  "invalid parent view",
+                  "decryption failure for participant2 owning the replaced entry",
                 ),
               )
             ),

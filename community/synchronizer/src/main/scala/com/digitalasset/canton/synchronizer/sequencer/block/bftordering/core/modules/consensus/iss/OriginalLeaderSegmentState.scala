@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.data.EpochStore.Block
@@ -17,6 +18,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.ordering.iss.BlockMetadata
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.ConsensusSegment.ConsensusMessage.Commit
 import com.digitalasset.canton.tracing.TraceContext
+import com.google.common.annotations.VisibleForTesting
 
 import scala.collection.mutable
 
@@ -53,7 +55,7 @@ class OriginalLeaderSegmentState(
     new BlockedProgressDetector(
       state.segment,
       epoch.segments
-        .filterNot(_.originalLeader == state.leader)
+        .filterNot(_.originalLeader === state.leader)
         .map(s => s.originalLeader -> s)
         .toMap,
       isBlockComplete,
@@ -84,8 +86,11 @@ class OriginalLeaderSegmentState(
   // `true` whenever at least one ordered block's CommitCertificate has a ViewNumber > 0,
   //  indicating that this segment has undergone a view change and thus cannot accept new proposals anymore.
   @SuppressWarnings(Array("org.wartremover.warts.Var"))
-  private var observedOrderedBlockWithNonZeroView =
-    initialCompletedBlocks.exists(_.commitCertificate.prePrepare.message.viewNumber > 0)
+  @VisibleForTesting
+  private[iss] var observedOrderedBlockWithNonZeroView =
+    initialCompletedBlocks.exists(
+      _.commitCertificate.commits.headOption.exists(_.message.viewNumber > 0)
+    )
 
   // When we start working on a new block, we first ask availability for a proposal, at which point
   // it can respond with either a proposal or a message saying it does not have anything to propose at the moment.
@@ -124,7 +129,7 @@ class OriginalLeaderSegmentState(
       !waitingForAvailabilityResponse && // availability has already responded
       !viewChangeOccurred && // we haven't entered a view change ever in this epoch for our segment (view = 0)
       !observedOrderedBlockWithNonZeroView &&
-      (nextRelativeBlockToPropose == 0 || state.isBlockComplete(
+      (nextRelativeBlockToPropose === 0 || state.isBlockComplete(
         segment.slotNumbers(nextRelativeBlockToPropose - 1)
       )) // we finished processing the current slot
 
@@ -204,10 +209,12 @@ class OriginalLeaderSegmentState(
          s"absolute = $nextBlockToPropose)"
        else s"beyond segment end at block ${segment.slotNumbers.last1})")
 
-  def isNextSlotFirst: Boolean = nextRelativeBlockToPropose == 0
+  def isNextSlotFirst: Boolean = nextRelativeBlockToPropose === 0
 
   def nextBlockToPropose: BlockNumber = segment.slotNumbers(nextRelativeBlockToPropose)
 
+  // Determine if a commit certificate with viewNumber > 0 has been observed in this segment
+  // ViewNumber.First (0L) and ViewNumber.Invalid (-1L) are the cases where the flag stays false
   def observedOrderedBlock(view: ViewNumber): Unit =
     if (view > 0)
       observedOrderedBlockWithNonZeroView = true

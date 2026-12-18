@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.util
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 
@@ -103,7 +104,7 @@ object BisectUtil {
 
         override def completed(): Unit = {
           update()
-          if (counter.incrementAndGet() % report.value == 0) {
+          if (counter.incrementAndGet() % report.value === 0) {
             val str = measurements
               .get()
               .toSeq

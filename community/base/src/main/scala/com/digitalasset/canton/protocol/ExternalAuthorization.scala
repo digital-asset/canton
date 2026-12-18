@@ -106,7 +106,7 @@ object ExternalAuthorization
           authenticationsP,
           "authentications",
           pvv,
-          ValidationParam(ProtocolVersion.nextValidationBoundPV -> limits.maxActAs),
+          ValidationParam(ProtocolVersion.v38 -> limits.maxActAs),
         )((element, _) => fromProtoV30(pvv, element))
       hashingSchemeVersion <- HashingSchemeVersion.fromProtoV32(hashingSchemeVersionP)
       maxRecordTime <- maxRecordTimeP.traverse(CantonTimestamp.fromProtoPrimitive)

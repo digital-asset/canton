@@ -187,6 +187,17 @@ You can follow the process in the GHA
 
   You can reach out to Raf or Sören for guidance.
 
+### Clean up
+
+In the final part of the release process, a PR targeting main should be opened to:
+- add the release notes,
+- add the missing DB migrations,
+- update table ContinuityTestsVersionCap.
+
+In addition, for each `release-line-3.y` with y > 4 (because we are making a 3.4.4 patch release), a PR targeting `release-line-3.y` should be opened to:
+- add the release notes,
+- update table ContinuityTestsVersionCap.
+
 ## Snapshot release
 
 ### Creating a manual snapshot (Canton only)
@@ -266,6 +277,23 @@ If you need to restart from scratch, check the following before starting the pro
 
 - Release branch (`release-3.4.4`) does not exist on GitHub.
 
+## Maven Central publish failed or timed out
+
+The Central Portal can report `PUBLISHING` for more than an hour, so a publish step can time out.
+Check before you re-run:
+
+- Open the log of the failed run. Find the last line `current state: ...` and the line `Timed out waiting for deployment <id>`.
+- Open `https://repo1.maven.org/maven2/com/digitalasset/canton/canton-api/<version>/` and
+  `https://repo1.maven.org/maven2/com/daml/util-observability_2.13/<version>/`.
+- If both are public, the publish worked. A re-run skips Maven Central and runs the steps after it.
+- If a deployment is still `PUBLISHING` and the files are not public, wait. A re-run can fail with
+  `currently being published in another deployment`.
+
+The `Update main after release` job runs only if `Publish Libraries` and `Publish Release` are both green.
+If it did not run but the artifacts are public, run `RELEASE_TAG=v<version> release/propose.sh finish_release_process` by hand.
+Without `CI` set, the script pushes the branch `update-main-for-<version>` but does not open the PR.
+Open the PR from that branch to `main` yourself.
+
 # Making a patch release for 2.3
 
 The tooling for the release on the 2.3 line is less polished than for recent release lines.
@@ -286,8 +314,12 @@ First, create and merge a PR to bump Daml.
 - Updates in `community/common/src/main/scala/com/digitalasset/canton/version/CantonVersion.scala`
     - Add two new versions in `ReleaseVersion` (stable release and next snapshot).
     - Add two mappings in `CantonVersion`
-- Push into a branch and run manual job `manual_update_canton_build_docker_image`
-- TODO checker will fail and the automated build should be cancelled to first have the build Docker image ready
+- For the legacy CircleCI build, push into a branch and run manual job `manual_update_canton_build_docker_image`.
+  The TODO checker will fail and the automated build should be cancelled to first have the build Docker image ready.
+  This step is not needed for GitHub Actions, which does not use `canton-build`.
+- The GHA workflow `manual_update_query_stats_postgres_image.yml` updates only the query-stats Postgres image,
+  not the Daml SDK or the build environment. Run it on a non-main branch only when updating that image;
+  see [the CI image instructions](../../.ci/README.md#updating-the-query-stats-postgres-image).
 - Merge the PR in the `release-line-2.3`
 
 ## Release
@@ -309,4 +341,3 @@ First, create and merge a PR to bump Daml.
 - It makes sense to check the following release sensitive still test pass on `main`:
   - `ConfigContinuityReaderTest`
   - `ProtobufCompatibilityReaderTest`
-

@@ -129,8 +129,9 @@ class RichTrafficServiceClient(
       timeout = accountLookupTimeout.duration,
       logger = logger,
       logPolicy = RichTrafficServiceClient.doNotLogTeaErrors,
-      // Even a bare UNAVAILABLE can arrive after TEA stored the submission, so a retry could report a false conflict.
-      retryPolicy = CantonGrpcUtil.RetryPolicy.noRetry,
+      // TEA returns success for a repeated registration id, so a retry can't report a false
+      // conflict.
+      retryPolicy = RichTrafficServiceClient.retryRegistration,
     )
 
   def releaseSubmission(
@@ -144,7 +145,50 @@ class RichTrafficServiceClient(
       timeout = accountLookupTimeout.duration,
       logger = logger,
       logPolicy = RichTrafficServiceClient.doNotLogTeaErrors,
-      // The delete matches the registration time, so a retry can't remove a newer correlation.
+      // The delete matches the registration id, so a retry can't remove a newer correlation.
+      retryPolicy = RichTrafficServiceClient.retryUnlessClientGaveUp,
+    )
+
+  def checkEstimatedCost(
+      request: CheckEstimatedCostRequest
+  )(implicit
+      traceContext: TraceContext
+  ): EitherT[FutureUnlessShutdown, GrpcError, CheckEstimatedCostResponse] =
+    CantonGrpcUtil.sendGrpcRequest(submissionAccountingClient, serverName)(
+      _.checkEstimatedCost(request),
+      requestDescription = "check-estimated-cost",
+      timeout = accountLookupTimeout.duration,
+      logger = logger,
+      logPolicy = RichTrafficServiceClient.doNotLogTeaErrors,
+      retryPolicy = RichTrafficServiceClient.retryUnlessClientGaveUp,
+    )
+
+  def createRoutingBudget(
+      request: CreateRoutingBudgetRequest
+  )(implicit
+      traceContext: TraceContext
+  ): EitherT[FutureUnlessShutdown, GrpcError, CreateRoutingBudgetResponse] =
+    CantonGrpcUtil.sendGrpcRequest(submissionAccountingClient, serverName)(
+      _.createRoutingBudget(request),
+      requestDescription = "create-routing-budget",
+      timeout = accountLookupTimeout.duration,
+      logger = logger,
+      logPolicy = RichTrafficServiceClient.doNotLogTeaErrors,
+      // TEA returns success for an existing budget id, so a retry doesn't count the budget twice.
+      retryPolicy = RichTrafficServiceClient.retryUnlessClientGaveUp,
+    )
+
+  def releaseRoutingBudget(
+      request: ReleaseRoutingBudgetRequest
+  )(implicit
+      traceContext: TraceContext
+  ): EitherT[FutureUnlessShutdown, GrpcError, ReleaseRoutingBudgetResponse] =
+    CantonGrpcUtil.sendGrpcRequest(submissionAccountingClient, serverName)(
+      _.releaseRoutingBudget(request),
+      requestDescription = "release-routing-budget",
+      timeout = accountLookupTimeout.duration,
+      logger = logger,
+      logPolicy = RichTrafficServiceClient.doNotLogTeaErrors,
       retryPolicy = RichTrafficServiceClient.retryUnlessClientGaveUp,
     )
 }
@@ -155,6 +199,13 @@ object RichTrafficServiceClient {
     case _: GrpcError.GrpcClientGaveUp => false
     case other => other.retry
   }
+
+  // A conflict may only be cleared at pruning, so we return it at once and let the Ledger API client retry.
+  private def retryRegistration(error: GrpcError): Boolean =
+    retryUnlessClientGaveUp(error) &&
+      !error.decodedCantonError.exists(
+        _.code.id == TrafficEnforcementErrors.CorrelationConflict.id
+      )
 
   private def isFromTrafficService(error: GrpcError): Boolean = error match {
     case _: GrpcError.GrpcClientError => true

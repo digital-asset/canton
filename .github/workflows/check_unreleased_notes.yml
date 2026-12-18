@@ -32,23 +32,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  pick_runner:
-    name: Pick runner
-    runs-on: ubuntu-latest
-    outputs:
-      runner: ${{ steps.pick_runner.outputs.runner }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-        with:
-          sparse-checkout: .github
-      - id: pick_runner
-        uses: ./.github/actions/utils/pick_runner
-
   check-unreleased:
     name: Require UNRELEASED.md update
-    needs: pick_runner
-    runs-on: ${{ needs.pick_runner.outputs.runner }}
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       # write so same-repo PRs can post the sticky comment (fork PRs are read-only

@@ -6,7 +6,7 @@ package com.digitalasset.canton.http.json.v2
 import com.daml.ledger.api.v2.admin.package_management_service
 import com.daml.ledger.api.v2.admin.package_management_service.UploadDarFileResponse
 import com.daml.ledger.api.v2.{package_reference, package_service}
-import com.digitalasset.canton.auth.{AuthInterceptor, Authorizer, RequiredClaim}
+import com.digitalasset.canton.auth.{AuthInterceptor, Authorizer}
 import com.digitalasset.canton.http.json.v2.CirceRelaxedCodec.deriveRelaxedCodec
 import com.digitalasset.canton.http.json.v2.Endpoints.{CallerContext, TracedInput}
 import com.digitalasset.canton.http.json.v2.JsSchema.DirectScalaPbRwImplicits.*
@@ -17,6 +17,7 @@ import com.digitalasset.canton.http.json.v2.JsSchema.{
   stringEncoderForEnum,
   stringSchemaForEnum,
 }
+import com.digitalasset.canton.ledger.api.auth.RequiredClaims
 import com.digitalasset.canton.ledger.client.services.admin.PackageManagementClient
 import com.digitalasset.canton.ledger.client.services.pkg.PackageClient
 import com.digitalasset.canton.ledger.error.groups.RequestValidationErrors.InvalidArgument
@@ -67,22 +68,22 @@ class JsPackageService(
   def endpoints() =
     List(
       // TODO(#27556): Extract validateDar and uploadDar in a separate service (JsDarService)
-      // Check the admin claim before reading the body. The gRPC Ledger API would only check it
+      // Check `packages:write` before reading the body. The gRPC Ledger API would only check it
       // after receiving the whole DAR (#37359).
       withRequiredClaims(
         JsPackageService.validateDar,
         validateDar,
-        RequiredClaim.Admin(),
+        RequiredClaims.validateDarFile[Unit]() *,
       ),
       withRequiredClaims(
         JsPackageService.uploadDar,
         upload,
-        RequiredClaim.Admin(),
+        RequiredClaims.uploadDarFile[Unit]() *,
       ),
       withRequiredClaims(
         JsPackageService.uploadDarOld,
         upload,
-        RequiredClaim.Admin(),
+        RequiredClaims.uploadDarFile[Unit]() *,
       ),
       withServerLogic(
         JsPackageService.listPackagesEndpoint,

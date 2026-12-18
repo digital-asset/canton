@@ -6,7 +6,10 @@ package com.digitalasset.canton.networking.grpc
 import com.daml.metrics.grpc.{DamlGrpcServerMetrics, GrpcMetricsServerInterceptor}
 import com.digitalasset.canton.config.{ActiveRequestLimitsConfig, ApiLoggingConfig}
 import com.digitalasset.canton.logging.NamedLoggerFactory
-import com.digitalasset.canton.networking.grpc.ratelimiting.ActiveRequestCounterInterceptor
+import com.digitalasset.canton.networking.grpc.ratelimiting.{
+  ActiveRequestCounterInterceptor,
+  IpAwareRateLimitInterceptor,
+}
 import com.digitalasset.canton.tracing.{TraceContextGrpc, TracingConfig}
 import io.grpc.ServerInterceptors.intercept
 import io.grpc.{ServerInterceptor, ServerServiceDefinition}
@@ -20,6 +23,8 @@ trait CantonServerInterceptors {
   ): ServerServiceDefinition
 
   def activeRequestCounter: Option[ActiveRequestCounterInterceptor]
+
+  def rateLimiter: Option[IpAwareRateLimitInterceptor]
 }
 
 class CantonCommunityServerInterceptors(
@@ -30,6 +35,7 @@ class CantonCommunityServerInterceptors(
     grpcMetrics: DamlGrpcServerMetrics,
     additionalInterceptors: Seq[ServerInterceptor] = Seq.empty,
     requestLimits: Option[ActiveRequestLimitsConfig],
+    override val rateLimiter: Option[IpAwareRateLimitInterceptor] = None,
 ) extends CantonServerInterceptors {
 
   override val activeRequestCounter: Option[ActiveRequestCounterInterceptor] = requestLimits.map {
@@ -73,6 +79,9 @@ class CantonCommunityServerInterceptors(
       intercept(service, limits)
     }
 
+  private def addRateLimitInterceptor(service: ServerServiceDefinition): ServerServiceDefinition =
+    rateLimiter.fold(service)(intercept(service, _))
+
   def addAllInterceptors(
       service: ServerServiceDefinition,
       withLogging: Boolean,
@@ -82,5 +91,8 @@ class CantonCommunityServerInterceptors(
       .pipe(addTraceContextInterceptor)
       .pipe(addMetricsInterceptor)
       .pipe(addLimitInterceptor)
+      // after addLimitInterceptor so that it runs before the active request counter, a rejected
+      // request must not take a slot from it, see IpAwareRateLimitInterceptor
+      .pipe(addRateLimitInterceptor)
       .pipe(s => additionalInterceptors.foldLeft(s)((acc, i) => intercept(acc, i)))
 }

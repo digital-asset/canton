@@ -6,6 +6,10 @@ on:
         description: GitHub Actions runner label
         required: true
         type: string
+      protocol_version:
+        description: "The protocol version to use for the test"
+        required: false
+        type: string
     secrets:
       DATADOG_API_KEY:
         required: true
@@ -38,30 +42,25 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
-        with: {fetch-depth: 0}
+        with: {fetch-depth: 1}
 
-      - name: Start Postgres container
-        id: start_postgres
-        uses: ./.github/actions/utils/postgres/start_postgres_container_standard
+      - name: Set Protocol Version
+        if: ${{ inputs.protocol_version != '' }}
+        uses: ./.github/actions/test/set_canton_protocol_version
         with:
-          shard-index: 0
+          protocol_version: ${{ inputs.protocol_version }}
 
-      - name: Allow automatic protocol version selection
+      - name: Set Automatic Protocol Version
+        if: ${{ inputs.protocol_version == '' }}
         uses: ./.github/actions/test/set_automatic_protocol_version
 
       - name: Run smoke tests
         uses: ./.github/actions/test/run_tests
         with:
-          command: dumpClassPath "community-app/testOnly *.SimplestPingBftOrderingIntegrationTestPostgres"
+          command: dumpClassPath "community-app/testOnly *.SimplestPingBftOrderingIntegrationTestH2"
           execution_context_size: "4"
           num_parallel_tasks: "1"
           num_test_buckets: "0"
-
-      - name: Stop Postgres container
-        if: always()
-        uses: ./.github/actions/utils/postgres/stop_postgres_container
-        with:
-          container-name: ${{ steps.start_postgres.outputs.container-name }}
 
   aggregate_shard_outputs:
     name: Aggregate Shard Outputs
@@ -71,5 +70,4 @@ jobs:
     with:
       caller_job: smoke_test
       shard_job_result: ${{ needs.smoke_test.result }}
-      runner: ${{ inputs.runner }}
-      protocol_version: ""
+      protocol_version: ${{ inputs.protocol_version }}

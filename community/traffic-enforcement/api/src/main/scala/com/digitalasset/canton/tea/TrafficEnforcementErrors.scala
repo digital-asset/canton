@@ -22,51 +22,151 @@ object TrafficEnforcementErrors extends TrafficEnforcementErrorGroup {
   sealed trait TrafficEnforcementError extends RpcError
 
   @Explanation(
-    "This error occurs if a Ledger API command submission cannot debit from the given local traffic account."
+    "This error occurs if a Ledger API command submission cannot debit from the given local traffic account," +
+      " because the account's balance minus the traffic reserved by its submissions in flight doesn't cover the cost."
   )
   @Resolution(
     "Inspect the error details, adapt your Ledger API submission or contact the participant operator for adjusting your account details." +
-      " The error metadata contains `account_id`, `balance` and `traffic_cost`."
+      " The error metadata contains `account_id`, `balance`, `reserved` and `traffic_cost`, and `credited` if the" +
+      " submission credits traffic to its own account."
   )
   object InsufficientBalance
       extends ErrorCode(
         id = "TRAFFIC_ACCOUNT_VALIDATION_FAILED",
         ErrorCategory.InvalidGivenCurrentSystemStateOther,
       ) {
-    final case class Reject(accountId: String, balance: Long, trafficCost: Long)(implicit
-        loggingContext: ErrorLoggingContext
+    final case class Reject(accountId: String, balance: Long, reserved: Long, trafficCost: Long)(
+        implicit loggingContext: ErrorLoggingContext
     ) extends DamlErrorWithDefiniteAnswer(
-          cause =
-            s"Insufficient balance ($balance) for actual traffic cost ($trafficCost) for account $accountId",
+          cause = s"Traffic cost $trafficCost exceeds the available balance " +
+            s"${balance - reserved} of account '$accountId' " +
+            s"(balance $balance minus $reserved reserved)",
           extraContext = Map(
             "account_id" -> accountId,
             "balance" -> balance,
+            "reserved" -> reserved,
             "traffic_cost" -> trafficCost,
           ),
         )
         with TrafficEnforcementError
 
-    final case class EstimateReject(accountId: String, balance: Long, estimatedCost: Long)(implicit
+    /** Like [[Reject]], for a submission whose own transaction credits `credited` to the account,
+      * which counted towards the cost but did not cover it.
+      */
+    final case class RejectWithCredit(
+        accountId: String,
+        balance: Long,
+        reserved: Long,
+        trafficCost: Long,
+        credited: Long,
+    )(implicit
         loggingContext: ErrorLoggingContext
     ) extends DamlErrorWithDefiniteAnswer(
-          cause =
-            s"Insufficient balance ($balance) for estimated traffic cost ($estimatedCost) for account $accountId",
+          cause = s"Traffic cost $trafficCost exceeds the available balance " +
+            s"${balance - reserved} of account '$accountId' plus the $credited " +
+            s"traffic the submission credits to it (balance $balance minus $reserved reserved)",
           extraContext = Map(
             "account_id" -> accountId,
             "balance" -> balance,
+            "reserved" -> reserved,
+            "traffic_cost" -> trafficCost,
+            "credited" -> credited,
+          ),
+        )
+        with TrafficEnforcementError
+
+    final case class EstimateReject(
+        accountId: String,
+        balance: Long,
+        reserved: Long,
+        estimatedCost: Long,
+    )(implicit
+        loggingContext: ErrorLoggingContext
+    ) extends DamlErrorWithDefiniteAnswer(
+          cause = s"Estimated traffic cost $estimatedCost exceeds the available balance " +
+            s"${balance - reserved} of account '$accountId' " +
+            s"(balance $balance minus $reserved reserved)",
+          extraContext = Map(
+            "account_id" -> accountId,
+            "balance" -> balance,
+            "reserved" -> reserved,
             "traffic_cost" -> estimatedCost,
+          ),
+        )
+        with TrafficEnforcementError
+
+    /** Like [[RejectWithCredit]], but for an estimated cost. */
+    final case class EstimateRejectWithCredit(
+        accountId: String,
+        balance: Long,
+        reserved: Long,
+        estimatedCost: Long,
+        credited: Long,
+    )(implicit
+        loggingContext: ErrorLoggingContext
+    ) extends DamlErrorWithDefiniteAnswer(
+          cause = s"Estimated traffic cost $estimatedCost exceeds the available balance " +
+            s"${balance - reserved} of account '$accountId' plus the $credited " +
+            s"traffic the submission credits to it (balance $balance minus $reserved reserved)",
+          extraContext = Map(
+            "account_id" -> accountId,
+            "balance" -> balance,
+            "reserved" -> reserved,
+            "traffic_cost" -> estimatedCost,
+            "credited" -> credited,
           ),
         )
         with TrafficEnforcementError
   }
 
   @Explanation(
-    "This error occurs if a Ledger API command submission has more than one actAs party" +
-      " and the participant is configured to reject such submissions under traffic enforcement."
+    "This error occurs if a Ledger API command submission credits enough traffic to its own account" +
+      " to cover its traffic cost, but the account's available balance minus the cost would be below" +
+      " the configured overdraft limit."
   )
   @Resolution(
-    "Submit the command with a single actAs party, or contact the participant operator to disable" +
-      " rejection of multi-party submissions under traffic enforcement."
+    "Raise the account's balance with a top-up paid for by another account, or, if self-funded " +
+      "purchases keep hitting the limit, the operator can raise " +
+      "traffic-accounting.traffic-enforcement-server.top-up.self-funded-purchases.max-overdraft." +
+      " The error metadata contains `account_id`, `balance`, `reserved`, `traffic_cost` and `max_overdraft`."
+  )
+  object OverdraftLimitExceeded
+      extends ErrorCode(
+        id = "TRAFFIC_ACCOUNT_OVERDRAFT_LIMIT_EXCEEDED",
+        ErrorCategory.InvalidGivenCurrentSystemStateOther,
+      ) {
+    final case class Reject(
+        accountId: String,
+        balance: Long,
+        reserved: Long,
+        trafficCost: Long,
+        maxOverdraft: Long,
+    )(implicit
+        loggingContext: ErrorLoggingContext
+    ) extends DamlErrorWithDefiniteAnswer(
+          cause = s"Traffic cost $trafficCost would take the available balance " +
+            s"${balance - reserved} of account '$accountId' to " +
+            s"${balance - reserved - trafficCost}, below the overdraft limit of " +
+            s"${-maxOverdraft} (balance $balance minus $reserved reserved)",
+          extraContext = Map(
+            "account_id" -> accountId,
+            "balance" -> balance,
+            "reserved" -> reserved,
+            "traffic_cost" -> trafficCost,
+            "max_overdraft" -> maxOverdraft,
+          ),
+        )
+        with TrafficEnforcementError
+  }
+
+  @Explanation(
+    "This error occurs if a Ledger API command submission has more than one actAs party and no" +
+      " account_id, and the participant is configured to reject such submissions under traffic" +
+      " enforcement."
+  )
+  @Resolution(
+    "Set account_id on the command to choose the traffic account to charge, or submit it with a" +
+      " single actAs party."
   )
   object MultiPartySubmissionRejected
       extends ErrorCode(
@@ -278,5 +378,6 @@ object TrafficEnforcementErrors extends TrafficEnforcementErrorGroup {
     UnsafeToPrune.id,
     TransientFailure.id,
     FatalFailure.id,
+    OverdraftLimitExceeded.id,
   )
 }

@@ -54,6 +54,10 @@ import com.digitalasset.canton.platform.store.dao.events.{
   FieldCompressionStrategy,
   LfValueSerialization,
 }
+import com.digitalasset.canton.platform.store.interning.{
+  MockStringInterning,
+  StringInternalizingBuilderForIndexing,
+}
 import com.digitalasset.canton.protocol.{
   ContractInstance,
   ExampleContractFactory,
@@ -96,6 +100,8 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
 
   // Shadow illegal definition in TransactionBuilder.Implicits
   implicit val defaultPackageId: Ref.PackageId = somePackageId
+  implicit val noOpBuilder: StringInternalizingBuilderForIndexing =
+    new MockStringInterning().internalizingBuilderForIndexing
 
   object TxBuilder {
     def apply(): NodeIdTransactionBuilder & TestNodeBuilder = new NodeIdTransactionBuilder
@@ -139,6 +145,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           is_transaction = true,
           trace_context = serializedEmptyTraceContext,
           traffic_cost = completionInfo.paidTrafficCost.value,
+          builder = noOpBuilder,
         )
       )
     }
@@ -180,6 +187,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           is_transaction = true,
           trace_context = serializedEmptyTraceContext,
           traffic_cost = completionInfo.paidTrafficCost.value,
+          builder = noOpBuilder,
         )
       )
     }
@@ -198,7 +206,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
         "Repair transaction is implicitly an ACS delta",
       )
       val updateName =
-        if (isRepairTransaction) classOf[state.Update.RepairTransactionAccepted].getSimpleName
+        if (isRepairTransaction) classOf[state.Update.RepairParticipantEventUpdate].getSimpleName
         else classOf[state.Update.SequencedTransactionAccepted].getSimpleName
       s"handle $updateName (single create node, isAcsDelta = $isAcsDelta)" in {
         val completionInfo = someCompletionInfo
@@ -230,14 +238,21 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
         val transaction = builder.buildCommitted()
         val update =
           if (isRepairTransaction)
-            state.Update.RepairTransactionAccepted(
-              transactionMeta = transactionMeta,
-              transactionInfo = state.Update.TransactionAccepted.TransactionInfo(transaction),
+            state.Update.RepairParticipantEventUpdate(
               updateId = updateId,
+              workflowId = transactionMeta.workflowId,
               synchronizerId = someSynchronizerId1,
               recordTime = someRecordTime,
+              events = Seq(
+                ParticipantEvent.Added(
+                  nodeId = createNodeId.index,
+                  contractInstance = someContractInfos(contract).persistedContractInstance,
+                  representativePackageId = someContractInfos(contract).representativePackageId,
+                  reassignmentCounter = 0L,
+                )
+              ),
+              category = PersistentParticipantEventUpdateCategory.AcsImportTxStyle,
               repairCounter = RepairCounter(1337),
-              contractInfos = Map(contract.contractId -> someContractInfos(contract)),
               traceContext = TraceContext.empty,
             )
           else
@@ -270,24 +285,30 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
             Option.when(!isRepairTransaction)(externalTransactionHash.unwrap.toByteArray),
           traffic_cost =
             Option.when(!isRepairTransaction)(someCompletionInfo.paidTrafficCost.value),
-          event_type = PersistentEventType.Create.asInt,
+          event_type =
+            if (isRepairTransaction) PersistentEventType.Add.asInt
+            else PersistentEventType.Create.asInt,
           event_sequential_id = 0,
           node_id = createNodeId.index,
-          additional_witnesses = Some(
+          additional_witnesses = Option.when(!isRepairTransaction)(
             if (isAcsDelta) Set.empty
             else Set("signatory1", "signatory2", "signatory3", "observer")
           ),
           source_synchronizer_id = None,
-          reassignment_counter = None,
+          reassignment_counter = if (isRepairTransaction) Some(0) else None,
           reassignment_id = None,
           representative_package_id =
             if (isRepairTransaction) someRepresentativePackageId
             else createNode.templateId.packageId,
-          participant_event_category = None,
+          participant_event_category =
+            if (isRepairTransaction)
+              Some(PersistentParticipantEventUpdateCategory.AcsImportTxStyle.asInt)
+            else None,
           notPersistedContractId = createNode.coid,
           internal_contract_id = 42L,
           create_key_hash = createNode.gkeyOpt.map(_.hash.toHexString),
           notPersistedContractKey = createNode.gkeyOpt,
+          builder = noOpBuilder,
         )
         val dtoCompletion = DbDto.CommandCompletion(
           completion_offset = someOffset.unwrap,
@@ -311,6 +332,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           traffic_cost = completionInfo.paidTrafficCost.value,
           transaction_hash =
             Option.when(!isRepairTransaction)(externalTransactionHash.unwrap.toByteArray),
+          builder = noOpBuilder,
         )
         val dtoTransactionMeta = DbDto.TransactionMeta(
           update_id = updateIdByteArray,
@@ -322,6 +344,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           event_sequential_id_last = 0,
           transaction_hash =
             Option.when(!isRepairTransaction)(externalTransactionHash.unwrap.toByteArray),
+          builder = noOpBuilder,
         )
 
         dtos.head shouldEqual dtoCreate
@@ -340,6 +363,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
                    templateIdWithPackageName(createNode),
                    "signatory1",
                    first_per_sequential_id = false,
+                   builder = noOpBuilder,
                  )
                ),
                DbDto.IdFilterActivateStakeholder(
@@ -348,6 +372,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
                    templateIdWithPackageName(createNode),
                    "signatory2",
                    first_per_sequential_id = false,
+                   builder = noOpBuilder,
                  )
                ),
                DbDto.IdFilterActivateStakeholder(
@@ -356,6 +381,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
                    templateIdWithPackageName(createNode),
                    "signatory3",
                    first_per_sequential_id = false,
+                   builder = noOpBuilder,
                  )
                ),
                DbDto
@@ -365,6 +391,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
                      templateIdWithPackageName(createNode),
                      "observer",
                      first_per_sequential_id = true,
+                     builder = noOpBuilder,
                    )
                  ),
              )
@@ -376,6 +403,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
                    templateIdWithPackageName(createNode),
                    "signatory1",
                    first_per_sequential_id = true,
+                   builder = noOpBuilder,
                  )
                ),
                DbDto.IdFilterActivateWitness(
@@ -384,6 +412,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
                    templateIdWithPackageName(createNode),
                    "signatory2",
                    first_per_sequential_id = false,
+                   builder = noOpBuilder,
                  )
                ),
                DbDto.IdFilterActivateWitness(
@@ -392,6 +421,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
                    templateIdWithPackageName(createNode),
                    "signatory3",
                    first_per_sequential_id = false,
+                   builder = noOpBuilder,
                  )
                ),
                DbDto.IdFilterActivateWitness(
@@ -400,6 +430,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
                    templateIdWithPackageName(createNode),
                    "observer",
                    first_per_sequential_id = false,
+                   builder = noOpBuilder,
                  )
                ),
              ))
@@ -493,6 +524,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
         package_id = None,
         ledger_effective_time = None,
         traffic_cost = Some(completionInfo.paidTrafficCost.value),
+        builder = noOpBuilder,
       )
       val dtoCompletion = DbDto.CommandCompletion(
         completion_offset = someOffset.unwrap,
@@ -515,6 +547,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
         trace_context = serializedEmptyTraceContext,
         traffic_cost = completionInfo.paidTrafficCost.value,
         transaction_hash = Some(externalTransactionHash.unwrap.toByteArray),
+        builder = noOpBuilder,
       )
       val dtoTransactionMeta = DbDto.TransactionMeta(
         update_id = updateIdByteArray,
@@ -525,6 +558,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
         event_sequential_id_first = 0,
         event_sequential_id_last = 0,
         transaction_hash = Some(externalTransactionHash.unwrap.toByteArray),
+        builder = noOpBuilder,
       )
 
       dtos.head shouldEqual dtoCreate
@@ -538,6 +572,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
               templateIdWithPackageName(createNode),
               "signatory1",
               first_per_sequential_id = false,
+              builder = noOpBuilder,
             )
           ),
           DbDto.IdFilterVariousWitness(
@@ -546,6 +581,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
               templateIdWithPackageName(createNode),
               "signatory2",
               first_per_sequential_id = false,
+              builder = noOpBuilder,
             )
           ),
           DbDto.IdFilterVariousWitness(
@@ -554,6 +590,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
               templateIdWithPackageName(createNode),
               "signatory3",
               first_per_sequential_id = false,
+              builder = noOpBuilder,
             )
           ),
           DbDto.IdFilterVariousWitness(
@@ -562,6 +599,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
               templateIdWithPackageName(createNode),
               "observer",
               first_per_sequential_id = true,
+              builder = noOpBuilder,
             )
           ),
         )
@@ -653,6 +691,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           stakeholders = Set("signatory", "observer"),
           ledger_effective_time = Some(transactionMeta.ledgerEffectiveTime.micros),
           notPersistedContractKey = exerciseNode.keyOpt.map(_.globalKey),
+          builder = noOpBuilder,
         )
       dtos(3) shouldEqual
         DbDto.CommandCompletion(
@@ -676,6 +715,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           trace_context = serializedEmptyTraceContext,
           traffic_cost = completionInfo.paidTrafficCost.value,
           transaction_hash = Some(externalTransactionHash.unwrap.toByteArray),
+          builder = noOpBuilder,
         )
       dtos(4) shouldEqual
         DbDto.TransactionMeta(
@@ -687,6 +727,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           event_sequential_id_first = 0,
           event_sequential_id_last = 0,
           transaction_hash = Some(externalTransactionHash.unwrap.toByteArray),
+          builder = noOpBuilder,
         )
 
       Set(dtos(1), dtos(2)) should contain theSameElementsAs
@@ -697,6 +738,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
               template_id = templateIdWithPackageName(exerciseNode),
               party_id = "signatory",
               first_per_sequential_id = false,
+              builder = noOpBuilder,
             )
           ),
           DbDto.IdFilterDeactivateStakeholder(
@@ -705,6 +747,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
               template_id = templateIdWithPackageName(exerciseNode),
               party_id = "observer",
               first_per_sequential_id = true,
+              builder = noOpBuilder,
             )
           ),
         )
@@ -784,6 +827,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           package_id = Some(exerciseNode.templateId.packageId),
           ledger_effective_time = Some(transactionMeta.ledgerEffectiveTime.micros),
           traffic_cost = Some(completionInfo.paidTrafficCost.value),
+          builder = noOpBuilder,
         )
       dtos(3) shouldEqual
         DbDto.CommandCompletion(
@@ -807,6 +851,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           trace_context = serializedEmptyTraceContext,
           traffic_cost = completionInfo.paidTrafficCost.value,
           transaction_hash = Some(externalTransactionHash.unwrap.toByteArray),
+          builder = noOpBuilder,
         )
       dtos(4) shouldEqual
         DbDto.TransactionMeta(
@@ -818,6 +863,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           event_sequential_id_first = 0,
           event_sequential_id_last = 0,
           transaction_hash = Some(externalTransactionHash.unwrap.toByteArray),
+          builder = noOpBuilder,
         )
 
       Set(dtos(1), dtos(2)) should contain theSameElementsAs
@@ -828,6 +874,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
               template_id = templateIdWithPackageName(exerciseNode),
               party_id = "signatory",
               first_per_sequential_id = true,
+              builder = noOpBuilder,
             )
           ),
           DbDto.IdFilterVariousWitness(
@@ -836,6 +883,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
               template_id = templateIdWithPackageName(exerciseNode),
               party_id = "observer",
               first_per_sequential_id = false,
+              builder = noOpBuilder,
             )
           ),
         )
@@ -916,6 +964,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           package_id = Some(exerciseNode.templateId.packageId),
           ledger_effective_time = Some(transactionMeta.ledgerEffectiveTime.micros),
           traffic_cost = Some(completionInfo.paidTrafficCost.value),
+          builder = noOpBuilder,
         ),
         DbDto.IdFilterVariousWitness(
           IdFilter(
@@ -923,6 +972,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
             template_id = templateIdWithPackageName(exerciseNode),
             party_id = "signatory",
             first_per_sequential_id = true,
+            builder = noOpBuilder,
           )
         ),
         DbDto.CommandCompletion(
@@ -946,6 +996,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           trace_context = serializedEmptyTraceContext,
           traffic_cost = completionInfo.paidTrafficCost.value,
           transaction_hash = Some(externalTransactionHash.unwrap.toByteArray),
+          builder = noOpBuilder,
         ),
         DbDto.TransactionMeta(
           update_id = updateIdByteArray,
@@ -956,6 +1007,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           event_sequential_id_first = 0,
           event_sequential_id_last = 0,
           transaction_hash = Some(externalTransactionHash.unwrap.toByteArray),
+          builder = noOpBuilder,
         ),
       )
     }
@@ -1064,6 +1116,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           package_id = Some(exerciseNodeA.templateId.packageId),
           ledger_effective_time = Some(transactionMeta.ledgerEffectiveTime.micros),
           traffic_cost = Some(completionInfo.paidTrafficCost.value),
+          builder = noOpBuilder,
         ),
         DbDto.IdFilterVariousWitness(
           IdFilter(
@@ -1071,6 +1124,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
             template_id = templateIdWithPackageName(exerciseNodeA),
             party_id = "signatory",
             first_per_sequential_id = true,
+            builder = noOpBuilder,
           )
         ),
         DbDto.EventVariousWitnessed(
@@ -1105,6 +1159,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           package_id = Some(exerciseNodeB.templateId.packageId),
           ledger_effective_time = Some(transactionMeta.ledgerEffectiveTime.micros),
           traffic_cost = Some(completionInfo.paidTrafficCost.value),
+          builder = noOpBuilder,
         ),
         DbDto.IdFilterVariousWitness(
           IdFilter(
@@ -1112,6 +1167,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
             template_id = templateIdWithPackageName(exerciseNodeB),
             party_id = "signatory",
             first_per_sequential_id = true,
+            builder = noOpBuilder,
           )
         ),
         DbDto.EventVariousWitnessed(
@@ -1144,6 +1200,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           package_id = None,
           ledger_effective_time = None,
           traffic_cost = Some(completionInfo.paidTrafficCost.value),
+          builder = noOpBuilder,
         ),
         DbDto.IdFilterVariousWitness(
           IdFilter(
@@ -1151,6 +1208,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
             template_id = templateIdWithPackageName(createNodeC),
             party_id = "signatory",
             first_per_sequential_id = true,
+            builder = noOpBuilder,
           )
         ),
         DbDto.IdFilterVariousWitness(
@@ -1159,6 +1217,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
             template_id = templateIdWithPackageName(createNodeC),
             party_id = "signatory2",
             first_per_sequential_id = false,
+            builder = noOpBuilder,
           )
         ),
         DbDto.CommandCompletion(
@@ -1182,6 +1241,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           trace_context = serializedEmptyTraceContext,
           traffic_cost = completionInfo.paidTrafficCost.value,
           transaction_hash = Some(externalTransactionHash.unwrap.toByteArray),
+          builder = noOpBuilder,
         ),
         DbDto.TransactionMeta(
           update_id = updateIdByteArray,
@@ -1192,6 +1252,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           event_sequential_id_first = 0,
           event_sequential_id_last = 0,
           transaction_hash = Some(externalTransactionHash.unwrap.toByteArray),
+          builder = noOpBuilder,
         ),
       )
     }
@@ -1311,6 +1372,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           package_id = Some(exerciseNodeA.templateId.packageId),
           ledger_effective_time = Some(transactionMeta.ledgerEffectiveTime.micros),
           traffic_cost = Some(completionInfo.paidTrafficCost.value),
+          builder = noOpBuilder,
         ),
         DbDto.IdFilterVariousWitness(
           IdFilter(
@@ -1318,6 +1380,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
             template_id = templateIdWithPackageName(exerciseNodeA),
             party_id = "signatory",
             first_per_sequential_id = true,
+            builder = noOpBuilder,
           )
         ),
         DbDto.EventVariousWitnessed(
@@ -1352,6 +1415,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           package_id = Some(exerciseNodeB.templateId.packageId),
           ledger_effective_time = Some(transactionMeta.ledgerEffectiveTime.micros),
           traffic_cost = Some(completionInfo.paidTrafficCost.value),
+          builder = noOpBuilder,
         ),
         DbDto.IdFilterVariousWitness(
           IdFilter(
@@ -1359,6 +1423,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
             template_id = templateIdWithPackageName(exerciseNodeB),
             party_id = "signatory",
             first_per_sequential_id = true,
+            builder = noOpBuilder,
           )
         ),
         DbDto.EventActivate(
@@ -1385,6 +1450,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           internal_contract_id = 42L,
           create_key_hash = createNodeC.gkeyOpt.map(_.hash.toHexString),
           notPersistedContractKey = createNodeC.gkeyOpt,
+          builder = noOpBuilder,
         ),
         DbDto.IdFilterActivateStakeholder(
           IdFilter(
@@ -1392,6 +1458,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
             template_id = templateIdWithPackageName(createNodeC),
             party_id = "signatory2",
             first_per_sequential_id = true,
+            builder = noOpBuilder,
           )
         ),
         DbDto.IdFilterActivateWitness(
@@ -1400,6 +1467,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
             template_id = templateIdWithPackageName(createNodeC),
             party_id = "signatory",
             first_per_sequential_id = true,
+            builder = noOpBuilder,
           )
         ),
         DbDto.CommandCompletion(
@@ -1423,6 +1491,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           trace_context = serializedEmptyTraceContext,
           traffic_cost = completionInfo.paidTrafficCost.value,
           transaction_hash = Some(externalTransactionHash.unwrap.toByteArray),
+          builder = noOpBuilder,
         ),
         DbDto.TransactionMeta(
           update_id = updateIdByteArray,
@@ -1433,6 +1502,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           event_sequential_id_first = 0,
           event_sequential_id_last = 0,
           transaction_hash = Some(externalTransactionHash.unwrap.toByteArray),
+          builder = noOpBuilder,
         ),
       )
     }
@@ -1548,6 +1618,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           package_id = Some(exerciseNodeA.templateId.packageId),
           ledger_effective_time = Some(transactionMeta.ledgerEffectiveTime.micros),
           traffic_cost = Some(completionInfo.paidTrafficCost.value),
+          builder = noOpBuilder,
         ),
         DbDto.IdFilterVariousWitness(
           IdFilter(
@@ -1555,6 +1626,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
             template_id = templateIdWithPackageName(exerciseNodeA),
             party_id = "signatory",
             first_per_sequential_id = true,
+            builder = noOpBuilder,
           )
         ),
         DbDto.EventVariousWitnessed(
@@ -1589,6 +1661,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           package_id = Some(exerciseNodeB.templateId.packageId),
           ledger_effective_time = Some(transactionMeta.ledgerEffectiveTime.micros),
           traffic_cost = Some(completionInfo.paidTrafficCost.value),
+          builder = noOpBuilder,
         ),
         DbDto.IdFilterVariousWitness(
           IdFilter(
@@ -1596,6 +1669,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
             template_id = templateIdWithPackageName(exerciseNodeB),
             party_id = "signatory",
             first_per_sequential_id = true,
+            builder = noOpBuilder,
           )
         ),
         DbDto.EventVariousWitnessed(
@@ -1630,6 +1704,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           package_id = Some(exerciseNodeC.templateId.packageId),
           ledger_effective_time = Some(transactionMeta.ledgerEffectiveTime.micros),
           traffic_cost = Some(completionInfo.paidTrafficCost.value),
+          builder = noOpBuilder,
         ),
         DbDto.IdFilterVariousWitness(
           IdFilter(
@@ -1637,6 +1712,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
             template_id = templateIdWithPackageName(exerciseNodeC),
             party_id = "signatory",
             first_per_sequential_id = true,
+            builder = noOpBuilder,
           )
         ),
         DbDto.EventVariousWitnessed(
@@ -1671,6 +1747,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           package_id = Some(exerciseNodeD.templateId.packageId),
           ledger_effective_time = Some(transactionMeta.ledgerEffectiveTime.micros),
           traffic_cost = Some(completionInfo.paidTrafficCost.value),
+          builder = noOpBuilder,
         ),
         DbDto.IdFilterVariousWitness(
           IdFilter(
@@ -1678,6 +1755,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
             template_id = templateIdWithPackageName(exerciseNodeD),
             party_id = "signatory",
             first_per_sequential_id = true,
+            builder = noOpBuilder,
           )
         ),
         DbDto.CommandCompletion(
@@ -1701,6 +1779,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           trace_context = serializedEmptyTraceContext,
           traffic_cost = completionInfo.paidTrafficCost.value,
           transaction_hash = Some(externalTransactionHash.unwrap.toByteArray),
+          builder = noOpBuilder,
         ),
         DbDto.TransactionMeta(
           update_id = updateIdByteArray,
@@ -1711,6 +1790,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           event_sequential_id_first = 0,
           event_sequential_id_last = 0,
           transaction_hash = Some(externalTransactionHash.unwrap.toByteArray),
+          builder = noOpBuilder,
         ),
       )
     }
@@ -1786,6 +1866,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           is_transaction = true,
           trace_context = serializedEmptyTraceContext,
           traffic_cost = completionInfo.paidTrafficCost.value,
+          builder = noOpBuilder,
         ),
         DbDto.TransactionMeta(
           update_id = updateIdByteArray,
@@ -1796,6 +1877,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           event_sequential_id_first = 0,
           event_sequential_id_last = 0,
           transaction_hash = None,
+          builder = noOpBuilder,
         ),
       )
     }
@@ -1881,6 +1963,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           stakeholders = Set("signatory", "observer"),
           ledger_effective_time = Some(transactionMeta.ledgerEffectiveTime.micros),
           notPersistedContractKey = exerciseNode.keyOpt.map(_.globalKey),
+          builder = noOpBuilder,
         ),
         DbDto.IdFilterDeactivateStakeholder(
           IdFilter(
@@ -1888,6 +1971,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
             template_id = templateIdWithPackageName(exerciseNode),
             party_id = "signatory",
             first_per_sequential_id = true,
+            builder = noOpBuilder,
           )
         ),
         DbDto.IdFilterDeactivateStakeholder(
@@ -1896,6 +1980,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
             template_id = templateIdWithPackageName(exerciseNode),
             party_id = "observer",
             first_per_sequential_id = false,
+            builder = noOpBuilder,
           )
         ),
         DbDto.IdFilterDeactivateWitness(
@@ -1904,6 +1989,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
             template_id = templateIdWithPackageName(exerciseNode),
             party_id = "divulgee",
             first_per_sequential_id = true,
+            builder = noOpBuilder,
           )
         ),
         DbDto.CommandCompletion(
@@ -1927,6 +2013,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           trace_context = serializedEmptyTraceContext,
           traffic_cost = completionInfo.paidTrafficCost.value,
           transaction_hash = Some(externalTransactionHash.unwrap.toByteArray),
+          builder = noOpBuilder,
         ),
         DbDto.TransactionMeta(
           update_id = updateIdByteArray,
@@ -1937,6 +2024,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           event_sequential_id_first = 0,
           event_sequential_id_last = 0,
           transaction_hash = Some(externalTransactionHash.unwrap.toByteArray),
+          builder = noOpBuilder,
         ),
       )
     }
@@ -2017,6 +2105,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
         internal_contract_id = 42L,
         create_key_hash = None,
         notPersistedContractKey = createNode.gkeyOpt,
+        builder = noOpBuilder,
       )
       Set(dtos(1), dtos(2)) should contain theSameElementsAs Set(
         DbDto.IdFilterActivateStakeholder(
@@ -2025,6 +2114,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
             templateIdWithPackageName(createNode),
             "signatory",
             first_per_sequential_id = false,
+            builder = noOpBuilder,
           )
         ),
         DbDto.IdFilterActivateStakeholder(
@@ -2033,6 +2123,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
             templateIdWithPackageName(createNode),
             "observer",
             first_per_sequential_id = true,
+            builder = noOpBuilder,
           )
         ),
       )
@@ -2072,6 +2163,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
         stakeholders = Set("signatory", "observer"),
         ledger_effective_time = Some(transactionMeta.ledgerEffectiveTime.micros),
         notPersistedContractKey = exerciseNode.keyOpt.map(_.globalKey),
+        builder = noOpBuilder,
       )
       dtos(4) shouldEqual DbDto.IdFilterDeactivateStakeholder(
         IdFilter(
@@ -2079,6 +2171,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           template_id = templateIdWithPackageName(exerciseNode),
           party_id = "observer",
           first_per_sequential_id = true,
+          builder = noOpBuilder,
         )
       )
       dtos(5) shouldEqual DbDto.IdFilterDeactivateStakeholder(
@@ -2087,6 +2180,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           template_id = templateIdWithPackageName(exerciseNode),
           party_id = "signatory",
           first_per_sequential_id = false,
+          builder = noOpBuilder,
         )
       )
       dtos(6) shouldEqual DbDto.IdFilterDeactivateWitness(
@@ -2095,6 +2189,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           template_id = templateIdWithPackageName(exerciseNode),
           party_id = "divulgee",
           first_per_sequential_id = true,
+          builder = noOpBuilder,
         )
       )
       dtos(7) shouldEqual DbDto.CommandCompletion(
@@ -2118,6 +2213,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
         trace_context = serializedEmptyTraceContext,
         traffic_cost = completionInfo.paidTrafficCost.value,
         transaction_hash = Some(externalTransactionHash.unwrap.toByteArray),
+        builder = noOpBuilder,
       )
       dtos(8) shouldEqual DbDto.TransactionMeta(
         update_id = updateIdByteArray,
@@ -2128,6 +2224,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
         event_sequential_id_first = 0,
         event_sequential_id_last = 0,
         transaction_hash = Some(externalTransactionHash.unwrap.toByteArray),
+        builder = noOpBuilder,
       )
       dtos.size shouldEqual 9
     }
@@ -2197,6 +2294,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           is_transaction = true,
           trace_context = serializedEmptyTraceContext,
           traffic_cost = completionInfo.paidTrafficCost.value,
+          builder = noOpBuilder,
         ),
         DbDto.TransactionMeta(
           update_id = updateIdByteArray,
@@ -2207,6 +2305,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           event_sequential_id_first = 0,
           event_sequential_id_last = 0,
           transaction_hash = None,
+          builder = noOpBuilder,
         ),
       )
     }
@@ -2272,6 +2371,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
         internal_contract_id = 42L,
         create_key_hash = None,
         notPersistedContractKey = createNode.gkeyOpt,
+        builder = noOpBuilder,
       )
       Set(dtos(1), dtos(2)) should contain theSameElementsAs Set(
         DbDto.IdFilterActivateStakeholder(
@@ -2280,6 +2380,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
             templateIdWithPackageName(createNode),
             "signatory",
             first_per_sequential_id = false,
+            builder = noOpBuilder,
           )
         ),
         DbDto.IdFilterActivateStakeholder(
@@ -2288,6 +2389,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
             templateIdWithPackageName(createNode),
             "observer",
             first_per_sequential_id = true,
+            builder = noOpBuilder,
           )
         ),
       )
@@ -2360,6 +2462,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
                 is_transaction = isTransaction,
                 trace_context = serializedEmptyTraceContext,
                 traffic_cost = completionInfo.paidTrafficCost.value,
+                builder = noOpBuilder,
               )
             )
           }
@@ -2435,6 +2538,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
             internal_contract_id = 42L,
             create_key_hash = None,
             notPersistedContractKey = createNode.gkeyOpt,
+            builder = noOpBuilder,
           )
           Set(dtos(1), dtos(2)) should contain theSameElementsAs Set(
             DbDto.IdFilterActivateStakeholder(
@@ -2443,6 +2547,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
                 templateIdWithPackageName(createNode),
                 "signatory",
                 first_per_sequential_id = false,
+                builder = noOpBuilder,
               )
             ),
             DbDto.IdFilterActivateStakeholder(
@@ -2451,6 +2556,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
                 templateIdWithPackageName(createNode),
                 "observer",
                 first_per_sequential_id = true,
+                builder = noOpBuilder,
               )
             ),
           )
@@ -2475,6 +2581,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
             trace_context = serializedEmptyTraceContext,
             traffic_cost = completionInfo.paidTrafficCost.value,
             transaction_hash = Some(externalTransactionHash.unwrap.toByteArray),
+            builder = noOpBuilder,
           )
           dtos(4) shouldEqual DbDto.TransactionMeta(
             update_id = updateIdByteArray,
@@ -2485,6 +2592,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
             event_sequential_id_first = 0,
             event_sequential_id_last = 0,
             transaction_hash = Some(externalTransactionHash.unwrap.toByteArray),
+            builder = noOpBuilder,
           )
           dtos.size shouldEqual 5
       }
@@ -2522,6 +2630,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           targetSynchronizer = targetSynchronizerId,
           submitter = Option(someParty),
           reassignmentId = ReassignmentId.tryCreate("001000000000"),
+          unassignmentRecordTime = CantonTimestamp.Epoch,
           isReassigningParticipant = true,
         ),
         reassignment = Reassignment.Batch(
@@ -2567,6 +2676,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
         internal_contract_id = 42L,
         create_key_hash = createNode.gkeyOpt.map(_.hash.toHexString),
         notPersistedContractKey = createNode.gkeyOpt,
+        builder = noOpBuilder,
       )
       dtos(4) shouldEqual DbDto.CommandCompletion(
         completion_offset = someOffset.unwrap,
@@ -2588,6 +2698,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
         is_transaction = false,
         trace_context = serializedEmptyTraceContext,
         traffic_cost = completionInfo.paidTrafficCost.value,
+        builder = noOpBuilder,
       )
       dtos(5) shouldEqual DbDto.TransactionMeta(
         update_id = updateIdByteArray,
@@ -2598,6 +2709,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
         event_sequential_id_first = 0,
         event_sequential_id_last = 0,
         transaction_hash = None,
+        builder = noOpBuilder,
       )
       Set(dtos(1), dtos(2), dtos(3)) should contain theSameElementsAs Set(
         DbDto.IdFilterActivateStakeholder(
@@ -2606,6 +2718,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
             templateIdWithPackageName(createNode),
             "signatory",
             first_per_sequential_id = false,
+            builder = noOpBuilder,
           )
         ),
         DbDto.IdFilterActivateStakeholder(
@@ -2614,6 +2727,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
             templateIdWithPackageName(createNode),
             "observer",
             first_per_sequential_id = true,
+            builder = noOpBuilder,
           )
         ),
         DbDto.IdFilterActivateStakeholder(
@@ -2622,6 +2736,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
             templateIdWithPackageName(createNode),
             "observer2",
             first_per_sequential_id = false,
+            builder = noOpBuilder,
           )
         ),
       )
@@ -2651,6 +2766,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           targetSynchronizer = Target(SynchronizerId.tryFromString("x::synchronizer2")),
           submitter = Option(someParty),
           reassignmentId = ReassignmentId.tryCreate("001000000000"),
+          unassignmentRecordTime = CantonTimestamp.Epoch,
           isReassigningParticipant = true,
         ),
         reassignment = Reassignment.Batch(
@@ -2710,6 +2826,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
         stakeholders = Set("signatory12", "observer23", "asdasdasd"),
         ledger_effective_time = None,
         notPersistedContractKey = createNode.keyOpt.map(_.globalKey),
+        builder = noOpBuilder,
       )
       dtos(4) shouldEqual DbDto.CommandCompletion(
         completion_offset = someOffset.unwrap,
@@ -2731,6 +2848,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
         is_transaction = false,
         trace_context = serializedEmptyTraceContext,
         traffic_cost = completionInfo.paidTrafficCost.value,
+        builder = noOpBuilder,
       )
       dtos(5) shouldEqual DbDto.TransactionMeta(
         update_id = updateIdByteArray,
@@ -2741,6 +2859,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
         event_sequential_id_first = 0,
         event_sequential_id_last = 0,
         transaction_hash = None,
+        builder = noOpBuilder,
       )
       Set(dtos(1), dtos(2), dtos(3)) should contain theSameElementsAs Set(
         DbDto.IdFilterDeactivateStakeholder(
@@ -2749,6 +2868,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
             templateIdWithPackageName(createNode),
             "signatory12",
             first_per_sequential_id = true,
+            builder = noOpBuilder,
           )
         ),
         DbDto.IdFilterDeactivateStakeholder(
@@ -2757,6 +2877,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
             templateIdWithPackageName(createNode),
             "observer23",
             first_per_sequential_id = false,
+            builder = noOpBuilder,
           )
         ),
         DbDto.IdFilterDeactivateStakeholder(
@@ -2765,6 +2886,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
             templateIdWithPackageName(createNode),
             "asdasdasd",
             first_per_sequential_id = false,
+            builder = noOpBuilder,
           )
         ),
       )
@@ -2839,6 +2961,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
         internal_contract_id = 42L,
         create_key_hash = createNode.gkeyOpt.map(_.hash.toHexString),
         notPersistedContractKey = createNode.gkeyOpt,
+        builder = noOpBuilder,
       )
       dtos(4) shouldEqual DbDto.TransactionMeta(
         update_id = updateIdByteArray,
@@ -2849,6 +2972,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
         event_sequential_id_first = 0,
         event_sequential_id_last = 0,
         transaction_hash = None,
+        builder = noOpBuilder,
       )
       Set(dtos(1), dtos(2), dtos(3)) should contain theSameElementsAs Set(
         DbDto.IdFilterActivateStakeholder(
@@ -2857,6 +2981,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
             templateIdWithPackageName(createNode),
             "signatory",
             first_per_sequential_id = false,
+            builder = noOpBuilder,
           )
         ),
         DbDto.IdFilterActivateStakeholder(
@@ -2865,6 +2990,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
             templateIdWithPackageName(createNode),
             "observer",
             first_per_sequential_id = true,
+            builder = noOpBuilder,
           )
         ),
         DbDto.IdFilterActivateStakeholder(
@@ -2873,6 +2999,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
             templateIdWithPackageName(createNode),
             "observer2",
             first_per_sequential_id = false,
+            builder = noOpBuilder,
           )
         ),
       )
@@ -2952,6 +3079,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
         stakeholders = Set("signatory12", "observer23", "asdasdasd"),
         ledger_effective_time = None,
         notPersistedContractKey = createNode.keyOpt.map(_.globalKey),
+        builder = noOpBuilder,
       )
       dtos(4) shouldEqual DbDto.TransactionMeta(
         update_id = updateIdByteArray,
@@ -2962,6 +3090,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
         event_sequential_id_first = 0,
         event_sequential_id_last = 0,
         transaction_hash = None,
+        builder = noOpBuilder,
       )
       Set(dtos(1), dtos(2), dtos(3)) should contain theSameElementsAs Set(
         DbDto.IdFilterDeactivateStakeholder(
@@ -2970,6 +3099,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
             templateIdWithPackageName(createNode),
             "signatory12",
             first_per_sequential_id = true,
+            builder = noOpBuilder,
           )
         ),
         DbDto.IdFilterDeactivateStakeholder(
@@ -2978,6 +3108,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
             templateIdWithPackageName(createNode),
             "observer23",
             first_per_sequential_id = false,
+            builder = noOpBuilder,
           )
         ),
         DbDto.IdFilterDeactivateStakeholder(
@@ -2986,6 +3117,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
             templateIdWithPackageName(createNode),
             "asdasdasd",
             first_per_sequential_id = false,
+            builder = noOpBuilder,
           )
         ),
       )
@@ -3060,6 +3192,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           synchronizer_id = someSynchronizerId1,
           record_time = someRecordTime.toMicros,
           trace_context = serializedEmptyTraceContext,
+          builder = noOpBuilder,
         )
 
       val dtos = updateToDtos(update)
@@ -3123,6 +3256,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           event_sequential_id_first = 0,
           event_sequential_id_last = 0,
           transaction_hash = None,
+          builder = noOpBuilder,
         )
       )
     }
@@ -3151,6 +3285,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           event_type = PersistentEventType.SynchronizerParameters.asInt,
           payload = payload.toByteArray,
           trace_context = serializedEmptyTraceContext,
+          builder = noOpBuilder,
         ),
         DbDto.TransactionMeta(
           update_id = updateIdByteArray,
@@ -3161,6 +3296,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           event_sequential_id_first = 0,
           event_sequential_id_last = 0,
           transaction_hash = None,
+          builder = noOpBuilder,
         ),
       )
     }
@@ -3197,6 +3333,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           synchronizer_id = someSynchronizerId1,
           record_time = someRecordTime.toMicros,
           trace_context = serializedEmptyTraceContext,
+          builder = noOpBuilder,
         )
       )
       dtos should contain(
@@ -3209,6 +3346,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           event_type = PersistentEventType.SynchronizerParameters.asInt,
           payload = payload.toByteArray,
           trace_context = serializedEmptyTraceContext,
+          builder = noOpBuilder,
         )
       )
 
@@ -3223,7 +3361,8 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
       val dtos = updateToDtos(update)
 
       dtos.head shouldEqual DbDto.SequencerIndexMoved(
-        synchronizerId = someSynchronizerId1
+        synchronizerId = someSynchronizerId1,
+        builder = noOpBuilder,
       )
       dtos.size shouldEqual 1
     }
@@ -3257,6 +3396,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           record_time = recordTime.toMicros,
           payload = payload.toByteArray,
           trace_context = serializedEmptyTraceContext,
+          builder = noOpBuilder,
         ),
         DbDto.TransactionMeta(
           update_id = updateId,
@@ -3267,6 +3407,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
           event_sequential_id_first = 0,
           event_sequential_id_last = 0,
           transaction_hash = None,
+          builder = noOpBuilder,
         ),
       )
     }
@@ -3280,9 +3421,7 @@ class UpdateToDbDtoSpec extends AnyWordSpec with Matchers {
       LedgerApiServerMetrics.ForTesting,
     )(
       MetricsContext.Empty
-    )(
-      someOffset
-    )(update).toList
+    )(noOpBuilder)(someOffset)(update).toList
 }
 
 object UpdateToDbDtoSpec {

@@ -62,12 +62,14 @@ final case class ViewMessageDecrypter(
       ).decryptViews(batch, synchronizerLimits)
     else
       new ViewMessageDecrypterImplV2(
+        batch,
         participantId,
         sessionKeyStore,
         snapshot,
+        synchronizerLimits,
         withTransparencyChecks,
         protocolVersion,
         loggerFactory,
-      ).decryptViews(batch, synchronizerLimits)
+      ).decryptViews()
 
 }

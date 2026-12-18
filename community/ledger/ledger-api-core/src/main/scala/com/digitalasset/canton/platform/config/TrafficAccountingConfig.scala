@@ -5,7 +5,12 @@ package com.digitalasset.canton.platform.config
 
 import com.digitalasset.canton.config.CantonRequireTypes.InstanceName
 import com.digitalasset.canton.config.PositiveFiniteDuration
-import com.digitalasset.canton.config.RequireTypes.{Port, PositiveDouble, PositiveInt}
+import com.digitalasset.canton.config.RequireTypes.{
+  NonNegativeLong,
+  Port,
+  PositiveDouble,
+  PositiveInt,
+}
 import com.digitalasset.canton.config.TopologyConfigConverters.*
 import com.digitalasset.canton.topology.PartyId
 import com.digitalasset.nonempty.NonEmpty
@@ -25,8 +30,8 @@ import pureconfig.{ConfigReader, ConfigWriter}
   *   Whether to enforce traffic cost on submissions. If enabled, the participant will validate that
   *   the account associated with the submission is correctly permissioned and has sufficient
   *   balance to cover the expected traffic cost. If the account has insufficient balance, the
-  *   submission will be rejected. For transactions needing reassignments, we check the total
-  *   estimated cost once before sending. We don't check the balance again for the reassignments or
+  *   submission will be rejected. For transactions needing reassignments, we check the estimated
+  *   request cost once before sending. We don't check the balance again for the reassignments or
   *   transaction, so it can go negative. When enforcement is off, we still store the account to
   *   debit before sending. Disabled by default.
   * @param rejectMultiPartySubmissions
@@ -102,9 +107,10 @@ object TrafficEnforcementServerConfig {
     * @param accountLookupTimeout
     *   Total per-call budget for the `GetAccount` RPC, covering the client's retries around
     *   `databaseQueryTimeout`. Must be strictly greater than `databaseQueryTimeout`, so a timed-out
-    *   query still leaves room for a retry. Also bounds the `RegisterSubmission` call, which the
-    *   client doesn't retry; the store only retries it while the HA write pool has no free
-    *   connection, and stops retrying early enough to finish before `accountLookupTimeout`.
+    *   query leaves enough time for a retry. Also limits the `RegisterSubmission` and
+    *   `ReleaseSubmission` calls, including client retries. The store only retries the registration
+    *   write if the HA write pool has no free connection, leaving enough time to finish before
+    *   `accountLookupTimeout`.
     * @param topUp
     *   How traffic top-ups are ingested. Disabled by default.
     */
@@ -192,15 +198,39 @@ object TopUpConfig {
     *   the first ever time the TEA is started it will have no prior offset to start its top-up
     *   stream from. By default, it will start from the current participant pruned up to offset. Use
     *   this config to override the offset at which it will start.
+    * @param selfFundedPurchases
+    *   whether a send whose balance doesn't cover its cost may count the traffic its own
+    *   transaction credits to the same account. The same holds for the check of a transaction's
+    *   estimated cost during interactive preparation and before routing. Disabled by default.
     */
   final case class DamlCredit(
       paymasters: NonEmpty[Set[PartyId]],
       initialOffsetBeginExclusive: Option[Long] = None,
+      selfFundedPurchases: SelfFundedPurchases = SelfFundedPurchases(enabled = false),
   ) extends TopUpConfig
 
   object DamlCredit {
     lazy implicit val configReader: ConfigReader[DamlCredit] = deriveReader
     lazy implicit val configWriter: ConfigWriter[DamlCredit] = deriveWriter
+  }
+
+  /** A send whose available balance doesn't cover its cost is let through if the traffic its
+    * transaction credits to the same account covers the rest.
+    *
+    * @param maxOverdraft
+    *   how far below zero the available balance may go by such a send: the available balance minus
+    *   the cost must stay at or above `-maxOverdraft`. Bounds what an account can spend ahead of
+    *   its credits being booked. An account below the limit is recovered by a credit through a
+    *   top-up from another account or the TEA API.
+    */
+  final case class SelfFundedPurchases(
+      enabled: Boolean,
+      maxOverdraft: NonNegativeLong = NonNegativeLong.tryCreate(100_000),
+  )
+
+  object SelfFundedPurchases {
+    lazy implicit val configReader: ConfigReader[SelfFundedPurchases] = deriveReader
+    lazy implicit val configWriter: ConfigWriter[SelfFundedPurchases] = deriveWriter
   }
 
   lazy implicit val configReader: ConfigReader[TopUpConfig] = deriveReader

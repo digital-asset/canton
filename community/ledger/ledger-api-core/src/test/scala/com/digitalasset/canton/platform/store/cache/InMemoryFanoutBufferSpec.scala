@@ -7,7 +7,7 @@ import com.daml.ledger.api.v2.command_completion_service.CompletionStreamRespons
 import com.daml.ledger.api.v2.completion.Completion
 import com.digitalasset.canton.BaseTest
 import com.digitalasset.canton.crypto.{Hash, HashAlgorithm, HashPurpose}
-import com.digitalasset.canton.data.Offset
+import com.digitalasset.canton.data.{CantonTimestamp, Offset}
 import com.digitalasset.canton.ledger.participant.state.ReassignmentInfo
 import com.digitalasset.canton.metrics.LedgerApiServerMetrics
 import com.digitalasset.canton.platform.store.OffsetGen.offset
@@ -1180,6 +1180,7 @@ class InMemoryFanoutBufferSpec
         targetSynchronizer = ReassignmentTag.Target(someSynchronizerId),
         submitter = None,
         reassignmentId = ReassignmentId.tryCreate("0001"),
+        unassignmentRecordTime = CantonTimestamp.Epoch,
         isReassigningParticipant = false,
       ),
       reassignments = null,

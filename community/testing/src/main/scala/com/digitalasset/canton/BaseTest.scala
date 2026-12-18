@@ -24,7 +24,7 @@ import com.digitalasset.canton.protocol.{
   DynamicSynchronizerParameters,
   StaticSynchronizerParameters,
   SynchronizerLimits,
-  TopologyLimits,
+  TopologyLimitsView,
   TransactionProtocolLimits,
 }
 import com.digitalasset.canton.scalatest.{ScalaFuturesWithPatience, ScalatestEssentials}
@@ -45,6 +45,7 @@ import com.digitalasset.canton.version.{
   ProtocolVersionValidation,
   ReleaseProtocolVersion,
 }
+import com.digitalasset.nonempty.NonEmpty
 import com.typesafe.scalalogging.Logger
 import io.opentelemetry.api.trace.Tracer
 import io.opentelemetry.sdk.OpenTelemetrySdk
@@ -56,6 +57,7 @@ import org.scalactic.source.Position
 import org.scalactic.{Prettifier, source}
 import org.scalatest.*
 import org.scalatest.concurrent.{Eventually, PatienceConfiguration}
+import org.scalatest.enablers.Length
 import org.scalatest.exceptions.TestFailedException
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.matchers.should.Matchers.*
@@ -93,7 +95,7 @@ trait TestEssentials extends ScalatestEssentials with NamedLogging {
     BaseTest.testedTopologyTransactionContext
   protected lazy val testedSynchronizerLimits: SynchronizerLimits =
     BaseTest.testedSynchronizerLimits
-  protected lazy val testedTopologyLimits: TopologyLimits = BaseTest.testedTopologyLimits
+  protected lazy val testedTopologyLimits: TopologyLimitsView = BaseTest.testedTopologyLimits
   protected lazy val testedReleaseProtocolVersion: ReleaseProtocolVersion =
     BaseTest.testedReleaseProtocolVersion
   protected lazy val defaultStaticSynchronizerParameters: StaticSynchronizerParameters =
@@ -144,6 +146,12 @@ trait TestEssentials extends ScalatestEssentials with NamedLogging {
       loggerFactory: SuppressingLogger
   ): BaseTest.EnrichedSuppressingLogger =
     new BaseTest.EnrichedSuppressingLogger(loggerFactory)
+
+  /** Instance of [[Length]] typeclass for [[NonEmpty]] which enables using `should have length` on
+    * [[NonEmpty]] collections in scalatest.
+    */
+  implicit def nonEmptyLength[A](implicit underlying: Length[A]): Length[NonEmpty[A]] =
+    (ne: NonEmpty[A]) => underlying.lengthOf(NonEmpty.subtype[A].coerce(ne))
 }
 
 trait TimestampHelpers { self: EitherValues =>
@@ -709,7 +717,7 @@ object BaseTest extends EitherValues {
   lazy val testedTopologyTransactionContext: TopologyTransactionDeserializationContext =
     TopologyTransactionDeserializationContext(testedTopologyLimits)
 
-  lazy val testedTopologyLimits: TopologyLimits = testedSynchronizerLimits.topologyLimits
+  lazy val testedTopologyLimits: TopologyLimitsView = testedSynchronizerLimits.topologyLimitsView
 
   lazy val testedReleaseProtocolVersion: ReleaseProtocolVersion = ReleaseProtocolVersion(
     testedProtocolVersion

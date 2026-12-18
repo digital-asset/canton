@@ -26,7 +26,11 @@ import com.digitalasset.canton.ledger.error.groups.ConsistencyErrors
 import com.digitalasset.canton.ledger.participant.state.{ChangeId, SubmitterInfo, TransactionMeta}
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.lifecycle.{FutureUnlessShutdown, PromiseUnlessShutdownFactory}
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.logging.{ErrorLoggingContext, NamedLoggerFactory}
 import com.digitalasset.canton.participant.ParticipantNodeParameters
 import com.digitalasset.canton.participant.metrics.TransactionProcessingMetrics
@@ -53,6 +57,7 @@ import com.digitalasset.canton.platform.apiserver.execution.CommandProgressTrack
 import com.digitalasset.canton.platform.apiserver.services.command.TrafficEnforcementBackend.TrafficRegistration
 import com.digitalasset.canton.platform.apiserver.services.command.{
   SubmissionAccounting,
+  SubmittedExercises,
   TrafficEnforcementBackend,
 }
 import com.digitalasset.canton.protocol.*
@@ -160,10 +165,10 @@ class TransactionProcessor(
       "type" -> "send-confirmation-request",
     )
 
-  // We don't release: TEA removes the correlation when it sees the rejection completion.
   override protected def registerTrafficCost(
       submissionParam: TransactionProcessingSteps.SubmissionParam,
       trafficCost: Long,
+      maxSequencingTime: CantonTimestamp,
   )(implicit
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, RpcError, Option[TrafficRegistration]] =
@@ -174,12 +179,21 @@ class TransactionProcessor(
         submissionParam.submitterInfo.submissionId,
         submissionParam.accounting,
         trafficCost,
+        maxSequencingTime,
+        Some(SubmittedExercises(submissionParam.transaction.unwrap)),
       )(ErrorLoggingContext.fromTracedLogger(logger)(traceContext), ec)
-      .map(_ => None)
 
+  // A zero-cost rejection before the max sequencing time doesn't delete the row, so we release it.
   override protected def releaseTrafficRegistration(registration: TrafficRegistration)(implicit
       traceContext: TraceContext
-  ): FutureUnlessShutdown[Unit] = FutureUnlessShutdown.unit
+  ): FutureUnlessShutdown[Unit] =
+    trafficEnforcementBackendO.fold(FutureUnlessShutdown.unit)(
+      _.releaseSubmission(
+        registration.changeId,
+        registration.submissionId,
+        registration.registrationId,
+      )
+    )
 
   def submit(
       submitterInfo: SubmitterInfo,
@@ -241,7 +255,7 @@ object TransactionProcessor {
       extends WrapsProcessorError
       with Product
       with Serializable
-      with PrettyPrinting {
+      with PrettyPrintingFromCompanion {
     override def underlyingProcessorError(): Option[ProcessorError] = None
   }
 
@@ -521,6 +535,21 @@ object TransactionProcessor {
     }
 
     @Explanation(
+      "This error occurs when the submitting participant cannot process any view of its own sequenced request, for example because it cannot decrypt them after a rotation of its encryption key."
+    )
+    @Resolution("Resubmit the command or prepared transaction.")
+    object NoProcessableView
+        extends ErrorCode(
+          id = "NO_PROCESSABLE_VIEW",
+          ErrorCategory.ContentionOnSharedResources,
+        ) {
+      final case class Error(timestamp: CantonTimestamp)
+          extends TransactionErrorImpl(
+            cause = "the submitting participant cannot process any view of the sequenced request"
+          )
+    }
+
+    @Explanation(
       "The mediator chosen for the transaction got deactivated before the request was sequenced."
     )
     @Resolution("Resubmit.")
@@ -578,7 +607,12 @@ object TransactionProcessor {
       synchronizerId: PhysicalSynchronizerId,
       context: String,
   ) extends TransactionProcessorError {
-    override protected def pretty: Pretty[SynchronizerParametersError] = prettyOfClass(
+    override def prettyCompanion: PrettyPrintingCompanion[SynchronizerParametersError] =
+      SynchronizerParametersError
+  }
+
+  object SynchronizerParametersError extends PrettyPrintingCompanion[SynchronizerParametersError] {
+    override protected val pretty: Pretty[SynchronizerParametersError] = prettyOfClass(
       param("synchronizer", _.synchronizerId),
       param("context", _.context.unquoted),
     )
@@ -587,7 +621,11 @@ object TransactionProcessor {
   final case class GenericStepsError(error: ProcessorError) extends TransactionProcessorError {
     override def underlyingProcessorError(): Option[ProcessorError] = Some(error)
 
-    override protected def pretty: Pretty[GenericStepsError] = prettyOfParam(_.error)
+    override def prettyCompanion: PrettyPrintingCompanion[GenericStepsError] = GenericStepsError
+  }
+
+  object GenericStepsError extends PrettyPrintingCompanion[GenericStepsError] {
+    override protected val pretty: Pretty[GenericStepsError] = prettyOfParam(_.error)
   }
 
   final case class ViewParticipantDataError(
@@ -595,7 +633,12 @@ object TransactionProcessor {
       viewHash: ViewHash,
       error: String,
   ) extends TransactionProcessorError {
-    override protected def pretty: Pretty[ViewParticipantDataError] = prettyOfClass(
+    override def prettyCompanion: PrettyPrintingCompanion[ViewParticipantDataError] =
+      ViewParticipantDataError
+  }
+
+  object ViewParticipantDataError extends PrettyPrintingCompanion[ViewParticipantDataError] {
+    override protected val pretty: Pretty[ViewParticipantDataError] = prettyOfClass(
       param("update id", _.updateId),
       param("view hash", _.viewHash),
       param("error", _.error.unquoted),
@@ -604,7 +647,12 @@ object TransactionProcessor {
 
   final case class FieldConversionError(field: String, error: String)
       extends TransactionProcessorError {
-    override protected def pretty: Pretty[FieldConversionError] = prettyOfClass(
+    override def prettyCompanion: PrettyPrintingCompanion[FieldConversionError] =
+      FieldConversionError
+  }
+
+  object FieldConversionError extends PrettyPrintingCompanion[FieldConversionError] {
+    override protected val pretty: Pretty[FieldConversionError] = prettyOfClass(
       param("field", _.field.unquoted),
       param("error", _.error.unquoted),
     )

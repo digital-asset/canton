@@ -15,7 +15,7 @@ final case class BlockMetadata(
     epochNumber: EpochNumber,
     blockNumber: BlockNumber,
 ) {
-  def toProto: ProtoBlockMetadata =
+  def toProtoV30: ProtoBlockMetadata =
     ProtoBlockMetadata(
       epochNumber,
       blockNumber,
@@ -32,7 +32,7 @@ object BlockMetadata {
   private[bftordering] def mk(epochNumber: Long, blockNumber: Long): BlockMetadata =
     new BlockMetadata(EpochNumber(epochNumber), BlockNumber(blockNumber))
 
-  def fromProto(blockMetadata: ProtoBlockMetadata): ParsingResult[BlockMetadata] =
+  def fromProtoV30(blockMetadata: ProtoBlockMetadata): ParsingResult[BlockMetadata] =
     Right(
       BlockMetadata(
         EpochNumber(blockMetadata.epochNumber),

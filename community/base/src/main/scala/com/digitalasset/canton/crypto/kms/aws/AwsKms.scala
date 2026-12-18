@@ -51,7 +51,6 @@ import software.amazon.awssdk.services.kms.{KmsAsyncClient, model as aws}
 import software.amazon.awssdk.utils.AttributeMap
 
 import java.net.URI
-import java.util.concurrent.CompletionException
 import scala.concurrent.ExecutionContext
 import scala.jdk.CollectionConverters.*
 import scala.jdk.FutureConverters.*
@@ -93,25 +92,21 @@ class AwsKms(
       err: Throwable,
       kmsErrorGen: (String, Boolean) => KmsError,
   ): KmsError =
-    err match {
-      case err: CompletionException =>
-        Option(err.getCause) match {
-          case Some(kmsErr: KmsException) if kmsErr.retryable() =>
-            kmsErrorGen(ThrowableUtil.messageWithStacktrace(err), true)
-          // we look for network failure errors to retry on
-          case Some(sdkErr: SdkClientException)
-              if errorMessagesToRetry.exists(sdkErr.getMessage.contains(_)) || sdkErr.retryable() =>
-            kmsErrorGen(ThrowableUtil.messageWithStacktrace(err), true)
-          // we retry on resource exceptions as well
-          case Some(resourceException: ResourceExhaustedException) =>
-            logger.debug(
-              s"ResourceExhaustedException with retry: ${resourceException.isRetryable}"
-            )(TraceContext.empty)
-            kmsErrorGen(ThrowableUtil.messageWithStacktrace(err), true)
-          case _ =>
-            kmsErrorGen(ThrowableUtil.messageWithStacktrace(err), false)
-        }
-      case err => kmsErrorGen(ThrowableUtil.messageWithStacktrace(err), true)
+    TryUtil.stripCompletionException(err) match {
+      case kmsErr: KmsException if kmsErr.retryable() =>
+        kmsErrorGen(ThrowableUtil.messageWithStacktrace(err), true)
+      // we look for network failure errors to retry on
+      case sdkErr: SdkClientException
+          if errorMessagesToRetry.exists(sdkErr.getMessage.contains(_)) || sdkErr.retryable() =>
+        kmsErrorGen(ThrowableUtil.messageWithStacktrace(err), true)
+      // we retry on resource exceptions as well
+      case resourceException: ResourceExhaustedException =>
+        logger.debug(
+          s"ResourceExhaustedException with retry: ${resourceException.isRetryable}"
+        )(TraceContext.empty)
+        kmsErrorGen(ThrowableUtil.messageWithStacktrace(err), true)
+      case _ =>
+        kmsErrorGen(ThrowableUtil.messageWithStacktrace(err), false)
     }
 
   /** Creates an AWS KMS key based on a series of specifications and returns its key identifier.
@@ -371,7 +366,8 @@ class AwsKms(
       .flatMap { keyMetadata =>
         EitherTUtil
           .condUnitET[FutureUnlessShutdown](
-            keyMetadata.enabled() == true,
+            // .enabled() returns Boolean which is nullable
+            Option(keyMetadata.enabled()).exists(_.booleanValue()),
             KmsKeyDisabledError(
               keyId,
               s"key is disabled",
@@ -455,7 +451,15 @@ class AwsKms(
           .leftMap(err => KmsDecryptRequestError(keyId, ThrowableUtil.messageWithStacktrace(err)))
       response <- EitherTUtil.fromFuture[KmsError, aws.DecryptResponse](
         synchronizeWithClosingF(functionFullName)(kmsClient.decrypt(decryptRequest).asScala),
-        err => errorHandler(err, (errStr, retryable) => KmsDecryptError(keyId, errStr, retryable)),
+        err => {
+          val kmsErrorGen =
+            (errStr: String, retryable: Boolean) => KmsDecryptError(keyId, errStr, retryable)
+          TryUtil.stripCompletionException(err) match {
+            case _: aws.InvalidCiphertextException =>
+              KmsInvalidCiphertextError(keyId, ThrowableUtil.messageWithStacktrace(err))
+            case _ => errorHandler(err, kmsErrorGen)
+          }
+        },
       )
       decryptedData = response.plaintext
     } yield ByteString.copyFrom(decryptedData.asByteBuffer())

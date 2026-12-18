@@ -5,6 +5,7 @@ package com.digitalasset.canton.participant.protocol
 
 import cats.data.EitherT
 import cats.implicits.toTraverseOps
+import cats.syntax.eq.*
 import cats.syntax.foldable.*
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.data.{
@@ -57,6 +58,7 @@ import com.digitalasset.canton.topology.store.{
 import com.digitalasset.canton.topology.transaction.TopologyMapping
 import com.digitalasset.canton.topology.{ConfiguredPhysicalSynchronizerId, ParticipantId, PartyId}
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.EqInstances.eqLedgerParticipantId
 import com.digitalasset.canton.util.PekkoUtil.syntax.*
 import com.digitalasset.canton.util.Thereafter.syntax.ThereafterOps
 import com.digitalasset.canton.util.{ErrorUtil, MonadUtil}
@@ -174,7 +176,7 @@ class ParticipantTopologyTerminateProcessing(
       // Pre-filter: We only care about PartyToParticipantAuthorization on the local participant
       val localAuthEvents = eventInfo.event.events.collect {
         case auth @ PartyToParticipantAuthorization(_, participant, _)
-            if participant == participantId.toLf =>
+            if participant === participantId.toLf =>
           auth
       }
 
@@ -198,7 +200,7 @@ class ParticipantTopologyTerminateProcessing(
               case Added(_) | Revoked =>
                 // Group identical cleanup logic
                 val action =
-                  if (permission == Revoked) "revoked (offboarded) from"
+                  if (permission === Revoked) "revoked (offboarded) from"
                   else "successfully added to"
                 logger.info(
                   s"Party $partyId was $action the local participant. Cleaning up any pending onboarding clearance operation."
@@ -247,7 +249,7 @@ class ParticipantTopologyTerminateProcessing(
           // If a record is found, update it only if onboardingEffectiveAt is undefined
           // (the record was persisted as part of the offline party ACS import)
           val persistOperationFus = record.operation.onboardingEffectiveAt match {
-            case Some(existingTime) if existingTime == effectiveAt =>
+            case Some(existingTime) if existingTime === effectiveAt =>
               logger.debug(
                 s"Clearance record for $partyId already has effective time $effectiveAt. Skipping DB update."
               )
@@ -307,22 +309,45 @@ class ParticipantTopologyTerminateProcessing(
         PendingLsuOperation.operationKey,
         PendingLsuOperation.operationName,
       )
-      validPsidO = successor.psid.parseAsPhysical.toOption
+      validPsidO = successor.psid.parseAsPhysical().toOption
       successorConnectionO = validPsidO.flatMap(validPsid =>
         synchronizerConnectionConfigStore.get(validPsid).toOption
       )
       _ <- successorConnectionO.traverse_(connection =>
+        // Only deactivate if the successor is still an unactivated LsuTarget (or already Inactive
+        // from replay / a concurrent deactivatePriorLsuTargets). Reject overwriting Active or migrating configs.
         synchronizerConnectionConfigStore
           .setStatus(
             alias = connection.config.synchronizerAlias,
             configuredPsid = ConfiguredPhysicalSynchronizerId(validPsidO),
-            status = SynchronizerConnectionConfigStore.Inactive,
+            expectedStatuses = NonEmpty(
+              Set,
+              SynchronizerConnectionConfigStore.LsuTarget,
+              SynchronizerConnectionConfigStore.Inactive,
+            ),
+            newStatus = SynchronizerConnectionConfigStore.Inactive,
           )
-          .valueOr(err =>
-            ErrorUtil.invalidState(
-              s"Failed to set cancelled LSU synchronizer connection config status to Inactive for ${successor.psid}: $err"
-            )
-          )
+          .value
+          .map {
+            case Right(()) => ()
+            case Left(
+                  SynchronizerConnectionConfigStore
+                    .UnexpectedSynchronizerStatus(_, _, _, actualStatus)
+                ) =>
+              logger.info(
+                s"Ignoring upgrade cancellation for ${successor.psid} because its connection config status is already $actualStatus"
+              )
+
+            case Left(SynchronizerConnectionConfigStore.MissingConfigForSynchronizer(_)) =>
+              logger.info(
+                s"Ignoring upgrade cancellation for ${successor.psid} because its connection config was concurrently removed"
+              )
+
+            case Left(err) =>
+              ErrorUtil.invalidState(
+                s"Failed to set cancelled LSU synchronizer connection config status to Inactive for ${successor.psid}: $err"
+              )
+          }
       )
     } yield ()
   }
@@ -462,7 +487,21 @@ class ParticipantTopologyTerminateProcessing(
     logger.info(
       s"Start streamed topology recovery for synchronizer onboarding from record time $initialRecordTime to record time $trustCertificateEffectiveTime"
     )
-    val (ks, doneF) = store
+    // The kill switch is created and registered before the stream is materialized, so that a close
+    // happening before or while the stream starts is never missed (e.g. a short stream completing
+    // before the kill switch is registered).
+    val ks = KillSwitches.shared("pull-streaming-onboarding-killswitch")
+    val killSwitchHandle = flagCloseable.runOnOrAfterClose(new RunOnClosing {
+      override def name: String = "pull-streaming-onboarding-killswitch-on-close"
+      override def done: Boolean = false
+      override def run()(implicit traceContext: TraceContext): Unit =
+        UnlessShutdown.failOnShutdownToAbortException(Success(AbortedDueToShutdown), name) match {
+          case Failure(exception) => ks.abort(exception)
+          case Success(_) => ErrorUtil.invalidArgument("Unable to extract AbortException")
+        }
+    })
+
+    val doneF = store
       .findEffectiveStateChangesAtTopologyInit(
         // invariant: the first effective time is bigger than Genesis
         fromExclusive = EffectiveTime(initialRecordTime),
@@ -489,19 +528,9 @@ class ParticipantTopologyTerminateProcessing(
       }
       // the kill switch is triggered with abort, so it is placed at the end of the pipeline,
       // to reflect that there is no intention to orderly "drain" the source.
-      .viaMat(KillSwitches.single)(Keep.right)
-      .toMat(Sink.ignore)(Keep.both)
+      .via(ks.flow)
+      .toMat(Sink.ignore)(Keep.right)
       .run()
-
-    val killSwitchHandle = flagCloseable.runOnOrAfterClose(new RunOnClosing {
-      override def name: String = "pull-streaming-onboarding-killswitch-on-close"
-      override def done: Boolean = false
-      override def run()(implicit traceContext: TraceContext): Unit =
-        UnlessShutdown.failOnShutdownToAbortException(Success(AbortedDueToShutdown), name) match {
-          case Failure(exception) => ks.abort(exception)
-          case Success(_) => ErrorUtil.invalidArgument("Unable to extract AbortException")
-        }
-    })
 
     FutureUnlessShutdown
       // recover the AbortedDueToShutdown exception thrown in findEffectiveStateChangesAtTopologyInit
@@ -617,7 +646,7 @@ class ParticipantTopologyTerminateProcessing(
             } else {
               recordOrderPublisher.scheduleFloatingEventPublicationImmediately {
                 actualEffectiveTime =>
-                  assert(actualEffectiveTime == initialRecordTime)
+                  assert(actualEffectiveTime === initialRecordTime)
                   Some(event)
               }.discard
               logger.debug(

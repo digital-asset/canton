@@ -4,12 +4,13 @@
 package com.digitalasset.canton.platform.apiserver.services.tracking
 
 import com.digitalasset.canton.concurrent.Threading
+import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.{BaseTest, config}
 import org.scalatest.concurrent.{Eventually, ScalaFutures}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-import java.util.Timer
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import scala.concurrent.Promise
 import scala.util.Failure
 
@@ -59,12 +60,37 @@ class CancellableTimeoutSupportSpec
     }
   }
 
+  it should "release cancelled tasks immediately instead of at their scheduled time" in new TestFixture {
+    override def run(): Unit = {
+      val longTimeout = config.NonNegativeFiniteDuration.ofHours(1L)
+      val numberOfTasks = 1000
+
+      val scheduledTasks = (1 to numberOfTasks).map(_ =>
+        cancellableTimeoutSupport.scheduleOnce(
+          longTimeout,
+          promise = Promise[String](),
+          onTimeout = Failure(new RuntimeException("on failure")),
+        )
+      )
+      queueSize shouldBe numberOfTasks
+
+      scheduledTasks.foreach(_.close())
+      queueSize shouldBe 0
+    }
+  }
+
   private trait TestFixture {
     def run(): Unit
 
-    private val timer = new Timer("test-timer")
-    val cancellableTimeoutSupport = new CancellableTimeoutSupportImpl(timer, loggerFactory)
+    private val scheduler = CancellableTimeoutSupport.newScheduler("test-timer", loggerFactory)
+    val cancellableTimeoutSupport = new CancellableTimeoutSupportImpl(scheduler, loggerFactory)
+
+    def queueSize: Int = scheduler match {
+      case executor: ScheduledThreadPoolExecutor => executor.getQueue.size()
+      case other => fail(s"Unexpected scheduler type ${other.getClass}")
+    }
+
     run()
-    timer.cancel()
+    scheduler.shutdownNow().discard
   }
 }

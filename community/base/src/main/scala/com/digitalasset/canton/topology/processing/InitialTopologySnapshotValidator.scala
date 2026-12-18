@@ -4,8 +4,10 @@
 package com.digitalasset.canton.topology.processing
 
 import cats.data.EitherT
+import cats.syntax.eq.*
 import cats.syntax.option.*
 import com.digitalasset.canton.concurrent.FutureSupervisor
+import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.config.{BatchingConfig, ProcessingTimeout, TopologyConfig}
 import com.digitalasset.canton.crypto.CryptoPureApi
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
@@ -22,6 +24,7 @@ import com.digitalasset.canton.topology.store.{
 }
 import com.digitalasset.canton.topology.transaction.checks.RequiredTopologyMappingChecks
 import com.digitalasset.canton.topology.transaction.{
+  NamespaceDelegation,
   SignedTopologyTransaction,
   TopologyChangeOp,
   TopologyMapping,
@@ -29,6 +32,7 @@ import com.digitalasset.canton.topology.transaction.{
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.PekkoUtil
 import com.digitalasset.canton.util.PekkoUtil.syntax.*
+import com.digitalasset.canton.validation.ValidationParam
 import com.digitalasset.nonempty.NonEmpty
 import org.apache.pekko.NotUsed
 import org.apache.pekko.stream.Materializer
@@ -63,6 +67,8 @@ class InitialTopologySnapshotValidator(
     timeouts: ProcessingTimeout,
     futureSupervisor: FutureSupervisor,
     override val loggerFactory: NamedLoggerFactory,
+    namespaceDelegationLimit: ValidationParam[PositiveInt] =
+      NamespaceDelegation.maxDelegationsPerNamespace,
 )(implicit ec: ExecutionContext, materializer: Materializer)
     extends NamedLogging {
 
@@ -72,11 +78,12 @@ class InitialTopologySnapshotValidator(
       batchingConfig.topologyCacheAggregator,
       topologyConfig,
       lookup =>
-        new RequiredTopologyMappingChecks(
+        RequiredTopologyMappingChecks(
           staticSynchronizerParameters,
           store.protocolVersion,
           lookup,
           loggerFactory,
+          namespaceDelegationLimit,
         ),
       pureCrypto,
       timeouts,
@@ -148,12 +155,12 @@ class InitialTopologySnapshotValidator(
             throw new IllegalArgumentException(
               s"Received non-monotonic effective times. previous=$prevValidFrom, current: ${current.validFrom} from event $current"
             )
-          if (prevValidFrom != current.validFrom && prevTimestamp == current.sequenced)
+          if (prevValidFrom =!= current.validFrom && prevTimestamp === current.sequenced)
             throw new IllegalArgumentException(
               s"Received different effective times for the same sequenced time: previous=$prevValidFrom, current: ${current.validFrom} from event $current"
             )
 
-          if (prevValidFrom == current.validFrom && prevTimestamp != current.sequenced)
+          if (prevValidFrom === current.validFrom && prevTimestamp =!= current.sequenced)
             throw new IllegalArgumentException(
               s"Received different sequenced times for the same effective time: previous=$prevTimestamp, current: ${current.sequenced} from event $current"
             )
@@ -311,7 +318,7 @@ class InitialTopologySnapshotValidator(
         ) =>
       // two transactions are considered equal, if all of the fields above are the same,
       // and if both transactions have been rejected (for whatever reason) or neither has been rejected.
-      a.rejectionReason.isEmpty == b.rejectionReason.isEmpty
+      a.rejectionReason.isEmpty === b.rejectionReason.isEmpty
     case _ => false
   }
 
@@ -329,7 +336,7 @@ class InitialTopologySnapshotValidator(
         // when validating the initial snapshot, missing signing key signatures are only
         // acceptable, if the transaction was part of the genesis topology snapshot
         relaxChecksForBackwardsCompatibility =
-          sequenced.value == SignedTopologyTransaction.InitialTopologySequencingTime,
+          sequenced.value === SignedTopologyTransaction.InitialTopologySequencingTime,
       )
       .map(_ => ())
 }

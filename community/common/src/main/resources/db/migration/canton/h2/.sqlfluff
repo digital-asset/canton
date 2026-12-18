@@ -1,0 +1,10 @@
+[sqlfluff]
+# H2 has no dedicated sqlfluff dialect
+dialect = ansi
+# H2-specific syntax (e.g. `create alias`) is not parsable by the ansi dialect.
+# ignore = parsing
+# exclude_rules replaces (does not extend) the value from the parent `.sqlfluff`,
+# so the shared exclusions are repeated here.
+exclude_rules = ambiguous.column_count,
+  structure.column_order,
+  references.keywords

@@ -47,10 +47,9 @@ object JsonCodec {
 
   implicit val decodeEvidenceTag: Decoder[EvidenceTag] =
     List[Decoder[EvidenceTag]](
-      Decoder[Operability.OperabilityTest].widen,
       Decoder[Reliability.ReliabilityTest].widen,
       Decoder[Security.SecurityTest].widen,
       Decoder[MissingTest].widen,
       Decoder[FuncTest].widen,
-    ).reduceLeft(_ or _)
+    ).foldLeft(Decoder[Operability.OperabilityTest].widen[EvidenceTag])(_ or _)
 }

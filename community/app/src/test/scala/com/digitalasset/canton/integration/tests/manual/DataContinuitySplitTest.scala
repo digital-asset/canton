@@ -5,9 +5,9 @@ package com.digitalasset.canton.integration.tests.manual
 
 import cats.data.NonEmptyList
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
-import com.digitalasset.canton.integration.tests.manual.S3Synchronization.ContinuityDumpRef
+import com.digitalasset.canton.integration.util.S3Synchronization.ContinuityDumpRef
 import com.digitalasset.canton.util.ReleaseUtils
-import com.digitalasset.canton.version.{ProtocolVersion, ReleaseVersion}
+import com.digitalasset.canton.version.ProtocolVersion
 
 import scala.annotation.nowarn
 
@@ -16,7 +16,7 @@ final class BasicDataContinuityTestPostgresShard1
     with DataContinuityTestFixturePostgres {
   registerPlugin(pgPlugin)
   override def dumpDirectories(): List[(ContinuityDumpRef, ProtocolVersion)] =
-    SplitReleaseVersion.currentRun(S3Dump.getDumpDirectories(_)).first
+    SplitReleaseVersion.currentRun(S3Dump.getDumpDirectories(applyVersionCap = false)).first
 }
 
 final class BasicDataContinuityTestPostgresShard2
@@ -25,7 +25,7 @@ final class BasicDataContinuityTestPostgresShard2
   registerPlugin(pgPlugin)
 
   override def dumpDirectories(): List[(ContinuityDumpRef, ProtocolVersion)] =
-    SplitReleaseVersion.currentRun(S3Dump.getDumpDirectories(_)).second
+    SplitReleaseVersion.currentRun(S3Dump.getDumpDirectories(applyVersionCap = false)).second
 }
 
 final class BasicDataContinuityTestPostgresShard3
@@ -34,7 +34,7 @@ final class BasicDataContinuityTestPostgresShard3
   registerPlugin(pgPlugin)
 
   override def dumpDirectories(): List[(ContinuityDumpRef, ProtocolVersion)] =
-    SplitReleaseVersion.currentRun(S3Dump.getDumpDirectories(_)).third
+    SplitReleaseVersion.currentRun(S3Dump.getDumpDirectories(applyVersionCap = false)).third
 }
 
 final class BasicDataContinuityTestPostgresShard4
@@ -43,7 +43,7 @@ final class BasicDataContinuityTestPostgresShard4
   registerPlugin(pgPlugin)
 
   override def dumpDirectories(): List[(ContinuityDumpRef, ProtocolVersion)] =
-    SplitReleaseVersion.currentRun(S3Dump.getDumpDirectories(_)).fourth
+    SplitReleaseVersion.currentRun(S3Dump.getDumpDirectories(applyVersionCap = false)).fourth
 }
 
 final class SynchronizerChangeDataContinuityTestPostgresShard1
@@ -51,7 +51,7 @@ final class SynchronizerChangeDataContinuityTestPostgresShard1
     with DataContinuityTestFixturePostgres {
   registerPlugin(pgPlugin)
   override def dumpDirectories(): List[(ContinuityDumpRef, ProtocolVersion)] =
-    SplitReleaseVersion.currentRun(S3Dump.getDumpDirectories(_)).first
+    SplitReleaseVersion.currentRun(S3Dump.getDumpDirectories(applyVersionCap = false)).first
 }
 
 final class SynchronizerChangeDataContinuityTestPostgresShard2
@@ -59,7 +59,7 @@ final class SynchronizerChangeDataContinuityTestPostgresShard2
     with DataContinuityTestFixturePostgres {
   registerPlugin(pgPlugin)
   override def dumpDirectories(): List[(ContinuityDumpRef, ProtocolVersion)] =
-    SplitReleaseVersion.currentRun(S3Dump.getDumpDirectories(_)).second
+    SplitReleaseVersion.currentRun(S3Dump.getDumpDirectories(applyVersionCap = false)).second
 }
 
 final class SynchronizerChangeDataContinuityTestPostgresShard3
@@ -68,7 +68,7 @@ final class SynchronizerChangeDataContinuityTestPostgresShard3
   registerPlugin(pgPlugin)
 
   override def dumpDirectories(): List[(ContinuityDumpRef, ProtocolVersion)] =
-    SplitReleaseVersion.currentRun(S3Dump.getDumpDirectories(_)).third
+    SplitReleaseVersion.currentRun(S3Dump.getDumpDirectories(applyVersionCap = false)).third
 }
 
 final class SynchronizerChangeDataContinuityTestPostgresShard4
@@ -76,7 +76,7 @@ final class SynchronizerChangeDataContinuityTestPostgresShard4
     with DataContinuityTestFixturePostgres {
   registerPlugin(pgPlugin)
   override def dumpDirectories(): List[(ContinuityDumpRef, ProtocolVersion)] =
-    SplitReleaseVersion.currentRun(S3Dump.getDumpDirectories(_)).fourth
+    SplitReleaseVersion.currentRun(S3Dump.getDumpDirectories(applyVersionCap = false)).fourth
 }
 
 /*
@@ -108,13 +108,6 @@ object SplitReleaseVersion {
 
   private val numberOfClasses = PositiveInt.tryCreate(4)
 
-  /** Set to "true" by the CI workflow on regular PR branches to restrict the run to the latest
-    * release of the current line. Full history is kept on `main` and `release-line` branches, where
-    * it is "false" or unset. See `.github/workflows/_test_data_continuity_dumps.yml`.
-    */
-  private val latestReleaseOnly: Boolean =
-    sys.env.get("DATA_CONTINUITY_LATEST_ONLY").exists(_.equalsIgnoreCase("true"))
-
   final case class Split(
       first: List[(ContinuityDumpRef, ProtocolVersion)],
       second: List[(ContinuityDumpRef, ProtocolVersion)],
@@ -135,12 +128,8 @@ object SplitReleaseVersion {
     * would signal a misconfiguration rather than a not-yet-released line.
     */
   def currentRun(
-      fetchDumps: Option[(Int, Int)] => List[(ContinuityDumpRef, ProtocolVersion)]
-  ): Split = {
-    val dumps = fetchDumps(Option.when(latestReleaseOnly)(ReleaseVersion.current.majorMinor))
-    if (latestReleaseOnly && dumps.isEmpty) Split(Nil, Nil, Nil, Nil)
-    else split(dumps)
-  }
+      fetchDumps: => List[(ContinuityDumpRef, ProtocolVersion)]
+  ): Split = split(fetchDumps)
 
   @nowarn("msg=match may not be exhaustive")
   def split(allDumpDirectories: List[(ContinuityDumpRef, ProtocolVersion)]): Split = {

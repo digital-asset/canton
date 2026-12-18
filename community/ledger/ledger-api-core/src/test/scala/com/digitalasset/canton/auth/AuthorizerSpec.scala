@@ -1227,7 +1227,7 @@ class AuthorizerSpec
     val idpIdL = Lens[Long, String](l => if (l == 0) "" else l.toString)((_, s) => s.toLong)
     contextWithClaims(
       ClaimSet.Claims.Empty.copy(
-        claims = Seq(ClaimAdmin),
+        claims = ClaimApiArea.admin,
         identityProviderId = Some(LfLedgerString.assertFromString(dummyRequest.toString)),
       )
     ) {
@@ -1239,16 +1239,18 @@ class AuthorizerSpec
   }
 
   it should "authorize for no identity provider ID in claims with no identity provider ID provided in the request (resolving to the default provider)" in {
-    val idpIdL = Lens[Long, String](l => if (l == 0) "" else l.toString)((_, s) =>
-      if (s == "") dummyRequest else s.toLong
-    )
+    val idpIdL = Lens[Option[String], String](_.getOrElse(""))((_, s) => Some(s))
     contextWithClaims(
       ClaimSet.Claims.Empty.copy(
         claims = Nil,
         identityProviderId = None,
       )
     ) {
-      authorizer().rpc(dummyReqRes)(RequiredClaim.MatchIdentityProviderId(idpIdL))(0)
+      authorizer().rpc(
+        Map[Option[String], Future[String]](
+          Some("") -> Future.successful(expectedSuccessfulResponse)
+        )
+      )(RequiredClaim.MatchIdentityProviderId(idpIdL))(None)
     }.map(_ shouldBe expectedSuccessfulResponse)
   }
 

@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.sequencing.protocol
 
+import cats.syntax.eq.*
 import com.digitalasset.base.error.{
   Alarm,
   AlarmErrorCode,
@@ -43,7 +44,7 @@ sealed abstract class SequencerDeliverErrorCode(id: String, category: ErrorCateg
 
   def unapply(grpcError: GrpcError): Option[String] =
     grpcError.decodedCantonError.flatMap(status =>
-      Option.when(status.code.id == id)(grpcError.status.getDescription)
+      Option.when(status.code.id === id)(grpcError.status.getDescription)
     )
 }
 

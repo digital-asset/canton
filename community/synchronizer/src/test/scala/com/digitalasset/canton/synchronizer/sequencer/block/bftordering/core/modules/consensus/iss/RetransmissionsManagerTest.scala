@@ -38,8 +38,8 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   EpochInfo,
 }
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.topology.{
-  Membership,
-  OrderingTopology,
+  MembershipForTesting,
+  OrderingTopologyForTesting,
   OrderingTopologyInfo,
 }
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.ConsensusSegment.ConsensusMessage.PrePrepare
@@ -65,7 +65,7 @@ class RetransmissionsManagerTest extends AnyWordSpec with BftSequencerBaseTest {
   private val others = Set(other1)
   private val allIds: Seq[BftNodeId] = (self +: others.toSeq).sorted
 
-  private val membership = Membership.forTesting(self, others)
+  private val membership = MembershipForTesting(self, others)
   private val epochInfo: EpochInfo = EpochInfo(
     EpochNumber.First,
     BlockNumber.First,
@@ -81,7 +81,7 @@ class RetransmissionsManagerTest extends AnyWordSpec with BftSequencerBaseTest {
   private def orderingTopologyInfo(
       cryptoProvider: CryptoProvider[ProgrammableUnitTestEnv]
   ): OrderingTopologyInfo[ProgrammableUnitTestEnv] = {
-    val topology = OrderingTopology.forTesting(allIds.toSet)
+    val topology = OrderingTopologyForTesting(allIds.toSet)
     OrderingTopologyInfo[ProgrammableUnitTestEnv](
       self,
       currentTopology = topology,
@@ -242,8 +242,8 @@ class RetransmissionsManagerTest extends AnyWordSpec with BftSequencerBaseTest {
       when(epochState.epoch).thenReturn(
         EpochState.Epoch(
           epochInfo,
-          Membership.forTesting(self),
-          Membership.forTesting(self),
+          MembershipForTesting(self),
+          MembershipForTesting(self),
         )
       )
 
@@ -256,10 +256,10 @@ class RetransmissionsManagerTest extends AnyWordSpec with BftSequencerBaseTest {
       val other1 = BftNodeId("other1")
       val other2 = BftNodeId("other2")
       val other3 = BftNodeId("other3")
-      val membership1 = Membership.forTesting(self, Set(other1, other2))
-      val membership2 = Membership.forTesting(self, Set(other1, other2, other3))
-      val membership3 = Membership.forTesting(self, Set(other1, other3))
-      val soloMembership = Membership.forTesting(self)
+      val membership1 = MembershipForTesting(self, Set(other1, other2))
+      val membership2 = MembershipForTesting(self, Set(other1, other2, other3))
+      val membership3 = MembershipForTesting(self, Set(other1, other3))
+      val soloMembership = MembershipForTesting(self)
 
       val roundRobin = new RetransmissionsManager.NodeRoundRobin()
 

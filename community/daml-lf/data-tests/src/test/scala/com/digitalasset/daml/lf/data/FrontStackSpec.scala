@@ -18,7 +18,7 @@ class FrontStackSpec
 
   "apply" when {
     "1 element is provided" should {
-      "behave the same as prepend" in forAll { x: Int =>
+      "behave the same as prepend" in forAll { (x: Int) =>
         FrontStack(x) should ===(x +: FrontStack.empty)
       }
     }
@@ -37,24 +37,24 @@ class FrontStackSpec
   }
 
   "toImmArray" should {
-    "yield same elements as iterator" in forAll { fs: FrontStack[Int] =>
+    "yield same elements as iterator" in forAll { (fs: FrontStack[Int]) =>
       fs.toImmArray should ===(fs.iterator.to(ImmArray))
     }
   }
 
   "length" should {
-    "be tracked accurately during building" in forAll { fs: FrontStack[Int] =>
+    "be tracked accurately during building" in forAll { (fs: FrontStack[Int]) =>
       fs.length should ===(fs.iterator.length)
     }
   }
 
   "slowApply" should {
-    "throw when out of bounds" in forAll { fs: FrontStack[Int] =>
+    "throw when out of bounds" in forAll { (fs: FrontStack[Int]) =>
       an[IndexOutOfBoundsException] should be thrownBy fs.slowApply(-1)
       an[IndexOutOfBoundsException] should be thrownBy fs.slowApply(fs.length)
     }
 
-    "preserve Seq's apply" in forAll { fs: FrontStack[Int] =>
+    "preserve Seq's apply" in forAll { (fs: FrontStack[Int]) =>
       val expected = Table(
         ("value", "index"),
         fs.toImmArray.toSeq.zipWithIndex*
@@ -66,7 +66,7 @@ class FrontStackSpec
   }
 
   "toBackStack" should {
-    "be retracted by toFrontStack" in forAll { fs: FrontStack[Int] =>
+    "be retracted by toFrontStack" in forAll { (fs: FrontStack[Int]) =>
       fs.toBackStack.toFrontStack should ===(fs)
     }
   }
@@ -88,7 +88,7 @@ class FrontStackSpec
         id in check(prop)
       }
 
-    "reconstruct itself with foldRight" in forAll { fs: FrontStack[Int] =>
+    "reconstruct itself with foldRight" in forAll { (fs: FrontStack[Int]) =>
       cats
         .Foldable[FrontStack]
         .foldRight(fs, cats.Eval.now(FrontStack.empty[Int]))((i, acc) => acc.map(i +: _))

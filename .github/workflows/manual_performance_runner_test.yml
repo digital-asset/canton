@@ -1,0 +1,60 @@
+# Packages and tests the performance runner on non-main refs.
+#
+# How to trigger:
+#   gh workflow run manual_performance_runner_test.yml -R <repository> --ref <branch>
+name: Manual Performance Runner Test
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pick_runner:
+    name: Pick runner
+    if: ${{ contains(fromJSON('["DACH-NY/canton", "digital-asset/canton"]'), github.repository) }}
+    runs-on: ubuntu-latest
+    outputs:
+      runner: ${{ steps.pick_runner.outputs.runner }}
+    steps:
+      - name: Reject main branch
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          echo "::error::This workflow cannot run on main. Select a different branch."
+          exit 1
+
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /.github/
+      - id: pick_runner
+        uses: ./.github/actions/utils/pick_runner
+
+  compile:
+    name: Compile
+    needs: pick_runner
+    uses: ./.github/workflows/_compile.yml
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+      reset_classes_if_requested: true
+
+  package_community:
+    name: Package Community
+    needs: [pick_runner, compile]
+    uses: ./.github/workflows/_package_community.yml
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+      is_nightly_workflow: false
+      is_manual: true
+
+  test_performance_runner:
+    name: Test Performance Runner
+    needs: [pick_runner, package_community]
+    uses: ./.github/workflows/_test_performance_runner.yml
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}

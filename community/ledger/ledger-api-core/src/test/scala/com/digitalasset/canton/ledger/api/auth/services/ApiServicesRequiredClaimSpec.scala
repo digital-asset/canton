@@ -25,9 +25,6 @@ import com.daml.ledger.api.v2.interactive.interactive_submission_service.{
 import com.daml.ledger.api.v2.state_service.{
   GetActiveContractsRequest,
   GetConnectedSynchronizersRequest,
-  GetHostedPartiesPageRequest,
-  GetHostedPartiesRequest,
-  HostedPartiesFilter,
 }
 import com.daml.ledger.api.v2.transaction_filter.TransactionShape.TRANSACTION_SHAPE_ACS_DELTA
 import com.daml.ledger.api.v2.transaction_filter.{
@@ -51,7 +48,6 @@ import com.digitalasset.canton.ledger.api.auth.{RequiredClaims, TrafficAccountAu
 import com.digitalasset.canton.platform.apiserver.services.RequestWithReadAsParty
 import com.digitalasset.canton.serialization.ProtoConverter
 import com.digitalasset.canton.{BaseTest, LfPartyId}
-import com.google.protobuf.ByteString
 import org.scalatest.Assertion
 import org.scalatest.flatspec.AsyncFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -147,7 +143,10 @@ class ApiServicesRequiredClaimSpec extends AsyncFlatSpec with BaseTest with Matc
     result should matchPattern {
       case List(
             RequiredClaim.ApiArea(ClaimApiArea.Parties(ClaimApiArea.Parties.Write)),
-            RequiredClaim.MatchIdentityProviderId(_),
+            RequiredClaim.MatchIdentityProviderId(
+              _,
+              ClaimApiArea.Idps(ClaimApiArea.ReadWrite.Write),
+            ),
           ) =>
     }
   }
@@ -179,7 +178,7 @@ class ApiServicesRequiredClaimSpec extends AsyncFlatSpec with BaseTest with Matc
             ),
             filtersForAnyParty = Some(Filters(Nil)),
             verbose = true,
-            filtersByContractId = Seq.empty,
+            filtersByContractId = None,
           )
         ),
         streamContinuationToken = None,
@@ -207,7 +206,7 @@ class ApiServicesRequiredClaimSpec extends AsyncFlatSpec with BaseTest with Matc
             ),
             filtersForAnyParty = None,
             verbose = true,
-            filtersByContractId = Seq.empty,
+            filtersByContractId = None,
           )
         ),
         streamContinuationToken = None,
@@ -230,7 +229,7 @@ class ApiServicesRequiredClaimSpec extends AsyncFlatSpec with BaseTest with Matc
             filtersByParty = Map.empty,
             filtersForAnyParty = None,
             verbose = true,
-            filtersByContractId = Seq.empty,
+            filtersByContractId = None,
           )
         ),
         streamContinuationToken = None,
@@ -248,149 +247,6 @@ class ApiServicesRequiredClaimSpec extends AsyncFlatSpec with BaseTest with Matc
         includeIncompleteReassignments = false,
       )
     ) shouldBe List(RequiredClaim.ApiArea(ClaimApiArea.ledgerRead.area))
-  }
-
-  behavior of "StateServiceAuthorization.getHostedPartiesClaims"
-
-  it should "require public access and fill the filter with readable parties when it is absent" in {
-    val request = GetHostedPartiesRequest(
-      hostedAtOffset = Some(42L),
-      filter = None,
-      streamContinuationToken = Some(ByteString.copyFromUtf8("continuation")),
-    )
-    val partiesL = StateServiceAuthorization.partiesForGetHostedPartiesL
-    StateServiceAuthorization.getHostedPartiesClaims(request) shouldBe List(
-      RequiredClaim.ApiArea(ClaimApiArea.ledgerRead.area),
-      RequiredClaim.MatchReadAsParties(partiesL),
-    )
-    partiesL.set(Set("b", "a"))(request) shouldBe GetHostedPartiesRequest(
-      hostedAtOffset = Some(42L),
-      filter = Some(
-        HostedPartiesFilter(
-          partyFilter = Seq("a", "b"),
-          allParticipants = false,
-          synchronizerIdFilter = Seq.empty,
-        )
-      ),
-      streamContinuationToken = Some(ByteString.copyFromUtf8("continuation")),
-    )
-    partiesL.set(Set.empty)(request) shouldBe GetHostedPartiesRequest(
-      hostedAtOffset = Some(42L),
-      filter = Some(
-        HostedPartiesFilter(
-          partyFilter = Seq.empty,
-          allParticipants = false,
-          synchronizerIdFilter = Seq.empty,
-        )
-      ),
-      streamContinuationToken = Some(ByteString.copyFromUtf8("continuation")),
-    )
-  }
-
-  it should "require only public access for a supplied empty filter" in {
-    val request = GetHostedPartiesRequest(
-      hostedAtOffset = None,
-      filter = Some(
-        HostedPartiesFilter(
-          partyFilter = Seq.empty,
-          allParticipants = false,
-          synchronizerIdFilter = Seq.empty,
-        )
-      ),
-      streamContinuationToken = None,
-    )
-    StateServiceAuthorization.getHostedPartiesClaims(request) shouldBe
-      List(RequiredClaim.ApiArea(ClaimApiArea.ledgerRead.area))
-  }
-
-  it should "require only public access for a supplied full filter" in {
-    val request = GetHostedPartiesRequest(
-      hostedAtOffset = None,
-      filter = Some(
-        HostedPartiesFilter(
-          partyFilter = Seq("a", "b"),
-          allParticipants = true,
-          synchronizerIdFilter = Seq("synchronizer::namespace"),
-        )
-      ),
-      streamContinuationToken = None,
-    )
-    StateServiceAuthorization.getHostedPartiesClaims(request) shouldBe
-      List(RequiredClaim.ApiArea(ClaimApiArea.ledgerRead.area))
-  }
-
-  behavior of "StateServiceAuthorization.getHostedPartiesPageClaims"
-
-  it should "require public access and fill the filter with readable parties when it is absent" in {
-    val request = GetHostedPartiesPageRequest(
-      hostedAtOffset = Some(42L),
-      filter = None,
-      pageToken = Some(ByteString.copyFromUtf8("page")),
-      maxPageSize = Some(1),
-    )
-    val partiesL = StateServiceAuthorization.partiesForGetHostedPartiesPageL
-    StateServiceAuthorization.getHostedPartiesPageClaims(request) shouldBe List(
-      RequiredClaim.ApiArea(ClaimApiArea.ledgerRead.area),
-      RequiredClaim.MatchReadAsParties(partiesL),
-    )
-    partiesL.set(Set("b", "a"))(request) shouldBe GetHostedPartiesPageRequest(
-      hostedAtOffset = Some(42L),
-      filter = Some(
-        HostedPartiesFilter(
-          partyFilter = Seq("a", "b"),
-          allParticipants = false,
-          synchronizerIdFilter = Seq.empty,
-        )
-      ),
-      pageToken = Some(ByteString.copyFromUtf8("page")),
-      maxPageSize = Some(1),
-    )
-    partiesL.set(Set.empty)(request) shouldBe GetHostedPartiesPageRequest(
-      hostedAtOffset = Some(42L),
-      filter = Some(
-        HostedPartiesFilter(
-          partyFilter = Seq.empty,
-          allParticipants = false,
-          synchronizerIdFilter = Seq.empty,
-        )
-      ),
-      pageToken = Some(ByteString.copyFromUtf8("page")),
-      maxPageSize = Some(1),
-    )
-  }
-
-  it should "require only public access for a supplied empty filter" in {
-    val request = GetHostedPartiesPageRequest(
-      hostedAtOffset = None,
-      filter = Some(
-        HostedPartiesFilter(
-          partyFilter = Seq.empty,
-          allParticipants = false,
-          synchronizerIdFilter = Seq.empty,
-        )
-      ),
-      pageToken = None,
-      maxPageSize = None,
-    )
-    StateServiceAuthorization.getHostedPartiesPageClaims(request) shouldBe
-      List(RequiredClaim.ApiArea(ClaimApiArea.ledgerRead.area))
-  }
-
-  it should "require only public access for a supplied full filter" in {
-    val request = GetHostedPartiesPageRequest(
-      hostedAtOffset = None,
-      filter = Some(
-        HostedPartiesFilter(
-          partyFilter = Seq("a", "b"),
-          allParticipants = true,
-          synchronizerIdFilter = Seq("synchronizer::namespace"),
-        )
-      ),
-      pageToken = None,
-      maxPageSize = None,
-    )
-    StateServiceAuthorization.getHostedPartiesPageClaims(request) shouldBe
-      List(RequiredClaim.ApiArea(ClaimApiArea.ledgerRead.area))
   }
 
   behavior of "StateServiceAuthorization.getConnectedSynchronizersClaims"
@@ -628,7 +484,7 @@ class ApiServicesRequiredClaimSpec extends AsyncFlatSpec with BaseTest with Matc
                     ),
                     filtersForAnyParty = Some(Filters(Nil)),
                     verbose = true,
-                    filtersByContractId = Seq.empty,
+                    filtersByContractId = None,
                   )
                 ),
                 transactionShape = TRANSACTION_SHAPE_ACS_DELTA,
@@ -642,7 +498,7 @@ class ApiServicesRequiredClaimSpec extends AsyncFlatSpec with BaseTest with Matc
                 ),
                 filtersForAnyParty = Some(Filters(Nil)),
                 verbose = true,
-                filtersByContractId = Seq.empty,
+                filtersByContractId = None,
               )
             ),
             includeTopologyEvents = Some(
@@ -679,7 +535,7 @@ class ApiServicesRequiredClaimSpec extends AsyncFlatSpec with BaseTest with Matc
                     ),
                     filtersForAnyParty = None,
                     verbose = true,
-                    filtersByContractId = Seq.empty,
+                    filtersByContractId = None,
                   )
                 ),
                 transactionShape = TRANSACTION_SHAPE_ACS_DELTA,
@@ -693,7 +549,7 @@ class ApiServicesRequiredClaimSpec extends AsyncFlatSpec with BaseTest with Matc
                 ),
                 filtersForAnyParty = None,
                 verbose = true,
-                filtersByContractId = Seq.empty,
+                filtersByContractId = None,
               )
             ),
             includeTopologyEvents = Some(
@@ -718,7 +574,7 @@ class ApiServicesRequiredClaimSpec extends AsyncFlatSpec with BaseTest with Matc
         filtersByParty = Map.empty,
         filtersForAnyParty = None,
         verbose = true,
-        filtersByContractId = Seq.empty,
+        filtersByContractId = None,
       )
     )
     getUpdatesClaims(
@@ -751,7 +607,7 @@ class ApiServicesRequiredClaimSpec extends AsyncFlatSpec with BaseTest with Matc
         filtersByParty = Map.empty,
         filtersForAnyParty = None,
         verbose = true,
-        filtersByContractId = Seq.empty,
+        filtersByContractId = None,
       )
     )
     getUpdatesClaims(
@@ -823,7 +679,7 @@ class ApiServicesRequiredClaimSpec extends AsyncFlatSpec with BaseTest with Matc
                     filtersByParty = Map.empty,
                     filtersForAnyParty = Some(Filters(Nil)),
                     verbose = false,
-                    filtersByContractId = Seq.empty,
+                    filtersByContractId = None,
                   )
                 ),
                 transactionShape = TRANSACTION_SHAPE_ACS_DELTA,
@@ -853,7 +709,7 @@ class ApiServicesRequiredClaimSpec extends AsyncFlatSpec with BaseTest with Matc
                 filtersByParty = Map.empty,
                 filtersForAnyParty = Some(Filters(Nil)),
                 verbose = false,
-                filtersByContractId = Seq.empty,
+                filtersByContractId = None,
               )
             ),
             includeTransactions = None,
@@ -902,7 +758,7 @@ class ApiServicesRequiredClaimSpec extends AsyncFlatSpec with BaseTest with Matc
                     filtersByParty = Map("a" -> Filters(Nil)),
                     filtersForAnyParty = None,
                     verbose = false,
-                    filtersByContractId = Seq(contractIdFilter),
+                    filtersByContractId = Some(contractIdFilter),
                   )
                 ),
                 transactionShape = TRANSACTION_SHAPE_ACS_DELTA,
@@ -937,7 +793,7 @@ class ApiServicesRequiredClaimSpec extends AsyncFlatSpec with BaseTest with Matc
                 filtersByParty = Map.empty,
                 filtersForAnyParty = Some(Filters(Nil)),
                 verbose = false,
-                filtersByContractId = Seq(contractIdFilter),
+                filtersByContractId = Some(contractIdFilter),
               )
             ),
             includeTopologyEvents = None,
@@ -972,7 +828,7 @@ class ApiServicesRequiredClaimSpec extends AsyncFlatSpec with BaseTest with Matc
                     filtersByParty = Map("a" -> Filters(Nil)),
                     filtersForAnyParty = None,
                     verbose = false,
-                    filtersByContractId = Seq(contractIdFilter),
+                    filtersByContractId = Some(contractIdFilter),
                   )
                 ),
                 transactionShape = TRANSACTION_SHAPE_ACS_DELTA,
@@ -997,7 +853,7 @@ class ApiServicesRequiredClaimSpec extends AsyncFlatSpec with BaseTest with Matc
         filtersByParty = Map.empty,
         filtersForAnyParty = None,
         verbose = false,
-        filtersByContractId = Seq(contractIdFilter),
+        filtersByContractId = Some(contractIdFilter),
       )
     )
     val result = getUpdatesClaims(
@@ -1038,7 +894,7 @@ class ApiServicesRequiredClaimSpec extends AsyncFlatSpec with BaseTest with Matc
                     filtersByParty = Map("a" -> Filters(Nil)),
                     filtersForAnyParty = None,
                     verbose = false,
-                    filtersByContractId = Seq.empty,
+                    filtersByContractId = None,
                   )
                 ),
                 transactionShape = TRANSACTION_SHAPE_ACS_DELTA,
@@ -1056,7 +912,7 @@ class ApiServicesRequiredClaimSpec extends AsyncFlatSpec with BaseTest with Matc
 
   private val contractIdFilter: ContractIdFilter =
     ContractIdFilter(
-      contractId = "00abcd",
+      contractId = Seq("00abcd"),
       includeCreatedEventBlob = false,
       includeInterfaceViews = Seq.empty,
     )
@@ -1127,7 +983,7 @@ object ApiServicesRequiredClaimSpec {
         ),
         filtersForAnyParty = Some(Filters(Nil)),
         verbose = true,
-        filtersByContractId = Seq.empty,
+        filtersByContractId = None,
       )
     ),
     transactionShape = TRANSACTION_SHAPE_ACS_DELTA,

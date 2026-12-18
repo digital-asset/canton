@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.topology
 
+import cats.Eq
 import com.digitalasset.canton.logging.pretty.{
   Pretty,
   PrettyPrintingCompanion,
@@ -46,6 +47,10 @@ private object UnknownPhysicalSynchronizerIdPrettyPrintingCompanion
 }
 
 object ConfiguredPhysicalSynchronizerId {
+
+  implicit val eqConfiguredPhysicalSynchronizerId: Eq[ConfiguredPhysicalSynchronizerId] =
+    Eq.fromUniversalEquals
+
   def apply(psid: Option[PhysicalSynchronizerId]): ConfiguredPhysicalSynchronizerId =
     psid.fold[ConfiguredPhysicalSynchronizerId](UnknownPhysicalSynchronizerId)(
       KnownPhysicalSynchronizerId(_)

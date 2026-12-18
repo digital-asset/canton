@@ -5,6 +5,7 @@ package com.digitalasset.canton.participant.admin.party.acsreplication
 
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.concurrent.{FutureSupervisor, Threading}
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.config.{PositiveFiniteDuration, ProcessingTimeout}
@@ -38,7 +39,7 @@ import com.digitalasset.canton.participant.admin.party.acsreplication.AcsReplica
   AcsReplicationArguments,
   AcsReplicationRequestId,
 }
-import com.digitalasset.canton.participant.config.AlphaAcsReplicationConfig
+import com.digitalasset.canton.participant.config.AcsReplicationConfig
 import com.digitalasset.canton.participant.protocol.party.AcsReplicationContractHandlerFactory
 import com.digitalasset.canton.participant.protocol.party.acsreplication.{
   AcsReplicationProcessor,
@@ -47,13 +48,11 @@ import com.digitalasset.canton.participant.protocol.party.acsreplication.{
 }
 import com.digitalasset.canton.participant.store.{AcsReplicationStateManager, SyncPersistentState}
 import com.digitalasset.canton.participant.sync.{CantonSyncService, ConnectedSynchronizer}
-import com.digitalasset.canton.platform.store.backend.EventStorageBackend.SequentialIdBatch
 import com.digitalasset.canton.protocol.LfContractId
-import com.digitalasset.canton.resource.{DbExceptionRetryPolicy, Storage}
+import com.digitalasset.canton.resource.Storage
 import com.digitalasset.canton.sequencing.client.channel.SequencerChannelClient
 import com.digitalasset.canton.sequencing.protocol.channel.SequencerChannelId
 import com.digitalasset.canton.time.Clock
-import com.digitalasset.canton.topology.processing.EffectiveTime
 import com.digitalasset.canton.topology.store.TopologyStoreId.SynchronizerStore
 import com.digitalasset.canton.topology.store.{TimeQuery, TopologyStore}
 import com.digitalasset.canton.topology.transaction.*
@@ -67,12 +66,13 @@ import com.digitalasset.nonempty.NonEmpty
 import org.apache.pekko.stream.Materializer
 
 import java.io.OutputStream as JOutputStream
-import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger}
+import java.util.concurrent.atomic.AtomicBoolean
 import scala.annotation.tailrec
+import scala.concurrent.ExecutionContext
 import scala.concurrent.duration.DurationInt
-import scala.concurrent.{ExecutionContext, Future}
 import scala.util.Try
 import scala.util.chaining.scalaUtilChainingOps
+import scala.util.hashing.MurmurHash3
 
 /** Acts on behalf of the participant's ACS replication requests handling asynchronous requests and
   * driving progress in its execution queue and based on state from the AcsReplicationStateManager.
@@ -83,7 +83,7 @@ final class AcsReplicator(
     syncService: CantonSyncService,
     internalIndexService: InternalIndexService,
     clock: Clock,
-    config: AlphaAcsReplicationConfig,
+    config: AcsReplicationConfig,
     storage: Storage,
     acsReplicationContractHandlerFactory: AcsReplicationContractHandlerFactory,
     futureSupervisor: FutureSupervisor,
@@ -182,7 +182,7 @@ final class AcsReplicator(
           )
           _ <- EitherT.fromEither[FutureUnlessShutdown](
             damlAdminWorkflowO.get.toRight(
-              "The ACS replication requires `alpha-acs-replication-support` to be configured"
+              "The ACS replication requires `acs-replication-support` to be configured"
             )
           )
           connectedSynchronizer <-
@@ -191,6 +191,13 @@ final class AcsReplicator(
                 .readyConnectedSynchronizerById(synchronizerId)
                 .toRight(s"Unknown synchronizer $synchronizerId")
             )
+          _ <- verifyTopologySnapshotAvailableAtReplicationTime(
+            connectedSynchronizer,
+            timestamp,
+            partyId,
+            sourceParticipantId,
+            participantId,
+          )
           syncPersistentState = connectedSynchronizer.synchronizerHandle.syncPersistentState
           restartNeededStatusO = acsReplicationStateManager
             .get(requestId)
@@ -261,11 +268,11 @@ final class AcsReplicator(
     val existingParams = existingStatus.params
     for {
       _ <- EitherTUtil.condUnitET[FutureUnlessShutdown](
-        existingParams.partyId == args.partyId &&
-          existingParams.synchronizerId == args.synchronizerId &&
-          existingParams.sourceParticipantId == args.sourceParticipantId &&
-          existingParams.targetParticipantId == participantId &&
-          existingParams.timestamp == args.timestamp,
+        existingParams.partyId === args.partyId &&
+          existingParams.synchronizerId === args.synchronizerId &&
+          existingParams.sourceParticipantId === args.sourceParticipantId &&
+          existingParams.targetParticipantId === participantId &&
+          existingParams.timestamp === args.timestamp,
         s"ACS replication $requestId cannot be restarted with different parameters $args: $existingStatus",
       )
       _ <- existingStatus.replicationO
@@ -381,6 +388,7 @@ final class AcsReplicator(
   /** Whether the get_remote_acs-based ACS replication no longer writes to the caller's stream `out`
     * because it has been restarted by another request.
     */
+  @SuppressWarnings(Array("org.wartremover.warts.Equals"))
   private def isRemoteReadSuperseded(status: AcsReplicationStatus, out: JOutputStream): Boolean =
     status.params.acsReplicationDestination match {
       case AcsReplicationDestination.OutputStream(destination) => destination ne out
@@ -578,7 +586,7 @@ final class AcsReplicator(
             )
           )
           processorInfo <-
-            if (participantId == params.sourceParticipantId) {
+            if (participantId === params.sourceParticipantId) {
               AcsReplicationSourceParticipantProcessor
                 .initialize(
                   connectedSynchronizer.psid,
@@ -601,7 +609,7 @@ final class AcsReplicator(
                   testInterceptorO.getOrElse(AcsReplicationTestInterceptor.AlwaysProceed),
                 )
                 .map((_: AcsReplicationProcessor, params.targetParticipantId, noSessionKey))
-            } else if (participantId == params.targetParticipantId) {
+            } else if (participantId === params.targetParticipantId) {
               for {
                 acsReplicationContractHandler <- EitherT.fromEither[FutureUnlessShutdown](
                   acsReplicationContractHandlerFactory.create(
@@ -653,10 +661,13 @@ final class AcsReplicator(
           _ = processorCell.putIfAbsent(processor).discard
           // Set replication state before channel connect so that processor always finds "progress" state.
           _ <- acsReplicationStateManager.update_(requestId, _.setProcessor(processor))
+          channelId <- EitherT.fromEither[FutureUnlessShutdown](
+            SequencerChannelId.create(requestId.toLengthLimitedHexString).leftMap(_.message)
+          )
           _ <- channelClient
             .connectToSequencerChannel(
               sequencerId,
-              SequencerChannelId(requestId.toHexString),
+              channelId,
               counterParticipantId,
               processor,
               isSessionKeyOwner,
@@ -686,11 +697,11 @@ final class AcsReplicator(
           ) =>
         for {
           processorInfo <-
-            if (participantId == params.sourceParticipantId) {
+            if (participantId === params.sourceParticipantId) {
               EitherT.rightT[FutureUnlessShutdown, String](
                 (processor, params.targetParticipantId, /* isSessionKeyOwner = */ false)
               )
-            } else if (participantId == params.targetParticipantId) {
+            } else if (participantId === params.targetParticipantId) {
               EitherT.rightT[FutureUnlessShutdown, String](
                 (processor, params.sourceParticipantId, /* isSessionKeyOwner = */ true)
               )
@@ -707,29 +718,25 @@ final class AcsReplicator(
           // Instead, turn an error into an optional message as an indication that
           // a retry is warranted.
           cannotReconnectMessageO <- EitherT
-            .right[String](
-              // Before attempting to reconnect via the bidirectionally streaming request,
-              // try a channel-ping because the former does not return an error immediately,
-              // but subsequently produces another disconnect. Doing a ping lowers the
-              // chances of unnecessary and noisy status-change toggling.
-              // Ping will fail if the channel pool is exhausted. This check is best-effort:
-              // a slot still can free up or be taken between the ping and the connect.
-              channelClient
-                .ping(sequencerId, ignorePoolCapacityExhaustion = false)
-                .flatMap(_ =>
-                  channelClient
-                    .connectToSequencerChannel(
-                      sequencerId,
-                      SequencerChannelId(requestId.toHexString),
-                      counterParticipantId,
-                      processor,
-                      isSessionKeyOwner,
-                      params.timestamp,
-                    )
+            .right[String] {
+              val res = for {
+                _ <- channelClient
+                  .ping(sequencerId, ignorePoolCapacityExhaustion = false)
+                channelId <- EitherT.fromEither[FutureUnlessShutdown](
+                  SequencerChannelId.create(requestId.toLengthLimitedHexString).leftMap(_.message)
                 )
-                .value
-                .map(_.swap.toOption)
-            )
+                _ <- channelClient
+                  .connectToSequencerChannel(
+                    sequencerId,
+                    channelId,
+                    counterParticipantId,
+                    processor,
+                    isSessionKeyOwner,
+                    params.timestamp,
+                  )
+              } yield ()
+              res.value.map(_.swap.toOption)
+            }
           _ <- cannotReconnectMessageO.fold {
             logger.info(s"ACS replication $requestId reconnected to sequencer $sequencerId")
             acsReplicationStateManager.update_(requestId, _.modifyErrorO(_ => None))
@@ -764,8 +771,8 @@ final class AcsReplicator(
           .result
           .withFilter { x =>
             val ptp = x.mapping
-            ptp.partyId != except &&
-            ptp.participants.exists(hp => hp.participantId == participantId && hp.state.canHost)
+            ptp.partyId =!= except &&
+            ptp.participants.exists(hp => hp.participantId === participantId && hp.state.canHost)
           }
           .map(_.mapping.partyId)
           .toSet
@@ -785,67 +792,26 @@ final class AcsReplicator(
             params,
             connectedSynchronizer,
           )
-          // To be sure the authorization has become effective, wait until the topology change is visible via the ledger api
-          _ <- topologyTransactionInfo match {
-            case Some(TopologyTransactionInfo(EffectiveTime(_), Some(HostingState.Freezing))) =>
-              // Don't expect to see freezing via the LAPI
-              EitherT.rightT[FutureUnlessShutdown, String](())
-            case Some(TopologyTransactionInfo(EffectiveTime(replicationTimestamp), _)) =>
-              val operation = s"observe ${params.partyId} topology transaction via ledger api"
-              val retryCounter = new AtomicInteger(0)
-              retryUntilLocalStoreUpdatedInExpectedState(operation)(
-                synchronizeWithClosingF(_) {
-                  for {
-                    offsetO <- syncService.participantNodePersistentState.value.ledgerApiStore
-                      .topologyEventOffsetPublishedOnRecordTime(
-                        params.synchronizerId,
-                        replicationTimestamp,
-                      )
-                    _ <- {
-                      // Hopefully temporary logging aid to debug a rare OnlinePartyReplicationRecoverFromDisruptionsTest
-                      // flake in which a PartyToParticipant addition has been authorized by topology, but the
-                      // corresponding event does not appear in the ledger api store.
-                      val currentCounter = retryCounter.get()
-                      // Only begin additional debug logging once sufficiently many retries have not helped.
-                      if (currentCounter <= 3 || !logger.underlying.isDebugEnabled()) Future.unit
-                      else {
-                        syncService.participantNodePersistentState.value.ledgerApiStore
-                          .topologyPartyEventBatch(SequentialIdBatch.EventSeqIdRange(0L, 1000000L))
-                          .map { partyAuthorizations =>
-                            logger.debug(
-                              s"Party events on $participantId (querying at $replicationTimestamp retry $currentCounter, offset $offsetO):\n${partyAuthorizations
-                                  .mkString("\n")}"
-                            )
-                          }
-                      }
-                    }
-                  } yield {
-                    retryCounter.incrementAndGet().discard
-                    Either.cond(offsetO.nonEmpty, (), s"failed to $operation")
-                  }
-                }
+          _ <- topologyTransactionInfo
+            .fold {
+              logger.debug(
+                s"Topology for ACS replication $requestId and party ${params.partyId} not yet authorized."
               )
-            case None => EitherT.rightT[FutureUnlessShutdown, String](())
-          }
-          _ <- topologyTransactionInfo.fold {
-            logger.debug(
-              s"Onboarding topology for party replication $requestId and party ${params.partyId} not yet authorized."
-            )
-            EitherTUtil.unitUS[String]
-          } { case TopologyTransactionInfo(validFrom, hostingStateO) =>
-            logger.info(
-              s"ACS replication $requestId topology of party ${params.partyId} authorized with effective time $validFrom and hosting state $hostingStateO"
-            )
-            acsReplicationStateManager.update_(
-              requestId,
-              _.setTopologyTransaction(
-                PartyToParticipantTopologyTransaction(
-                  validFrom,
-                  hostingStateO.contains(HostingState.Onboarding),
-                )
-              ),
-            )
-          }
+              EitherTUtil.unitUS[String]
+            } { case TopologyTransactionInfo(validFrom, hostingStateO) =>
+              logger.info(
+                s"ACS replication $requestId topology of party ${params.partyId} authorized with effective time $validFrom and hosting state $hostingStateO"
+              )
+              acsReplicationStateManager.update_(
+                requestId,
+                _.setTopologyTransaction(
+                  PartyToParticipantTopologyTransaction(
+                    validFrom,
+                    hostingStateO.contains(HostingState.Onboarding),
+                  )
+                ),
+              )
+            }
         } yield ()
     }
 
@@ -944,7 +910,7 @@ final class AcsReplicator(
     for {
       adminWorkflow <- EitherT.fromEither[FutureUnlessShutdown](
         damlAdminWorkflowO.get.toRight(
-          "ACS replication requires `alpha-acs-replication-support` to be configured"
+          "ACS replication requires `acs-replication-support` to be configured"
         )
       )
       connectedSynchronizer <-
@@ -965,12 +931,18 @@ final class AcsReplicator(
         replicationParams.synchronizerId,
         sequencerIds,
       )
+      // Ranked so that a source participant that takes the first proposed sequencer it supports
+      // makes the same choice as one that ranks them.
+      rankedSequencerCandidates = AcsReplicator.rankSequencers(
+        replicationParams.requestId,
+        sequencerCandidates,
+      )
       _ <- adminWorkflow.proposeAcsReplication(
         replicationParams.requestId,
         replicationParams.partyId,
         replicationParams.synchronizerId,
         replicationParams.sourceParticipantId,
-        sequencerCandidates,
+        rankedSequencerCandidates,
         replicationParams.timestamp,
       )
       _ <- acsReplicationStateManager.update_(
@@ -1023,6 +995,7 @@ final class AcsReplicator(
   /** Whether the processor in the cell, if set, is still the processor of the ACS replication, i.e.
     * it has not been superseded by the ACS replication restart.
     */
+  @SuppressWarnings(Array("org.wartremover.warts.Equals"))
   private def isCurrentProcessor(
       requestId: AcsReplicationRequestId,
       processorCell: SingleUseCell[AcsReplicationProcessor],
@@ -1151,7 +1124,7 @@ final class AcsReplicator(
   )(code: => Unit)(implicit traceContext: TraceContext): Unit = {
     logger.debug(s"Scheduling next check in $delta")
     FutureUnlessShutdownUtil.doNotAwaitUnlessShutdown(
-      clock.scheduleAfterCancelledOnShutdown(
+      clock.scheduleAfter(
         _ => code,
         s"${getClass.getName}: scheduled execution",
         delta.asJava,
@@ -1268,7 +1241,7 @@ final class AcsReplicator(
     }
   }
 
-  /** Checks that the party is hosted by the source and target participant at the asOf timestamp.
+  /** Checks source hosting and target eligibility at the asOf timestamp.
     *
     * Called at target participant when starting the ACS replication and at source participant when
     * processing the ACS replication Daml proposal.
@@ -1281,27 +1254,17 @@ final class AcsReplicator(
       topologyStore: TopologyStore[SynchronizerStore],
   )(implicit traceContext: TraceContext): EitherT[FutureUnlessShutdown, String, Unit] =
     for {
-      _ <- EitherT.cond[FutureUnlessShutdown](
-        sourceParticipantId != targetParticipantId,
-        (),
-        s"Source and target participants $targetParticipantId cannot match",
-      )
       partyToParticipantTopologyHeadTx <- topologyWorkflow.partyToParticipantTopologyAsOf(
         partyId,
         asOf,
         topologyStore,
       )
-      participantsOfParty = partyToParticipantTopologyHeadTx.mapping.participants.map(
-        _.participantId
-      )
       _ <- EitherT.fromEither[FutureUnlessShutdown](
-        Either.cond(
-          participantsOfParty.contains(sourceParticipantId) && participantsOfParty.contains(
-            targetParticipantId
-          ),
-          (),
-          s"PartyToParticipant mapping for party $partyId doesn't exist for either source or target participant $sourceParticipantId. Only exists for ${participantsOfParty
-              .mkString(",")}",
+        topologyWorkflow.verifyPtpTopologyTransaction(
+          partyId,
+          sourceParticipantId,
+          targetParticipantId,
+          partyToParticipantTopologyHeadTx,
         )
       )
     } yield ()
@@ -1327,7 +1290,7 @@ final class AcsReplicator(
                 _,
                 Some(AcsReplicationStatus.AcsReplicationFailed(errorMsg)),
               ),
-            ) if params.partyId == partyId && params.targetParticipantId == targetParticipantId =>
+            ) if params.partyId === partyId && params.targetParticipantId === targetParticipantId =>
           (id, status, errorMsg)
       }
       .fold(Right(()): Either[String, Unit]) { case (id, previousStatus, errorMsg) =>
@@ -1341,10 +1304,10 @@ final class AcsReplicator(
         case (id, status)
             // Only one ACS replication can be in progress for a given synchronizer and Persistence
             // destination but multiple concurrent replications with Stream destination are allowed
-            if !status.hasCompleted && status.params.synchronizerId == synchronizerId && replicationDestination
+            if !status.hasCompleted && status.params.synchronizerId === synchronizerId && replicationDestination
               .contains(
                 AcsReplicationDestination.Persistence
-              ) && status.params.acsReplicationDestination == AcsReplicationDestination.Persistence =>
+              ) && status.params.acsReplicationDestination === AcsReplicationDestination.Persistence =>
           id -> status
       }
       .fold(Right(()): Either[String, Unit]) { case (id, status) =>
@@ -1591,6 +1554,20 @@ final class AcsReplicator(
             None,
           )
         )
+        _ <- verifyTopologySnapshotAvailableAtReplicationTime(
+          connectedSynchronizer,
+          timestamp,
+          partyId,
+          participantId,
+          targetParticipantId,
+        )
+        _ <- ensurePartyHostedBySourceAndTargetParticipant(
+          partyId,
+          timestamp,
+          participantId,
+          targetParticipantId,
+          connectedSynchronizer.synchronizerHandle.syncPersistentState.topologyStore,
+        )
         topologySnapshot =
           connectedSynchronizer.synchronizerHandle.topologyClient.headSnapshot
         sequencerIdsInTopology <- EitherT
@@ -1621,19 +1598,9 @@ final class AcsReplicator(
           synchronizerId,
           sequencerIdsTopologyIntersection,
         )
-        sequencerId <- EitherT.fromEither[FutureUnlessShutdown](
-          candidateSequencerIds.headOption.toRight("No common sequencer")
-        )
+        sequencerId = AcsReplicator.rankSequencers(proposal.requestId, candidateSequencerIds).head1
         _ = logger.info(
           s"Choosing sequencer $sequencerId among ${candidateSequencerIds.mkString(",")}"
-        )
-        syncPersistentState = connectedSynchronizer.synchronizerHandle.syncPersistentState
-        _ <- ensurePartyHostedBySourceAndTargetParticipant(
-          partyId,
-          timestamp,
-          participantId,
-          targetParticipantId,
-          syncPersistentState.topologyStore,
         )
       } yield AcsReplicationAgreementParams.fromProposal(proposal, participantId, sequencerId)
     }
@@ -1728,6 +1695,26 @@ final class AcsReplicator(
         )
         val synchronizerId = agreementParams.synchronizerId
         (for {
+          connectedSynchronizer <-
+            EitherT.fromEither[FutureUnlessShutdown](
+              syncService
+                .readyConnectedSynchronizerById(synchronizerId)
+                .toRight(s"Unknown synchronizer $synchronizerId")
+            )
+          _ <- verifyTopologySnapshotAvailableAtReplicationTime(
+            connectedSynchronizer,
+            paramsReceived.timestamp,
+            paramsReceived.partyId,
+            paramsReceived.sourceParticipantId,
+            paramsReceived.targetParticipantId,
+          )
+          _ <- ensurePartyHostedBySourceAndTargetParticipant(
+            paramsReceived.partyId,
+            paramsReceived.timestamp,
+            paramsReceived.sourceParticipantId,
+            paramsReceived.targetParticipantId,
+            connectedSynchronizer.synchronizerHandle.syncPersistentState.topologyStore,
+          )
           latestSynchronizerConnectionConfig <- EitherT.fromEither[FutureUnlessShutdown](
             syncService.synchronizerConnectionConfigStore
               .getActive(synchronizerId)
@@ -1779,31 +1766,34 @@ final class AcsReplicator(
       else processExpectedAgreement(statusO)
     }
 
+  /** Checks whether a topology snapshot is available at the replication timestamp.
+    *
+    * Topology snapshot is required to obtain synchronizer configuration by the
+    * [[SequencerChannelClient]] later.
+    */
+  private def verifyTopologySnapshotAvailableAtReplicationTime(
+      connectedSynchronizer: ConnectedSynchronizer,
+      replicationTimestamp: CantonTimestamp,
+      partyId: PartyId,
+      sourceParticipantId: ParticipantId,
+      targetParticipantId: ParticipantId,
+  ): EitherT[FutureUnlessShutdown, String, Unit] =
+    EitherT.fromEither[FutureUnlessShutdown] {
+      val topologyKnownUntilTimestamp =
+        connectedSynchronizer.synchronizerCrypto.topologyKnownUntilTimestamp
+      Either.cond(
+        replicationTimestamp <= topologyKnownUntilTimestamp,
+        (),
+        s"Synchronizer ${connectedSynchronizer.psid.logical} topology is known until $topologyKnownUntilTimestamp " +
+          s"but the ACS replication of party $partyId from SP $sourceParticipantId to " +
+          s"$targetParticipantId has a higher timestamp $replicationTimestamp",
+      )
+    }
+
   private[admin] def getAcsReplicationStatus(
       requestId: AcsReplicationRequestId
   ): Option[AcsReplicationStatus] =
     acsReplicationStateManager.get(requestId)
-
-  private[party] def retryUntilLocalStoreUpdatedInExpectedState[T](
-      operation: String
-  )(
-      checkLocalStoreState: String => FutureUnlessShutdown[Either[String, T]]
-  )(implicit traceContext: TraceContext) =
-    EitherT(
-      retry
-        .Backoff(
-          logger,
-          this,
-          maxRetries = timeouts.unbounded.retries(1.second),
-          initialDelay = 1.second,
-          maxDelay = 10.seconds,
-          operationName = operation,
-        )
-        .unlessShutdown(
-          checkLocalStoreState(operation),
-          DbExceptionRetryPolicy,
-        )
-    )
 
   private[admin] def initializeDamlAdminWorkflow(
       workflow: AcsReplicationAdminWorkflow
@@ -1856,5 +1846,22 @@ object AcsReplicator {
   lazy val defaultParallelism: PositiveInt = PositiveInt.tryCreate(4)
   lazy val defaultProgressSchedulingInterval: PositiveFiniteDuration =
     PositiveFiniteDuration.ofSeconds(1L)
+
+  /** Ranks the candidate sequencers of an ACS replication by rendezvous hashing on the request id,
+    * so that replications spread across the sequencers both participants share instead of all using
+    * the first one. The ranking ignores the order and duplicates of the candidates, and removing a
+    * candidate keeps the order of the others.
+    */
+  private[acsreplication] def rankSequencers(
+      requestId: AcsReplicationRequestId,
+      candidates: NonEmpty[Seq[SequencerId]],
+  ): NonEmpty[Seq[SequencerId]] = {
+    // The request id is a cryptographic hash, so its first bytes are uniformly distributed.
+    val seed = requestId.unwrap.substring(0, 4).asReadOnlyByteBuffer().getInt
+    candidates.distinct.sortBy { sequencerId =>
+      val sequencerIdString = sequencerId.toProtoPrimitive
+      (-MurmurHash3.stringHash(sequencerIdString, seed).toLong, sequencerIdString)
+    }
+  }
 
 }

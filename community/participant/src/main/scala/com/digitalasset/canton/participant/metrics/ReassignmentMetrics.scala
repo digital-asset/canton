@@ -37,6 +37,18 @@ class ReassignmentHistograms(parent: MetricName)(implicit inventory: HistogramIn
         |no lag.""",
     qualification = MetricQualification.Latency,
   )
+
+  private[metrics] val duration: Item = Item(
+    prefix :+ "duration",
+    summary = "Approximate time from an unassignment request to the finalization of its assignment",
+    description =
+      """Approximate milliseconds between the unassignment request on the source synchronizer and the
+        |finalization of the assignment on the target synchronizer, recorded for each assignment this
+        |reassigning participant finalizes. The value is approximate because the two timestamps come
+        |from different synchronizers, whose clocks are not comparable. A negative value is recorded
+        |as zero.""",
+    qualification = MetricQualification.Latency,
+  )
 }
 
 class ReassignmentMetrics private[metrics] (
@@ -53,8 +65,10 @@ class ReassignmentMetrics private[metrics] (
       description =
         """Records the unassignments and the assignments this participant submits, including the
           |assignments submitted automatically on this participant's own initiative. The `type` label
-          |tells unassignments and assignments apart. A submission that is retried is recorded once
-          |per attempt.""",
+          |tells unassignments and assignments apart. The `origin` label is `manual` for explicit
+          |reassignment commands, `automatic` for the reassignments needed to submit a transaction,
+          |and `automatic-assignment` for the assignments this participant submits on its own after
+          |an unassignment.""",
       qualification = MetricQualification.Debug,
     )
   )
@@ -85,6 +99,8 @@ class ReassignmentMetrics private[metrics] (
 
   val localTargetTimestampLag: Histogram =
     factory.histogram(histograms.localTargetTimestampLag.info)
+
+  val duration: Histogram = factory.histogram(histograms.duration.info)
 }
 
 object ReassignmentMetrics {

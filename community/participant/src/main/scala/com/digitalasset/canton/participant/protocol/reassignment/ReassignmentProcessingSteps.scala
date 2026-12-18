@@ -4,6 +4,7 @@
 package com.digitalasset.canton.participant.protocol.reassignment
 
 import cats.data.EitherT
+import cats.syntax.eq.*
 import cats.syntax.traverse.*
 import com.digitalasset.base.error.{ErrorCategory, ErrorCode, Explanation, Resolution, RpcError}
 import com.digitalasset.canton.config.RequireTypes.NonNegativeLong
@@ -93,7 +94,12 @@ import com.digitalasset.canton.sequencing.client.SendAsyncClientError
 import com.digitalasset.canton.sequencing.protocol.*
 import com.digitalasset.canton.store.{ConfirmationRequestSessionKeyStore, SessionKeyStore}
 import com.digitalasset.canton.time.SynchronizerTimeTracker
-import com.digitalasset.canton.topology.{ParticipantId, PhysicalSynchronizerId, SynchronizerId}
+import com.digitalasset.canton.topology.{
+  OpaquePhysicalSynchronizerId,
+  ParticipantId,
+  PhysicalSynchronizerId,
+  SynchronizerId,
+}
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.ShowUtil.*
 import com.digitalasset.canton.util.{ContractValidator, MonadUtil, ReassignmentTag}
@@ -455,7 +461,7 @@ private[reassignment] trait ReassignmentProcessingSteps[
       submitterMetadata: ReassignmentSubmitterMetadata,
       freshOwnTimelyTx: Boolean,
   ): Boolean =
-    submitterMetadata.submittingParticipant == participantId &&
+    submitterMetadata.submittingParticipant === participantId &&
       ReassignmentValidation
         .checkReplayedReassignment(
           participantId,
@@ -537,6 +543,7 @@ private[reassignment] trait ReassignmentProcessingSteps[
               batch,
               rootHash,
               completionInfo(paidTrafficCost = NonNegativeLong.zero),
+              maxSequencingTime,
             ): PreparedBatch,
         )
 
@@ -547,7 +554,7 @@ private[reassignment] trait ReassignmentProcessingSteps[
         trackingData: Option[SubmissionTrackingData]
     ): SubmissionResult =
       submissionFailure(trackingData.collect {
-        case ReassignmentSubmissionTrackingData(_, CauseWithTemplate(template), _) =>
+        case ReassignmentSubmissionTrackingData(_, CauseWithTemplate(template), _, _) =>
           template.status
       })
 
@@ -593,6 +600,7 @@ private[reassignment] trait ReassignmentProcessingSteps[
         completionInfo(paidTrafficCost = NonNegativeLong.zero),
         rejectionCause,
         psid.unwrap,
+        maxSequencingTime,
       )
 
     private def internalErrorTrackingData(throwable: Throwable): SubmissionTrackingData =
@@ -621,6 +629,7 @@ private[reassignment] trait ReassignmentProcessingSteps[
       override val batch: Batch[DefaultOpenEnvelope],
       override val rootHash: RootHash,
       completionInfo: CompletionInfo,
+      maxSequencingTime: CantonTimestamp,
   ) extends PreparedBatch {
     override def pendingSubmissionId: RootHash = rootHash
 
@@ -641,7 +650,12 @@ private[reassignment] trait ReassignmentProcessingSteps[
           // Traffic enforcement already decided what the client should see, this only renders it.
           CauseWithTemplate(RpcStatus.fromJavaProto(reason.asGrpcStatus))
       }
-      ReassignmentSubmissionTrackingData.create(completionInfo, rejectionCause, psid.unwrap)
+      ReassignmentSubmissionTrackingData.create(
+        completionInfo,
+        rejectionCause,
+        psid.unwrap,
+        maxSequencingTime,
+      )
     }
   }
 
@@ -723,6 +737,7 @@ private[reassignment] trait ReassignmentProcessingSteps[
               commonContractAuthenticationResult.swap.toOption,
               validationResult.commonValidationResult.packageVettingResult,
               validationResult.commonValidationResult.contractSerializationResult,
+              validationResult.commonValidationResult.storeCheckResult,
             ).flatten
               .map(err => LocalRejectError.MalformedRejects.ModelConformance.Reject(err.toString))
 
@@ -884,6 +899,7 @@ object ReassignmentProcessingSteps {
       submissionInfo: ReassignmentSubmissionInfo,
       accounting: SubmissionAccounting,
       trafficCost: Long,
+      maxSequencingTime: CantonTimestamp,
       logger: TracedLogger,
   )(implicit
       traceContext: TraceContext,
@@ -901,6 +917,9 @@ object ReassignmentProcessingSteps {
       submissionInfo.submissionId,
       accounting,
       trafficCost,
+      maxSequencingTime,
+      // A reassignment has no exercises that could credit traffic.
+      exercisesO = None,
     )(ErrorLoggingContext.fromTracedLogger(logger), ec)
 
   final case class PendingReassignmentSubmission(
@@ -1106,6 +1125,22 @@ object ReassignmentProcessingSteps {
 
   object UnknownPhysicalSynchronizer extends PrettyPrintingCompanion[UnknownPhysicalSynchronizer] {
     override protected val pretty: Pretty[UnknownPhysicalSynchronizer] = prettyOfString(_.message)
+  }
+
+  final case class UnsupportedProtocolVersion(
+      psid: OpaquePhysicalSynchronizerId,
+      reason: String,
+  ) extends ReassignmentProcessorError
+      with ReassignmentValidationError {
+    override def message: String = s"Unsupported protocol version of synchronizer $psid: $reason"
+
+    override def prettyCompanion: PrettyPrintingCompanion[UnsupportedProtocolVersion] =
+      UnsupportedProtocolVersion
+  }
+
+  object UnsupportedProtocolVersion extends PrettyPrintingCompanion[UnsupportedProtocolVersion] {
+    override protected val pretty: Pretty[UnsupportedProtocolVersion] =
+      prettyOfString(_.message)
   }
 
   final case class UnknownSynchronizer(

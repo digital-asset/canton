@@ -3,6 +3,8 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.output.data.memory
 
+import cats.Eq
+import cats.syntax.eq.*
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
@@ -84,7 +86,7 @@ abstract class GenericInMemoryOutputMetadataStore[E <: Env[E]] extends OutputMet
           // make sure to never return a sequence of blocks with a gap
           .zipWithIndex
           .takeWhile { case (block, index) =>
-            index + initialBlockNumber == block.blockNumber
+            index + initialBlockNumber === block.blockNumber
           }
           .map(_._1)
       )
@@ -137,13 +139,13 @@ abstract class GenericInMemoryOutputMetadataStore[E <: Env[E]] extends OutputMet
 
   protected def reportError(errorMessage: String)(implicit traceContext: TraceContext): Unit
 
-  private def putIfAbsentAndLogErrorIfDifferent[K, V](map: TrieMap[K, V], key: K, value: V)(implicit
-      traceContext: TraceContext
+  private def putIfAbsentAndLogErrorIfDifferent[K, V: Eq](map: TrieMap[K, V], key: K, value: V)(
+      implicit traceContext: TraceContext
   ): Success[Unit] =
     map.putIfAbsent(key, value) match {
       case None => Success(())
       case Some(v) =>
-        if (v != value)
+        if (v =!= value)
           reportError(
             s"Inserting a different entry with the same key is wrong: " +
               s"key: $key, oldValue: $v, newValue: $value"
@@ -154,7 +156,7 @@ abstract class GenericInMemoryOutputMetadataStore[E <: Env[E]] extends OutputMet
   private def sortedBlocksForEpoch(epochNumber: EpochNumber) =
     blocks
       .collect {
-        case (_, block) if block.epochNumber == epochNumber => block
+        case (_, block) if block.epochNumber === epochNumber => block
       }
       .toSeq
       .sortBy(_.blockNumber)
@@ -238,7 +240,7 @@ abstract class GenericInMemoryOutputMetadataStore[E <: Env[E]] extends OutputMet
             lowerBound.set(Some(OutputMetadataStore.LowerBound(epoch, blockNumber)))
             Right(())
           } { existing =>
-            if (existing == initialLowerBound) Right(())
+            if (existing === initialLowerBound) Right(())
             else
               Left(
                 s"The initial lower bound for this node has already been set to $existing, so cannot set it to $initialLowerBound"

@@ -3,9 +3,9 @@
 
 package com.digitalasset.canton.participant.store
 
-import cats.Monad
 import cats.syntax.either.*
 import cats.syntax.option.*
+import cats.{Eq, Monad}
 import com.digitalasset.canton.data.{CantonTimestamp, Offset}
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
@@ -160,6 +160,14 @@ trait AcsDigestStore extends AutoCloseable with Purgeable { this: NamedLogging =
   )(implicit
       traceContext: TraceContext
   ): FutureUnlessShutdown[Option[Checkpoint]]
+
+  def checkpointsBetween(
+      fromExclusiveO: Option[Offset],
+      toInclusive: Offset,
+      checkpointTypes: Option[NonEmpty[Set[CheckpointType]]],
+  )(implicit
+      traceContext: TraceContext
+  ): FutureUnlessShutdown[Seq[Checkpoint]]
 
   /** Returns the latest checkpoint of tick type */
   def latestTickCheckpoint()(implicit
@@ -635,6 +643,8 @@ object AcsDigestStore {
   }
 
   object CheckpointType extends PrettyPrintingCompanion[CheckpointType] {
+
+    implicit val eqCheckpointType: Eq[CheckpointType] = Eq.fromUniversalEquals
 
     private val ids: mutable.Map[Int, (CheckpointType, String)] =
       mutable.TreeMap.empty[Int, (CheckpointType, String)]

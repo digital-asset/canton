@@ -5,6 +5,7 @@ package com.digitalasset.canton.participant.admin.party
 
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.traverse.*
 import com.daml.ledger.api.v2.admin.party_management_alpha_service.{
   AuthorizePartyUpdateRequest,
@@ -131,14 +132,14 @@ object PartyReplicationEndpoints {
         .apply[Future, PartyManagementServiceError, LapiTopologyTransaction](
           indexService
             .topologyTransactions(party.toLf, beginOffsetExclusive)
-            .filter(_.synchronizerId == synchronizerId.toProtoPrimitive)
+            .filter(_.synchronizerId === synchronizerId.toProtoPrimitive)
             .filter { topologyTransaction =>
               topologyTransaction.events.exists { event =>
                 // Search for onboarding or added event and let caller decide whether we found the right event
                 (event.event.isParticipantAuthorizationOnboarding &&
-                  event.getParticipantAuthorizationOnboarding.participantId == targetParticipant.uid.toProtoPrimitive)
+                  event.getParticipantAuthorizationOnboarding.participantId === targetParticipant.uid.toProtoPrimitive)
                 || (event.event.isParticipantAuthorizationAdded &&
-                  event.getParticipantAuthorizationAdded.participantId == targetParticipant.uid.toProtoPrimitive)
+                  event.getParticipantAuthorizationAdded.participantId === targetParticipant.uid.toProtoPrimitive)
               }
             }
             .take(1)
@@ -311,7 +312,7 @@ class PartyReplicationEndpointsImpl(
           .fromByteString(
             ProtocolVersionValidation(protocolVersion),
             TopologyTransactionDeserializationContext(
-              connectedSynchronizer.staticSynchronizerParameters.synchronizerLimits.topologyLimits
+              connectedSynchronizer.staticSynchronizerParameters.synchronizerLimits.topologyLimitsView
             ),
             txBytes,
           )
@@ -346,7 +347,7 @@ class PartyReplicationEndpointsImpl(
       // Determine if the local participant is one of the target participants
       // This flag signals to the caller (API service) whether it should perform local IAM provisioning
       isTargetParticipant = ptpTx.mapping.participants
-        .exists(p => p.onboarding && p.participantId == sync.participantId)
+        .exists(p => p.onboarding && p.participantId === sync.participantId)
 
     } yield (ptpTx.mapping.partyId, isTargetParticipant)
 

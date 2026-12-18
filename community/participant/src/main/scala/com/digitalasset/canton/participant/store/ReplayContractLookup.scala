@@ -3,7 +3,9 @@
 
 package com.digitalasset.canton.participant.store
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.protocol.{GenContractInstance, LfContractId, LfGlobalKey}
+import com.digitalasset.canton.util.EqInstances.{eqLfContractId, eqLfGlobalKey}
 import com.digitalasset.daml.lf.transaction.FatContractInstance
 
 class ReplayContractLookup(
@@ -13,7 +15,7 @@ class ReplayContractLookup(
 
   contracts.foreach { case (id, contract) =>
     require(
-      contract.contractId == id,
+      contract.contractId === id,
       s"Tried to store contract $contract under the wrong id $id",
     )
   }
@@ -38,7 +40,7 @@ class ReplayContractLookup(
     // required for resolution, included in keys above, are required).
     // If this is not done then the performance of this code should be made O(N log N).
     val otherContracts = contracts.values
-      .filter(_.inst.contractKeyWithMaintainers.exists(_.globalKey == key))
+      .filter(_.inst.contractKeyWithMaintainers.exists(_.globalKey === key))
       .collect {
         case c if !observed.contains(c.contractId) => c.inst
       }

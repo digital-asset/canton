@@ -19,6 +19,9 @@ private[canton] object TrafficEnforcementOutcome {
   val Charged: String = "charged"
 
   val InsufficientBalance: String = "insufficient_balance"
+  val OverdraftLimitExceeded: String = "overdraft_limit_exceeded"
+  val SelfFundedPurchase: String = "self_funded_purchase"
+  val SelfFundedEstimate: String = "self_funded_estimate"
   val MultiPartySubmission: String = "multi_party_submission"
   val AdminParty: String = "admin_party"
   val NonSingletonActAs: String = "non_singleton_act_as"

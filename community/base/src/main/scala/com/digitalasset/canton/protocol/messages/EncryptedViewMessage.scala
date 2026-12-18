@@ -5,9 +5,10 @@ package com.digitalasset.canton.protocol.messages
 
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.traverse.*
+import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
 import com.digitalasset.canton.crypto.*
-import com.digitalasset.canton.crypto.SyncCryptoError.SyncCryptoDecryptionError
 import com.digitalasset.canton.crypto.store.CryptoPrivateStoreError
 import com.digitalasset.canton.crypto.store.CryptoPrivateStoreError.FailedToReadKey
 import com.digitalasset.canton.crypto.v30 as V30Crypto
@@ -19,7 +20,10 @@ import com.digitalasset.canton.logging.pretty.{
   PrettyPrintingCompanion,
   PrettyPrintingFromCompanion,
 }
-import com.digitalasset.canton.protocol.messages.EncryptedViewMessageError.SyncCryptoDecryptError
+import com.digitalasset.canton.protocol.messages.EncryptedViewMessageError.{
+  RandomnessDecryptionError,
+  SyncCryptoDecryptError,
+}
 import com.digitalasset.canton.protocol.messages.ProtocolMessage.ProtocolMessageContentCast
 import com.digitalasset.canton.protocol.{v31, *}
 import com.digitalasset.canton.serialization.ProtoConverter.{ParsingResult, parseRequiredNonEmpty}
@@ -29,7 +33,11 @@ import com.digitalasset.canton.serialization.{
   ProtoConverter,
 }
 import com.digitalasset.canton.store.ConfirmationRequestSessionKeyStore
-import com.digitalasset.canton.topology.{ParticipantId, PhysicalSynchronizerId}
+import com.digitalasset.canton.topology.{
+  OpaquePhysicalSynchronizerId,
+  ParticipantId,
+  PhysicalSynchronizerId,
+}
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.*
 import com.digitalasset.canton.validation.{ProtoValidation, ValidationParam}
@@ -79,8 +87,8 @@ sealed trait EncryptedView[+VT <: ViewType] extends Product with Serializable {
   @SuppressWarnings(
     Array(
       "org.wartremover.warts.AsInstanceOf",
+      "org.wartremover.warts.Equals",
       "org.wartremover.warts.IsInstanceOf",
-      "org.wartremover.warts.Null",
     )
   )
   override def equals(that: Any): Boolean =
@@ -89,7 +97,8 @@ sealed trait EncryptedView[+VT <: ViewType] extends Product with Serializable {
     else {
       val other = that.asInstanceOf[EncryptedView[ViewType]]
       val thisViewTree = this.viewTree
-      if (thisViewTree eq null) other.viewTree eq null else thisViewTree == other.viewTree
+      if (Option(thisViewTree).isEmpty) Option(other.viewTree).isEmpty
+      else thisViewTree == other.viewTree
     }
   override def hashCode(): Int = scala.runtime.ScalaRunTime._hashCode(this)
 
@@ -172,7 +181,7 @@ object EncryptedMultipleViews {
   )(
       viewTrees: NonEmpty[Seq[viewType.View]],
       maxBytesToDecompress: MaxBytesToDecompress,
-  ): Either[EncryptionError, EncryptedMultipleViews[VT]] = {
+  ): Either[EncryptionError, (EncryptedMultipleViews[VT], NonNegativeInt)] = {
     val multiView = MultipleViewTrees(viewTrees)
     val size = multiView.toByteString.size()
 
@@ -182,16 +191,23 @@ object EncryptedMultipleViews {
         (),
         EncryptionError.MaxViewSizeExceeded(size, maxBytesToDecompress.limit),
       )
+      declaredSize <- NonNegativeInt
+        .create(size)
+        .leftMap(err =>
+          EncryptionError.FailedToEncrypt(
+            s"Invalid size of the serialized view trees: ${err.message}"
+          )
+        )
       encryptedViews <- encryptionOps.encryptSymmetricWith(
         CompressedView(multiView),
         viewKey,
       )
-    } yield EncryptedMultipleViews(viewType, encryptedViews)
+    } yield (EncryptedMultipleViews(viewType, encryptedViews), declaredSize)
   }
 
   /** Parses the uncompressed view trees. The number of view trees is bounded by
     * [[com.digitalasset.canton.protocol.TransactionProtocolLimits.maxViewsPerMessage]] from
-    * [[com.digitalasset.canton.version.ProtocolVersion.nextValidationBoundPV]].
+    * [[com.digitalasset.canton.version.ProtocolVersion.v38]].
     */
   private[messages] def deserializeViewTrees[View <: ViewTree with HasToByteString](
       protocolVersion: ProtocolVersion,
@@ -212,7 +228,7 @@ object EncryptedMultipleViews {
             protoTrees.viewTrees,
             "view_trees",
             ProtocolVersionValidation.PV(protocolVersion),
-            ValidationParam(ProtocolVersion.nextValidationBoundPV -> limits.maxViewsPerMessage),
+            ValidationParam(ProtocolVersion.v38 -> limits.maxViewsPerMessage),
           )
           .leftMap(err => DefaultDeserializationError(err.message))
           .flatMap(_.traverse(deserialize))
@@ -281,6 +297,10 @@ object CompressedView {
 
 /** An encrypted view message. The view message is encrypted with a symmetric key derived from the
   * view's randomness.
+  *
+  * @param declaredDecompressedSize
+  *   the size of the serialized view trees that the batch carrying this message declares. It is not
+  *   part of the message's serialization.
   */
 final case class EncryptedViewMessage[+VT <: ViewType](
     encryptedViews: EncryptedMultipleViews[VT],
@@ -289,6 +309,7 @@ final case class EncryptedViewMessage[+VT <: ViewType](
     psid: PhysicalSynchronizerId,
     viewEncryptionScheme: SymmetricKeyScheme,
     submittingParticipantSignature: Option[Signature],
+    declaredDecompressedSize: NonNegativeInt,
 )(
     override val representativeProtocolVersion: RepresentativeProtocolVersion[
       EncryptedViewMessage.type
@@ -302,6 +323,15 @@ final case class EncryptedViewMessage[+VT <: ViewType](
   val viewType: VT = encryptedViews.viewType
 
   def encryptedSizeHint: Int = encryptedViews.sizeHint
+
+  def computeCiphertextId(hashOps: HashOps, protocolVersion: ProtocolVersion): Hash =
+    if (protocolVersion >= ProtocolVersion.declaredViewDecompressedSize)
+      hashOps
+        .build(HashPurpose.CiphertextId)
+        .addByteString(encryptedViews.viewTrees.ciphertext)
+        .addInt(declaredDecompressedSize.unwrap)
+        .finish()
+    else encryptedViews.computeCiphertextId(hashOps)
 
   private def toProtoV32: v32.EncryptedMultipleViewsMessage =
     v32.EncryptedMultipleViewsMessage(
@@ -327,7 +357,7 @@ final case class EncryptedViewMessage[+VT <: ViewType](
   def select(
       desiredViewType: ViewType
   ): Option[EncryptedViewMessage[desiredViewType.type]] =
-    if (desiredViewType == viewType)
+    if (desiredViewType === viewType)
       Some(this.asInstanceOf[EncryptedViewMessage[desiredViewType.type]])
     else None
 
@@ -342,6 +372,7 @@ final case class EncryptedViewMessage[+VT <: ViewType](
       psid: PhysicalSynchronizerId = this.psid,
       viewEncryptionScheme: SymmetricKeyScheme = this.viewEncryptionScheme,
       submittingParticipantSignature: Option[Signature] = this.submittingParticipantSignature,
+      declaredDecompressedSize: NonNegativeInt = this.declaredDecompressedSize,
   ): EncryptedViewMessage[A] = new EncryptedViewMessage(
     encryptedViews,
     viewHashes,
@@ -349,12 +380,16 @@ final case class EncryptedViewMessage[+VT <: ViewType](
     psid,
     viewEncryptionScheme,
     submittingParticipantSignature,
+    declaredDecompressedSize,
   )(representativeProtocolVersion)
 
 }
 
 object EncryptedViewMessage
-    extends VersioningCompanionContext[EncryptedViewMessage[ViewType], TransactionProtocolLimits]
+    extends VersioningCompanionContext[
+      EncryptedViewMessage[ViewType],
+      (TransactionProtocolLimits, NonNegativeInt),
+    ]
     with PrettyPrintingCompanion[EncryptedViewMessage[ViewType]] {
 
   override protected val pretty: Pretty[EncryptedViewMessage[ViewType]] = prettyOfClass(
@@ -364,6 +399,7 @@ object EncryptedViewMessage
     param("psid", _.psid),
     param("number of view keys", _.viewEncryptionKeyRandomness.size),
     param("view encryption scheme", _.viewEncryptionScheme),
+    param("declared decompressed size", _.declaredDecompressedSize),
   )
 
   val versioningTable: VersioningTable = VersioningTable(
@@ -383,6 +419,7 @@ object EncryptedViewMessage
       viewEncryptionScheme: SymmetricKeyScheme,
       submittingParticipantSignature: Option[Signature],
       protocolVersion: ProtocolVersion,
+      declaredDecompressedSize: NonNegativeInt,
   ): EncryptedViewMessage[VT] = EncryptedViewMessage(
     encryptedViews,
     viewHashes,
@@ -390,13 +427,15 @@ object EncryptedViewMessage
     synchronizerId,
     viewEncryptionScheme,
     submittingParticipantSignature,
+    declaredDecompressedSize,
   )(protocolVersionRepresentativeFor(protocolVersion))
 
   def fromProtoV32(
       pvv: ProtocolVersionValidation,
-      limits: TransactionProtocolLimits,
+      context: (TransactionProtocolLimits, NonNegativeInt),
       encryptedViewMessageP: v32.EncryptedMultipleViewsMessage,
   ): ParsingResult[EncryptedViewMessage[ViewType]] = {
+    val (limits, declaredDecompressedSize) = context
     val v32.EncryptedMultipleViewsMessage(
       compressedViewTreesP,
       viewHashesP,
@@ -419,12 +458,12 @@ object EncryptedViewMessage
       // and the same length on honest senders (EncryptedViewMessageFactory.encryptGroupedViews
       // builds viewHashes as viewTrees.map(_.viewHash)). The lengths can only be compared once the
       // view trees are decrypted (ViewMessageDecrypterImplV2.decryptMessageWithRandomness does so
-      // from nextValidationBoundPV), so each list also gets the limit on its own here.
+      // from v38), so each list also gets the limit on its own here.
       viewHashesSeqP <- ProtoValidation.validateLength(
         viewHashesP,
         "view_hashes",
         pvv,
-        ValidationParam(ProtocolVersion.nextValidationBoundPV -> limits.maxViewsPerMessage),
+        ValidationParam(ProtocolVersion.v38 -> limits.maxViewsPerMessage),
       )
       viewHashes <- parseRequiredNonEmpty(
         ViewHash.fromProtoPrimitive,
@@ -443,7 +482,7 @@ object EncryptedViewMessage
         sessionKeyLookupP,
         "session_key_lookup",
         pvv,
-        ValidationParam(ProtocolVersion.nextValidationBoundPV -> limits.maxRecipientsPerEnvelope),
+        ValidationParam(ProtocolVersion.v38 -> limits.maxRecipientsPerEnvelope),
       )
       viewEncryptionKeyRandomness <- parseRequiredNonEmpty(
         EncryptedViewMessage.deserializeEncryptedRandomness,
@@ -463,11 +502,45 @@ object EncryptedViewMessage
       synchronizerId,
       viewEncryptionScheme,
       signature,
+      declaredDecompressedSize,
     )(rpv)
   }
 
   override def name: String = "EncryptedMultipleViewsMessage"
 
+  /** Decrypts the randomness that the message lists for one of this participant's keys.
+    *
+    * The possible errors are classified by whether other informees may get a different outcome for
+    * the same ciphertext (local), or reject it through non-transparency checks (public), or only
+    * reject it through the transparency checks (public WITH transparency):
+    *   - [[EncryptedViewMessageError.MissingParticipantKey]] (public): the message has no entry for
+    *     any of our keys in the current topology snapshot. The other informees see this too.
+    *   - [[EncryptedViewMessageError.PrivateKeyStoreVerificationError]] (local): reading the
+    *     private key store failed, or we do not hold the private key of a key that is in our
+    *     topology state.
+    *   - [[EncryptedViewMessageError.SyncCryptoDecryptError]] wrapping a
+    *     [[com.digitalasset.canton.crypto.DecryptionError]], classified by the wrapped error:
+    *     - `KeyStoreError` (local): the private key store failed.
+    *     - `UnknownEncryptionKey` (local): the private key is not in the store (or KMS).
+    *     - `InvalidEncryptionKey` (local): our own private key is unusable.
+    *     - `DecryptionWithWrongKey` (local): the key we selected does not match the entry; only
+    *       possible through a local bug.
+    *     - `UnsupportedAlgorithmSpec` (public): the entry's algorithm is not allowed by the static
+    *       synchronizer parameters.
+    *     - `KeyAlgoSpecsMismatch` (public WITH transparency): the entry's algorithm does not match
+    *       our key's spec; the other informees fail their re-encryption check for this entry too.
+    *     - `FailedToDecrypt` (public WITH transparency): the entry does not decrypt with our
+    *       (valid) key.
+    *     - `FailedToDeserialize` (public WITH transparency): the entry decrypts to bytes that are
+    *       not a valid randomness.
+    *     - `InvariantViolation` (public WITH transparency): the KMS rejects an entry whose
+    *       ciphertext exceeds the supported size.
+    *
+    * The public errors can safely be treated as a malformed message (the "with transparency" ones
+    * only if transparency checks are enabled), whereas the local ones force the node to crash.
+    * TODO(#36417): revisit error classification (e.g. InvariantViolation and KeyAlgoSpecsMismatch
+    * can be checked and category moved to public)
+    */
   def decryptRandomness[VT <: ViewType](
       snapshot: SynchronizerSnapshotSyncCryptoApi,
       sessionKeyStore: ConfirmationRequestSessionKeyStore,
@@ -476,7 +549,7 @@ object EncryptedViewMessage
   )(implicit
       ec: ExecutionContext,
       tc: TraceContext,
-  ): EitherT[FutureUnlessShutdown, EncryptedViewMessageError, SecureRandomness] =
+  ): EitherT[FutureUnlessShutdown, RandomnessDecryptionError, SecureRandomness] =
     for {
       /* We first need to check whether the target private encryption key exists and is active in the store; otherwise,
        * we cannot decrypt and should abort. This situation can occur
@@ -524,11 +597,7 @@ object EncryptedViewMessage
             encrypted.viewEncryptionScheme.keySizeInBytes,
             encryptedRandomnessForParticipant,
           )
-          .leftMap[EncryptedViewMessageError](err =>
-            SyncCryptoDecryptError(
-              SyncCryptoDecryptionError(err)
-            )
-          )
+          .leftMap[RandomnessDecryptionError](SyncCryptoDecryptError(_))
     } yield viewRandomness
 
   private def eitherT[B](value: Either[EncryptedViewMessageError, B])(implicit
@@ -560,7 +629,7 @@ object EncryptedViewMessage
 
     for {
       _ <- EitherT.cond[FutureUnlessShutdown](
-        viewRandomness.unwrap.size == randomnessLength,
+        viewRandomness.unwrap.size === randomnessLength,
         (),
         EncryptedViewMessageError.WrongRandomnessLength(
           viewRandomness.unwrap.size,
@@ -576,12 +645,25 @@ object EncryptedViewMessage
           )
       )
 
-      maxBytesToDecompress <- EitherT(snapshot.ipsSnapshot.findDynamicSynchronizerParameters())
+      maxRequestSize <- EitherT(snapshot.ipsSnapshot.findDynamicSynchronizerParameters())
         .leftMap(error =>
           EncryptedViewMessageError.UnableToGetDynamicSynchronizerParameters(error, snapshot.psid)
         )
         .map(_.parameters.maxRequestSize.value)
-        .map(MaxBytesToDecompress(_))
+      maxBytesToDecompress <-
+        if (
+          pureCrypto.staticSynchronizerParameters.protocolVersion >= ProtocolVersion.declaredViewDecompressedSize
+        )
+          EitherT.pure[FutureUnlessShutdown, EncryptedViewMessageError] {
+            val declared = encrypted.declaredDecompressedSize
+            MaxBytesToDecompress(
+              if (declared.unwrap < maxRequestSize.unwrap) declared else maxRequestSize
+            )
+          }
+        else
+          EitherT.pure[FutureUnlessShutdown, EncryptedViewMessageError](
+            MaxBytesToDecompress(maxRequestSize)
+          )
 
       result <- decryptMultipleViews(
         pureCrypto,
@@ -624,7 +706,7 @@ object EncryptedViewMessage
       )
       _ <- eitherT(
         Either.cond(
-          decryptedMultiView.viewTrees.forall(_.psid == encrypted.psid),
+          decryptedMultiView.viewTrees.forall(_.psid === encrypted.psid.opaque),
           (),
           EncryptedViewMessageError.WrongSynchronizerIdsInEncryptedViewMessage(
             encrypted.psid,
@@ -704,13 +786,31 @@ object EncryptedViewMessageError extends PrettyPrintingCompanion[EncryptedViewMe
 
   override protected val pretty: Pretty[EncryptedViewMessageError] = adHocPrettyInstance
 
+  /** The errors of [[EncryptedViewMessage.decryptRandomness]]. Each of them says whether the
+    * failure is local, and whether it is safe to treat it as a malformed message, i.e., whether all
+    * other informees reject the message too.
+    */
+  sealed trait RandomnessDecryptionError extends EncryptedViewMessageError {
+    def isSafeToReject(withTransparencyChecks: Boolean): Boolean
+  }
+
   final case class TransparencyCheckError(
       err: String
+  ) extends EncryptedViewMessageError
+
+  final case class UnsupportedEncryptionAlgorithmSpecs(
+      unsupportedAlgorithmSpecs: Set[EncryptionAlgorithmSpec],
+      allowedSpecs: Set[EncryptionAlgorithmSpec],
   ) extends EncryptedViewMessageError
 
   final case class ViewHashesLengthMismatch(
       numViewTrees: Int,
       numViewHashes: Int,
+  ) extends EncryptedViewMessageError
+
+  final case class ViewHashesMismatch(
+      viewTreeHashes: Seq[ViewHash],
+      envelopeViewHashes: Seq[ViewHash],
   ) extends EncryptedViewMessageError
 
   final case class SyncCryptoEncryptError(
@@ -721,13 +821,26 @@ object EncryptedViewMessageError extends PrettyPrintingCompanion[EncryptedViewMe
       err: EncryptionKeyCreationError
   ) extends EncryptedViewMessageError
 
-  final case class MissingParticipantKey(
+  final case class MissingParticipantKeyInRandomnessMap(
       participantId: ParticipantId
   ) extends EncryptedViewMessageError
 
+  final case class MissingParticipantKey(
+      participantId: ParticipantId
+  ) extends RandomnessDecryptionError {
+    override def isSafeToReject(withTransparencyChecks: Boolean): Boolean = true
+  }
+
   final case class SyncCryptoDecryptError(
-      err: SyncCryptoError.SyncCryptoDecryptionError
-  ) extends EncryptedViewMessageError
+      error: DecryptionError
+  ) extends RandomnessDecryptionError {
+    override def isSafeToReject(withTransparencyChecks: Boolean): Boolean =
+      error match {
+        case _: PublicDecryptionError => true
+        case _: PublicWithTransparencyDecryptionError => withTransparencyChecks
+        case _: LocalDecryptionError => false
+      }
+  }
 
   final case class SymmetricDecryptError(
       decryptError: DecryptionError
@@ -735,7 +848,7 @@ object EncryptedViewMessageError extends PrettyPrintingCompanion[EncryptedViewMe
 
   final case class WrongSynchronizerIdsInEncryptedViewMessage(
       declaredSynchronizerId: PhysicalSynchronizerId,
-      containedSynchronizerId: Set[PhysicalSynchronizerId],
+      containedSynchronizerId: Set[OpaquePhysicalSynchronizerId],
   ) extends EncryptedViewMessageError
 
   final case class WrongRandomnessLength(
@@ -745,7 +858,9 @@ object EncryptedViewMessageError extends PrettyPrintingCompanion[EncryptedViewMe
 
   final case class PrivateKeyStoreVerificationError(
       privatekeyStoreError: CryptoPrivateStoreError
-  ) extends EncryptedViewMessageError
+  ) extends RandomnessDecryptionError {
+    override def isSafeToReject(withTransparencyChecks: Boolean): Boolean = false
+  }
 
   final case class UnableToGetDynamicSynchronizerParameters(
       error: String,
@@ -755,7 +870,5 @@ object EncryptedViewMessageError extends PrettyPrintingCompanion[EncryptedViewMe
   final case class InvalidContractIdInView(error: String) extends EncryptedViewMessageError
 
   final case class TooManyViews(error: String) extends EncryptedViewMessageError
-
-  final case class InvalidSubviewReferenceError(error: String) extends EncryptedViewMessageError
 
 }

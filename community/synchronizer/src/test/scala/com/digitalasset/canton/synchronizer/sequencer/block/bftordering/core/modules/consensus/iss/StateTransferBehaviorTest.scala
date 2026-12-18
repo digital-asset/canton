@@ -41,6 +41,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
 }
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.topology.{
   Membership,
+  MembershipForTesting,
   OrderingTopologyInfo,
 }
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.*
@@ -51,6 +52,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
 }
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.dependencies.ConsensusModuleDependencies
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.FairBoundedQueue
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.FairBoundedQueue.BudgetProvider
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.Miscellaneous.TestBootstrapTopologyActivationTime
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.{
   BftSequencerBaseTest,
@@ -62,6 +64,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.{
 import com.digitalasset.canton.time.SimClock
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.version.ProtocolVersion
+import com.google.protobuf.ByteString
 import org.scalatest.wordspec.AsyncWordSpec
 
 class StateTransferBehaviorTest
@@ -410,6 +413,9 @@ class StateTransferBehaviorTest
               BlockNumber.First,
             )
           )
+          when(underlyingMessage.getCryptographicEvidence).thenReturn(
+            ByteString.copyFromUtf8("some-kind-of-message")
+          )
           val signedMessage = underlyingMessage.fakeSign
           stateTransferBehavior.postponedConsensusMessages
             .enqueue(
@@ -469,6 +475,9 @@ class StateTransferBehaviorTest
       when(underlyingMessage.blockMetadata).thenReturn(
         BlockMetadata(EpochNumber(7L), BlockNumber(100L))
       )
+      when(underlyingMessage.getCryptographicEvidence).thenReturn(
+        ByteString.copyFromUtf8("this-is-the-fake-bytes-for-underlying-message-1")
+      )
       val signedMessage = underlyingMessage.fakeSign
       val pbftUnverifiedNetworkMessage =
         Consensus.ConsensusMessage.PbftUnverifiedNetworkMessage(signedMessage)
@@ -483,6 +492,9 @@ class StateTransferBehaviorTest
       when(underlyingMessageDifferentSender.blockMetadata).thenReturn(
         BlockMetadata(EpochNumber(7L), BlockNumber(100L))
       )
+      when(underlyingMessageDifferentSender.getCryptographicEvidence).thenReturn(
+        ByteString.copyFromUtf8("this-is-the-fake-bytes-for-underlying-message-different-sender")
+      )
       val signedMessageDifferentSender = underlyingMessageDifferentSender.fakeSign
       val pbftUnverifiedNetworkMessageDifferentSender =
         Consensus.ConsensusMessage.PbftUnverifiedNetworkMessage(signedMessageDifferentSender)
@@ -493,6 +505,9 @@ class StateTransferBehaviorTest
       // PbftVerifiedNetworkMessage
       val underlyingMessage2 = mock[ConsensusSegment.ConsensusMessage.PbftNetworkMessage]
       when(underlyingMessage2.from).thenReturn(otherId)
+      when(underlyingMessage2.getCryptographicEvidence).thenReturn(
+        ByteString.copyFromUtf8("this-is-the-fake-bytes-for-underlying-message-2")
+      )
       val signedMessage2 = underlyingMessage2.fakeSign
       val pbftVerifiedNetworkMessage =
         Consensus.ConsensusMessage.PbftVerifiedNetworkMessage(signedMessage2)
@@ -536,6 +551,7 @@ class StateTransferBehaviorTest
         new FairBoundedQueue(
           BftBlockOrdererConfig.DefaultConsensusQueueMaxSize,
           BftBlockOrdererConfig.DefaultConsensusQueuePerNodeQuota,
+          budgetProvider = BudgetProvider.NoLimitBudgetProvider,
         ),
       availabilityModuleRef: ModuleRef[Availability.Message[ProgrammableUnitTestEnv]] =
         fakeModuleExpectingSilence,
@@ -661,7 +677,7 @@ object StateTransferBehaviorTest {
   private val otherId: BftNodeId = BftNodeId("other")
   private val otherId2: BftNodeId = BftNodeId("other2")
   private def aMembership(implicit pv: ProtocolVersion) =
-    Membership.forTesting(myId, otherNodes = Set(otherId), epochLength = TestEpochLength)
+    MembershipForTesting(myId, otherNodes = Set(otherId), epochLength = TestEpochLength)
   private def anEpoch(implicit pv: ProtocolVersion) = EpochState.Epoch(
     anEpochInfo,
     currentMembership = aMembership,

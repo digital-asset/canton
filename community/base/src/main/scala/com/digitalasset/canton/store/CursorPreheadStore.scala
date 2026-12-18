@@ -6,7 +6,11 @@ package com.digitalasset.canton.store
 import com.digitalasset.canton.SequencerCounterDiscriminator
 import com.digitalasset.canton.data.{CantonTimestamp, Counter}
 import com.digitalasset.canton.lifecycle.{CloseContext, FutureUnlessShutdown}
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.resource.TransactionalStoreUpdate
 import com.digitalasset.canton.tracing.TraceContext
 
@@ -57,14 +61,16 @@ trait CursorPreheadStore[Discr] extends AutoCloseable {
   *   The timestamp corresponding to the prehead
   */
 final case class CursorPrehead[Discr](counter: Counter[Discr], timestamp: CantonTimestamp)
-    extends PrettyPrinting {
+    extends PrettyPrintingFromCompanion {
 
-  override protected def pretty: Pretty[CursorPrehead.this.type] = prettyOfClass(
+  override def prettyCompanion: PrettyPrintingCompanion[CursorPrehead[?]] = CursorPrehead
+}
+
+object CursorPrehead extends PrettyPrintingCompanion[CursorPrehead[?]] {
+  override protected val pretty: Pretty[CursorPrehead[?]] = prettyOfClass(
     param("counter", _.counter),
     param("timestamp", _.timestamp),
   )
-}
 
-object CursorPrehead {
   type SequencerCounterCursorPrehead = CursorPrehead[SequencerCounterDiscriminator]
 }

@@ -13,7 +13,7 @@ import com.daml.test.evidence.tag.Security.SecurityTest.Property.{Integrity, Pri
 import com.daml.test.evidence.tag.Security.{Attack, SecurityTest, SecurityTestSuite}
 import com.digitalasset.canton.LfValue
 import com.digitalasset.canton.admin.api.client.data.DynamicSynchronizerParameters
-import com.digitalasset.canton.crypto.{CryptoPureApi, SecureRandomness, Signature}
+import com.digitalasset.canton.crypto.{CryptoPureApi, SecureRandomness, TestSignatures}
 import com.digitalasset.canton.damltests.java.explicitdisclosure.PriceQuotation
 import com.digitalasset.canton.damltests.java.universal.UniversalContract
 import com.digitalasset.canton.data.ViewType.TransactionViewType
@@ -468,7 +468,11 @@ trait InvalidTransactionConfirmationRequestIntegrationTest
                   "p2 root hash message check",
                 ),
               ) ++ (
-                if (testedProtocolVersion < ProtocolVersion.transparencyAndCiphertextId) {
+                // The parent view will be filtered out when attempting to construct a
+                // FullTransactionViewTree. In PV`transparency`+, the missing subview is not an error
+                // during decryption, because whether a node receives an envelope depends on its
+                // recipients.
+                if (testedProtocolVersion < ProtocolVersion.transparencyAndCiphertextId)
                   // The view will be filtered out when attempting to construct a FullTransactionViewTree.
                   Seq(
                     (
@@ -482,31 +486,7 @@ trait InvalidTransactionConfirmationRequestIntegrationTest
                       "p1 invalid subview reference alarm",
                     )
                   )
-                } else {
-                  // In the new decryption algorithm (PV`transparency`+), the parent view is considered invalid
-                  // already during decryption if the subview is missing or fails decryption using the randomness
-                  // provided by the parent view.
-                  Seq(
-                    (
-                      (entry: LogEntry) =>
-                        entry.warningMessage should include(
-                          "Decryption error: InvalidSubviewReferenceError(\"Invalid subview reference in view"
-                        ),
-                      "p1 decryption error",
-                    ),
-                    (
-                      (entry: LogEntry) =>
-                        entry.shouldBeCantonError(
-                          LocalRejectError.MalformedRejects.Payloads,
-                          msg => {
-                            msg should include regex raw"Invalid subview reference in view ViewHash\(\S+\): " +
-                              raw"ciphertext ID \S+ not found"
-                          },
-                        ),
-                      "p1 parent view gets rejected because one of its subviews is missing",
-                    ),
-                  )
-                }
+                else Seq.empty
               )
             ),
           )
@@ -563,7 +543,7 @@ trait InvalidTransactionConfirmationRequestIntegrationTest
                       logEntry.shouldBeCantonError(
                         SyncServiceAlarm,
                         _ should include regex
-                          raw"Discarding duplicate envelope with ciphertext ID \S+ for participant \S+.",
+                          raw"Discarding 1 duplicate envelope\(s\) for participant \S+",
                       )
                     }
                   },
@@ -660,7 +640,6 @@ trait InvalidTransactionConfirmationRequestIntegrationTest
       }
     }
 
-    // TODO(#15022): After transparency is implemented, the participant should not break.
     "a view has multiple different encryption keys" must_ { threat =>
       "alarm, discard, and reject the view" taggedAs_ (mitigation =>
         SecurityTest(
@@ -785,7 +764,7 @@ trait InvalidTransactionConfirmationRequestIntegrationTest
             .encryptView(TransactionViewType)(
               viewTree,
               (newSessionKey, newSessionKeyMap),
-              Signature.noSignature,
+              TestSignatures.noSignature,
               crypto,
               testedProtocolVersion,
             )
@@ -797,35 +776,75 @@ trait InvalidTransactionConfirmationRequestIntegrationTest
           tcr.focus(_.viewEnvelopes).modify(_ :+ newEnvelope)
         }
 
-        loggerFactory.suppress(SuppressionRule.Level(Level.ERROR)) {
-          maliciousP1
-            .submitCommand(
-              cmd,
-              confirmationRequestInterceptor = replaceRandomnessForLightTransactionViewTree,
-            )
-          eventually() {
-            val logEntries = loggerFactory.fetchRecordedLogEntries
-            val expectedMessages = Seq(
-              "Failed to process request",
-              "Asynchronous event processing failed for event batch with sequencing timestamps",
-              "An internal error has occurred.",
-            )
-
-            forAll(Seq("participant1", "participant2")) { participant =>
-              val participantEntries = logEntries.filter(_.loggerName.contains(participant))
-
-              forAll(expectedMessages) { expectedMessage =>
-                participantEntries.exists(_.message.contains(expectedMessage)) shouldBe true
-              }
-
-              participantEntries.exists(
-                _.throwable.exists(
-                  _.getMessage.contains("has multiple encryption keys associated with it")
+        // In PV`transparency`+, views are identified by ciphertext ID and key, so the decrypter no
+        // longer fails on two encryptions of the same view: both copies of the child view are
+        // decrypted and converted separately. An honest submitter encrypts each view only once, so
+        // `toFullViewTrees` keeps one copy per view hash and reports every other copy, under a
+        // different ciphertext ID or key, as a `DuplicateLightViewTree`:
+        //  - participant1 receives the parent and both child copies. It uses the copy whose key
+        //    is listed in the parent as the subview and reports the re-encrypted copy.
+        //  - participant2 only receives the two child copies, so both are root views with the same
+        //    view hash. It keeps the first and reports the other one.
+        // Both participants therefore treat the request as malformed, regardless of whether they
+        // received the parent.
+        if (testedProtocolVersion >= ProtocolVersion.transparencyAndCiphertextId) {
+          val (_, events) = loggerFactory.assertLoggedWarningsAndErrorsSeq(
+            trackingLedgerEvents(participants.all, Seq.empty)(
+              maliciousP1
+                .submitCommand(
+                  cmd,
+                  confirmationRequestInterceptor = replaceRandomnessForLightTransactionViewTree,
                 )
-              ) shouldBe true
+                .futureValueUS
+            ),
+            LogEntry.assertLogSeq(
+              Seq("participant1", "participant2").map { participant =>
+                (
+                  (logEntry: LogEntry) => {
+                    logEntry.loggerName should include(s"participant=$participant")
+                    logEntry.shouldBeCantonError(
+                      LocalRejectError.MalformedRejects.Payloads,
+                      _ should include("DuplicateLightViewTree"),
+                    )
+                  },
+                  s"$participant duplicate light view tree",
+                )
+              }
+            ),
+          )
+          // participant1 hosts the only confirming party (party1), so its malformed reject makes
+          // the mediator reject the request.
+          events.assertNoTransactions()
+        } else
+          loggerFactory.suppress(SuppressionRule.Level(Level.ERROR)) {
+            maliciousP1
+              .submitCommand(
+                cmd,
+                confirmationRequestInterceptor = replaceRandomnessForLightTransactionViewTree,
+              )
+            eventually() {
+              val logEntries = loggerFactory.fetchRecordedLogEntries
+              val expectedMessages = Seq(
+                "Failed to process request",
+                "Asynchronous event processing failed for event batch with sequencing timestamps",
+                "An internal error has occurred.",
+              )
+
+              forAll(Seq("participant1", "participant2")) { participant =>
+                val participantEntries = logEntries.filter(_.loggerName.contains(participant))
+
+                forAll(expectedMessages) { expectedMessage =>
+                  participantEntries.exists(_.message.contains(expectedMessage)) shouldBe true
+                }
+
+                participantEntries.exists(
+                  _.throwable.exists(
+                    _.getMessage.contains("has multiple encryption keys associated with it")
+                  )
+                ) shouldBe true
+              }
             }
           }
-        }
       }
     }
 

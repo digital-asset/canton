@@ -7,6 +7,7 @@ import cats.data.EitherT
 import cats.implicits.showInterpolator
 import cats.syntax.bifunctor.*
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.LedgerSubmissionId
 import com.digitalasset.canton.config.CantonRequireTypes.String255
 import com.digitalasset.canton.ledger.participant.state.*
@@ -99,7 +100,7 @@ private[sync] class PartyAllocation(
             )
         })
           .leftMap[SubmissionResult] {
-            case IdentityManagerParentError(e) if e.code == MappingAlreadyExists =>
+            case IdentityManagerParentError(e) if e.code === MappingAlreadyExists =>
               reject(
                 show"Party already exists: party $partyId is already allocated${if (externalPartyOnboardingDetails.isEmpty) { " on this node" }
                   else ""}",

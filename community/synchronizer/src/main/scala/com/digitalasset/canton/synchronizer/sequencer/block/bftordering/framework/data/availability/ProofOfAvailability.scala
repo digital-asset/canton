@@ -3,10 +3,11 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.availability
 
-import com.digitalasset.canton.protocol.BftOrdererLimits
+import com.digitalasset.canton.protocol.BftOrdererLimitsView
 import com.digitalasset.canton.serialization.ProtoConverter
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.BftOrderingIdentifiers.EpochNumber
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.OrderingRequestBatch
 import com.digitalasset.canton.synchronizer.sequencing.sequencer.bftordering.v30.ProofOfAvailability as ProtoProofOfAvailability
 import com.digitalasset.canton.validation.{ProtoValidation, ValidationParam}
 import com.digitalasset.canton.version.{ProtocolVersion, ProtocolVersionValidation}
@@ -18,9 +19,9 @@ final case class ProofOfAvailability(
 )
 
 object ProofOfAvailability {
-  def fromProto(
+  def fromProtoV30(
       pvv: ProtocolVersionValidation,
-      limits: BftOrdererLimits,
+      limits: BftOrdererLimitsView,
       value: ProtoProofOfAvailability,
   ): ParsingResult[ProofOfAvailability] =
     for {
@@ -29,14 +30,14 @@ object ProofOfAvailability {
         value.acks,
         "acks",
         pvv,
-        ValidationParam(ProtocolVersion.nextValidationBoundPV -> limits.maxAcks),
+        ValidationParam(ProtocolVersion.v38 -> limits.maxAcks),
       ) { (ack, _) =>
         ProtoConverter.parseRequired(
-          AvailabilityAck.fromProto(pvv, ack, _),
+          AvailabilityAck.fromProtoV30(pvv, ack, _),
           "signature",
           ack.signature,
         )
       }
-      epochNumber = EpochNumber(value.epochNumber)
+      epochNumber <- OrderingRequestBatch.epochNumberFromProto("epoch_number", value.epochNumber)
     } yield ProofOfAvailability(id, acks, epochNumber)
 }

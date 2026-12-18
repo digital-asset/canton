@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.util
 
+import cats.syntax.eq.*
 import org.apache.pekko.NotUsed
 import org.apache.pekko.stream.scaladsl.Flow
 
@@ -59,7 +60,7 @@ object BatchN {
       )(_ addOne _)
       .mapConcat { totalBatch =>
         val (targetBatchWeight, remainder) =
-          if (maxBatchSize == minBatchSize)
+          if (maxBatchSize === minBatchSize)
             minBatchSize.toLong -> 0L
           else {
             val totalCost = totalBatch.view.map(costFn).sum

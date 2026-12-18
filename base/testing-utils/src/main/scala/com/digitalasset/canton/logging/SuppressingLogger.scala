@@ -5,6 +5,7 @@ package com.digitalasset.canton.logging
 
 import cats.data.{EitherT, OptionT}
 import com.digitalasset.canton.concurrent.DirectExecutionContext.directExecutionContext
+import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.logging.SuppressingLogger.{
   ActiveState,
   LogEntryOptionality,
@@ -22,6 +23,7 @@ import org.scalatest.matchers.should.Matchers.*
 import org.slf4j.event.Level
 import org.slf4j.event.Level.{ERROR, WARN}
 
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import scala.annotation.tailrec
 import scala.collection.immutable.ListMap
@@ -191,7 +193,7 @@ class SuppressingLogger private[logging] (
   def checkLogsInternalError[T <: Throwable](
       assertion: T => Assertion
   )(entry: LogEntry)(implicit c: ClassTag[T], pos: source.Position): Assertion = {
-    entry.errorMessage shouldBe "An internal error has occurred."
+    (entry.errorMessage shouldBe "An internal error has occurred.").discard
     entry.throwable match {
       case Some(c(t)) => assertion(t) withClue ThrowableUtil.messageWithStacktrace(t)
       case Some(t) => fail(s"Internal error logging throwable of wrong type. Expected type: $c.", t)
@@ -250,7 +252,7 @@ class SuppressingLogger private[logging] (
                 assertion(logEntry) withClue s"\n\nRemaining log entries:${LogEntry.format(recordedLogEntries.asScala)}"
               case None => fail(s"Missing log message.")
             }
-          }
+          }.discard
 
           // Check that there are no unexpected log entries
           if (recordedLogEntries.asScala.nonEmpty) {
@@ -294,10 +296,10 @@ class SuppressingLogger private[logging] (
   def checkLogsAssertion(assertion: Seq[LogEntry] => Assertion): Unit = {
     // check the log
     val logEntries = recordedLogEntries.asScala.toSeq
-    assertion(logEntries)
+    assertion(logEntries).discard
     // Remove checked log entries only if check succeeds.
     // This is to allow for retries, if the check fails.
-    logEntries.foreach(_ => recordedLogEntries.remove())
+    logEntries.foreach(_ => recordedLogEntries.remove().discard)
   }
 
   /** Asserts that the sequence of logged warnings/errors meets a set of expected log messages. */
@@ -391,7 +393,7 @@ class SuppressingLogger private[logging] (
                   case Some((LogEntryOptionality.OptionalMany, index)) =>
                     matchedLogEntries += index -> logEntry
                   case Some((_, index)) =>
-                    unmatchedAssertions.remove(index)
+                    unmatchedAssertions.remove(index).discard
                     matchedLogEntries += index -> logEntry
                   case None => unexpectedLogEntries += logEntry
                 }
@@ -484,9 +486,9 @@ class SuppressingLogger private[logging] (
     * @throws java.lang.IllegalArgumentException
     *   if `T` is `EitherT` or `OptionT`
     */
-  @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.AsInstanceOf"))
+  @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
   def runWithCleanup[T](body: => T, onSuccess: T => Unit, doFinally: () => Unit): T = {
-    var isAsync = false
+    val isAsync = new AtomicBoolean(false)
     try {
       // Run the computation in body
       val result = body
@@ -505,7 +507,7 @@ class SuppressingLogger private[logging] (
             }
 
           // Switch off cleanup in finally block, as that would be performed too early
-          isAsync = true
+          isAsync.set(true)
 
           // Return future that completes after termination of body and cleanup
           asyncResultWithCleanup.asInstanceOf[T]
@@ -523,7 +525,7 @@ class SuppressingLogger private[logging] (
           syncResult
       }
     } finally {
-      if (!isAsync)
+      if (!isAsync.get())
         // Cleanup, if body fails synchronously, i.e.
         // - body is not of type Future, or
         // - body is of type Future, but it terminates abruptly without constructing a future
@@ -560,18 +562,18 @@ class SuppressingLogger private[logging] (
         val cp = new Checkpoint
 
         cp {
-          logEntry.errorMessage shouldBe expectedMsg
+          (logEntry.errorMessage shouldBe expectedMsg).discard
         }
 
         val mdc = logEntry.mdc.map { case (k, v) =>
           (k, v.replaceAll("\\.scala:\\d+", ".scala:<line-number>"))
         }
         cp {
-          forEvery(expectedMDC)(entry => mdc should contain(entry))
+          forEvery(expectedMDC)(entry => mdc should contain(entry)).discard
         }
 
         cp {
-          logEntry.throwable.map(_.toString) shouldBe expectedThrowable.map(_.toString)
+          (logEntry.throwable.map(_.toString) shouldBe expectedThrowable.map(_.toString)).discard
         }
         cp.reportAll()
         succeed
@@ -588,7 +590,7 @@ object SuppressingLogger {
   private val NoSuppression = State(SuppressionRule.NoSuppression)
 
   class ActiveState {
-    private var state: State = NoSuppression
+    private val state: AtomicReference[State] = new AtomicReference(NoSuppression)
 
     /** Used to synchronize (1) writing state and (2) reading state. */
     private val readWriteLock: ReentrantReadWriteLock = new ReentrantReadWriteLock()
@@ -598,8 +600,8 @@ object SuppressingLogger {
     def setRuleIfUnset(rule: SuppressionRule): State = {
       blocking(writeLock.lock())
 
-      val oldState = state
-      state = if (state eq NoSuppression) State(rule) else state
+      val oldState = state.get()
+      if (oldState eq NoSuppression) state.set(State(rule))
 
       writeLock.unlock()
       oldState
@@ -607,13 +609,13 @@ object SuppressingLogger {
 
     def restoreNoSuppression(): Unit = {
       blocking(writeLock.lock())
-      state = NoSuppression
+      state.set(NoSuppression)
       writeLock.unlock()
     }
 
     def withSuppressionRule(body: SuppressionRule => Unit): Unit = {
       blocking(readLock.lock())
-      try body(state.rule)
+      try body(state.get().rule)
       finally readLock.unlock()
     }
   }

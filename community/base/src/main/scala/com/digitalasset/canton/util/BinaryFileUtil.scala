@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.util
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.google.protobuf.ByteString
 
@@ -67,7 +68,7 @@ object BinaryFileUtil {
     conn.setUseCaches(false)
     conn.setDoInput(true)
     val code = conn.getResponseCode
-    if (code == HttpURLConnection.HTTP_OK) {
+    if (code === HttpURLConnection.HTTP_OK) {
       val in = conn.getInputStream
       try {
         Files.copy(in, Path.of(outputFile), StandardCopyOption.REPLACE_EXISTING).discard

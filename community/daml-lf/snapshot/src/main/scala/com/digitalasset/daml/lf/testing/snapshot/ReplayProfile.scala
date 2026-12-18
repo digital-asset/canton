@@ -9,6 +9,7 @@ import com.digitalasset.daml.lf.value.ContractIdVersion
 import scopt.{OptionParser, Read}
 
 import java.nio.file.{Path, Paths}
+import scala.annotation.nowarn
 
 final case class Config(
     choiceName: String,
@@ -18,6 +19,7 @@ final case class Config(
     profileDir: Path,
 )
 
+@nowarn("msg=unused value of type scopt.OptionDef")
 object Config {
   private implicit val pathRead: Read[Path] = Read.reads(Paths.get(_))
 
@@ -57,6 +59,7 @@ object Config {
     parser.parse(args, empty)
 }
 
+@nowarn("msg=match may not be exhaustive")
 object ReplayProfile {
 
   def main(args: Array[String]) =

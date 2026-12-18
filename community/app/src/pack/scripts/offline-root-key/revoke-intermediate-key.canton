@@ -1,0 +1,220 @@
+// Revoke the intermediate namespace key of a node with the revocations pre-signed by
+// take-root-key-offline.canton. The root key is not needed.
+//
+//   1. load each revocation file, decrypted with the revocation password, in a temporary store
+//      holding a copy of the node's delegations: the store only accepts a revocation that is valid
+//      and authorized by the root key, and the delegation it removes is the one to revoke
+//   2. warn about active delegations without a revocation
+//   3. submit each revocation to the store it was signed for and check that the delegation is gone
+//
+// Usage (remote console config of the node). Progress is logged at INFO: pass
+// --log-level-stdout=INFO to see it on stdout, otherwise it only goes to the log file.
+//
+//   read -rs REVOCATION_PASSWORD && export REVOCATION_PASSWORD
+//   export NODE_NAME=participant1                 # console name of the node
+//   export REVOCATION_FILES=/other/secure/a.tx.enc,/other/secure/b.tx.enc
+//
+//   ./bin/canton run revoke-intermediate-key.canton -c remote-<node>.conf --log-level-stdout=INFO
+//   or within a console REPL started with --log-level-stdout=INFO:
+//    $ val script = os.Path("/path/to/revoke-intermediate-key.canton")
+//    $ interp.load.module(script)
+//
+// If a revocation is missing for a store where the delegation is active (e.g. the node joined a
+// synchronizer after the revocations were signed), the script applies all the revocations it has
+// and then fails, listing what is still active.
+//
+// Afterwards, the node can't authorize topology changes anymore until the root key is restored and
+// a new intermediate key is delegated.
+
+import better.files.File
+import com.digitalasset.canton.crypto.Fingerprint
+import com.digitalasset.canton.topology.admin.grpc.TopologyStoreId
+import com.digitalasset.canton.topology.transaction.{
+  NamespaceDelegation,
+  TopologyChangeOp,
+  TopologyMapping,
+}
+
+def env(name: String): String =
+  sys.env
+    .get(name)
+    .filter(_.nonEmpty)
+    .getOrElse(sys.error(s"Environment variable $name is not set"))
+
+val nodeName = env("NODE_NAME")
+val password = env("REVOCATION_PASSWORD")
+val files =
+  env("REVOCATION_FILES").split(",").map(_.trim).filter(_.nonEmpty).map(better.files.File(_)).toSeq
+
+if (files.isEmpty)
+  sys.error("REVOCATION_FILES must contain at least one revocation file")
+
+val node = nodes.all
+  .find(_.name == nodeName)
+  .getOrElse(
+    sys.error(
+      s"No node named $nodeName in the console config. Known: ${nodes.all.map(_.name).mkString(", ")}"
+    )
+  )
+
+def step(msg: String): Unit = logger.info(s"==> [$nodeName] $msg")
+def info(msg: String): Unit = logger.info(s"[$nodeName] $msg")
+def warn(msg: String): Unit = logger.warn(s"[$nodeName] $msg")
+
+val ns = node.namespace
+
+// Same file name suffixes as in take-root-key-offline.canton
+def revocationSuffix(store: TopologyStoreId.Synchronizer): String =
+  store.id
+    .getOrElse(sys.error(s"Expected a physical synchronizer id for $store"))
+    .toProtoPrimitive
+    .replaceAll("[^A-Za-z0-9._-]", "_")
+
+val stores: Seq[TopologyStoreId.Synchronizer] =
+  node.topology.stores.list().collect { case s: TopologyStoreId.Synchronizer => s }
+
+// Loads a revocation in a temporary store holding a copy of the namespace delegations. The store
+// only accepts it if the file decrypts with the revocation password and the revocation is valid
+// and authorized. Returns the key whose delegation it revokes.
+def validateRevocation(file: File, store: TopologyStoreId.Synchronizer): Fingerprint = {
+  val tempStore = node.topology.stores.create_temporary_topology_store(
+    s"$nodeName-check-revocation-${System.currentTimeMillis()}",
+    store.id.getOrElse(sys.error(s"Expected a physical synchronizer id for $store")).protocolVersion,
+  )
+  try {
+    node.topology.transactions.load(
+      node.topology.transactions
+        .list(
+          store,
+          filterNamespace = ns.toProtoPrimitive,
+          filterMappings = Seq(TopologyMapping.Code.NamespaceDelegation),
+        )
+        .result
+        .map(_.transaction),
+      tempStore,
+    )
+    def targets = node.topology.namespace_delegations
+      .list(store = tempStore, filterNamespace = ns.toProtoPrimitive)
+      .map(_.item.target.fingerprint)
+      .toSet
+    val before = targets
+    scala.util
+      .Try(
+        node.topology.transactions
+          .load_single_from_file(file.pathAsString, tempStore, password = Some(password))
+      )
+      .fold(
+        _ =>
+          sys.error(
+            s"Failed to read $file: it must be encrypted with REVOCATION_PASSWORD and revoke a delegation in $store (see the log)"
+          ),
+        identity,
+      )
+    // What the temporary store accepted: a removal of a delegation of this namespace to another
+    // key, signed by the root key. The delegation is gone from the copy, and nothing else.
+    val removals = node.topology.transactions
+      .list(
+        tempStore,
+        operation = Some(TopologyChangeOp.Remove),
+        filterMappings = Seq(TopologyMapping.Code.NamespaceDelegation),
+        filterNamespace = ns.toProtoPrimitive,
+      )
+      .result
+      .map(_.transaction)
+    val target = removals match {
+      case Seq(tx) =>
+        tx.mapping match {
+          case nd: NamespaceDelegation
+              if nd.namespace == ns && nd.target.fingerprint != ns.fingerprint =>
+            if (!tx.signatures.exists(_.authorizingLongTermKey == ns.fingerprint))
+              sys.error(s"$file is not signed by the root key ${ns.fingerprint}")
+            nd.target.fingerprint
+          case other =>
+            sys.error(s"$file doesn't revoke an intermediate key of $ns: ${tx.operation} $other")
+        }
+      case other =>
+        sys.error(s"$file must hold exactly one revocation, but holds ${other.size}")
+    }
+    if ((before -- targets) != Set(target))
+      sys.error(s"$file doesn't remove the delegation to $target from the copy of $store")
+    target
+  } finally node.topology.stores.drop_temporary_topology_store(tempStore)
+}
+
+// ---------------------------------------------------------------------------------------------
+step(s"1/2 Checking ${files.size} revocation file(s) in temporary stores")
+
+// Every supplied revocation file with the store it was signed for and the key it revokes.
+// A revocation that is already applied is kept.
+val suppliedRevocations = files.map { file =>
+  val store = stores
+    .find(store => file.name.endsWith(s"-${revocationSuffix(store)}.tx.enc"))
+    .getOrElse(
+      sys.error(s"$file was not signed for any store of the node: ${stores.mkString(", ")}")
+    )
+  val revocation = scala.util
+    .Try(
+      node.topology.transactions.read_single_from_file(file.pathAsString, password = Some(password))
+    )
+    .fold(
+      _ =>
+        sys.error(
+          s"Failed to read $file: it must be encrypted with REVOCATION_PASSWORD and revoke a delegation in $store (see the log)"
+        ),
+      identity,
+    )
+    .mapping match {
+    case nd: NamespaceDelegation if nd.namespace == ns && nd.target.fingerprint != ns.fingerprint =>
+      nd.target.fingerprint
+    case other => sys.error(s"$file doesn't revoke an intermediate key of $ns: $other")
+  }
+  val active = node.topology.namespace_delegations
+    .list(store = store, filterNamespace = ns.toProtoPrimitive, filterTargetKey = Some(revocation))
+    .nonEmpty
+  if (!active) {
+    info(s"SKIP $file: the delegation to $revocation is not active in $store, nothing to revoke")
+    (file, store, revocation, false)
+  } else {
+    val target = validateRevocation(file, store)
+    info(s"OK  $file revokes $target in $store")
+    (file, store, target, true)
+  }
+}
+val toSubmit = suppliedRevocations.collect { case (file, store, target, true) =>
+  (file, store, target)
+}
+
+// ---------------------------------------------------------------------------------------------
+step("2/2 Submitting the revocations")
+
+toSubmit.foreach { case (file, store, target) =>
+  def active = node.topology.namespace_delegations
+    .list(store = store, filterNamespace = ns.toProtoPrimitive, filterTargetKey = Some(target))
+    .nonEmpty
+  if (!active) info(s"already revoked: $target in $store")
+  else {
+    node.topology.transactions.load_single_from_file(
+      file.pathAsString,
+      store,
+      password = Some(password),
+    )
+    if (active) sys.error(s"Delegation to $target is still active in $store")
+    info(s"revoked: $target in $store")
+  }
+}
+
+val missing = for {
+  target <- suppliedRevocations.map { case (_, _, target, _) => target }.distinct
+  store <- stores
+  if !suppliedRevocations.exists { case (_, s, t, _) => s == store && t == target }
+  if node.topology.namespace_delegations
+    .list(store = store, filterNamespace = ns.toProtoPrimitive, filterTargetKey = Some(target))
+    .nonEmpty
+} yield (store, target)
+
+// Fail only now, so that every revocation we have is applied before reporting the missing ones
+if (missing.nonEmpty)
+  sys.error(
+    s"Applied the revocations, but no revocation was supplied for the active delegation(s): " +
+      missing.map { case (store, target) => s"$target in $store" }.mkString(", ")
+  )

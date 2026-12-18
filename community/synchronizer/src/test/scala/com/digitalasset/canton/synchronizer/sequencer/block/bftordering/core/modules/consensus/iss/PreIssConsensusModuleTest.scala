@@ -33,7 +33,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   EpochInfo,
 }
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.topology.{
-  OrderingTopology,
+  OrderingTopologyForTesting,
   OrderingTopologyInfo,
 }
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.ConsensusSegment.ConsensusMessage.{
@@ -45,6 +45,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   Consensus,
   ConsensusSegment,
 }
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.FairBoundedQueue.BudgetProvider
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.Miscellaneous.TestBootstrapTopologyActivationTime
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.{
   BftSequencerBaseTest,
@@ -68,7 +69,7 @@ class PreIssConsensusModuleTest
   import PreIssConsensusModuleTest.*
 
   private val clock = new SimClock(loggerFactory = loggerFactory)
-  private val orderingTopology = OrderingTopology.forTesting(Set(myId))
+  private val orderingTopology = OrderingTopologyForTesting(Set(myId))
   private def orderingTopologyInfo = OrderingTopologyInfo[ProgrammableUnitTestEnv](
     myId,
     currentTopology = orderingTopology,
@@ -177,6 +178,7 @@ class PreIssConsensusModuleTest
             latestEpoch,
             epochInProgress,
           )
+        val budgetProvider = BudgetProvider(config.consensusQueueMaxTotalItemSizePerNodeQuota)
 
         epochState.epoch.info shouldBe expectedEpochInfoInState
         epochState
@@ -190,6 +192,7 @@ class PreIssConsensusModuleTest
               fail(_),
               metrics,
               loggerFactory,
+              budgetProvider,
             ),
             mock[EpochMetricsAccumulator],
           )

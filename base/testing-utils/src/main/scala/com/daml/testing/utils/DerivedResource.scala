@@ -6,6 +6,7 @@ package com.daml.testing.utils
 import java.util.concurrent.atomic.AtomicReference
 import scala.reflect.ClassTag
 
+@SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf", "org.wartremover.warts.Null"))
 abstract class DerivedResource[Source, Target: ClassTag](source: Resource[Source])
     extends Resource[(Source, Target)] {
 

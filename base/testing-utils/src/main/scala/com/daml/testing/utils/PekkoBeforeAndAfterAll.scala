@@ -4,6 +4,7 @@
 package com.daml.testing.utils
 
 import com.daml.grpc.adapter.{ExecutionSequencerFactory, PekkoExecutionSequencerPool}
+import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.google.common.util.concurrent.ThreadFactoryBuilder
 import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.stream.Materializer
@@ -40,12 +41,16 @@ trait PekkoBeforeAndAfterAll extends BeforeAndAfterAll {
   protected implicit lazy val materializer: Materializer = Materializer(system)
 
   protected implicit lazy val executionSequencerFactory: ExecutionSequencerFactory =
-    new PekkoExecutionSequencerPool(poolName = actorSystemName, actorCount = 1)
+    new PekkoExecutionSequencerPool(
+      poolName = actorSystemName,
+      executionContext = executionContext,
+      actorCount = 1,
+    )
 
   override protected def afterAll(): Unit = {
     executionSequencerFactory.close()
     materializer.shutdown()
-    Await.result(system.terminate(), 30.seconds)
+    Await.result(system.terminate(), 30.seconds).discard
     super.afterAll()
   }
 }

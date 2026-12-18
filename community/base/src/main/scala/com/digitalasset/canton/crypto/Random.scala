@@ -3,6 +3,8 @@
 
 package com.digitalasset.canton.crypto
 
+import cats.Eq
+import cats.syntax.eq.*
 import com.digitalasset.canton.logging.pretty.{
   Pretty,
   PrettyPrintingCompanion,
@@ -48,6 +50,8 @@ final case class SecureRandomness private[crypto] (unwrap: ByteString)
 /** Cryptographically-secure randomness */
 object SecureRandomness extends PrettyPrintingCompanion[SecureRandomness] {
 
+  implicit val eqSecureRandomness: Eq[SecureRandomness] = Eq.fromUniversalEquals
+
   /** Indicates how to pretty print this instance. See `PrettyPrintingTest` for examples on how to
     * implement this method.
     */
@@ -61,7 +65,7 @@ object SecureRandomness extends PrettyPrintingCompanion[SecureRandomness] {
   def fromByteString(
       expectedLength: Int
   )(bytes: ByteString): Either[DeserializationError, SecureRandomness] =
-    if (bytes.size != expectedLength)
+    if (bytes.size =!= expectedLength)
       Left(
         DefaultDeserializationError(
           s"Expected $expectedLength bytes of serialized randomness, got ${bytes.size}"

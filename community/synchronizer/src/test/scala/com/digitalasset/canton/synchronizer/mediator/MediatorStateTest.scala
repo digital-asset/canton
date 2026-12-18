@@ -5,8 +5,8 @@ package com.digitalasset.canton.synchronizer.mediator
 
 import com.daml.metrics.api.MetricHandle.Meter
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, PositiveInt}
-import com.digitalasset.canton.crypto.*
 import com.digitalasset.canton.crypto.provider.symbolic.SymbolicPureCrypto
+import com.digitalasset.canton.crypto.{TestSignatures, *}
 import com.digitalasset.canton.data.*
 import com.digitalasset.canton.error.MediatorError
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
@@ -106,7 +106,7 @@ class MediatorStateTest
       )
     }
     val informeeMessage =
-      InformeeMessage(fullInformeeTree, Signature.noSignature, testedProtocolVersion)
+      InformeeMessage(fullInformeeTree, TestSignatures.noSignature, testedProtocolVersion)
     val mockTopologySnapshot = mock[TopologySnapshot]
     when(
       mockTopologySnapshot.activeParticipantsOfPartiesWithInfo(any[Seq[LfPartyId]])(

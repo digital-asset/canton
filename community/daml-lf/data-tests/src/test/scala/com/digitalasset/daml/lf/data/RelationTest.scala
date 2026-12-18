@@ -17,7 +17,7 @@ final class RelationTest extends AnyPropSpec with Matchers with ScalaCheckProper
     arbitrary[Map[Int, Set[Char]]].suchThat(_.values.forall(_.nonEmpty))
 
   property("invert andThen invert == identity for non empty relations") {
-    forAll(nonEmptyRelations) { nonEmpty: Map[Int, Set[Char]] =>
+    forAll(nonEmptyRelations) { (nonEmpty: Map[Int, Set[Char]]) =>
       nonEmpty shouldEqual Relation.invert(Relation.invert(nonEmpty))
     }
   }
@@ -38,7 +38,7 @@ final class RelationTest extends AnyPropSpec with Matchers with ScalaCheckProper
   }
 
   property("union has unit") {
-    forAll { m: Map[Int, Set[Char]] =>
+    forAll { (m: Map[Int, Set[Char]]) =>
       Relation.union(m, Relation.empty[Int, Char]) shouldEqual m
       Relation.union(Relation.empty[Int, Char], m) shouldEqual m
     }

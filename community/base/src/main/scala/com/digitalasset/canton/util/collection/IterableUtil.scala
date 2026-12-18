@@ -3,6 +3,8 @@
 
 package com.digitalasset.canton.util.collection
 
+import cats.Eq
+import cats.syntax.eq.*
 import com.digitalasset.canton.checked
 import com.digitalasset.canton.config.RequireTypes.PositiveNumeric
 import com.digitalasset.canton.logging.ErrorLoggingContext
@@ -54,6 +56,7 @@ object IterableUtil {
   def spansBy[A, CC[X] <: immutable.Iterable[X], C, B](
       iterable: IterableOps[A, CC, C & immutable.Iterable[A]]
   )(f: A => B): LazyList[(B, NonEmpty[CC[A]])] = {
+    implicit val eqB: Eq[B] = Eq.fromUniversalEquals
     val iterator = iterable.iterator
 
     def peek(): Option[(A, B)] =
@@ -72,7 +75,7 @@ object IterableUtil {
           @tailrec
           def addAllSame(): Option[(A, B)] =
             peek() match {
-              case Some((next, bNext)) if b == bNext =>
+              case Some((next, bNext)) if b === bNext =>
                 blockBuilder.addOne(next)
                 addAllSame()
               case peeked => peeked
@@ -204,7 +207,7 @@ object IterableUtil {
       case (accs @ (acc :: _), x) =>
         val diff = order.compare(acc, x)
         if (diff < 0) List(x)
-        else if (diff == 0)
+        else if (diff === 0)
           x :: accs
         else accs
     }

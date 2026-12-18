@@ -5,6 +5,7 @@ package com.digitalasset.canton.topology.store.memory
 
 import cats.data.EitherT
 import cats.syntax.apply.*
+import cats.syntax.eq.*
 import cats.syntax.foldable.*
 import cats.syntax.functorFilter.*
 import com.digitalasset.canton.config.CantonRequireTypes.{String185, String300}
@@ -190,10 +191,10 @@ class InMemoryTopologyStore[+StoreId <: TopologyStoreId](
             )
           else {
             topologyTransactionStore
-              .find(tt => tt.from == effective && tt.batchIdx == batchIdx)
+              .find(tt => tt.from === effective && tt.batchIdx === batchIdx)
               .foreach { entry =>
                 if (
-                  entry.transaction != tx.transaction || entry.rejected != tx.rejectionReason
+                  entry.transaction =!= tx.transaction || entry.rejected =!= tx.rejectionReason
                     .map(_.asString300)
                 ) {
                   throw new IllegalArgumentException(
@@ -241,7 +242,7 @@ class InMemoryTopologyStore[+StoreId <: TopologyStoreId](
     lock.exclusive {
       initialSnapshot.result
         .foldLeft((CantonTimestamp.MinValue, -1)) { case ((prevTs, prevBatch), tx) =>
-          val batchIdx = if (prevTs < tx.validFrom.value || prevBatch == -1) 0 else prevBatch + 1
+          val batchIdx = if (prevTs < tx.validFrom.value || prevBatch === -1) 0 else prevBatch + 1
           val uniqueKey = (
             tx.validFrom,
             batchIdx,
@@ -329,7 +330,7 @@ class InMemoryTopologyStore[+StoreId <: TopologyStoreId](
         // is not a proposal
         !entry.transaction.isProposal &&
         // is of type Replace
-        entry.operation == TopologyChangeOp.Replace
+        entry.operation === TopologyChangeOp.Replace
 
     val transactions = (lock.exclusive(topologyTransactionStore.toSeq))
     val mappings = transactions.filter(filter).map(_.mapping)
@@ -370,7 +371,7 @@ class InMemoryTopologyStore[+StoreId <: TopologyStoreId](
           from.forall(ts => entry.from.value >= ts) && until.forall(ts => entry.from.value <= ts)
     }
 
-    val filter2: TopologyStoreEntry => Boolean = entry => op.forall(_ == entry.operation)
+    val filter2: TopologyStoreEntry => Boolean = entry => op.forall(_ === entry.operation)
 
     val filter3: TopologyStoreEntry => Boolean =
       idFilter match {
@@ -394,7 +395,7 @@ class InMemoryTopologyStore[+StoreId <: TopologyStoreId](
     filteredState(
       (lock.exclusive(topologyTransactionStore.toSeq)),
       entry =>
-        filter0(entry) && (entry.transaction.isProposal == proposals) && filter1(entry) && filter2(
+        filter0(entry) && (entry.transaction.isProposal === proposals) && filter1(entry) && filter2(
           entry
         ) && filter3(entry) && filter4(entry),
     )
@@ -497,7 +498,7 @@ class InMemoryTopologyStore[+StoreId <: TopologyStoreId](
         timeFilter(entry.from.value, entry.until.map(_.value)) &&
         types.contains(entry.mapping.code) &&
         pathFilter(entry.mapping) &&
-        entry.transaction.isProposal == isProposal &&
+        entry.transaction.isProposal === isProposal &&
         paginationFilter(entry.mapping)
       },
     ).map { transactions =>
@@ -527,7 +528,7 @@ class InMemoryTopologyStore[+StoreId <: TopologyStoreId](
       (lock.exclusive(topologyTransactionStore.toSeq)),
       entry =>
         !entry.transaction.isProposal &&
-          entry.operation == TopologyChangeOp.Replace &&
+          entry.operation === TopologyChangeOp.Replace &&
           entry.mapping
             .select[SequencerSynchronizerState]
             .exists(m => m.allSequencers.contains(sequencerId)),
@@ -549,7 +550,7 @@ class InMemoryTopologyStore[+StoreId <: TopologyStoreId](
       (lock.exclusive(topologyTransactionStore.toSeq)),
       entry =>
         !entry.transaction.isProposal &&
-          entry.operation == TopologyChangeOp.Replace &&
+          entry.operation === TopologyChangeOp.Replace &&
           entry.mapping
             .select[MediatorSynchronizerState]
             .exists(m => m.observers.contains(mediatorId) || m.active.contains(mediatorId)),
@@ -571,10 +572,10 @@ class InMemoryTopologyStore[+StoreId <: TopologyStoreId](
       (lock.exclusive(topologyTransactionStore.toSeq)),
       entry =>
         !entry.transaction.isProposal &&
-          entry.operation == TopologyChangeOp.Replace &&
+          entry.operation === TopologyChangeOp.Replace &&
           entry.mapping
             .select[SynchronizerTrustCertificate]
-            .exists(_.participantId == participant),
+            .exists(_.participantId === participant),
     ).map(
       _.collectOfType[TopologyChangeOp.Replace]
         .collectOfMapping[SynchronizerTrustCertificate]
@@ -627,8 +628,19 @@ class InMemoryTopologyStore[+StoreId <: TopologyStoreId](
   )(implicit materializer: Materializer, traceContext: TraceContext): FutureUnlessShutdown[Hash] =
     FutureUnlessShutdown.outcomeF(
       findEssentialStateAtSequencedTime(asOfInclusive, includeRejected = true)
-        .runFold(TopologyStateHash.build())(_.add(_))
-        .map(_.finish().hash)
+        .runFold(TopologyStateHash.build())((builder, tx) => builder.addHash(tx.hash))
+        .map(_.finish())
+    )
+
+  override def findEssentialStateHashAtSequencedTimeV2(
+      asOfInclusive: SequencedTime
+  )(implicit materializer: Materializer, traceContext: TraceContext): FutureUnlessShutdown[Hash] =
+    FutureUnlessShutdown.outcomeF(
+      // findEssentialStateAtSequencedTime already unsets validUntil later than the max effective
+      // time of the snapshot, which is exactly what the downloaded snapshot looks like
+      findEssentialStateAtSequencedTime(asOfInclusive, includeRejected = true)
+        .runFold(TopologyStateHash.build())(_.addTransaction(_, protocolVersion))
+        .map(_.finish())
     )
 
   override def filterProvidesAdditionalSignatures(
@@ -641,7 +653,7 @@ class InMemoryTopologyStore[+StoreId <: TopologyStoreId](
         transactions.filter { tx =>
           val inStoreOpt = topologyTransactionStore
             .findLast { entry =>
-              entry.transaction.hash == tx.hash &&
+              entry.transaction.hash === tx.hash &&
               entry.from.value < CantonTimestamp.MaxValue &&
               entry.rejected.isEmpty
             }
@@ -728,7 +740,7 @@ class InMemoryTopologyStore[+StoreId <: TopologyStoreId](
       traceContext: TraceContext
   ): FutureUnlessShutdown[Option[GenericStoredTopologyTransaction]] =
     allTransactions(includeRejected).map(
-      _.result.findLast(tx => tx.hash == transaction.hash && tx.validFrom.value < asOfExclusive)
+      _.result.findLast(tx => tx.hash === transaction.hash && tx.validFrom.value < asOfExclusive)
     )
 
   override def findStoredByHashes(
@@ -763,7 +775,7 @@ class InMemoryTopologyStore[+StoreId <: TopologyStoreId](
       _.result.findLast(tx =>
         // Comparison is done against the stored INNER payload (tx.transaction.transaction),
         // not the wrapper (tx.transaction), bringing this in line with DbTopologyStore.
-        tx.transaction.transaction == transaction && tx.transaction.transaction.representativeProtocolVersion == rpv && tx.validFrom.value < asOfExclusive
+        tx.transaction.transaction === transaction && tx.transaction.transaction.representativeProtocolVersion === rpv && tx.validFrom.value < asOfExclusive
       )
     )
   }
@@ -817,7 +829,7 @@ class InMemoryTopologyStore[+StoreId <: TopologyStoreId](
       traceContext: TraceContext
   ): FutureUnlessShutdown[Seq[EffectiveStateChange]] = {
     val inRange: EffectiveTime => Boolean =
-      if (onlyAtEffective) _.value == fromEffectiveInclusive
+      if (onlyAtEffective) _.value === fromEffectiveInclusive
       else _.value >= fromEffectiveInclusive
 
     def isEffective(x: TopologyStoreEntry) = inRange(x.from) || x.until.exists(inRange)
@@ -880,7 +892,7 @@ class InMemoryTopologyStore[+StoreId <: TopologyStoreId](
 
     for {
       _ <- ErrorUtil.requireArgumentAsyncShutdown(
-        targetPsid.logical == sourcePsid.logical,
+        targetPsid.logical === sourcePsid.logical,
         s"unexpected logical synchronizer id: expected=${targetPsid.logical}, actual=${sourcePsid.logical}",
       )
       _ <- ErrorUtil.requireArgumentAsyncShutdown(
@@ -934,7 +946,7 @@ class InMemoryTopologyStore[+StoreId <: TopologyStoreId](
           tx.from > fromExclusive && tx.from <= toInclusive &&
             tx.until.forall(
               _ > toInclusive
-            ) && tx.rejected.isEmpty && !tx.transaction.isProposal && tx.operation == TopologyChangeOp.Replace &&
+            ) && tx.rejected.isEmpty && !tx.transaction.isProposal && tx.operation === TopologyChangeOp.Replace &&
             filterTypes.forall(_.contains(tx.mapping.code))
         )
         .flatMap(e =>
@@ -978,7 +990,7 @@ class InMemoryTopologyStore[+StoreId <: TopologyStoreId](
       _ <- EitherT.fromEither[FutureUnlessShutdown](
         (psidO, expectedUpgradePsidO).tupled.traverse_ { case (actualPsid, expectedUpgradePsid) =>
           Either.cond(
-            ignoreLsuPsidCheck || expectedUpgradePsid == actualPsid.opaque,
+            ignoreLsuPsidCheck || expectedUpgradePsid === actualPsid.opaque,
             (),
             TopologyManagerError.InconsistentTopologySnapshot.UnexpectedPhysicalSynchronizerId(
               actualPsid,

@@ -3,8 +3,9 @@
 
 package com.digitalasset.canton.topology
 
-import cats.kernel.Order
+import cats.kernel.{Eq, Order}
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.ProtoDeserializationError.{FieldNotSet, ValueConversionError}
 import com.digitalasset.canton.config.CantonRequireTypes.{String255, String3, String300}
 import com.digitalasset.canton.config.RequireTypes.{InvariantViolation, NonNegativeInt, PositiveInt}
@@ -64,6 +65,8 @@ sealed trait MemberCode {
 
 object MemberCode {
 
+  implicit val eqMemberCode: Eq[MemberCode] = Eq.fromUniversalEquals
+
   def fromProtoPrimitive_(code: String): Either[String, MemberCode] =
     String3.create(code).flatMap {
       case MediatorId.Code.threeLetterId => Right(MediatorId.Code)
@@ -101,6 +104,7 @@ sealed trait Member extends Identity with Product with Serializable {
 }
 
 object Member extends PrettyPrintingCompanion[Member] {
+  implicit val eqMember: Eq[Member] = Eq.fromUniversalEquals
 
   override protected val pretty: Pretty[Member] =
     prettyOfString(inst =>
@@ -128,7 +132,7 @@ object Member extends PrettyPrintingCompanion[Member] {
         s"Invalid member `$member`, expecting <three-letter-code>::id::fingerprint.",
       )
       _ <- Either.cond(
-        member.substring(3, 3 + dlen) == UniqueIdentifier.delimiter,
+        member.substring(3, 3 + dlen) === UniqueIdentifier.delimiter,
         (),
         s"Expected delimiter ${UniqueIdentifier.delimiter} after three letter code of `$member`",
       )
@@ -172,8 +176,8 @@ sealed trait Synchronizer
   def toProtoPrimitive: String
 
   def isCompatibleWith(other: Synchronizer): Boolean = (this, other) match {
-    case (a: PhysicalSynchronizerId, b: PhysicalSynchronizerId) => a == b
-    case (a, b) => a.logical == b.logical
+    case (a: PhysicalSynchronizerId, b: PhysicalSynchronizerId) => a === b
+    case (a, b) => a.logical === b.logical
   }
 
   def toProtoV30: adminProtoV30.Synchronizer = {
@@ -190,6 +194,8 @@ sealed trait Synchronizer
 }
 
 object Synchronizer {
+  implicit val eqSynchronizer: Eq[Synchronizer] = Eq.fromUniversalEquals
+
   def fromProtoV30(proto: adminProtoV30.Synchronizer): ParsingResult[Synchronizer] =
     proto.kind match {
       case Kind.Empty => FieldNotSet("kind").asLeft
@@ -197,7 +203,7 @@ object Synchronizer {
       case Kind.PhysicalId(psidP) =>
         OpaquePhysicalSynchronizerId
           .fromProtoPrimitive(psidP, "physical_id")
-          .flatMap(_.parseAsPhysical.leftMap(err => ValueConversionError("physical_id", err)))
+          .flatMap(_.parseAsPhysical().leftMap(err => ValueConversionError("physical_id", err)))
     }
 
   /** Parses a string protobuf field to either a logical or physical synchronizer ID. Fails if the
@@ -217,7 +223,7 @@ object Synchronizer {
       .orElse(
         OpaquePhysicalSynchronizerId
           .fromProtoPrimitive(value, fieldName)
-          .flatMap(_.parseAsPhysical.leftMap(err => ValueConversionError(fieldName, err)))
+          .flatMap(_.parseAsPhysical().leftMap(err => ValueConversionError(fieldName, err)))
       )
 
   implicit val getResultSynchronizer: GetResult[Synchronizer] = GetResult { r =>
@@ -299,25 +305,18 @@ final case class OpaquePhysicalSynchronizerId(
 
   def toProtoPrimitive: String = toLengthLimitedString.unwrap
 
-  def parseAsPhysical: Either[String, PhysicalSynchronizerId] =
+  def parseAsPhysical(allowDeletedPv: Boolean = true): Either[String, PhysicalSynchronizerId] =
     ProtocolVersion
-      .create(protocolVersionString, allowDeleted = true)
+      .create(protocolVersionString, allowDeleted = allowDeletedPv)
       .map(protocolVersion => PhysicalSynchronizerId(logical, serial, protocolVersion))
-
-  def tryAsPhysical: PhysicalSynchronizerId =
-    ProtocolVersion
-      .fromProtoPrimitive(protocolVersionNumber, allowDeleted = true)
-      .fold(
-        err =>
-          throw new IllegalArgumentException(s"Cannot convert to physical synchronizer id: $err"),
-        protocolVersion => PhysicalSynchronizerId(logical, serial, protocolVersion),
-      )
 
   override def prettyCompanion: PrettyPrintingCompanion[OpaquePhysicalSynchronizerId] =
     OpaquePhysicalSynchronizerId
 }
 
 object OpaquePhysicalSynchronizerId extends PrettyPrintingCompanion[OpaquePhysicalSynchronizerId] {
+  implicit val eqOpaquePhysicalSynchronizerId: Eq[OpaquePhysicalSynchronizerId] =
+    Eq.fromUniversalEquals
 
   def apply(
       logical: SynchronizerId,
@@ -335,13 +334,13 @@ object OpaquePhysicalSynchronizerId extends PrettyPrintingCompanion[OpaquePhysic
     val elements = raw.split(primaryDelimiter)
     val elementsCount = elements.sizeIs
 
-    if (elementsCount == 3) {
+    if (elementsCount === 3) {
       for {
         lsid <- SynchronizerId.fromString(elements.take(2).mkString(primaryDelimiter))
         suffix = elements(2)
         suffixComponents = suffix.split("-")
         _ <- Either.cond(
-          suffixComponents.sizeIs == 2,
+          suffixComponents.lengthCompare(2) === 0,
           (),
           s"Cannot parse $suffix as a physical synchronizer id suffix",
         )
@@ -408,6 +407,8 @@ final case class PhysicalSynchronizerId(
 }
 
 object PhysicalSynchronizerId extends PrettyPrintingCompanion[PhysicalSynchronizerId] {
+  implicit val eqPhysicalSynchronizerId: Eq[PhysicalSynchronizerId] = Eq.fromUniversalEquals
+
   private[topology] val primaryDelimiter: String = "::" // Between lsid and suffix
   private[topology] val secondaryDelimiter: String = "-" // Between components of the suffix
 
@@ -435,25 +436,40 @@ object PhysicalSynchronizerId extends PrettyPrintingCompanion[PhysicalSynchroniz
   def fromProtoPrimitive(proto: String, field: String): ParsingResult[PhysicalSynchronizerId] =
     OpaquePhysicalSynchronizerId
       .fromString(proto)
-      .flatMap(_.parseAsPhysical)
+      .flatMap(_.parseAsPhysical())
       .leftMap(ValueConversionError(field, _))
 
   def fromString(raw: String): Either[String, PhysicalSynchronizerId] =
-    OpaquePhysicalSynchronizerId.fromString(raw).flatMap(_.parseAsPhysical)
+    OpaquePhysicalSynchronizerId.fromString(raw).flatMap(_.parseAsPhysical())
 
   def tryFromString(raw: String): PhysicalSynchronizerId =
     OpaquePhysicalSynchronizerId
       .fromString(raw)
-      .flatMap(_.parseAsPhysical)
+      .flatMap(_.parseAsPhysical())
       .valueOr(err => throw new IllegalArgumentException(err))
 
   implicit val getResultSynchronizerId: GetResult[PhysicalSynchronizerId] = GetResult { r =>
-    OpaquePhysicalSynchronizerId.tryFromString(r.nextString()).tryAsPhysical
+    OpaquePhysicalSynchronizerId
+      .tryFromString(r.nextString())
+      .parseAsPhysical(allowDeletedPv = true)
+      .valueOr(err =>
+        throw new DbDeserializationException(s"Cannot convert to physical synchronizer id: $err")
+      )
   }
 
   implicit val getResultSynchronizerIdO: GetResult[Option[PhysicalSynchronizerId]] =
     GetResult { r =>
-      r.nextStringOption().map(OpaquePhysicalSynchronizerId.tryFromString(_).tryAsPhysical)
+      r.nextStringOption()
+        .map(
+          OpaquePhysicalSynchronizerId
+            .tryFromString(_)
+            .parseAsPhysical(allowDeletedPv = true)
+            .valueOr(err =>
+              throw new DbDeserializationException(
+                s"Cannot convert to physical synchronizer id: $err"
+              )
+            )
+        )
     }
 
   implicit val setParameterSynchronizerId: SetParameter[PhysicalSynchronizerId] =
@@ -477,6 +493,9 @@ final case class ParticipantId(uid: UniqueIdentifier) extends Member with NodeId
 }
 
 object ParticipantId {
+
+  implicit val eqParticipantId: Eq[ParticipantId] = Eq.fromUniversalEquals
+
   object Code extends MemberCode {
     val threeLetterId: String3 = String3.tryCreate("PAR")
   }
@@ -582,6 +601,8 @@ final case class PartyId(uid: UniqueIdentifier) extends Party {
 }
 
 object PartyId {
+
+  implicit val eqPartyId: Eq[PartyId] = Eq.fromUniversalEquals
 
   implicit val ordering: Ordering[PartyId] = Ordering.by(x => x.toProtoPrimitive)
   implicit val getResultPartyId: GetResult[PartyId] =
@@ -689,6 +710,7 @@ final case class SequencerId(uid: UniqueIdentifier) extends Member with NodeIden
 }
 
 object SequencerId {
+  implicit val eqSequencerId: Eq[SequencerId] = Eq.fromUniversalEquals
 
   object Code extends MemberCode {
     val threeLetterId = String3.tryCreate("SEQ")

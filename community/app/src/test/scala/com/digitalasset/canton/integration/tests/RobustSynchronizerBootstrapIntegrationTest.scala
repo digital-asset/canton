@@ -19,7 +19,7 @@ import com.digitalasset.canton.console.{
   MediatorReference,
   SequencerReference,
 }
-import com.digitalasset.canton.crypto.Signature
+import com.digitalasset.canton.crypto.TestSignatures
 import com.digitalasset.canton.integration.*
 import com.digitalasset.canton.integration.plugins.UseBftSequencer.MultiSynchronizer
 import com.digitalasset.canton.integration.plugins.{UseBftSequencer, UsePostgres}
@@ -197,7 +197,7 @@ sealed trait RobustSynchronizerBootstrapIntegrationTest
                   .value,
                 testedProtocolVersion,
               ),
-              Signature.noSignatures,
+              TestSignatures.noSignatures,
               isProposal = false,
               protocolVersion = testedProtocolVersion,
             ),

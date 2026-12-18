@@ -237,6 +237,22 @@ final class PipelinedOfflinePartyReplicationWithLiveTrafficIntegrationTest
         LogEntryOptionality.OptionalMany,
         (entry: LogEntry) => entry.errorMessage should include("NO_VIEW_WITH_VALID_RECIPIENTS"),
       ),
+      // A submission made just before the hosting change takes effect lacks an entry for the
+      // onboarding participant. Every participant rejects it deterministically.
+      // TODO(#36418): Re-check once the randomness map check also uses the submission-time topology
+      (
+        LogEntryOptionality.OptionalMany,
+        (entry: LogEntry) =>
+          entry.warningMessage should include("MissingParticipantKeyInRandomnessMap"),
+      ),
+      (
+        LogEntryOptionality.OptionalMany,
+        (entry: LogEntry) => entry.warningMessage should include("LOCAL_VERDICT_MALFORMED_PAYLOAD"),
+      ),
+      (
+        LogEntryOptionality.OptionalMany,
+        (entry: LogEntry) => entry.errorMessage should include("NO_PROCESSABLE_VIEW"),
+      ),
     )
 
     partiesSharingAnOffset(activationOffsets) shouldBe empty

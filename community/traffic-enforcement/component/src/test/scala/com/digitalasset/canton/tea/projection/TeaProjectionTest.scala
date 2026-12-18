@@ -196,11 +196,20 @@ trait TeaProjectionTest extends BaseTest { this: AnyWordSpec =>
       s"projection-${UUID.randomUUID()}",
     )
 
+  /** Stops the projection and waits until it has stopped.
+    *
+    * `ProjectionBehavior.Stop` makes the actor wait for the projection to stop, and the database
+    * projection stops only once the handler has finished its current attempt, without retrying. If
+    * the actor were stopped directly, the handler could still write to the store after the store
+    * has been cleaned for the next test.
+    */
   private def stopProjection(
       testKit: ActorTestKit,
       ref: ActorRef[ProjectionBehavior.Command],
-  ): Unit =
-    testKit.stop(ref, 30.seconds)
+  ): Unit = {
+    ref ! ProjectionBehavior.Stop
+    testKit.createTestProbe[Nothing]().expectTerminated(ref, 30.seconds)
+  }
 
   private val alice = AccountId.tryCreate("alice")
   private val bob = AccountId.tryCreate("bob")
@@ -219,14 +228,23 @@ trait TeaProjectionTest extends BaseTest { this: AnyWordSpec =>
   private lazy val completionOutOfBoundTraceContext: TraceContext =
     W3CTraceContext("00-6d1b4a7f9c2e5f3a0b8c7d6e5f4a3b2c-00f067aa0ba902b7-01").toTraceContext
 
+  private def registrationIdOf(event: ProjectionEvent.Completion): UUID =
+    new UUID(0L, event.offset)
+
   private def insertCorrelation(
       backend: Backend,
       event: ProjectionEvent.Completion,
       account: CorrelationAccount,
   ): Unit =
     backend.store
-      .insertCorrelation(
-        SubmissionCorrelation(event.record.correlationKey, account, event.timestamp)
+      .registerCorrelation(
+        SubmissionCorrelation(
+          event.record.correlationKey,
+          account,
+          event.timestamp,
+          registrationIdOf(event),
+        ),
+        ReservationCheck.Unchecked,
       )
       .value
       .futureValueUS shouldBe Right(())
@@ -677,8 +695,12 @@ trait TeaProjectionTest extends BaseTest { this: AnyWordSpec =>
       outOfBoundScenarios.foreach { scenario =>
         s"report an unapplicable ${scenario.name} as TRAFFIC_UPDATE_OUT_OF_BOUND and stop advancing" in withProjection {
           (testKit, backend) =>
-            scenario.completions.foreach(
-              insertCorrelation(backend, _, CorrelationAccount.Account(alice))
+            scenario.completions.foreach(completion =>
+              insertCorrelation(
+                backend,
+                completion,
+                CorrelationAccount.Account(alice, SendReservation(0, completion.timestamp)),
+              )
             )
 
             // Retries and restarts make the exact number of logged WARN entries non-deterministic.
@@ -704,8 +726,12 @@ trait TeaProjectionTest extends BaseTest { this: AnyWordSpec =>
                         Option.when(completion.offset == 2L)(
                           SubmissionCorrelation(
                             completion.record.correlationKey,
-                            CorrelationAccount.Account(alice),
+                            CorrelationAccount.Account(
+                              alice,
+                              SendReservation(0, completion.timestamp),
+                            ),
                             completion.timestamp,
+                            registrationIdOf(completion),
                           )
                         )
                       )
@@ -760,20 +786,28 @@ trait TeaProjectionTest extends BaseTest { this: AnyWordSpec =>
         val admin = AccountId.tryCreate(adminParty)
         def completion(offset: Int, actAs: Set[String], cost: Long, accepted: Boolean = true) =
           TestCompletions.event(offset.toLong, ts(offset), actAs, cost, accepted)
-        def account(id: AccountId) = Some(CorrelationAccount.Account(id))
+        def account(id: AccountId) =
+          Some(CorrelationAccount.Account(id, SendReservation(0, ts(0))))
+        def sentUntil(id: AccountId, maxSequencingTime: CantonTimestamp) =
+          Some(CorrelationAccount.Account(id, SendReservation.forSend(0, maxSequencingTime).value))
+        val carol = AccountId.tryCreate("carol")
         val marker = Some(CorrelationAccount.NoAccountSelected)
         val noAccount = Some(UnchargedReason.NoAccountSelected.label)
         val missing = Some(UnchargedReason.MissingCorrelation.label)
         val disabled = Some(UnchargedReason.RejectedCompletionChargingDisabled.label)
         val zeroCost = Some(TrafficEnforcementOutcome.ZeroCost)
 
+        // A retry's row, which an earlier send's zero-cost rejection must not delete.
+        val retryRow =
+          CompletionRow(completion(5, Set("alice"), 0), sentUntil(alice, ts(8)), zeroCost)
         val firstRunRows = Seq(
           CompletionRow(completion(1, Set("alice"), 5), account(alice)),
           CompletionRow(completion(2, Set("bob", "carol"), 3), account(bob)),
           CompletionRow(completion(3, Set("bob", "carol"), 4), marker, noAccount),
           CompletionRow(completion(4, Set("carol"), 6), None, missing),
-          CompletionRow(completion(5, Set("alice"), 0), account(alice), zeroCost),
-          CompletionRow(completion(6, Set("carol"), 0), None, zeroCost),
+          retryRow,
+          // A timeout rejection at the send's max sequencing time deletes its row.
+          CompletionRow(completion(6, Set("carol"), 0), sentUntil(carol, ts(6)), zeroCost),
           CompletionRow(completion(7, Set("alice"), 2, accepted = false), account(alice)),
         )
         // The second run doesn't charge rejected completions.
@@ -892,7 +926,17 @@ trait TeaProjectionTest extends BaseTest { this: AnyWordSpec =>
         )
 
         forEvery(rows.filter(_.correlation.isDefined)) { row =>
-          correlationOf(backend, row.event) shouldBe Right(None)
+          val kept = row.correlation
+            .filter(_ => row == retryRow)
+            .map(
+              SubmissionCorrelation(
+                row.event.record.correlationKey,
+                _,
+                row.event.timestamp,
+                registrationIdOf(row.event),
+              )
+            )
+          correlationOf(backend, row.event) shouldBe Right(kept)
         }
         meterMarkers(backend, backend.metrics.completions) shouldBe
           rows.groupMapReduce(_.labels)(_ => 1L)(_ + _)
@@ -900,6 +944,80 @@ trait TeaProjectionTest extends BaseTest { this: AnyWordSpec =>
           allUncharged.groupMapReduce(unchargedLabels)(_ => 1L)(_ + _)
         meterMarkers(backend, backend.metrics.unchargedCompletionCost) shouldBe
           allUncharged.groupMapReduce(unchargedLabels)(_.paidTrafficCost.value)(_ + _)
+      }
+
+      "keep a retry's reservation through an earlier zero-cost rejection, but not a marker" in withProjection {
+        (testKit, backend) =>
+          val ts = Iterator.iterate(clock.now)(_.immediateSuccessor).take(4).toVector
+          val retry = TestCompletions.record(1L, Set("alice"), cost = 4)
+          val markerRecord = TestCompletions.record(2L, Set("bob", "carol"), cost = 0)
+          val retryCorrelation = SubmissionCorrelation(
+            retry.correlationKey,
+            CorrelationAccount.Account(alice, SendReservation.forSend(4, ts(3)).value),
+            ts(0),
+            UUID.randomUUID(),
+          )
+          Seq(
+            retryCorrelation,
+            SubmissionCorrelation(
+              markerRecord.correlationKey,
+              CorrelationAccount.NoAccountSelected,
+              ts(0),
+              UUID.randomUUID(),
+            ),
+          ).foreach { correlation =>
+            backend.store
+              .registerCorrelation(correlation, ReservationCheck.Unchecked)
+              .value
+              .futureValueUS shouldBe Right(())
+          }
+          val staleRejection = ProjectionEvent.Completion(
+            1L,
+            ts(1),
+            retry.copy(paidTrafficCost = NonNegativeLong.zero, accepted = false),
+          )
+          val markerRejection =
+            ProjectionEvent.Completion(2L, ts(1), markerRecord.copy(accepted = false))
+          val retryCompletion = ProjectionEvent.Completion(3L, ts(2), retry)
+          def reservedForAlice =
+            backend.store.reservedAmounts(Set(alice), ts(0)).value.futureValueUS.map(_(alice).value)
+
+          val rejections = spawnProjection(
+            testKit,
+            backend,
+            recordingSourceFactory(Seq(staleRejection, markerRejection)),
+            EventSource.LedgerAPICompletions,
+          )
+          try {
+            eventually() {
+              backend.store
+                .lookupCorrelation(markerRecord.correlationKey)
+                .value
+                .futureValueUS shouldBe Right(None)
+            }
+            backend.store
+              .lookupCorrelation(retry.correlationKey)
+              .value
+              .futureValueUS shouldBe Right(Some(retryCorrelation))
+            reservedForAlice shouldBe Right(4L)
+          } finally stopProjection(testKit, rejections)
+
+          val all = spawnProjection(
+            testKit,
+            backend,
+            recordingSourceFactory(Seq(staleRejection, markerRejection, retryCompletion)),
+            EventSource.LedgerAPICompletions,
+          )
+          try {
+            eventually() {
+              balanceOf(backend, alice) shouldBe Some(AccountState.debits(alice, 4, ts(2)))
+            }
+            backend.store
+              .lookupCorrelation(retry.correlationKey)
+              .value
+              .futureValueUS shouldBe Right(None)
+            reservedForAlice shouldBe Right(0L)
+          } finally stopProjection(testKit, all)
       }
     }
   }

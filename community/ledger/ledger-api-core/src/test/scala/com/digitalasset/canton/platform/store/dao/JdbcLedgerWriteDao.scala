@@ -163,9 +163,8 @@ private class JdbcLedgerWriteDao(
       loggingContext: LoggingContextWithTrace
   ): Future[PersistenceResponse] = {
     logger.info("Storing party entry")
-    dbDispatcher.executeSql(metrics.index.db.storePartyEntryDbMetrics) { implicit conn =>
-      sequentialIndexer.store(
-        conn,
+    sequentialIndexer
+      .store(
         offset,
         Some(
           state.Update.TopologyTransactionEffective(
@@ -186,8 +185,7 @@ private class JdbcLedgerWriteDao(
           )
         ),
       )
-      PersistenceResponse.Ok
-    }
+      .map(_ => PersistenceResponse.Ok)
   }
 
   override def storeRejection(
@@ -199,25 +197,22 @@ private class JdbcLedgerWriteDao(
   )(implicit
       loggingContext: LoggingContextWithTrace
   ): Future[PersistenceResponse] =
-    dbDispatcher
-      .executeSql(metrics.index.db.storeRejectionDbMetrics) { implicit conn =>
-        sequentialIndexer.store(
-          conn,
-          offset,
-          completionInfo.map(info =>
-            state.Update.SequencedCommandRejected(
-              recordTime = CantonTimestamp(recordTime),
-              completionInfo = info,
-              reasonTemplate = reason,
-              synchronizerId = SynchronizerId.tryFromString("invalid::deadbeef"),
-              isTransaction = true,
-              transactionHash = transactionHash,
-              traceContext = implicitly,
-            )
-          ),
-        )
-        PersistenceResponse.Ok
-      }
+    sequentialIndexer
+      .store(
+        offset,
+        completionInfo.map(info =>
+          state.Update.SequencedCommandRejected(
+            recordTime = CantonTimestamp(recordTime),
+            completionInfo = info,
+            reasonTemplate = reason,
+            synchronizerId = SynchronizerId.tryFromString("invalid::deadbeef"),
+            isTransaction = true,
+            transactionHash = transactionHash,
+            traceContext = implicitly,
+          )
+        ),
+      )
+      .map(_ => PersistenceResponse.Ok)
 
   override def getParties(
       parties: Seq[Party]
@@ -306,45 +301,41 @@ private class JdbcLedgerWriteDao(
       .failOnShutdownToAbortException("storeTransaction")
 
     _ <- Future.successful(logger.info("Storing transaction"))
-    _ <- dbDispatcher
-      .executeSql(metrics.index.db.storeTransactionDbMetrics) { implicit conn =>
-        sequentialIndexer.store(
-          conn,
-          offset,
-          Some(
-            state.Update.SequencedTransactionAccepted(
-              completionInfoO = completionInfo,
-              transactionMeta = state.TransactionMeta(
-                ledgerEffectiveTime = ledgerEffectiveTime,
-                workflowId = workflowId,
-                preparationTime = null, // not used for DbDto generation
-                submissionSeed = null, // not used for DbDto generation
-                timeBoundaries = null, // not used for DbDto generation
-                optUsedPackages = None, // not used for DbDto generation
-                optNodeSeeds = None, // not used for DbDto generation
-                optByKeyNodes = None, // not used for DbDto generation
-              ),
-              transactionInfo = state.Update.TransactionAccepted.TransactionInfo(transaction),
-              updateId = updateId,
-              synchronizerId = SynchronizerId.tryFromString("invalid::deadbeef"),
-              recordTime = CantonTimestamp(recordTime),
-              transactionHash = transactionHash,
-              acsChangeFactory =
-                TestAcsChangeFactory(contractActivenessChanged = contractActivenessChanged),
-              contractInfos = contracts.map { c =>
-                c.contractId -> ContractInfo(
-                  persistedContractInstance = PersistedContractInstance(
-                    internalContractId = internalContractIds(c.contractId),
-                    inst = c.inst,
-                  ),
-                  representativePackageId = SameAsContractPackageId,
-                )
-              }.toMap,
-              traceContext = implicitly,
-            )
+    _ <- sequentialIndexer.store(
+      offset,
+      Some(
+        state.Update.SequencedTransactionAccepted(
+          completionInfoO = completionInfo,
+          transactionMeta = state.TransactionMeta(
+            ledgerEffectiveTime = ledgerEffectiveTime,
+            workflowId = workflowId,
+            preparationTime = null, // not used for DbDto generation
+            submissionSeed = null, // not used for DbDto generation
+            timeBoundaries = null, // not used for DbDto generation
+            optUsedPackages = None, // not used for DbDto generation
+            optNodeSeeds = None, // not used for DbDto generation
+            optByKeyNodes = None, // not used for DbDto generation
           ),
+          transactionInfo = state.Update.TransactionAccepted.TransactionInfo(transaction),
+          updateId = updateId,
+          synchronizerId = SynchronizerId.tryFromString("invalid::deadbeef"),
+          recordTime = CantonTimestamp(recordTime),
+          transactionHash = transactionHash,
+          acsChangeFactory =
+            TestAcsChangeFactory(contractActivenessChanged = contractActivenessChanged),
+          contractInfos = contracts.map { c =>
+            c.contractId -> ContractInfo(
+              persistedContractInstance = PersistedContractInstance(
+                internalContractId = internalContractIds(c.contractId),
+                inst = c.inst,
+              ),
+              representativePackageId = SameAsContractPackageId,
+            )
+          }.toMap,
+          traceContext = implicitly,
         )
-      }
+      ),
+    )
   } yield {
     PersistenceResponse.Ok
   }

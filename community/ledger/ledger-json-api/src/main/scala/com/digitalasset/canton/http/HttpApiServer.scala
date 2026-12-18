@@ -21,6 +21,7 @@ import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.stream.Materializer
 
 import java.nio.file.Path
+import scala.concurrent.ExecutionContext
 
 object HttpApiServer extends NoTracing {
 
@@ -35,6 +36,7 @@ object HttpApiServer extends NoTracing {
       packagePreferenceBackend: PackagePreferenceBackend,
       trafficEnforcementEnabled: Boolean,
       apiLoggingConfig: ApiLoggingConfig,
+      executionContext: ExecutionContext,
   )(implicit
       jsonApiMetrics: HttpApiMetrics
   ): ResourceOwner[Unit] = {
@@ -43,7 +45,7 @@ object HttpApiServer extends NoTracing {
       actorSystem <- ResourceOwner.forActorSystem(() => ActorSystem("http-json-ledger-api"))
       materializer <- ResourceOwner.forMaterializer(() => Materializer(actorSystem))
       executionSequencerFactory <- ResourceOwner.forCloseable(() =>
-        new PekkoExecutionSequencerPool("httpPool")(actorSystem)
+        new PekkoExecutionSequencerPool("httpPool", executionContext)(actorSystem)
       )
       serverBinding <- instanceUUIDLogCtx(implicit loggingContextOf =>
         new HttpService(

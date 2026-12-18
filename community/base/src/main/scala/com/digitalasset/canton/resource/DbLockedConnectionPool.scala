@@ -258,7 +258,7 @@ class DbLockedConnectionPool private (
 
   private def scheduleHealthCheck(now: CantonTimestamp): Unit =
     clock
-      .scheduleAtCancelledOnShutdown(
+      .scheduleAt(
         runScheduledHealthCheck,
         s"${getClass.getName}: scheduling health check",
         now.add(config.healthCheckPeriod.asJava),
@@ -341,7 +341,27 @@ object DbLockedConnectionPool {
   private final case class PassiveInstanceException(reason: String)
       extends RuntimeException(s"DbStorage instance is not active: $reason")
 
-  private[resource] def recoverPassiveInstanceException[A](fut: Future[A])(implicit
+  /** Thrown (as a retryable error) when the connection pool is passive, but the owning storage has
+    * not (yet) declared itself passive, e.g., because it is still within the grace period during
+    * which the main lock may be recovered.
+    */
+  final case class PassivePoolTransientException(reason: String)
+      extends SQLTransientException(s"Connection pool is temporarily passive: $reason")
+
+  /** Handles a [[PassiveInstanceException]] raised by the pool.
+    *
+    * Only if `storageIsPassive` holds, i.e., the storage itself considers the node to be passive,
+    * the failure is mapped to
+    * [[com.digitalasset.canton.lifecycle.UnlessShutdown.AbortedDueToShutdown]]. Otherwise, the pool
+    * is merely transiently passive (e.g., the main connection or lock is being recovered, and the
+    * storage is still in its grace period) and the failure is turned into a retryable
+    * [[PassivePoolTransientException]]. This avoids silently aborting components with a shutdown
+    * signal while the storage keeps reporting itself as active.
+    */
+  private[resource] def recoverPassiveInstanceException[A](
+      fut: Future[A],
+      storageIsPassive: => Boolean,
+  )(implicit
       executionContext: ExecutionContext,
       errorLoggingContext: ErrorLoggingContext,
   ): FutureUnlessShutdown[A] =
@@ -349,8 +369,15 @@ object DbLockedConnectionPool {
       case Success(x) =>
         Success(UnlessShutdown.Outcome(x))
       case Failure(PassiveInstanceException(reason)) =>
-        errorLoggingContext.info(s"Node is passive: $reason")
-        Success(AbortedDueToShutdown)
+        if (storageIsPassive) {
+          errorLoggingContext.info(s"Node is passive: $reason")
+          Success(AbortedDueToShutdown)
+        } else {
+          errorLoggingContext.info(
+            s"Connection pool is passive but the storage is still considered active, failing with a retryable error: $reason"
+          )
+          Failure(PassivePoolTransientException(reason))
+        }
       case Failure(ex) => Failure(ex)
     })
 

@@ -13,8 +13,10 @@ import org.scalatest.*
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
+import scala.annotation.nowarn
 import scala.collection.immutable.ArraySeq
 
+@nowarn("msg=match may not be exhaustive")
 class RollBackNodesInPartialTransactionSpec extends AnyWordSpec with Matchers with Inside {
 
   private[this] val txVersion = SerializationVersion.maxVersion

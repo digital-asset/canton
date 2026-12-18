@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.protocol.messages
 
+import cats.Eq
 import cats.syntax.either.*
 import com.digitalasset.canton.ProtoDeserializationError
 import com.digitalasset.canton.ProtoDeserializationError.CryptoDeserializationError
@@ -96,6 +97,8 @@ abstract sealed case class LegacyAcsCommitment private (
 object LegacyAcsCommitment
     extends VersioningCompanionMemoization[LegacyAcsCommitment]
     with PrettyPrintingCompanion[LegacyAcsCommitment] {
+
+  implicit val eqLegacyAcsCommitment: Eq[LegacyAcsCommitment] = Eq.fromUniversalEquals
 
   override protected val pretty: Pretty[LegacyAcsCommitment] =
     prettyOfClassWithName("AscCommitment")(

@@ -7,16 +7,17 @@ import com.daml.ledger.resources.{Resource, ResourceContext, ResourceOwner}
 import com.daml.testing.utils.PekkoBeforeAndAfterAll
 import com.digitalasset.canton.concurrent.Threading
 import com.digitalasset.canton.platform.indexer.ha.Handle
+import com.digitalasset.canton.{BaseTest, HasExecutionContext}
 import org.apache.pekko.stream.KillSwitch
 import org.scalatest.flatspec.AsyncFlatSpec
-import org.scalatest.matchers.should.Matchers
 
-import scala.concurrent.{ExecutionContext, Future, Promise}
+import scala.concurrent.{Future, Promise}
 
-class ParallelIndexerFactorySpec extends AsyncFlatSpec with Matchers with PekkoBeforeAndAfterAll {
-
-  // AsyncFlatSpec is with serial execution context
-  private implicit val ec: ExecutionContext = system.dispatcher
+class ParallelIndexerFactorySpec
+    extends AsyncFlatSpec
+    with BaseTest
+    with PekkoBeforeAndAfterAll
+    with HasExecutionContext {
 
   behavior of "initializeHandle"
 

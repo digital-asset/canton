@@ -13,8 +13,8 @@ import com.digitalasset.canton.crypto.{
 }
 import com.digitalasset.canton.data.{CantonTimestamp, ContractsReassignmentBatch, UnassignmentData}
 import com.digitalasset.canton.discard.Implicits.*
-import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
+import com.digitalasset.canton.lifecycle.{CloseContext, FutureUnlessShutdown}
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.participant.protocol.ReassignmentSynchronizer
 import com.digitalasset.canton.participant.protocol.reassignment.ReassignmentProcessingSteps.{
@@ -83,21 +83,26 @@ class ReassignmentCoordination(
 
   def completeUnassignment(
       reassignmentId: ReassignmentId,
-      sourcePsid: Source[PhysicalSynchronizerId],
+      sourceSynchronizer: Source[SynchronizerId],
   ): Unit =
-    pendingUnassignments(sourcePsid.map(_.logical))
+    pendingUnassignments(sourceSynchronizer)
       .foreach(_.completePhase7(reassignmentId))
 
   // Todo(i25029): Add the ability to interrupt the wait for unassignment completion in specific cases
   def waitForStartedUnassignmentToCompletePhase7(
       reassignmentId: ReassignmentId,
-      sourcePsid: Source[PhysicalSynchronizerId],
+      sourceSynchronizer: Source[SynchronizerId],
   ): FutureUnlessShutdown[Unit] =
     FutureUnlessShutdown.outcomeF(
-      pendingUnassignments(sourcePsid.map(_.logical))
+      pendingUnassignments(sourceSynchronizer)
         .flatMap(_.find(reassignmentId))
         .getOrElse(Future.successful(()))
     )
+
+  private[reassignment] def targetCloseContext(
+      targetPsid: Target[PhysicalSynchronizerId]
+  ): Option[Target[CloseContext]] =
+    reassignmentSubmissionFor(targetPsid.unwrap).map(h => Target(h.closeContext))
 
   /** Waits until the sequencer time observed on the given synchronizer reaches `timestamp`.
     * Requests a tick so that progression happens even if no other traffic drives the clock forward.
@@ -175,11 +180,15 @@ class ReassignmentCoordination(
       accounting: SubmissionAccounting,
   )(implicit
       traceContext: TraceContext
-  ): EitherT[Future, ReassignmentProcessorError, AssignmentProcessingSteps.SubmissionResult] = {
+  ): EitherT[
+    FutureUnlessShutdown,
+    ReassignmentProcessorError,
+    AssignmentProcessingSteps.SubmissionResult,
+  ] = {
     logger.debug(s"Triggering automatic assignment of reassignment `$reassignmentId`")
 
-    for {
-      inSubmission <- EitherT.fromEither[Future](
+    val submitted = for {
+      inSubmission <- EitherT.fromEither[FutureUnlessShutdown](
         reassignmentSubmissionFor(targetSynchronizerId.unwrap).toRight(
           UnknownPhysicalSynchronizer(targetSynchronizerId.unwrap, "When submitting assignment")
         )
@@ -191,10 +200,9 @@ class ReassignmentCoordination(
           targetTopology,
           accounting,
         )
-        .mapK(FutureUnlessShutdown.outcomeK)
         .semiflatMap(Predef.identity)
-        .onShutdown(Left(ApplicationShutdown))
     } yield submissionResult
+    EitherT(submitted.value.transformOnShutdown(Left(ApplicationShutdown)))
   }
 
   private[reassignment] def getStaticSynchronizerParameter[T[_]: SingletonTraverse](
@@ -367,7 +375,12 @@ trait ReassignmentSubmissionHandle {
       accounting: SubmissionAccounting,
   )(implicit
       traceContext: TraceContext
-  ): EitherT[Future, ReassignmentProcessorError, FutureUnlessShutdown[
+  ): EitherT[FutureUnlessShutdown, ReassignmentProcessorError, FutureUnlessShutdown[
     AssignmentProcessingSteps.SubmissionResult
   ]]
+
+  /** Close context of the connected synchronizer behind this handle. Work on behalf of this
+    * synchronizer (e.g. automatic assignments) must not outlive it.
+    */
+  def closeContext: CloseContext
 }

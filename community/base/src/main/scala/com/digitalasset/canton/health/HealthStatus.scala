@@ -3,6 +3,8 @@
 
 package com.digitalasset.canton.health
 
+import cats.Eq
+
 sealed abstract class HealthStatus extends Product with Serializable {
   def and(other: HealthStatus): HealthStatus = (this, other) match {
     case (Healthy, Healthy) => Healthy
@@ -17,6 +19,8 @@ case object Unhealthy extends HealthStatus
 // These methods are intended to be used by Java code, where the Scala values can be unidiomatic.
 // You are encouraged to use the Scala values above when writing Scala code.
 object HealthStatus {
+  implicit val eqHealthStatus: Eq[HealthStatus] = Eq.fromUniversalEquals
+
   val healthy: HealthStatus = Healthy
 
   val unhealthy: HealthStatus = Unhealthy

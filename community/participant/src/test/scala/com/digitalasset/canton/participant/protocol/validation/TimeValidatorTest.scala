@@ -242,4 +242,25 @@ class TimeValidatorTest extends AnyWordSpec with BaseTest {
 
   }
 
+  "tolerances larger than the timestamp range" should {
+    val fullRange = NonNegativeFiniteDuration.tryCreate(
+      Duration.between(CantonTimestamp.MinValue.toInstant, CantonTimestamp.MaxValue.toInstant)
+    )
+
+    def checkWithFullRangeTolerances(time: CantonTimestamp) =
+      TimeValidator.checkTimestamps(
+        CommonData(updateId, ledgerTime = time, preparationTime = time),
+        sequencerTimestamp = Epoch,
+        ledgerTimeRecordTimeTolerance = fullRange,
+        preparationTimeRecordTimeTolerance = fullRange,
+        maxRecordTime = None,
+        amSubmitter = false,
+        logger,
+      )
+
+    "accept the extreme timestamps instead of throwing" in {
+      checkWithFullRangeTolerances(CantonTimestamp.MinValue) shouldBe Either.unit
+      checkWithFullRangeTolerances(CantonTimestamp.MaxValue) shouldBe Either.unit
+    }
+  }
 }

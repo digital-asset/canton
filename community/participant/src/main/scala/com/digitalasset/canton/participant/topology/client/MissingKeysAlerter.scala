@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.topology.client
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.SequencerCounter
 import com.digitalasset.canton.crypto.store.CryptoPrivateStore
 import com.digitalasset.canton.crypto.{Fingerprint, KeyPurpose, SigningKeyUsage}
@@ -63,7 +64,7 @@ class MissingKeysAlerter(
   )(implicit traceContext: TraceContext): Unit =
     // scan state and alarm if the synchronizer suggest that I use a key which I don't have
     transactions.view
-      .filter(tx => tx.operation == TopologyChangeOp.Replace && !tx.isProposal)
+      .filter(tx => tx.operation === TopologyChangeOp.Replace && !tx.isProposal)
       .map(_.mapping)
       .foreach {
         case ParticipantSynchronizerPermission(

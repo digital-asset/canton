@@ -7,7 +7,14 @@ import com.daml.grpc.GrpcStatus
 import com.daml.ledger.api.v2.transaction_filter.ContractIdFilter as ProtoContractIdFilter
 import com.digitalasset.canton.data.Offset
 import com.digitalasset.canton.ledger.api.messages.update
-import com.digitalasset.canton.ledger.api.{CumulativeFilter, InterfaceFilter, TemplateFilter}
+import com.digitalasset.canton.ledger.api.{
+  CumulativeFilter,
+  EventFormat,
+  FilterType,
+  InterfaceFilter,
+  TemplateFilter,
+  TemplatePartyFilter,
+}
 import com.digitalasset.canton.protocol.TestUpdateId
 import com.digitalasset.canton.serialization.ProtoConverter
 import com.digitalasset.daml.lf.data.Ref
@@ -27,6 +34,13 @@ import java.time.Duration
 trait ValidatorTestUtils extends Matchers with Inside with OptionValues with EitherValues {
   self: Suite =>
 
+  protected implicit class EventFormatTestOps(eventFormat: EventFormat[FilterType]) {
+    def asTemplateParty: EventFormat[TemplatePartyFilter] =
+      inside(eventFormat) { case EventFormat(filter: TemplatePartyFilter, verbose) =>
+        EventFormat(filter, verbose)
+      }
+  }
+
   protected val includedModule = "includedModule"
   protected val includedTemplate = "includedTemplate"
   protected val expectedUserId = "expectedUserId"
@@ -44,9 +58,9 @@ trait ValidatorTestUtils extends Matchers with Inside with OptionValues with Eit
   protected val updateId = TestUpdateId("42")
   protected val ledgerEnd = Some(Offset.tryFromLong(1000))
   protected val contractId = ContractId.V1.assertFromString("00" * 32 + "0001")
-  protected val protoContractIdFilters = Seq(
+  protected val protoContractIdFilter = Some(
     ProtoContractIdFilter(
-      contractId = contractId.coid,
+      contractId = Seq(contractId.coid),
       includeCreatedEventBlob = false,
       includeInterfaceViews = Seq.empty,
     )
@@ -71,7 +85,8 @@ trait ValidatorTestUtils extends Matchers with Inside with OptionValues with Eit
       req: update.GetUpdatesRequest,
       expectedTemplates: Set[Ref.NameTypeConRef] = expectedTemplates,
   ): Assertion = {
-    val filtersByParty = req.updateFormat.includeTransactions.value.eventFormat.filtersByParty
+    val filtersByParty =
+      req.updateFormat.includeTransactions.value.eventFormat.asTemplateParty.filter.filtersByParty
     filtersByParty should have size 1
     inside(filtersByParty.headOption.value) { case (p, filters) =>
       p shouldEqual party

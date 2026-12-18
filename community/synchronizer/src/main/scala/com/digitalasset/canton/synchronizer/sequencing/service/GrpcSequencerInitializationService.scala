@@ -3,9 +3,12 @@
 
 package com.digitalasset.canton.synchronizer.sequencing.service
 
+import cats.Eq
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.functorFilter.*
+import cats.syntax.traverse.*
 import com.digitalasset.base.error.RpcError
 import com.digitalasset.canton.ProtoDeserializationError
 import com.digitalasset.canton.ProtoDeserializationError.{
@@ -148,7 +151,7 @@ class GrpcSequencerInitializationService(
             FutureUnlessShutdown.failed(ProtoDeserializationFailure.WrapNoLogging(err).toGrpcError)
           )
         _ <- FutureUnlessShutdown.outcomeF(
-          initializeSequencerFromGenesisStateInternalStreaming(
+          initializeSequencerFromLsuPredecessorInternalStreaming(
             synchronizerId,
             source,
             synchronizerParametersE,
@@ -247,7 +250,7 @@ class GrpcSequencerInitializationService(
     }
   }
 
-  private def initializeSequencerFromGenesisStateInternalStreaming(
+  private[service] def initializeSequencerFromLsuPredecessorInternalStreaming(
       synchronizerId: SynchronizerId,
       topologyStateSource: Source[GenericStoredTopologyTransaction, NotUsed],
       synchronizerParametersE: ParsingResult[StaticSynchronizerParameters],
@@ -269,6 +272,7 @@ class GrpcSequencerInitializationService(
         synchronizerParameters,
         None,
         ignoreLsuPsidCheck = ignoreLsuPsidCheck,
+        isLsuSuccessorInit = true,
       )
       result <- handler
         .initialize(initializeRequest)
@@ -366,7 +370,7 @@ class GrpcSequencerInitializationService(
       _ <- EitherT.fromEither[Future](
         expectedUpgradePsidO.fold(Right(()): Either[RpcError, Unit])(expectedUpgradePsid =>
           Either.cond(
-            ignoreLsuPsidCheck || expectedUpgradePsid == physicalSynchronizerId.opaque,
+            ignoreLsuPsidCheck || expectedUpgradePsid === physicalSynchronizerId.opaque,
             (),
             TopologyManagerError.InconsistentTopologySnapshot.UnexpectedPhysicalSynchronizerId(
               physicalSynchronizerId,
@@ -550,7 +554,10 @@ class GrpcSequencerInitializationService(
                 synchronizerIdO,
                 state.synchronizerId,
               )
-            } yield state.topologySnapshot
+              transaction <- state.topologySnapshot.traverse(
+                StoredTopologyTransaction.fromTrustedByteString
+              )
+            } yield transaction
 
             checkedForEqual.valueOr(err => throw ProtoDeserializationFailure.Wrap(err).toGrpcError)
           }
@@ -635,7 +642,7 @@ class GrpcSequencerInitializationService(
         .asGrpcError
     )
 
-  private def checkForEqual[A](
+  private def checkForEqual[A: Eq](
       field: String,
       x: Option[A],
       y: Option[A],
@@ -643,7 +650,7 @@ class GrpcSequencerInitializationService(
     case (None, None) => Right(None)
     case (Some(a), Some(b)) =>
       Either.cond(
-        a == b,
+        a === b,
         Some(b),
         InvariantViolation(field, s"Multiple provided values didn't match: a=[$a], b=[$b]"),
       )

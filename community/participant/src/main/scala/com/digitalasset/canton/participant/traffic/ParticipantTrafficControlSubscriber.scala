@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.traffic
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
@@ -31,7 +32,7 @@ class ParticipantTrafficControlSubscriber(
   )(implicit
       traceContext: TraceContext
   ): FutureUnlessShutdown[Unit] = FutureUnlessShutdown.pure {
-    if (update.member == participantId) {
+    if (update.member === participantId) {
       logger.debug(s"Received balance update from traffic control processor: $update")
 
       trafficStateController.updateBalance(

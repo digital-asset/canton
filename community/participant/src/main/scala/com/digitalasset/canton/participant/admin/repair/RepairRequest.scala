@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.admin.repair
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.RepairCounter
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.ledger.participant.state.SynchronizerIndex
@@ -25,7 +26,7 @@ private[repair] final case class RepairRequest(
     repairCounters.map(repairCounter => TimeOfRepair(timestamp, repairCounter))
 
   def tryExactlyOneRepairCounter: RepairCounter =
-    if (repairCounters.sizeIs == 1) repairCounters.head1
+    if (repairCounters.size === 1) repairCounters.head1
     else
       throw new RuntimeException(
         s"Expected 1 repair counter, actual size is ${repairCounters.size}"

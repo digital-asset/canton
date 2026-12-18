@@ -24,10 +24,12 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 import org.scalatestplus.scalacheck.ScalaCheckPropertyChecks
 
+import scala.annotation.nowarn
 import scala.jdk.CollectionConverters.*
 
 import collection.immutable.TreeSet
 
+@nowarn("msg=match may not be exhaustive")
 final class ContractInstanceCoderSpec
     extends AnyWordSpec
     with Matchers

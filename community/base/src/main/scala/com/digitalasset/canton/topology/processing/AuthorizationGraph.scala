@@ -4,6 +4,7 @@
 package com.digitalasset.canton.topology.processing
 
 import cats.instances.order.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.crypto.{Fingerprint, SigningPublicKey}
 import com.digitalasset.canton.discard.Implicits.*
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
@@ -13,11 +14,12 @@ import com.digitalasset.canton.topology.transaction.*
 import com.digitalasset.canton.topology.transaction.TopologyChangeOp.{Remove, Replace}
 import com.digitalasset.canton.topology.transaction.TopologyMapping.Code
 import com.digitalasset.canton.tracing.TraceContext
-import com.digitalasset.canton.util.ErrorUtil
 import com.digitalasset.canton.util.ShowUtil.*
+import com.digitalasset.canton.util.{ErrorUtil, LoggerUtil}
 import com.digitalasset.nonempty.NonEmpty
 import com.google.common.graph.{MutableValueGraph, Traverser, ValueGraphBuilder}
 
+import scala.annotation.tailrec
 import scala.collection.concurrent.TrieMap
 import scala.jdk.CollectionConverters.*
 import scala.jdk.OptionConverters.*
@@ -120,11 +122,11 @@ class AuthorizationGraph(
       item: AuthorizedNamespaceDelegation
   )(implicit traceContext: TraceContext): Unit = {
     ErrorUtil.requireArgument(
-      item.mapping.namespace == namespace,
+      item.mapping.namespace === namespace,
       s"unable to add namespace delegation for ${item.mapping.namespace} to graph for $namespace",
     )
     ErrorUtil.requireArgument(
-      item.operation == Replace,
+      item.operation === Replace,
       s"unable to add namespace delegation with operation ${item.operation} to graph for $namespace",
     )
     val targetFingerprint = item.mapping.target.fingerprint
@@ -146,11 +148,11 @@ class AuthorizationGraph(
     */
   def remove(item: AuthorizedNamespaceDelegation)(implicit traceContext: TraceContext): Unit = {
     ErrorUtil.requireArgument(
-      item.mapping.namespace == namespace,
+      item.mapping.namespace === namespace,
       s"unable to remove namespace delegation for ${item.mapping.namespace} from graph for $namespace",
     )
     ErrorUtil.requireArgument(
-      item.operation == Remove,
+      item.operation === Remove,
       s"unable to remove namespace delegation with operation ${item.operation} from graph for $namespace",
     )
 
@@ -181,7 +183,7 @@ class AuthorizationGraph(
 
       // Remove nodes without edges
       (predecessors + keyToRemove).foreach { node =>
-        if (graph.degree(node) == 0) graph.removeNode(node).discard
+        if (graph.degree(node) === 0) graph.removeNode(node).discard
       }
     } else {
       logger.info(s"Revocation of previously unknown namespace delegation $item")
@@ -199,35 +201,42 @@ class AuthorizationGraph(
     * certificate and follow outgoing authorizations for all delegations that can sign
     * NamespaceDelegations. As a result, every key that doesn't end up in the cache is not connected
     * to the root certificate and therefore useless.
+    *
+    * The traversal is depth-first and the level stored with a delegation is the depth at which the
+    * traversal first reaches its target key. The delegations still to visit are kept in an explicit
+    * work list instead of on the call stack, so that the length of a delegation chain is not
+    * limited by the stack size.
     */
   protected def recompute()(implicit traceContext: TraceContext): Unit = {
     cache.clear()
-    def go(
-        incoming: AuthorizedNamespaceDelegation,
-        level: Int,
-    ): Unit = {
-      val fingerprint = incoming.mapping.target.fingerprint
-      // only proceed if we haven't seen this fingerprint yet,
-      // so we terminate even if the graph has cycles.
-      if (!cache.contains(fingerprint)) {
-        cache.update(fingerprint, (incoming, level))
-        // only look at outgoing authorizations if item can sign other NamespaceDelegations
-        if (incoming.mapping.canSign(Code.NamespaceDelegation)) {
-          for {
-            // find the keys authorized by item.target
-            authorizedKey <- graph.successors(fingerprint).asScala
-            // look up the authorization via the edge fingerprint -> authorizedKey
-            outgoingAuthorization <- graph.edgeValue(fingerprint, authorizedKey).toScala
-          } {
-            // descend into all outgoing authorizations
-            go(outgoingAuthorization, level + 1)
+    @tailrec
+    def go(pending: List[(AuthorizedNamespaceDelegation, Int)]): Unit =
+      pending match {
+        case Nil => ()
+        case (incoming, level) :: rest =>
+          val fingerprint = incoming.mapping.target.fingerprint
+          // only proceed if we haven't seen this fingerprint yet,
+          // so we terminate even if the graph has cycles.
+          if (cache.contains(fingerprint)) go(rest)
+          else {
+            cache.update(fingerprint, (incoming, level))
+            // only look at outgoing authorizations if item can sign other NamespaceDelegations
+            val outgoing =
+              if (incoming.mapping.canSign(Code.NamespaceDelegation))
+                for {
+                  // find the keys authorized by item.target
+                  authorizedKey <- graph.successors(fingerprint).asScala.toList
+                  // look up the authorization via the edge fingerprint -> authorizedKey
+                  outgoingAuthorization <- graph.edgeValue(fingerprint, authorizedKey).toScala
+                } yield (outgoingAuthorization, level + 1)
+              else Nil
+            // prepend, so that we descend into the outgoing authorizations before visiting siblings
+            go(outgoing ::: rest)
           }
-        }
       }
-    }
 
     // start at the root node, if it exists
-    rootNode.foreach(go(_, level = 1))
+    go(rootNode.map(_ -> 1).toList)
 
     report()
   }
@@ -254,8 +263,9 @@ class AuthorizationGraph(
      */
     val dangling = graph.nodes().asScala.diff(cache.keySet).filter(!graph.predecessors(_).isEmpty)
     if (dangling.nonEmpty) {
+      val danglingStr = LoggerUtil.limitForLogging(dangling.toList.sorted)
       val danglingKeysMessage =
-        s"The following target keys of namespace $namespace are dangling: ${dangling.toList.sorted}"
+        s"The following target keys of namespace $namespace are dangling: $danglingStr"
       if (warnAboutDanglingKeys) logger.warn(danglingKeysMessage)
       else logger.info(danglingKeysMessage)
     }
@@ -306,7 +316,7 @@ class AuthorizationGraph(
         if (!graph.nodes().contains(namespace.fingerprint)) {
           // the root namespace is not in the graph, therefore we know that there are no valid keys that could authorize
           Map(namespace -> Seq.empty)
-        } else if (keyToAuthorize == namespace.fingerprint) {
+        } else if (keyToAuthorize === namespace.fingerprint) {
           // the key to authorize is the namespace key, so this can only be signed by the namespace key itself
           Map(namespace -> cache.get(namespace.fingerprint).toList)
         } else {
@@ -376,7 +386,7 @@ final case class DecentralizedNamespaceAuthorizationGraph(
 ) extends AuthorizationCheck {
 
   require(
-    dnd.owners.forgetNE == ownerGraphs.map(_.namespace).toSet,
+    dnd.owners.forgetNE === ownerGraphs.map(_.namespace).toSet,
     s"The owner graphs refer to the wrong namespaces (expected: ${dnd.owners}), actual: ${ownerGraphs
         .map(_.namespace)}).",
   )

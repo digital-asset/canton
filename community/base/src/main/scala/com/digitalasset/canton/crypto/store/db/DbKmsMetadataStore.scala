@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.crypto.store.db
 
+import cats.syntax.eq.*
 import com.daml.nameof.NameOf.functionFullName
 import com.digitalasset.canton.caching.ScaffeineCache
 import com.digitalasset.canton.config.{CacheConfig, ProcessingTimeout}
@@ -99,7 +100,7 @@ class DbKmsMetadataStore(
             .as[KmsKeyId]
             .head,
         )(
-          _ == metadata.kmsKeyId,
+          _ === metadata.kmsKeyId,
           existingKeyId =>
             s"Existing fingerprint ${metadata.fingerprint} has existing kms_key_id $existingKeyId but we are trying to insert ${metadata.kmsKeyId}",
         ),

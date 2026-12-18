@@ -132,8 +132,7 @@ sealed trait CommandInterpretationIntegrationTest
 //  registerPlugin(new UseH2(loggerFactory))
 //  registerPlugin(new UseBftSequencer(loggerFactory))
 //}
-class CommandInterpretationReferenceIntegrationTestPostgres
-    extends CommandInterpretationIntegrationTest {
+class CommandInterpretationIntegrationTestPostgres extends CommandInterpretationIntegrationTest {
   registerPlugin(new UsePostgres(loggerFactory))
   registerPlugin(new UseBftSequencer(loggerFactory))
 }

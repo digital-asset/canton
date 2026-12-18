@@ -6,6 +6,12 @@ inputs:
     default: "false"
     description: Reset classes if requested
     required: false
+  datadog_api_key:
+    default: ""
+    description: >-
+      Datadog API key for the cache restore report. Empty falls back to a DATADOG_API_KEY the
+      job already sets; without either, the report only logs.
+    required: false
 
 outputs:
   needs_network_restore:
@@ -46,3 +52,20 @@ runs:
     - name: Restore SBT dependency caches
       id: restore_sbt_cache
       uses: ./.github/actions/cache/restore_sbt_cache
+
+    # Feeds the compile-cache hit rate KPI. Best effort: a Datadog problem never fails the job,
+    # and without a Datadog API key (forks, workflows that do not pass it) the script only logs.
+    # Plain python3 with the standard library, so it works before or without the Nix shell.
+    - name: Report cache restore outcome to Datadog
+      continue-on-error: true
+      shell: bash
+      env:
+        DATADOG_API_KEY: ${{ inputs.datadog_api_key || env.DATADOG_API_KEY }}
+        COMPILE_NETWORK_RESTORE: ${{ steps.restore_classes.outputs.needs_network_restore }}
+        COMPILE_HIT: ${{ steps.restore_classes.outputs.cache-hit }}
+        COMPILE_MATCHED_KEY: ${{ steps.restore_classes.outputs.cache-matched-key }}
+        IVY_HIT: ${{ steps.restore_sbt_cache.outputs.ivy-cache-hit }}
+        IVY_MATCHED_KEY: ${{ steps.restore_sbt_cache.outputs.ivy-cache-matched-key }}
+        SBT_HIT: ${{ steps.restore_sbt_cache.outputs.sbt-cache-hit }}
+        SBT_MATCHED_KEY: ${{ steps.restore_sbt_cache.outputs.sbt-cache-matched-key }}
+      run: python3 scripts/ci/report_cache_restore.py

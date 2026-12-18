@@ -1,0 +1,76 @@
+# How to trigger:
+#   gh workflow run manual_cn_topology_snapshot_test.yml -R DACH-NY/canton --ref <branch>
+#   Add -f protocol_version=37 to select a protocol version, or -f include_cilr=false to skip CILR.
+name: Manual CN Topology Snapshot Test
+run-name: ${{ github.workflow }} ${{ inputs.protocol_version }}${{ inputs.include_cilr && ' with-cilr' || ' without-cilr' }}
+on:
+  workflow_dispatch:
+    inputs:
+      protocol_version:
+        description: "Protocol version; empty enables automatic selection"
+        type: string
+        required: false
+        default: ""
+      include_cilr:
+        description: Include the CILR topology snapshot test
+        type: boolean
+        default: true
+
+jobs:
+  pick_runner:
+    name: Pick runner
+    if: ${{ contains(fromJSON('["DACH-NY/canton", "digital-asset/canton"]'), github.repository) }}
+    runs-on: ubuntu-latest
+    outputs:
+      runner: ${{ steps.pick_runner.outputs.runner }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github
+      - id: pick_runner
+        uses: ./.github/actions/utils/pick_runner
+
+  compile:
+    name: Compile
+    uses: ./.github/workflows/_compile.yml
+    needs: [pick_runner]
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+
+  manual_cn_topology_snapshot_test:
+    name: Manual CN Topology Snapshot Test
+    needs: [pick_runner, compile]
+    uses: ./.github/workflows/_nightly_cn_topology_snapshot_test_only.yml
+    secrets: inherit
+    permissions:
+      contents: read
+      actions: write
+      id-token: write
+      issues: write
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+      job_name: manual_cn_topology_snapshot_test
+      protocol_version: ${{ inputs.protocol_version }}
+      include_patterns: ^com\.digitalasset\.canton\.integration\.tests\.nightly\.topology\.(?!CantonNetworkRecentCilr)
+
+  manual_cn_topology_cilr_snapshot_test:
+    name: Manual CN Topology CILR Snapshot Test
+    needs: [pick_runner, compile]
+    if: inputs.include_cilr
+    uses: ./.github/workflows/_nightly_cn_topology_snapshot_test_only.yml
+    secrets: inherit
+    permissions:
+      contents: read
+      actions: write
+      id-token: write
+      issues: write
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+      job_name: manual_cn_topology_cilr_snapshot_test
+      include_patterns: ^com\.digitalasset\.canton\.integration\.tests\.nightly\.topology\.CantonNetworkRecentCilr
+      protocol_version: ${{ inputs.protocol_version }}
+      shards: '[0]'
+      test_timeout_minutes: 480
+      job_timeout_minutes: 510

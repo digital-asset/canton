@@ -4,6 +4,7 @@
 package com.digitalasset.canton.participant.commitment
 
 import cats.data.EitherT
+import cats.syntax.eq.*
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.crypto.{
   Hash,
@@ -33,6 +34,7 @@ import com.digitalasset.canton.serialization.ProtoConverter
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.topology.{ParticipantId, PhysicalSynchronizerId}
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.EqInstances.eqLedgerParticipantId
 import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.canton.version.{
   HasVersionedMessageCompanion,
@@ -109,7 +111,7 @@ class ReceivedAcsCommitmentValidatorImpl(
 
     val staticValidation = for {
       validCounterParticipant <- Either.cond(
-        commitment.counterparticipant == participantId.toLf,
+        commitment.counterparticipant === participantId.toLf,
         (),
         s"At $timestamp, (purportedly) ${commitment.sender} sent an ACS commitment to me, but the commitment lists ${commitment.counterparticipant} as the counterparticipant",
       )

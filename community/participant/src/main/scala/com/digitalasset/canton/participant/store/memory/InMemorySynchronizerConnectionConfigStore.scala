@@ -6,6 +6,7 @@ package com.digitalasset.canton.participant.store.memory
 import cats.data.EitherT
 import cats.syntax.bifunctor.*
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.foldable.*
 import com.digitalasset.canton.concurrent.DirectExecutionContext.directExecutionContext
 import com.digitalasset.canton.data.SynchronizerPredecessor
@@ -26,6 +27,8 @@ import com.digitalasset.canton.participant.store.SynchronizerConnectionConfigSto
   LsuSource,
   LsuTarget,
   MissingConfigForSynchronizer,
+  Status,
+  StatusTransition,
   SynchronizerIdAlreadyAdded,
   UnknownAlias,
   UnknownPsid,
@@ -56,6 +59,11 @@ class InMemorySynchronizerConnectionConfigStore(
     with NamedLogging {
 
   protected implicit val ec: ExecutionContext = directExecutionContext
+
+  // Guards both reads and writes so multi-entry updates (e.g., `setStatuses`,
+  // `setPhysicalSynchronizerId`) are observed atomically. Note: `Mutex` is non-reentrant,
+  // so code running inside `lock.exclusive` must call `*Internal` helpers rather than public
+  // methods that acquire `lock`.
   private val lock = new Mutex()
 
   private val configuredSynchronizerMap = TrieMap[
@@ -63,28 +71,11 @@ class InMemorySynchronizerConnectionConfigStore(
     StoredSynchronizerConnectionConfig,
   ]()
 
-  private def getInternal(
-      id: ConfigIdentifier
-  ): Either[MissingConfigForSynchronizer, StoredSynchronizerConnectionConfig] = {
-    def predicate(key: (SynchronizerAlias, ConfiguredPhysicalSynchronizerId)): Boolean = {
-      val (entryAlias, entryConfiguredPsid) = key
-      id match {
-        case ConfigIdentifier.WithPsid(psid) => entryConfiguredPsid.toOption.contains(psid)
-        case ConfigIdentifier.WithAlias(alias, configuredPsid) =>
-          (alias, configuredPsid) == (entryAlias, entryConfiguredPsid)
-      }
-    }
-
-    configuredSynchronizerMap
-      .collectFirst { case (key, value) if predicate(key) => value }
-      .toRight(MissingConfigForSynchronizer(id))
-  }
-
   /** Performs the put. Note: should be guarded with the lock.
     */
   private def putInternal(
       config: SynchronizerConnectionConfig,
-      status: SynchronizerConnectionConfigStore.Status,
+      status: Status,
       configuredPsid: ConfiguredPhysicalSynchronizerId,
       synchronizerPredecessor: Option[SynchronizerPredecessor],
   ): Either[Error, Unit] =
@@ -98,7 +89,7 @@ class InMemorySynchronizerConnectionConfigStore(
         It is most likely the result of an automation running in the background.
        */
       _ <-
-        if (status == Active) checkNoLsuOngoing(config.synchronizerAlias)
+        if (status === Active) checkNoLsuOngoing(config.synchronizerAlias)
         else ().asRight
 
       _ <- configuredPsid match {
@@ -126,7 +117,7 @@ class InMemorySynchronizerConnectionConfigStore(
         )
         .fold(Either.unit[ConfigAlreadyExists])(existingConfig =>
           Either.cond(
-            config == existingConfig.config && synchronizerPredecessor == existingConfig.predecessor,
+            config === existingConfig.config && synchronizerPredecessor === existingConfig.predecessor,
             (),
             ConfigAlreadyExists(config.synchronizerAlias, configuredPsid),
           )
@@ -135,7 +126,7 @@ class InMemorySynchronizerConnectionConfigStore(
 
   override def put(
       config: SynchronizerConnectionConfig,
-      status: SynchronizerConnectionConfigStore.Status,
+      status: Status,
       configuredPsid: ConfiguredPhysicalSynchronizerId,
       synchronizerPredecessor: Option[SynchronizerPredecessor],
   )(implicit
@@ -167,7 +158,7 @@ class InMemorySynchronizerConnectionConfigStore(
   private def checkNoLsuOngoing(alias: SynchronizerAlias): Either[LsuOngoing, Unit] = {
     val configPerPsid = configuredSynchronizerMap.toSeq.collect {
       case ((`alias`, KnownPhysicalSynchronizerId(psid)), storedConfig)
-          if storedConfig.status == LsuSource || storedConfig.status == LsuTarget =>
+          if storedConfig.status === LsuSource || storedConfig.status === LsuTarget =>
         psid -> (storedConfig.predecessor, storedConfig.status)
     }.toMap
 
@@ -186,12 +177,12 @@ class InMemorySynchronizerConnectionConfigStore(
   private def checkStatusConsistent(
       psid: ConfiguredPhysicalSynchronizerId,
       alias: SynchronizerAlias,
-      status: SynchronizerConnectionConfigStore.Status,
+      status: Status,
   ): Either[Error, Unit] =
     if (!status.isActive) Either.unit
     else {
       val existingPsid = configuredSynchronizerMap.collectFirst {
-        case ((`alias`, configuredPsid), config) if config.status == Active =>
+        case ((`alias`, configuredPsid), config) if config.status === Active =>
           configuredPsid
       }
       existingPsid match {
@@ -214,7 +205,7 @@ class InMemorySynchronizerConnectionConfigStore(
 
     configuredPsidsForAlias
       .collectFirst {
-        case KnownPhysicalSynchronizerId(existingPsid) if existingPsid.logical != psid.logical =>
+        case KnownPhysicalSynchronizerId(existingPsid) if existingPsid.logical =!= psid.logical =>
           existingPsid
       }
       .map(existing =>
@@ -236,7 +227,7 @@ class InMemorySynchronizerConnectionConfigStore(
     configuredSynchronizerMap.keySet
       .collectFirst {
         case (existingAlias, KnownPhysicalSynchronizerId(existingPsid))
-            if existingAlias != alias && existingPsid.logical == psid.logical =>
+            if existingAlias =!= alias && existingPsid.logical === psid.logical =>
           LogicalSynchronizerIdAlreadyAdded(psid, alias, existingAlias)
       }
       .toLeft(())
@@ -249,11 +240,13 @@ class InMemorySynchronizerConnectionConfigStore(
     configuredSynchronizerMap.keySet
       .collectFirst {
         case (existingAlias, id)
-            if id == KnownPhysicalSynchronizerId(psid) && existingAlias != alias =>
+            if id === KnownPhysicalSynchronizerId(psid) && existingAlias =!= alias =>
           SynchronizerIdAlreadyAdded(psid, existingAlias)
       }
       .toLeft(())
 
+  /** Performs the replace. Note: usage should be guarded with the lock.
+    */
   override def replace(
       configuredPsid: ConfiguredPhysicalSynchronizerId,
       config: SynchronizerConnectionConfig,
@@ -261,9 +254,13 @@ class InMemorySynchronizerConnectionConfigStore(
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, MissingConfigForSynchronizer, Unit] =
     EitherT.fromEither(
-      replaceInternal(config.synchronizerAlias, configuredPsid, _.copy(config = config))
+      lock.exclusive {
+        replaceInternal(config.synchronizerAlias, configuredPsid, _.copy(config = config))
+      }
     )
 
+  /** Updates an existing entry in place. Note: usage should be guarded with the lock.
+    */
   private def replaceInternal(
       alias: SynchronizerAlias,
       configuredPsid: ConfiguredPhysicalSynchronizerId,
@@ -277,32 +274,56 @@ class InMemorySynchronizerConnectionConfigStore(
       MissingConfigForSynchronizer(ConfigIdentifier.WithAlias(alias, configuredPsid)),
     )
 
+  /** Retrieves the config matching `id`. Note: usage should be guarded with the lock.
+    */
+  private def getInternal(
+      id: ConfigIdentifier
+  ): Either[MissingConfigForSynchronizer, StoredSynchronizerConnectionConfig] =
+    (id match {
+      // Map is keyed by (alias, configuredPsid), so looking up by psid alone requires scanning entries.
+      case ConfigIdentifier.WithPsid(psid) =>
+        configuredSynchronizerMap.collectFirst {
+          case ((_, KnownPhysicalSynchronizerId(`psid`)), value) => value
+        }
+      // Full composite key is known, allowing a direct O(1) lookup.
+      case ConfigIdentifier.WithAlias(alias, configuredPsid) =>
+        configuredSynchronizerMap.get((alias, configuredPsid))
+    }).toRight(MissingConfigForSynchronizer(id))
+
   override def get(
       alias: SynchronizerAlias,
       configuredPsid: ConfiguredPhysicalSynchronizerId,
   ): Either[MissingConfigForSynchronizer, StoredSynchronizerConnectionConfig] =
-    configuredSynchronizerMap
-      .get((alias, configuredPsid))
-      .toRight(MissingConfigForSynchronizer(ConfigIdentifier.WithAlias(alias, configuredPsid)))
+    lock.exclusive {
+      getInternal(ConfigIdentifier.WithAlias(alias, configuredPsid))
+    }
 
   override def get(
       psid: PhysicalSynchronizerId
-  ): Either[UnknownPsid, StoredSynchronizerConnectionConfig] = {
-    val id = KnownPhysicalSynchronizerId(psid)
-    configuredSynchronizerMap
-      .collectFirst { case ((_, `id`), config) => config }
-      .toRight(UnknownPsid(psid))
+  ): Either[UnknownPsid, StoredSynchronizerConnectionConfig] =
+    lock.exclusive {
+      getInternal(ConfigIdentifier.WithPsid(psid)).leftMap(_ => UnknownPsid(psid))
+    }
+
+  override def getAll(): Seq[StoredSynchronizerConnectionConfig] = lock.exclusive {
+    configuredSynchronizerMap.values.toSeq
   }
 
-  override def getAll(): Seq[StoredSynchronizerConnectionConfig] =
-    configuredSynchronizerMap.values.toSeq
-
-  override def getByAlias(
+  /** Returns all configs for `alias`. Note: should be guarded with the lock.
+    */
+  private def getByAliasInternal(
       alias: SynchronizerAlias
   ): Map[ConfiguredPhysicalSynchronizerId, StoredSynchronizerConnectionConfig] =
     configuredSynchronizerMap.collect { case ((`alias`, id), config) =>
       id -> config
     }.toMap
+
+  override def getByAlias(
+      alias: SynchronizerAlias
+  ): Map[ConfiguredPhysicalSynchronizerId, StoredSynchronizerConnectionConfig] =
+    lock.exclusive {
+      getByAliasInternal(alias)
+    }
 
   /** We have no cache, so this is a noop. */
   override def refreshCache()(implicit traceContext: TraceContext): FutureUnlessShutdown[Unit] =
@@ -315,7 +336,7 @@ class InMemorySynchronizerConnectionConfigStore(
 
   override def getAllFor(
       alias: SynchronizerAlias
-  ): Either[UnknownAlias, NonEmpty[Seq[StoredSynchronizerConnectionConfig]]] = {
+  ): Either[UnknownAlias, NonEmpty[Seq[StoredSynchronizerConnectionConfig]]] = lock.exclusive {
     val connections = configuredSynchronizerMap.collect { case ((`alias`, _), config) =>
       config
     }.toSeq
@@ -327,33 +348,31 @@ class InMemorySynchronizerConnectionConfigStore(
   ): FutureUnlessShutdown[Seq[StoredSynchronizerConnectionConfig]] =
     FutureUnlessShutdown.pure(getAllFor(alias).map(_.forgetNE).getOrElse(Nil))
 
-  override def setStatus(
+  override protected def setStatusesInternal(
       alias: SynchronizerAlias,
-      configuredPsid: ConfiguredPhysicalSynchronizerId,
-      status: SynchronizerConnectionConfigStore.Status,
+      transitions: NonEmpty[Seq[StatusTransition]],
   )(implicit
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, Error, Unit] = {
+    val res = lock.exclusive {
+      val currentStatuses = getByAliasInternal(alias).view.mapValues(_.status).toMap
+      for {
+        orderedChanges <- validateStatusTransitions(alias, currentStatuses, transitions)
+        // Apply deactivations before activations while holding the exclusive lock
+        _ <- orderedChanges.traverse_ { case (t, _) =>
+          replaceInternal(alias, t.configuredPsid, _.copy(status = t.newStatus)).leftWiden[Error]
+        }
+      } yield ()
+    }
 
-    val res =
-      lock.exclusive {
-        for {
-          // ensure that there is an existing config in the store
-          _ <- get(alias, configuredPsid)
-          // check that there isn't already a different active configuration
-          _ <- checkStatusConsistent(configuredPsid, alias, status)
-          _ <- replaceInternal(alias, configuredPsid, _.copy(status = status)).leftWiden[Error]
-        } yield ()
-      }
-
-    EitherT.fromEither(res)
+    EitherT.fromEither[FutureUnlessShutdown](res)
   }
 
   override def upsert(
       psid: PhysicalSynchronizerId,
       insert: (
           SynchronizerConnectionConfig,
-          SynchronizerConnectionConfigStore.Status,
+          Status,
           Option[SynchronizerPredecessor],
       ),
       overrideSequencerConnections: Option[SequencerConnections],
@@ -481,7 +500,7 @@ class InMemorySynchronizerConnectionConfigStore(
           _ <- checkLogicalIdNotUsedByOtherAlias(psid, alias)
 
           // Check that there exist one entry for this alias without psid
-          config <- get(alias, UnknownPhysicalSynchronizerId)
+          config <- getInternal(ConfigIdentifier.WithAlias(alias, UnknownPhysicalSynchronizerId))
 
           _ <- predecessorCompatibilityCheck(
             KnownPhysicalSynchronizerId(psid),

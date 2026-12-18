@@ -5,14 +5,15 @@ package com.digitalasset.canton.platform.store.backend.common
 
 import com.digitalasset.canton.platform.store.backend.Conversions.IntArrayDBSerialization.encodeToByteArray
 import com.digitalasset.canton.platform.store.backend.DbDto
-import com.digitalasset.canton.platform.store.interning.StringInterning
+import com.digitalasset.canton.topology.SynchronizerId
+import com.digitalasset.daml.lf.data.Ref
 import com.digitalasset.daml.lf.data.Ref.{ChoiceName, Identifier, NameTypeConRef, Party}
 
 import java.sql.Connection
 import scala.reflect.ClassTag
 
 private[backend] trait Schema[From] {
-  def prepareData(in: Vector[From], stringInterning: StringInterning): Array[Array[Array[?]]]
+  def prepareData(in: Vector[From]): Array[Array[Array[?]]]
   def executeUpdate(data: Array[Array[Array[?]]], connection: Connection): Unit
 }
 
@@ -21,112 +22,134 @@ private[backend] object AppendOnlySchema {
   type Batch = Array[Array[Array[?]]]
 
   private[backend] trait FieldStrategy {
-    def string[From](extractor: StringInterning => From => String): Field[From, String, ?] =
+    def string[From](extractor: From => String): Field[From, String, ?] =
       StringField(extractor)
 
     def stringOptional[From](
-        extractor: StringInterning => From => Option[String]
+        extractor: From => Option[String]
     ): Field[From, Option[String], ?] =
       StringOptional(extractor)
 
     def stringArray[From](
-        extractor: StringInterning => From => Iterable[String]
+        extractor: From => Iterable[String]
     ): Field[From, Iterable[String], ?] =
       StringArray(extractor)
 
     def bytea[From](
-        extractor: StringInterning => From => Array[Byte]
+        extractor: From => Array[Byte]
     ): Field[From, Array[Byte], ?] =
       Bytea(extractor)
 
     def byteaOptional[From](
-        extractor: StringInterning => From => Option[Array[Byte]]
+        extractor: From => Option[Array[Byte]]
     ): Field[From, Option[Array[Byte]], ?] =
       ByteaOptional(extractor)
 
-    def party[From](extractor: From => Party): Field[From, Int, ?] =
-      int[From](stringInterning => from => stringInterning.party.internalize(extractor(from)))
+    def party[From <: DbDto](extractor: From => Party): Field[From, Int, ?] =
+      int[From](from => from.builder.party.lookup(extractor(from)))
 
-    def partyOptional[From](extractor: From => Option[Party]): Field[From, Option[Int], ?] =
-      intOptional[From](stringInterning =>
-        from => extractor(from).map(stringInterning.party.internalize)
-      )
+    def partyOptional[From <: DbDto](
+        extractor: From => Option[Party]
+    ): Field[From, Option[Int], ?] =
+      intOptional[From](from => extractor(from).map(from.builder.party.lookup))
 
-    def parties[From](
+    def parties[From <: DbDto](
         extractor: From => Set[Party]
     ): Field[From, Array[Byte], ?] =
-      bytea(stringInterning =>
-        from =>
-          encodeToByteArray(
-            extractor(from).map(stringInterning.party.internalize)
-          )
+      bytea(from =>
+        encodeToByteArray(
+          extractor(from).map(from.builder.party.lookup)
+        )
       )
 
-    def partiesOptional[From](
+    def partiesOptional[From <: DbDto](
         extractor: From => Option[Set[Party]]
     ): Field[From, Option[Array[Byte]], ?] =
-      byteaOptional(stringInterning =>
-        from =>
-          extractor(from)
-            .map(_.map(stringInterning.party.internalize))
-            .map(encodeToByteArray)
+      byteaOptional(from =>
+        extractor(from)
+          .map(_.map(from.builder.party.lookup))
+          .map(encodeToByteArray)
       )
 
-    def template[From](extractor: From => NameTypeConRef): Field[From, Int, ?] =
-      int[From](intern => from => intern.templateId.internalize(extractor(from)))
+    def template[From <: DbDto](extractor: From => NameTypeConRef): Field[From, Int, ?] =
+      int[From](from => from.builder.templateId.lookup(extractor(from)))
 
-    def templateOptional[From](
+    def templateOptional[From <: DbDto](
         extractor: From => Option[NameTypeConRef]
     ): Field[From, Option[Int], ?] =
-      intOptional[From](intern => from => extractor(from).map(intern.templateId.internalize))
+      intOptional[From](from => extractor(from).map(from.builder.templateId.lookup))
 
-    def interface[From](extractor: From => Identifier): Field[From, Int, ?] =
-      int[From](intern => from => intern.interfaceId.internalize(extractor(from)))
+    def interface[From <: DbDto](extractor: From => Identifier): Field[From, Int, ?] =
+      int[From](from => from.builder.interfaceId.lookup(extractor(from)))
 
-    def interfaceOptional[From](
+    def interfaceOptional[From <: DbDto](
         extractor: From => Option[Identifier]
     ): Field[From, Option[Int], ?] =
-      intOptional[From](intern => from => extractor(from).map(intern.interfaceId.internalize))
+      intOptional[From](from => extractor(from).map(from.builder.interfaceId.lookup))
 
-    def choice[From](extractor: From => ChoiceName): Field[From, Int, ?] =
-      int[From](intern => from => intern.choiceName.internalize(extractor(from)))
+    def choice[From <: DbDto](extractor: From => ChoiceName): Field[From, Int, ?] =
+      int[From](from => from.builder.choiceName.lookup(extractor(from)))
 
-    def choiceOptional[From](extractor: From => Option[ChoiceName]): Field[From, Option[Int], ?] =
-      intOptional[From](intern => from => extractor(from).map(intern.choiceName.internalize))
+    def choiceOptional[From <: DbDto](
+        extractor: From => Option[ChoiceName]
+    ): Field[From, Option[Int], ?] =
+      intOptional[From](from => extractor(from).map(from.builder.choiceName.lookup))
 
-    def bigint[From](extractor: StringInterning => From => Long): Field[From, Long, ?] =
+    def synchronizerIdOptional[From <: DbDto](
+        extractor: From => Option[SynchronizerId]
+    ): Field[From, Option[Int], ?] =
+      intOptional[From](from => extractor(from).map(from.builder.synchronizerId.lookup))
+
+    def synchronizerId[From <: DbDto](extractor: From => SynchronizerId): Field[From, Int, ?] =
+      int[From](from => from.builder.synchronizerId.lookup(extractor(from)))
+
+    def packageId[From <: DbDto](extractor: From => Ref.PackageId): Field[From, Int, ?] =
+      int[From](from => from.builder.packageId.lookup(extractor(from)))
+
+    def packageIdOptional[From <: DbDto](
+        extractor: From => Option[Ref.PackageId]
+    ): Field[From, Option[Int], ?] =
+      intOptional[From](from => extractor(from).map(from.builder.packageId.lookup))
+
+    def participantId[From <: DbDto](extractor: From => Ref.ParticipantId): Field[From, Int, ?] =
+      int[From](from => from.builder.participantId.lookup(extractor(from)))
+
+    def userId[From <: DbDto](extractor: From => Ref.UserId): Field[From, Int, ?] =
+      int[From](from => from.builder.userId.lookup(extractor(from)))
+
+    def bigint[From](extractor: From => Long): Field[From, Long, ?] =
       Bigint(extractor)
 
     def bigintOptional[From](
-        extractor: StringInterning => From => Option[Long]
+        extractor: From => Option[Long]
     ): Field[From, Option[Long], ?] =
       BigintOptional(extractor)
 
     def smallintOptional[From](
-        extractor: StringInterning => From => Option[Int]
+        extractor: From => Option[Int]
     ): Field[From, Option[Int], ?] =
       SmallintOptional(extractor)
 
     def smallint[From](
-        extractor: StringInterning => From => Int
+        extractor: From => Int
     ): Field[From, Int, ?] =
       Smallint(extractor)
 
-    def int[From](extractor: StringInterning => From => Int): Field[From, Int, ?] =
+    def int[From](extractor: From => Int): Field[From, Int, ?] =
       Integer(extractor)
 
     def intOptional[From](
-        extractor: StringInterning => From => Option[Int]
+        extractor: From => Option[Int]
     ): Field[From, Option[Int], ?] =
       IntOptional(extractor)
 
     def booleanOptional[From](
-        extractor: StringInterning => From => Option[Boolean]
+        extractor: From => Option[Boolean]
     ): Field[From, Option[Boolean], ?] =
       BooleanOptional(extractor)
 
     def boolean[From](
-        extractor: StringInterning => From => Boolean
+        extractor: From => Boolean
     ): Field[From, Boolean, ?] =
       BooleanMandatory(extractor)
 
@@ -136,52 +159,46 @@ private[backend] object AppendOnlySchema {
   def apply(fieldStrategy: FieldStrategy): Schema[DbDto] = {
     def idFilter[T <: DbDto.IdFilterDbDto](tableName: String): Table[T] =
       fieldStrategy.insert(tableName)(
-        "event_sequential_id" -> fieldStrategy.bigint(_ => _.idFilter.event_sequential_id),
+        "event_sequential_id" -> fieldStrategy.bigint(_.idFilter.event_sequential_id),
         "template_id" -> fieldStrategy.template(_.idFilter.template_id),
         "party_id" -> fieldStrategy.party(_.idFilter.party_id),
-        "first_per_sequential_id" -> fieldStrategy.booleanOptional(_ =>
-          dto => Option.when(dto.idFilter.first_per_sequential_id)(true)
+        "first_per_sequential_id" -> fieldStrategy.booleanOptional(dto =>
+          Option.when(dto.idFilter.first_per_sequential_id)(true)
         ),
       )
 
     val eventActivate: Table[DbDto.EventActivate] =
       fieldStrategy.insert("lapi_events_activate_contract")(
         // update related columns
-        "event_offset" -> fieldStrategy.bigint(_ => _.event_offset),
-        "update_id" -> fieldStrategy.bytea(_ => _.update_id),
-        "workflow_id" -> fieldStrategy.stringOptional(_ => _.workflow_id),
-        "command_id" -> fieldStrategy.stringOptional(_ => _.command_id),
+        "event_offset" -> fieldStrategy.bigint(_.event_offset),
+        "update_id" -> fieldStrategy.bytea(_.update_id),
+        "workflow_id" -> fieldStrategy.stringOptional(_.workflow_id),
+        "command_id" -> fieldStrategy.stringOptional(_.command_id),
         "submitters" -> fieldStrategy.partiesOptional(_.submitters),
-        "record_time" -> fieldStrategy.bigint(_ => _.record_time),
-        "synchronizer_id" -> fieldStrategy.int(stringInterning =>
-          dbDto => stringInterning.synchronizerId.internalize(dbDto.synchronizer_id)
-        ),
-        "trace_context" -> fieldStrategy.bytea(_ => _.trace_context),
-        "external_transaction_hash" -> fieldStrategy.byteaOptional(_ =>
+        "record_time" -> fieldStrategy.bigint(_.record_time),
+        "synchronizer_id" -> fieldStrategy.synchronizerId(_.synchronizer_id),
+        "trace_context" -> fieldStrategy.bytea(_.trace_context),
+        "external_transaction_hash" -> fieldStrategy.byteaOptional(
           _.external_transaction_hash
         ),
-        "traffic_cost" -> fieldStrategy.bigintOptional(_ => _.traffic_cost),
+        "traffic_cost" -> fieldStrategy.bigintOptional(_.traffic_cost),
 
         // event related columns
-        "event_type" -> fieldStrategy.smallint(_ => _.event_type),
-        "event_sequential_id" -> fieldStrategy.bigint(_ => _.event_sequential_id),
-        "node_id" -> fieldStrategy.int(_ => _.node_id),
+        "event_type" -> fieldStrategy.smallint(_.event_type),
+        "event_sequential_id" -> fieldStrategy.bigint(_.event_sequential_id),
+        "node_id" -> fieldStrategy.int(_.node_id),
         "additional_witnesses" -> fieldStrategy.partiesOptional(_.additional_witnesses),
-        "source_synchronizer_id" -> fieldStrategy.intOptional(stringInterning =>
-          _.source_synchronizer_id.map(stringInterning.synchronizerId.internalize)
-        ),
-        "reassignment_counter" -> fieldStrategy.bigintOptional(_ => _.reassignment_counter),
-        "reassignment_id" -> fieldStrategy.byteaOptional(_ => _.reassignment_id),
-        "representative_package_id" -> fieldStrategy.int(stringInterning =>
-          dbDto => stringInterning.packageId.unsafe.internalize(dbDto.representative_package_id)
-        ),
-        "participant_event_category" -> fieldStrategy.smallintOptional(_ =>
+        "source_synchronizer_id" -> fieldStrategy.synchronizerIdOptional(_.source_synchronizer_id),
+        "reassignment_counter" -> fieldStrategy.bigintOptional(_.reassignment_counter),
+        "reassignment_id" -> fieldStrategy.byteaOptional(_.reassignment_id),
+        "representative_package_id" -> fieldStrategy.packageId(_.representative_package_id),
+        "participant_event_category" -> fieldStrategy.smallintOptional(
           _.participant_event_category
         ),
 
         // contract related columns
-        "internal_contract_id" -> fieldStrategy.bigint(_ => _.internal_contract_id),
-        "create_key_hash" -> fieldStrategy.stringOptional(_ => _.create_key_hash),
+        "internal_contract_id" -> fieldStrategy.bigint(_.internal_contract_id),
+        "create_key_hash" -> fieldStrategy.stringOptional(_.create_key_hash),
       )
     val idFilterActivateStakeholder: Table[DbDto.IdFilterActivateStakeholder] =
       idFilter("lapi_filter_activate_stakeholder")
@@ -191,26 +208,24 @@ private[backend] object AppendOnlySchema {
     val eventDeactivate: Table[DbDto.EventDeactivate] =
       fieldStrategy.insert("lapi_events_deactivate_contract")(
         // update related columns
-        "event_offset" -> fieldStrategy.bigint(_ => _.event_offset),
-        "update_id" -> fieldStrategy.bytea(_ => _.update_id),
-        "workflow_id" -> fieldStrategy.stringOptional(_ => _.workflow_id),
-        "command_id" -> fieldStrategy.stringOptional(_ => _.command_id),
+        "event_offset" -> fieldStrategy.bigint(_.event_offset),
+        "update_id" -> fieldStrategy.bytea(_.update_id),
+        "workflow_id" -> fieldStrategy.stringOptional(_.workflow_id),
+        "command_id" -> fieldStrategy.stringOptional(_.command_id),
         "submitters" -> fieldStrategy.partiesOptional(_.submitters),
-        "record_time" -> fieldStrategy.bigint(_ => _.record_time),
-        "synchronizer_id" -> fieldStrategy.int(stringInterning =>
-          dbDto => stringInterning.synchronizerId.internalize(dbDto.synchronizer_id)
-        ),
-        "trace_context" -> fieldStrategy.bytea(_ => _.trace_context),
-        "external_transaction_hash" -> fieldStrategy.byteaOptional(_ =>
+        "record_time" -> fieldStrategy.bigint(_.record_time),
+        "synchronizer_id" -> fieldStrategy.synchronizerId(_.synchronizer_id),
+        "trace_context" -> fieldStrategy.bytea(_.trace_context),
+        "external_transaction_hash" -> fieldStrategy.byteaOptional(
           _.external_transaction_hash
         ),
-        "traffic_cost" -> fieldStrategy.bigintOptional(_ => _.traffic_cost),
+        "traffic_cost" -> fieldStrategy.bigintOptional(_.traffic_cost),
 
         // event related columns
-        "event_type" -> fieldStrategy.smallint(_ => _.event_type),
-        "event_sequential_id" -> fieldStrategy.bigint(_ => _.event_sequential_id),
-        "node_id" -> fieldStrategy.int(_ => _.node_id),
-        "deactivated_event_sequential_id" -> fieldStrategy.bigintOptional(_ =>
+        "event_type" -> fieldStrategy.smallint(_.event_type),
+        "event_sequential_id" -> fieldStrategy.bigint(_.event_sequential_id),
+        "node_id" -> fieldStrategy.int(_.node_id),
+        "deactivated_event_sequential_id" -> fieldStrategy.bigintOptional(
           _.deactivated_event_sequential_id
         ),
         "additional_witnesses" -> fieldStrategy.partiesOptional(_.additional_witnesses),
@@ -218,37 +233,33 @@ private[backend] object AppendOnlySchema {
         "exercise_choice_interface" -> fieldStrategy.interfaceOptional(
           _.exercise_choice_interface_id
         ),
-        "exercise_argument" -> fieldStrategy.byteaOptional(_ => _.exercise_argument),
-        "exercise_result" -> fieldStrategy.byteaOptional(_ => _.exercise_result),
+        "exercise_argument" -> fieldStrategy.byteaOptional(_.exercise_argument),
+        "exercise_result" -> fieldStrategy.byteaOptional(_.exercise_result),
         "exercise_actors" -> fieldStrategy.partiesOptional(_.exercise_actors),
-        "exercise_last_descendant_node_id" -> fieldStrategy.intOptional(_ =>
+        "exercise_last_descendant_node_id" -> fieldStrategy.intOptional(
           _.exercise_last_descendant_node_id
         ),
-        "exercise_argument_compression" -> fieldStrategy.smallintOptional(_ =>
+        "exercise_argument_compression" -> fieldStrategy.smallintOptional(
           _.exercise_argument_compression
         ),
-        "exercise_result_compression" -> fieldStrategy.smallintOptional(_ =>
+        "exercise_result_compression" -> fieldStrategy.smallintOptional(
           _.exercise_result_compression
         ),
-        "reassignment_id" -> fieldStrategy.byteaOptional(_ => _.reassignment_id),
-        "assignment_exclusivity" -> fieldStrategy.bigintOptional(_ => _.assignment_exclusivity),
-        "target_synchronizer_id" -> fieldStrategy.intOptional(stringInterning =>
-          _.target_synchronizer_id.map(stringInterning.synchronizerId.internalize)
-        ),
-        "reassignment_counter" -> fieldStrategy.bigintOptional(_ => _.reassignment_counter),
-        "participant_event_category" -> fieldStrategy.smallintOptional(_ =>
+        "reassignment_id" -> fieldStrategy.byteaOptional(_.reassignment_id),
+        "assignment_exclusivity" -> fieldStrategy.bigintOptional(_.assignment_exclusivity),
+        "target_synchronizer_id" -> fieldStrategy.synchronizerIdOptional(_.target_synchronizer_id),
+        "reassignment_counter" -> fieldStrategy.bigintOptional(_.reassignment_counter),
+        "participant_event_category" -> fieldStrategy.smallintOptional(
           _.participant_event_category
         ),
 
         // contract related columns
-        "contract_id" -> fieldStrategy.bytea(_ => _.contract_id.toBytes.toByteArray),
-        "internal_contract_id" -> fieldStrategy.bigintOptional(_ => _.internal_contract_id),
+        "contract_id" -> fieldStrategy.bytea(_.contract_id.toBytes.toByteArray),
+        "internal_contract_id" -> fieldStrategy.bigintOptional(_.internal_contract_id),
         "template_id" -> fieldStrategy.template(_.template_id),
-        "package_id" -> fieldStrategy.int(stringInterning =>
-          dbDto => stringInterning.packageId.unsafe.internalize(dbDto.package_id)
-        ),
+        "package_id" -> fieldStrategy.packageId(_.package_id),
         "stakeholders" -> fieldStrategy.parties(_.stakeholders),
-        "ledger_effective_time" -> fieldStrategy.bigintOptional(_ => _.ledger_effective_time),
+        "ledger_effective_time" -> fieldStrategy.bigintOptional(_.ledger_effective_time),
       )
     val idFilterDeactivateStakeholder: Table[DbDto.IdFilterDeactivateStakeholder] =
       idFilter("lapi_filter_deactivate_stakeholder")
@@ -258,157 +269,137 @@ private[backend] object AppendOnlySchema {
     val eventVariousWitnessed: Table[DbDto.EventVariousWitnessed] =
       fieldStrategy.insert("lapi_events_various_witnessed")(
         // update related columns
-        "event_offset" -> fieldStrategy.bigint(_ => _.event_offset),
-        "update_id" -> fieldStrategy.bytea(_ => _.update_id),
-        "workflow_id" -> fieldStrategy.stringOptional(_ => _.workflow_id),
-        "command_id" -> fieldStrategy.stringOptional(_ => _.command_id),
+        "event_offset" -> fieldStrategy.bigint(_.event_offset),
+        "update_id" -> fieldStrategy.bytea(_.update_id),
+        "workflow_id" -> fieldStrategy.stringOptional(_.workflow_id),
+        "command_id" -> fieldStrategy.stringOptional(_.command_id),
         "submitters" -> fieldStrategy.partiesOptional(_.submitters),
-        "record_time" -> fieldStrategy.bigint(_ => _.record_time),
-        "synchronizer_id" -> fieldStrategy.int(stringInterning =>
-          dbDto => stringInterning.synchronizerId.internalize(dbDto.synchronizer_id)
-        ),
-        "trace_context" -> fieldStrategy.bytea(_ => _.trace_context),
-        "external_transaction_hash" -> fieldStrategy.byteaOptional(_ =>
+        "record_time" -> fieldStrategy.bigint(_.record_time),
+        "synchronizer_id" -> fieldStrategy.synchronizerId(_.synchronizer_id),
+        "trace_context" -> fieldStrategy.bytea(_.trace_context),
+        "external_transaction_hash" -> fieldStrategy.byteaOptional(
           _.external_transaction_hash
         ),
-        "traffic_cost" -> fieldStrategy.bigintOptional(_ => _.traffic_cost),
+        "traffic_cost" -> fieldStrategy.bigintOptional(_.traffic_cost),
 
         // event related columns
-        "event_type" -> fieldStrategy.smallint(_ => _.event_type),
-        "event_sequential_id" -> fieldStrategy.bigint(_ => _.event_sequential_id),
-        "node_id" -> fieldStrategy.int(_ => _.node_id),
+        "event_type" -> fieldStrategy.smallint(_.event_type),
+        "event_sequential_id" -> fieldStrategy.bigint(_.event_sequential_id),
+        "node_id" -> fieldStrategy.int(_.node_id),
         "additional_witnesses" -> fieldStrategy.parties(_.additional_witnesses),
-        "consuming" -> fieldStrategy.booleanOptional(_ => _.consuming),
+        "consuming" -> fieldStrategy.booleanOptional(_.consuming),
         "exercise_choice" -> fieldStrategy.choiceOptional(_.exercise_choice),
         "exercise_choice_interface" -> fieldStrategy.interfaceOptional(
           _.exercise_choice_interface_id
         ),
-        "exercise_argument" -> fieldStrategy.byteaOptional(_ => _.exercise_argument),
-        "exercise_result" -> fieldStrategy.byteaOptional(_ => _.exercise_result),
+        "exercise_argument" -> fieldStrategy.byteaOptional(_.exercise_argument),
+        "exercise_result" -> fieldStrategy.byteaOptional(_.exercise_result),
         "exercise_actors" -> fieldStrategy.partiesOptional(_.exercise_actors),
-        "exercise_last_descendant_node_id" -> fieldStrategy.intOptional(_ =>
+        "exercise_last_descendant_node_id" -> fieldStrategy.intOptional(
           _.exercise_last_descendant_node_id
         ),
-        "exercise_argument_compression" -> fieldStrategy.smallintOptional(_ =>
+        "exercise_argument_compression" -> fieldStrategy.smallintOptional(
           _.exercise_argument_compression
         ),
-        "exercise_result_compression" -> fieldStrategy.smallintOptional(_ =>
+        "exercise_result_compression" -> fieldStrategy.smallintOptional(
           _.exercise_result_compression
         ),
-        "representative_package_id" -> fieldStrategy.intOptional(stringInterning =>
-          _.representative_package_id.map(stringInterning.packageId.unsafe.internalize)
-        ),
+        "representative_package_id" -> fieldStrategy.packageIdOptional(_.representative_package_id),
 
         // contract related columns
-        "contract_id" -> fieldStrategy.byteaOptional(_ => _.contract_id.map(_.toBytes.toByteArray)),
-        "internal_contract_id" -> fieldStrategy.bigintOptional(_ => _.internal_contract_id),
+        "contract_id" -> fieldStrategy.byteaOptional(_.contract_id.map(_.toBytes.toByteArray)),
+        "internal_contract_id" -> fieldStrategy.bigintOptional(_.internal_contract_id),
         "template_id" -> fieldStrategy.templateOptional(_.template_id),
-        "package_id" -> fieldStrategy.intOptional(stringInterning =>
-          _.package_id.map(stringInterning.packageId.unsafe.internalize)
-        ),
-        "ledger_effective_time" -> fieldStrategy.bigintOptional(_ => _.ledger_effective_time),
+        "package_id" -> fieldStrategy.packageIdOptional(_.package_id),
+        "ledger_effective_time" -> fieldStrategy.bigintOptional(_.ledger_effective_time),
       )
     val idFilterVariousWitness: Table[DbDto.IdFilterVariousWitness] =
       idFilter("lapi_filter_various_witness")
 
     val partyToParticipant: Table[DbDto.EventPartyToParticipant] =
       fieldStrategy.insert("lapi_events_party_to_participant")(
-        "event_sequential_id" -> fieldStrategy.bigint(_ => _.event_sequential_id),
-        "event_offset" -> fieldStrategy.bigint(_ => _.event_offset),
-        "update_id" -> fieldStrategy.bytea(_ => _.update_id),
-        "party" -> fieldStrategy.string(_ => _.party_id),
+        "event_sequential_id" -> fieldStrategy.bigint(_.event_sequential_id),
+        "event_offset" -> fieldStrategy.bigint(_.event_offset),
+        "update_id" -> fieldStrategy.bytea(_.update_id),
+        "party" -> fieldStrategy.string(_.party_id),
         "party_id" -> fieldStrategy.party(_.party_id),
-        "participant_id" -> fieldStrategy.int(stringInterning =>
-          dto => stringInterning.participantId.unsafe.internalize(dto.participant_id)
-        ),
-        "participant_permission" -> fieldStrategy.int(_ => _.participant_permission),
-        "participant_authorization_event" -> fieldStrategy.int(_ =>
+        "participant_id" -> fieldStrategy.participantId(_.participant_id),
+        "participant_permission" -> fieldStrategy.int(_.participant_permission),
+        "participant_authorization_event" -> fieldStrategy.int(
           _.participant_authorization_event
         ),
-        "synchronizer_id" -> fieldStrategy.int(stringInterning =>
-          dbDto => stringInterning.synchronizerId.internalize(dbDto.synchronizer_id)
-        ),
-        "record_time" -> fieldStrategy.bigint(_ => _.record_time),
-        "trace_context" -> fieldStrategy.bytea(_ => _.trace_context),
+        "synchronizer_id" -> fieldStrategy.synchronizerId(_.synchronizer_id),
+        "record_time" -> fieldStrategy.bigint(_.record_time),
+        "trace_context" -> fieldStrategy.bytea(_.trace_context),
       )
 
     val genericTopologyEvent: Table[DbDto.GenericTopologyEvent] =
       fieldStrategy.insert("lapi_events_generic_topology_events")(
-        "event_sequential_id" -> fieldStrategy.bigint(_ => _.event_sequential_id),
-        "event_offset" -> fieldStrategy.bigint(_ => _.event_offset),
-        "update_id" -> fieldStrategy.bytea(_ => _.update_id),
-        "synchronizer_id" -> fieldStrategy.int(stringInterning =>
-          dbDto => stringInterning.synchronizerId.internalize(dbDto.synchronizer_id)
-        ),
-        "record_time" -> fieldStrategy.bigint(_ => _.record_time),
-        "event_type" -> fieldStrategy.smallint(_ => _.event_type),
-        "payload" -> fieldStrategy.bytea(_ => _.payload),
-        "trace_context" -> fieldStrategy.bytea(_ => _.trace_context),
+        "event_sequential_id" -> fieldStrategy.bigint(_.event_sequential_id),
+        "event_offset" -> fieldStrategy.bigint(_.event_offset),
+        "update_id" -> fieldStrategy.bytea(_.update_id),
+        "synchronizer_id" -> fieldStrategy.synchronizerId(_.synchronizer_id),
+        "record_time" -> fieldStrategy.bigint(_.record_time),
+        "event_type" -> fieldStrategy.smallint(_.event_type),
+        "payload" -> fieldStrategy.bytea(_.payload),
+        "trace_context" -> fieldStrategy.bytea(_.trace_context),
       )
 
     val commandCompletions: Table[DbDto.CommandCompletion] =
       fieldStrategy.insert("lapi_command_completions")(
-        "completion_offset" -> fieldStrategy.bigint(_ => _.completion_offset),
-        "record_time" -> fieldStrategy.bigint(_ => _.record_time),
-        "publication_time" -> fieldStrategy.bigint(_ => _.publication_time),
-        "user_id" -> fieldStrategy.int(stringInterning =>
-          dbDto => stringInterning.userId.unsafe.internalize(dbDto.user_id)
-        ),
+        "completion_offset" -> fieldStrategy.bigint(_.completion_offset),
+        "record_time" -> fieldStrategy.bigint(_.record_time),
+        "publication_time" -> fieldStrategy.bigint(_.publication_time),
+        "user_id" -> fieldStrategy.userId(_.user_id),
         "submitters" -> fieldStrategy.parties(_.submitters),
-        "command_id" -> fieldStrategy.string(_ => _.command_id),
-        "update_id" -> fieldStrategy.byteaOptional(_ => _.update_id),
-        "rejection_status_code" -> fieldStrategy.intOptional(_ => _.rejection_status_code),
-        "rejection_status_message" -> fieldStrategy.stringOptional(_ => _.rejection_status_message),
-        "rejection_status_details" -> fieldStrategy.byteaOptional(_ => _.rejection_status_details),
-        "submission_id" -> fieldStrategy.stringOptional(_ => _.submission_id),
-        "deduplication_offset" -> fieldStrategy.bigintOptional(_ => _.deduplication_offset),
-        "deduplication_duration_seconds" -> fieldStrategy.bigintOptional(_ =>
+        "command_id" -> fieldStrategy.string(_.command_id),
+        "update_id" -> fieldStrategy.byteaOptional(_.update_id),
+        "rejection_status_code" -> fieldStrategy.intOptional(_.rejection_status_code),
+        "rejection_status_message" -> fieldStrategy.stringOptional(_.rejection_status_message),
+        "rejection_status_details" -> fieldStrategy.byteaOptional(_.rejection_status_details),
+        "submission_id" -> fieldStrategy.stringOptional(_.submission_id),
+        "deduplication_offset" -> fieldStrategy.bigintOptional(_.deduplication_offset),
+        "deduplication_duration_seconds" -> fieldStrategy.bigintOptional(
           _.deduplication_duration_seconds
         ),
-        "deduplication_duration_nanos" -> fieldStrategy.intOptional(_ =>
+        "deduplication_duration_nanos" -> fieldStrategy.intOptional(
           _.deduplication_duration_nanos
         ),
-        "synchronizer_id" -> fieldStrategy.int(stringInterning =>
-          dbDto => stringInterning.synchronizerId.internalize(dbDto.synchronizer_id)
-        ),
-        "message_uuid" -> fieldStrategy.stringOptional(_ => _.message_uuid),
-        "is_transaction" -> fieldStrategy.boolean(_ => _.is_transaction),
-        "trace_context" -> fieldStrategy.bytea(_ => _.trace_context),
-        "traffic_cost" -> fieldStrategy.bigint(_ => _.traffic_cost),
-        "transaction_hash" -> fieldStrategy.byteaOptional(_ => _.transaction_hash),
+        "synchronizer_id" -> fieldStrategy.synchronizerId(_.synchronizer_id),
+        "message_uuid" -> fieldStrategy.stringOptional(_.message_uuid),
+        "is_transaction" -> fieldStrategy.boolean(_.is_transaction),
+        "trace_context" -> fieldStrategy.bytea(_.trace_context),
+        "traffic_cost" -> fieldStrategy.bigint(_.traffic_cost),
+        "transaction_hash" -> fieldStrategy.byteaOptional(_.transaction_hash),
       )
 
     val stringInterningTable: Table[DbDto.StringInterningDto] =
       fieldStrategy.insert("lapi_string_interning")(
-        "internal_id" -> fieldStrategy.int(_ => _.internalId),
-        "external_string" -> fieldStrategy.string(_ => _.externalString),
+        "internal_id" -> fieldStrategy.int(_.internalId),
+        "external_string" -> fieldStrategy.string(_.externalString),
       )
 
     val transactionMeta: Table[DbDto.TransactionMeta] =
       fieldStrategy.insert("lapi_update_meta")(
-        "update_id" -> fieldStrategy.bytea(_ => _.update_id),
-        "event_offset" -> fieldStrategy.bigint(_ => _.event_offset),
-        "publication_time" -> fieldStrategy.bigint(_ => _.publication_time),
-        "record_time" -> fieldStrategy.bigint(_ => _.record_time),
-        "synchronizer_id" -> fieldStrategy.int(stringInterning =>
-          dbDto => stringInterning.synchronizerId.internalize(dbDto.synchronizer_id)
-        ),
-        "event_sequential_id_first" -> fieldStrategy.bigint(_ => _.event_sequential_id_first),
-        "event_sequential_id_last" -> fieldStrategy.bigint(_ => _.event_sequential_id_last),
-        "transaction_hash" -> fieldStrategy.byteaOptional(_ => _.transaction_hash),
+        "update_id" -> fieldStrategy.bytea(_.update_id),
+        "event_offset" -> fieldStrategy.bigint(_.event_offset),
+        "publication_time" -> fieldStrategy.bigint(_.publication_time),
+        "record_time" -> fieldStrategy.bigint(_.record_time),
+        "synchronizer_id" -> fieldStrategy.synchronizerId(_.synchronizer_id),
+        "event_sequential_id_first" -> fieldStrategy.bigint(_.event_sequential_id_first),
+        "event_sequential_id_last" -> fieldStrategy.bigint(_.event_sequential_id_last),
+        "transaction_hash" -> fieldStrategy.byteaOptional(_.transaction_hash),
       )
 
     val acsCommitments: Table[DbDto.AcsCommitment] =
       fieldStrategy.insert("lapi_events_acs_commitments")(
-        "event_sequential_id" -> fieldStrategy.bigint(_ => _.event_sequential_id),
-        "event_offset" -> fieldStrategy.bigint(_ => _.event_offset),
-        "update_id" -> fieldStrategy.bytea(_ => _.update_id),
-        "synchronizer_id" -> fieldStrategy.int(stringInterning =>
-          dbDto => stringInterning.synchronizerId.internalize(dbDto.synchronizer_id)
-        ),
-        "record_time" -> fieldStrategy.bigint(_ => _.record_time),
-        "payload" -> fieldStrategy.bytea(_ => _.payload),
-        "trace_context" -> fieldStrategy.bytea(_ => _.trace_context),
+        "event_sequential_id" -> fieldStrategy.bigint(_.event_sequential_id),
+        "event_offset" -> fieldStrategy.bigint(_.event_offset),
+        "update_id" -> fieldStrategy.bytea(_.update_id),
+        "synchronizer_id" -> fieldStrategy.synchronizerId(_.synchronizer_id),
+        "record_time" -> fieldStrategy.bigint(_.record_time),
+        "payload" -> fieldStrategy.bytea(_.payload),
+        "trace_context" -> fieldStrategy.bytea(_.trace_context),
       )
 
     val executes: Seq[Array[Array[?]] => Connection => Unit] = List(
@@ -429,33 +420,26 @@ private[backend] object AppendOnlySchema {
     )
 
     new Schema[DbDto] {
-      override def prepareData(
-          in: Vector[DbDto],
-          stringInterning: StringInterning,
-      ): Array[Array[Array[?]]] = {
+      override def prepareData(in: Vector[DbDto]): Array[Array[Array[?]]] = {
         def collectWithFilter[T <: DbDto: ClassTag](filter: T => Boolean): Vector[T] =
           in.collect { case dbDto: T if filter(dbDto) => dbDto }
         def collect[T <: DbDto: ClassTag]: Vector[T] = collectWithFilter[T](_ => true)
         import DbDto.*
         Array(
-          eventActivate.prepareData(collect[EventActivate], stringInterning),
-          idFilterActivateStakeholder
-            .prepareData(collect[IdFilterActivateStakeholder], stringInterning),
-          idFilterActivateWitness.prepareData(collect[IdFilterActivateWitness], stringInterning),
-          eventDeactivate.prepareData(collect[EventDeactivate], stringInterning),
-          idFilterDeactivateStakeholder
-            .prepareData(collect[IdFilterDeactivateStakeholder], stringInterning),
-          idFilterDeactivateWitness
-            .prepareData(collect[IdFilterDeactivateWitness], stringInterning),
-          eventVariousWitnessed.prepareData(collect[EventVariousWitnessed], stringInterning),
-          idFilterVariousWitness.prepareData(collect[IdFilterVariousWitness], stringInterning),
-          partyToParticipant.prepareData(collect[EventPartyToParticipant], stringInterning),
-          genericTopologyEvent
-            .prepareData(collect[GenericTopologyEvent], stringInterning),
-          commandCompletions.prepareData(collect[CommandCompletion], stringInterning),
-          stringInterningTable.prepareData(collect[StringInterningDto], stringInterning),
-          transactionMeta.prepareData(collect[TransactionMeta], stringInterning),
-          acsCommitments.prepareData(collect[AcsCommitment], stringInterning),
+          eventActivate.prepareData(collect[EventActivate]),
+          idFilterActivateStakeholder.prepareData(collect[IdFilterActivateStakeholder]),
+          idFilterActivateWitness.prepareData(collect[IdFilterActivateWitness]),
+          eventDeactivate.prepareData(collect[EventDeactivate]),
+          idFilterDeactivateStakeholder.prepareData(collect[IdFilterDeactivateStakeholder]),
+          idFilterDeactivateWitness.prepareData(collect[IdFilterDeactivateWitness]),
+          eventVariousWitnessed.prepareData(collect[EventVariousWitnessed]),
+          idFilterVariousWitness.prepareData(collect[IdFilterVariousWitness]),
+          partyToParticipant.prepareData(collect[EventPartyToParticipant]),
+          genericTopologyEvent.prepareData(collect[GenericTopologyEvent]),
+          commandCompletions.prepareData(collect[CommandCompletion]),
+          stringInterningTable.prepareData(collect[StringInterningDto]),
+          transactionMeta.prepareData(collect[TransactionMeta]),
+          acsCommitments.prepareData(collect[AcsCommitment]),
         )
       }
 

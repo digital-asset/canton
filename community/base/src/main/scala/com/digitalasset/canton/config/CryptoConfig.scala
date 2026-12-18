@@ -4,6 +4,7 @@
 package com.digitalasset.canton.config
 
 import com.digitalasset.canton.crypto.{
+  CryptoSpec,
   EncryptionAlgorithmSpec,
   EncryptionKeySpec,
   HashAlgorithm,
@@ -14,8 +15,14 @@ import com.digitalasset.canton.crypto.{
 }
 import com.digitalasset.nonempty.NonEmpty
 
-final case class CryptoProviderScheme[S](default: S, supported: NonEmpty[Set[S]]) {
+final case class CryptoProviderScheme[S <: CryptoSpec](default: S, supported: NonEmpty[Set[S]]) {
   require(supported.contains(default))
+
+  /** The supported schemes that are experimental. */
+  def experimental: Set[S] = supported.filter(_.experimental)
+
+  /** The supported schemes that are post-quantum cryptography (PQC) schemes. */
+  def pqc: Set[S] = supported.filter(_.pqc)
 }
 
 /** Configures the optional default and allowed schemes of kind S.

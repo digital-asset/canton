@@ -10,7 +10,7 @@ import com.digitalasset.canton.metrics.CommonMockMetrics
 import com.digitalasset.canton.store.db.DbStorageSetup
 import com.digitalasset.canton.store.db.DbStorageSetup.DbBasicConfig
 import com.digitalasset.canton.time.SimClock
-import com.digitalasset.canton.{BaseTest, CloseableTest, HasExecutionContext}
+import com.digitalasset.canton.{BaseTest, CloseableTest, HasExecutionContext, RequiresPostgresSuite}
 import org.scalatest.wordspec.AsyncWordSpec
 
 trait DbStorageSingleTest
@@ -107,7 +107,7 @@ trait DbStorageSingleTest
 
 }
 
-class DbStorageSingleTestPostgres extends DbStorageSingleTest {
+class DbStorageSingleTestPostgres extends DbStorageSingleTest with RequiresPostgresSuite {
 
   private lazy val setup = DbStorageSetup.postgres(loggerFactory)
 

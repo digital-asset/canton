@@ -7,6 +7,8 @@ import com.auth0.jwk.Jwk as Auth0Jwk
 import com.digitalasset.canton.crypto.provider.jce.JceSecurityProvider
 import io.circe.Json
 import io.circe.parser.parse
+import org.bouncycastle.asn1.nist.NISTObjectIdentifiers
+import org.bouncycastle.asn1.x509.{AlgorithmIdentifier, SubjectPublicKeyInfo}
 import org.bouncycastle.jce.ECNamedCurveTable
 import org.bouncycastle.jce.spec.ECNamedCurveSpec
 
@@ -17,6 +19,7 @@ import java.security.spec.{
   EdECPoint,
   EdECPublicKeySpec,
   NamedParameterSpec,
+  X509EncodedKeySpec,
 }
 import java.security.{KeyFactory, PublicKey as JavaPublicKey}
 import java.util.{Base64, List as JavaList, Map as JavaMap}
@@ -44,6 +47,7 @@ object JwksTestHelper {
     values.get("alg").flatMap(_.asString) match {
       case Some("EdDSA") => new EcCurve25519Jwk(values)
       case Some("ES256K") => new EcSecp256k1Jwk(values)
+      case Some("ML-DSA-65") => new MlDsa65Jwk(values)
       case Some(_) =>
         Auth0Jwk.fromValues(values.flatMap { case (k, v) =>
           // Note that we currently only support strings here.  If we ever produce
@@ -137,6 +141,38 @@ object JwksTestHelper {
       val keySpec = new ECPublicKeySpec(point, curveSpec)
       val keyFactory = KeyFactory.getInstance("EC", JceSecurityProvider.bouncyCastleProvider)
       keyFactory.generatePublic(keySpec)
+    }
+  }
+
+  /** See the comment for EcCurve25519Jwk. ML-DSA-65 JWKs
+    * (<https://datatracker.ietf.org/doc/html/rfc9964>) put the raw public key in "pub", which we
+    * then wrap in an X.509 SubjectPublicKeyInfo so BouncyCastle recognizes it.
+    */
+  @SuppressWarnings(Array("org.wartremover.warts.Null"))
+  private class MlDsa65Jwk(values: Map[String, Json])
+      extends Auth0Jwk(
+        getOrNull(values, "kid"), // id
+        getOrNull(values, "kty"), // type
+        getOrNull(values, "alg"), // algorithm
+        getOrNull(values, "use"), // usage
+        (null: JavaList[String]), // operations
+        (null: String), // certificateUrl
+        (null: JavaList[String]), // certificateChain
+        (null: String), // certificateThumbprint
+        (Map[String, Object](
+          "pub" -> getOrNull(values, "pub")
+        ).asJava: JavaMap[String, Object]), // additionalAttributes
+      ) {
+
+    override def getPublicKey(): JavaPublicKey = {
+      val raw = Base64.getUrlDecoder.decode(getOrNull(values, "pub"))
+      val spki = new SubjectPublicKeyInfo(
+        new AlgorithmIdentifier(NISTObjectIdentifiers.id_ml_dsa_65),
+        raw,
+      )
+      val keyFactory =
+        KeyFactory.getInstance("ML-DSA-65", JceSecurityProvider.bouncyCastleProvider)
+      keyFactory.generatePublic(new X509EncodedKeySpec(spki.getEncoded))
     }
   }
 }

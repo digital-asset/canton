@@ -7,7 +7,7 @@ import com.digitalasset.canton.ProtoDeserializationError
 import com.digitalasset.canton.admin.api.client.data.NodeStatus.*
 import com.digitalasset.canton.admin.mediator.v30 as mediatorV30
 import com.digitalasset.canton.config.RequireTypes.Port
-import com.digitalasset.canton.logging.pretty.Pretty
+import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrintingCompanion}
 import com.digitalasset.canton.serialization.ProtoConverter
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.topology.{PhysicalSynchronizerId, UniqueIdentifier}
@@ -27,22 +27,24 @@ final case class MediatorStatus(
     protocolVersion: ProtocolVersion,
 ) extends NodeStatus.Status {
 
-  override protected def pretty: Pretty[MediatorStatus] =
-    prettyOfString(_ =>
-      Seq(
-        s"Node uid: ${uid.toProtoPrimitive}",
-        s"Synchronizer id: ${synchronizerId.toProtoPrimitive}",
-        show"Uptime: $uptime",
-        s"Ports: ${portsString(ports)}",
-        s"Active: $active",
-        s"Components: ${multiline(components.map(_.toString))}",
-        s"Version: $version",
-        s"Protocol version: $protocolVersion",
-      ).mkString(System.lineSeparator())
-    )
+  override def prettyCompanion: PrettyPrintingCompanion[MediatorStatus] = MediatorStatus
 }
 
-object MediatorStatus {
+object MediatorStatus extends PrettyPrintingCompanion[MediatorStatus] {
+  override protected val pretty: Pretty[MediatorStatus] =
+    prettyOfString(status =>
+      Seq(
+        s"Node uid: ${status.uid.toProtoPrimitive}",
+        s"Synchronizer id: ${status.synchronizerId.toProtoPrimitive}",
+        show"Uptime: ${status.uptime}",
+        s"Ports: ${portsString(status.ports)}",
+        s"Active: ${status.active}",
+        s"Components: ${multiline(status.components.map(_.toString))}",
+        s"Version: ${status.version}",
+        s"Protocol version: ${status.protocolVersion}",
+      ).mkString(System.lineSeparator())
+    )
+
   def fromProtoV30(
       proto: mediatorV30.MediatorStatusResponse
   ): ParsingResult[NodeStatus[MediatorStatus]] =

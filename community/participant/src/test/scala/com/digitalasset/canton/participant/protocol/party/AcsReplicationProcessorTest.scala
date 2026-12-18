@@ -8,10 +8,11 @@ import cats.implicits.toTraverseOps
 import cats.syntax.either.*
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, NonNegativeLong, PositiveInt}
-import com.digitalasset.canton.crypto.*
 import com.digitalasset.canton.crypto.SignatureCheckError.InvalidSignature
 import com.digitalasset.canton.crypto.provider.symbolic.SymbolicPureCrypto
+import com.digitalasset.canton.crypto.{TestSignatures, *}
 import com.digitalasset.canton.data.{CantonTimestamp, ContractReassignment}
+import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.ledger.participant.state.SynchronizerUpdate
 import com.digitalasset.canton.lifecycle.*
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
@@ -20,7 +21,7 @@ import com.digitalasset.canton.participant.admin.data.{ActiveContract, RepairCon
 import com.digitalasset.canton.participant.admin.party.AcsReplicationTestInterceptor
 import com.digitalasset.canton.participant.admin.party.acsreplication.AcsReplicationStatus
 import com.digitalasset.canton.participant.admin.party.acsreplication.AcsReplicationStatus.AcsReplicationParameters
-import com.digitalasset.canton.participant.config.AlphaAcsReplicationTargetConfig
+import com.digitalasset.canton.participant.config.AcsReplicationTargetConfig
 import com.digitalasset.canton.participant.event.RecordOrderPublisher
 import com.digitalasset.canton.participant.protocol.conflictdetection.RequestTracker
 import com.digitalasset.canton.participant.protocol.party.acsreplication.{
@@ -66,7 +67,7 @@ sealed trait AcsReplicationProcessorTestBaseWithFixture
     with CreatesActiveContracts {
   override protected val testSymbolicCrypto = new SymbolicPureCrypto()
   protected val contractsToRequestEachTime: PositiveInt =
-    AlphaAcsReplicationTargetConfig().acsBatchSize
+    AcsReplicationTargetConfig().acsBatchSize
 
   class Env(cryptoClientO: Option[SynchronizerCryptoClient] = None) extends FlagCloseableAsync {
     override val timeouts: ProcessingTimeout =
@@ -81,6 +82,7 @@ sealed trait AcsReplicationProcessorTestBaseWithFixture
     var tpProceedOrWait: AcsReplicationTestInterceptor.ProceedOrWait =
       AcsReplicationTestInterceptor.Proceed
     var tpSendErrorOverrides: Map[String, String] = Map.empty
+    val errorsReported = mutable.Buffer[String]()
     var contractsReceived: Map[LfContractId, ReassignmentCounter] = Map.empty
     var persistContractMaybeInjectedError: EitherT[FutureUnlessShutdown, String, Unit] =
       EitherTUtil.unitUS
@@ -193,10 +195,13 @@ sealed trait AcsReplicationProcessorTestBaseWithFixture
         sourceParticipantId = sourceParticipantId,
         agreedAt = CantonTimestamp.Epoch,
         replicationProgressState = replicationProgressState,
-        onError = logger.info(_),
+        onError = { error =>
+          logger.info(error)
+          errorsReported.append(error).discard
+        },
         onDisconnect = logger.info(_)(_),
         acsReplicationContractHandler = acsTransferContractHandler,
-        config = AlphaAcsReplicationTargetConfig(disableAcsDigestSourceSignatureValidation =
+        config = AcsReplicationTargetConfig(disableAcsDigestSourceSignatureValidation =
           cryptoClientO.isEmpty
         ),
         futureSupervisor = futureSupervisor,
@@ -296,7 +301,7 @@ sealed trait AcsReplicationProcessorTestBaseWithFixture
         AcsReplicationSourceParticipantMessage.EndOfAcs(
           acsDigest,
           acsDigest.toByteString,
-          Signature.noSignature,
+          TestSignatures.noSignature,
         ),
         testedProtocolVersion,
       ).toByteString
@@ -383,7 +388,7 @@ final class AcsReplicationProcessorTest extends AcsReplicationProcessorTestBaseW
   "TargetParticipantPartyReplicationProcessor" when {
 
     "observing valid interaction" should {
-      "initialize" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel inUS { env =>
+      "initialize" onlyRunWithOrGreaterThan ProtocolVersion.v38 inUS { env =>
         import env.*
         for {
           _ <- execUntilDone(tp, "initialize tp")(_.onConnected())
@@ -401,7 +406,7 @@ final class AcsReplicationProcessorTest extends AcsReplicationProcessorTestBaseW
         }
       }
 
-      "handle empty ACS" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel inUS { env =>
+      "handle empty ACS" onlyRunWithOrGreaterThan ProtocolVersion.v38 inUS { env =>
         import env.*
         for {
           _ <- execUntilDone(tp, "initialize tp")(_.onConnected())
@@ -412,29 +417,28 @@ final class AcsReplicationProcessorTest extends AcsReplicationProcessorTestBaseW
         } yield tp.hasChannelCompleted shouldBe true
       }
 
-      "handle single ACS batch" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel inUS {
-        env =>
-          import env.*
-          val firstBatchSize = contractsToRequestEachTime
-          for {
-            _ <- execUntilDone(tp, "initialize tp")(_.onConnected())
-            acs = createAcs(firstBatchSize)
-            _ = { env.contractsReceived = contractIdsWithCounters(acs) }
-            acsBatch = createAcsBatch(acs)
-            _ <- execUntilDone(tp, "receive acs batch")(
-              _.handlePayload(acsBatch)
-            )
-            _ <- execUntilDone(tp, "end of acs")(_.handlePayload(endOfAcs))
-            _ = execUntilDone(tp)(_.progressAcsReplication())
-          } yield {
-            tp.hasChannelCompleted shouldBe true
-            tp.replicatedContractsCount shouldBe firstBatchSize.toNonNegative
-          }
+      "handle single ACS batch" onlyRunWithOrGreaterThan ProtocolVersion.v38 inUS { env =>
+        import env.*
+        val firstBatchSize = contractsToRequestEachTime
+        for {
+          _ <- execUntilDone(tp, "initialize tp")(_.onConnected())
+          acs = createAcs(firstBatchSize)
+          _ = { env.contractsReceived = contractIdsWithCounters(acs) }
+          acsBatch = createAcsBatch(acs)
+          _ <- execUntilDone(tp, "receive acs batch")(
+            _.handlePayload(acsBatch)
+          )
+          _ <- execUntilDone(tp, "end of acs")(_.handlePayload(endOfAcs))
+          _ = execUntilDone(tp)(_.progressAcsReplication())
+        } yield {
+          tp.hasChannelCompleted shouldBe true
+          tp.replicatedContractsCount shouldBe firstBatchSize.toNonNegative
+        }
       }
     }
 
     "encountering invalid messages from source participant (SP)" should {
-      "complain if SP sends malformed message" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel inUS {
+      "complain if SP sends malformed message" onlyRunWithOrGreaterThan ProtocolVersion.v38 inUS {
         env =>
           import env.*
           for {
@@ -446,7 +450,7 @@ final class AcsReplicationProcessorTest extends AcsReplicationProcessorTestBaseW
           }
       }
 
-      "complain if SP sends message before channel initialization" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel inUS {
+      "complain if SP sends message before channel initialization" onlyRunWithOrGreaterThan ProtocolVersion.v38 inUS {
         env =>
           import env.*
           for {
@@ -460,7 +464,7 @@ final class AcsReplicationProcessorTest extends AcsReplicationProcessorTestBaseW
           }
       }
 
-      "complain if SP sends more contract batches than requested" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel inUS {
+      "complain if SP sends more contract batches than requested" onlyRunWithOrGreaterThan ProtocolVersion.v38 inUS {
         env =>
           import env.*
           val batchSize = contractsToRequestEachTime
@@ -480,7 +484,7 @@ final class AcsReplicationProcessorTest extends AcsReplicationProcessorTestBaseW
           }
       }
 
-      "complain if SP sends more contracts than requested" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel inUS {
+      "complain if SP sends more contracts than requested" onlyRunWithOrGreaterThan ProtocolVersion.v38 inUS {
         env =>
           import env.*
           val batchSizeTooLarge = contractsToRequestEachTime.increment.value
@@ -498,7 +502,7 @@ final class AcsReplicationProcessorTest extends AcsReplicationProcessorTestBaseW
           }
       }
 
-      "complain if SP sends another message after EndOfACS" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel inUS {
+      "complain if SP sends another message after EndOfACS" onlyRunWithOrGreaterThan ProtocolVersion.v38 inUS {
         env =>
           import env.*
           for {
@@ -514,19 +518,53 @@ final class AcsReplicationProcessorTest extends AcsReplicationProcessorTestBaseW
       }
     }
 
-    "encountering local problems on target participant (TP)" should {
-      "fail double initialize" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel inUS {
+    "receiving an error from source participant (SP)" should {
+      def sourceError(reason: String): ByteString =
+        AcsReplicationSourceParticipantMessage(
+          AcsReplicationSourceParticipantMessage.Error(reason),
+          testedProtocolVersion,
+        ).toByteString
+
+      "fail with the reason without ending the channel" onlyRunWithOrGreaterThan ProtocolVersion.v38 inUS {
         env =>
           import env.*
           for {
-            _ <- valueOrFail(tp.onConnected())("initialize tp")
-            err <- leftOrFail(tp.onConnected())("double initialize tp")
+            _ <- execUntilDone(tp, "initialize tp")(_.onConnected())
+            _ <- execUntilDone(tp, "receive error")(
+              _.handlePayload(sourceError("contract is too large\nfor the channel"))
+            )
           } yield {
-            err shouldBe "Channel already connected"
+            errorsReported.toSeq shouldBe Seq(
+              s"Source participant ${DefaultTestIdentities.participant1} cannot send the ACS: contract is too large for the channel"
+            )
+            // The SP ends the channel, so the TP sends no error.
+            tp.hasChannelCompleted shouldBe false
           }
       }
 
-      "log upon problem sending message to SP" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel inUS {
+      "ignore it after the end of the ACS" onlyRunWithOrGreaterThan ProtocolVersion.v38 inUS {
+        env =>
+          import env.*
+          for {
+            _ <- execUntilDone(tp, "initialize tp")(_.onConnected())
+            _ <- execUntilDone(tp, "end of acs")(_.handlePayload(endOfAcs))
+            _ <- execUntilDone(tp, "receive error")(_.handlePayload(sourceError("late error")))
+          } yield errorsReported shouldBe empty
+      }
+    }
+
+    "encountering local problems on target participant (TP)" should {
+      "fail double initialize" onlyRunWithOrGreaterThan ProtocolVersion.v38 inUS { env =>
+        import env.*
+        for {
+          _ <- valueOrFail(tp.onConnected())("initialize tp")
+          err <- leftOrFail(tp.onConnected())("double initialize tp")
+        } yield {
+          err shouldBe "Channel already connected"
+        }
+      }
+
+      "log upon problem sending message to SP" onlyRunWithOrGreaterThan ProtocolVersion.v38 inUS {
         env =>
           import env.*
           // Fail TP send on the second message to request more contracts
@@ -549,7 +587,7 @@ final class AcsReplicationProcessorTest extends AcsReplicationProcessorTestBaseW
           )
       }
 
-      "log upon send completed notification failure" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel inUS {
+      "log upon send completed notification failure" onlyRunWithOrGreaterThan ProtocolVersion.v38 inUS {
         env =>
           import env.*
           tpSendErrorOverrides = Map(s"completed" -> "simulated complete error")
@@ -565,7 +603,7 @@ final class AcsReplicationProcessorTest extends AcsReplicationProcessorTestBaseW
           )
       }
 
-      "error when unable to persist contracts" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel inUS {
+      "error when unable to persist contracts" onlyRunWithOrGreaterThan ProtocolVersion.v38 inUS {
         env =>
           import env.*
 
@@ -581,6 +619,26 @@ final class AcsReplicationProcessorTest extends AcsReplicationProcessorTestBaseW
             err should include regex "Failed to persist contracts:.* simulated persist contracts error"
             // channel completed because of error
             tp.hasChannelCompleted shouldBe true
+          }
+      }
+
+      "not report error of operation racing with a disconnect" onlyRunWithOrGreaterThan ProtocolVersion.v38 inUS {
+        env =>
+          import env.*
+
+          persistContractMaybeInjectedError =
+            EitherT.fromEither[FutureUnlessShutdown](Left("simulated persist contracts error"))
+
+          for {
+            _ <- execUntilDone(tp, "initialize tp")(_.onConnected())
+            // Simulate a disconnect, e.g. due to a network disruption, before the SP payload is handled.
+            _ = tp.onDisconnected(Left("simulated disconnect"))
+            _ <- leftOrFail(tp.handlePayload(createAcsBatch(PositiveInt.one)))(
+              "fail after disconnect"
+            )
+          } yield {
+            // The error is not reported to the SP, as ACS replication resumes upon reconnect.
+            tp.hasChannelCompleted shouldBe false
           }
       }
     }
@@ -608,7 +666,7 @@ final class AcsReplicationProcessorBadSourceParticipantSignatureTest
       )(anyTraceContext)
     ).thenReturn(
       EitherT.leftT[FutureUnlessShutdown, Unit](
-        InvalidSignature(Signature.noSignature, ByteString.empty(), "signature mismatch")
+        InvalidSignature(TestSignatures.noSignature, ByteString.empty(), "signature mismatch")
       )
     )
 
@@ -623,7 +681,7 @@ final class AcsReplicationProcessorBadSourceParticipantSignatureTest
 
   "TargetParticipantPartyReplicationProcessor" when {
 
-    "complain if SP signs ACS digest with invalid signature" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel inUS {
+    "complain if SP signs ACS digest with invalid signature" onlyRunWithOrGreaterThan ProtocolVersion.v38 inUS {
       env =>
         import env.*
         val firstBatchSize = contractsToRequestEachTime

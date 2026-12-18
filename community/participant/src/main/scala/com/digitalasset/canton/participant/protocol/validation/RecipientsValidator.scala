@@ -24,6 +24,7 @@ import com.digitalasset.canton.topology.client.PartyTopologySnapshotClient
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.ErrorUtil
 import com.digitalasset.canton.util.collection.IterableUtil
+import com.digitalasset.canton.version.ProtocolVersion
 import com.digitalasset.nonempty.NonEmpty
 
 import scala.collection.mutable
@@ -32,12 +33,19 @@ import scala.concurrent.ExecutionContext
 class RecipientsValidator[I](
     viewOfInput: I => ViewTree,
     recipientsOfInput: I => Recipients,
+    protocolVersion: ProtocolVersion,
     protected override val loggerFactory: NamedLoggerFactory,
 )(implicit
     executionContext: ExecutionContext
 ) extends NamedLogging {
 
   import RecipientsValidator.*
+
+  /** From PV`transparency`+, several envelopes may carry copies of the same view with different
+    * recipients, so each copy is checked on its own.
+    */
+  private val checkPerCopy: Boolean =
+    protocolVersion >= ProtocolVersion.transparencyAndCiphertextId
 
   /** Checks the recipients of all inputs and discards inputs corresponding to views with invalid
     * recipients. Also reports a security alert on invalid recipients.
@@ -46,8 +54,27 @@ class RecipientsValidator[I](
     * valid, and if consensus cannot be established, then the input is discarded. So an input may
     * even be discarded, if its recipients are valid (but not every recipient knows about this).
     *
-    * A view v will be kept iff there is a path rp through the recipients tree (ordered leaf to
-    * root) such that the following conditions hold:
+    * From PV`transparency`+, each input (i.e., each copy of a view, as several envelopes may carry
+    * the same view with different recipients) is checked on its own. An input for a view v will be
+    * kept iff:
+    *
+    *   1. Every informee of v and of every descendant of v is hosted by an active participant. If
+    *      transparency checks are enabled, the view decrypter already discards views violating
+    *      this, so the condition is redundant. We keep it for synchronizers without transparency
+    *      checks. TODO(#38137): Remove this condition if transparency checks are enabled.
+    *   1. There is a path rp through the recipients tree of the input (ordered leaf to root) such
+    *      that for v and every ancestor v2 of v at distance d from v, every informee participant of
+    *      v2 is declared at element d+1 in rp.
+    *
+    * If Condition 2 fails on every path, then for each path let its bad position be the bottom-most
+    * position where it fails, and let a be the top-most (i.e., shortest) of these. The path
+    * achieving it may not be unique, but a is: all candidates lie on the path from v to the root,
+    * and are thus determined by their length. If a is the position of v itself, the input is
+    * discarded. Otherwise, a is a strict ancestor of v and the input is kept, but tagged with a: it
+    * may only be used to rebuild views strictly below.
+    *
+    * Before PV`transparency`, a view v will be kept iff there is a path rp through the recipients
+    * tree (ordered leaf to root) such that the following conditions hold:
     *
     *   1. Every informee of the view is hosted by an active participant.
     *   1. Every informee participant of the view v is declared as a recipient of v in the first
@@ -78,7 +105,9 @@ class RecipientsValidator[I](
     * of the logs.
     *
     * @return
-    *   errors for the incorrect recipients and inputs with valid recipients
+    *   errors for the incorrect recipients and the retained inputs. Each retained input comes with
+    *   the position strictly below which it may be used
+    *   ([[com.digitalasset.canton.data.ViewPosition.root]] if valid everywhere).
     * @throws java.lang.IllegalArgumentException
     *   if the views corresponding to inputs have different root hashes
     */
@@ -89,7 +118,7 @@ class RecipientsValidator[I](
       submissionSnapshotO: Option[PartyTopologySnapshotClient],
   )(implicit
       traceContext: TraceContext
-  ): FutureUnlessShutdown[(Seq[WrongRecipientsBase], Seq[I])] = {
+  ): FutureUnlessShutdown[(Seq[WrongRecipientsBase], Seq[(I, ViewPosition)])] = {
     def handleAsMalicious(
         errors: RecipientsValidatorErrors,
         wrongRecipients: Seq[WrongRecipients],
@@ -164,7 +193,9 @@ class RecipientsValidator[I](
       snapshot: PartyTopologySnapshotClient,
   )(implicit
       traceContext: TraceContext
-  ): FutureUnlessShutdown[(Seq[WrongRecipients], Seq[I], RecipientsValidatorErrors)] = {
+  ): FutureUnlessShutdown[
+    (Seq[WrongRecipients], Seq[(I, ViewPosition)], RecipientsValidatorErrors)
+  ] = {
 
     // Used to accumulate all the errors to report later.
     // Each error also has an associated flag indicating whether it may be due to a topology change.
@@ -179,53 +210,92 @@ class RecipientsValidator[I](
     for {
       informeeParticipantsOfPositionAndParty <-
         computeInformeeParticipantsOfPositionAndParty(inputs, snapshot)
-
     } yield {
       val context = Context(requestId, informeeParticipantsOfPositionAndParty)
 
-      // Check Condition 1, i.e., detect inputs where the view has an informee without an active participant
+      // Check Condition 1, i.e., detect views with an informee without an active participant.
       val inactivePartyPositions = computeInactivePartyPositions(context)
+      inactivePartyPositions.foreach(p =>
+        errorBuilder += Error(p.error, p.mayBeDueToTopologyChange)
+      )
 
-      // This checks Condition 2 and 3.
-      val invalidRecipientPositions =
-        inputs.mapFilter(input =>
-          checkRecipientsTree(
-            context,
-            viewOfInput(input).viewPosition,
-            recipientsOfInput(input),
-            errorBuilder,
-          )
+      // Inactive parties are a property of the view itself, not of the envelope it arrived in, so
+      // such views are dropped together with their ancestors, for all copies, regardless of their
+      // recipients. So we do not check their recipients.
+      val inactiveViewPositions = inactivePartyPositions.map(_.viewPosition)
+      val (inactiveInputs, activeInputs) =
+        inputs.partition(hasBadPositionAtOrBelow(_, inactiveViewPositions))
+
+      // Check the recipients conditions: Condition 2 from PV`transparency`+,
+      // Conditions 2 and 3 before.
+      val inputsWithInvalidRecipients = activeInputs.map(input =>
+        input -> checkRecipientsTree(
+          context,
+          viewOfInput(input).viewPosition,
+          recipientsOfInput(input),
+          errorBuilder,
         )
-
-      val badViewPositions = (invalidRecipientPositions ++ inactivePartyPositions).map {
-        case BadViewPosition(badViewPosition, error, mayBeDueToTopologyChange) =>
-          // Collect all the errors from the bad positions
-          errorBuilder += Error(error, mayBeDueToTopologyChange)
-          badViewPosition
+      )
+      inputsWithInvalidRecipients.foreach { case (_, invalidRecipientsO) =>
+        invalidRecipientsO.foreach(p => errorBuilder += Error(p.error, p.mayBeDueToTopologyChange))
       }
 
-      // Check Condition 4, i.e., remove inputs that have a bad view position as descendant.
-      val (wrongRecipients, goodInputs) = inputs.partitionMap { input =>
-        val viewTree = viewOfInput(input)
-
-        val isGood = badViewPositions.forall(badViewPosition =>
-          !ViewPosition.isDescendant(badViewPosition, viewTree.viewPosition)
-        )
-
-        Either.cond(
-          isGood,
-          input,
-          WrongRecipients(viewTree),
-        )
-      }
+      val (wrongRecipients, goodInputs) =
+        if (checkPerCopy) partitionPerCopy(inputsWithInvalidRecipients)
+        else partitionShared(inputsWithInvalidRecipients)
 
       val errorsToReport = new RecipientsValidatorErrors(errorBuilder.result())
 
-      (wrongRecipients, goodInputs, errorsToReport)
+      (
+        inactiveInputs.map(i => WrongRecipients(viewOfInput(i))) ++ wrongRecipients,
+        goodInputs,
+        errorsToReport,
+      )
     }
   }
 
-  class RecipientsValidatorErrors(private val errors: Seq[Error]) {
+  /** Before PV`transparency`: a view with wrong recipients is dropped together with all its
+    * ancestors, for all copies.
+    */
+  private def partitionShared(
+      inputsWithInvalidRecipients: Seq[(I, Option[BadViewPosition])]
+  ): (Seq[WrongRecipients], Seq[(I, ViewPosition)]) = {
+    val badViewPositions = inputsWithInvalidRecipients.flatMap { case (_, invalidRecipientsO) =>
+      invalidRecipientsO.map(_.viewPosition)
+    }
+    inputsWithInvalidRecipients.partitionMap[WrongRecipients, (I, ViewPosition)] {
+      case (input, _) =>
+        Either.cond(
+          !hasBadPositionAtOrBelow(input, badViewPositions),
+          input -> ViewPosition.root,
+          WrongRecipients(viewOfInput(input)),
+        )
+    }
+  }
+
+  /** From PV`transparency`+: wrong recipients affect only this copy. If the bad position is the
+    * view itself, the copy is dropped; if it is a strict ancestor, the copy is kept but valid only
+    * strictly below it.
+    */
+  @SuppressWarnings(Array("org.wartremover.warts.Equals"))
+  private def partitionPerCopy(
+      inputsWithInvalidRecipients: Seq[(I, Option[BadViewPosition])]
+  ): (Seq[WrongRecipients], Seq[(I, ViewPosition)]) =
+    inputsWithInvalidRecipients.partitionMap[WrongRecipients, (I, ViewPosition)] {
+      case (input, invalidRecipientsO) =>
+        val viewTree = viewOfInput(input)
+        invalidRecipientsO.map(_.viewPosition) match {
+          case None => Right(input -> ViewPosition.root)
+          case Some(badPosition) if badPosition == viewTree.viewPosition =>
+            Left(WrongRecipients(viewTree))
+          case Some(ancestorPosition) => Right(input -> ancestorPosition)
+        }
+    }
+
+  private def hasBadPositionAtOrBelow(input: I, badViewPositions: Seq[ViewPosition]): Boolean =
+    badViewPositions.exists(ViewPosition.isDescendant(_, viewOfInput(input).viewPosition))
+
+  private class RecipientsValidatorErrors(private val errors: Seq[Error]) {
     lazy val isEmpty: Boolean = errors.isEmpty
 
     lazy val mayBeDueToTopologyChange: Boolean = errors.forall(_.mayBeDueToTopologyChange)
@@ -293,13 +363,13 @@ class RecipientsValidator[I](
     }
   }
 
-  /** Yields the closest (i.e. bottom-most) ancestor of a view (if any) that needs to be discarded
-    * due to incorrect recipients in `recipients`. Also reports a security alert on any detected
-    * violation of transparency or privacy.
+  /** Yields the closest (i.e. bottom-most) ancestor of a view (if any) with incorrect recipients in
+    * `recipients`. Also reports a security alert on any detected violation of transparency or
+    * privacy.
     *
-    * A view needs to be discarded if and only if it needs to be discarded due to incorrect
-    * recipients on all paths in `recipients`. Conversely, if a view has correct recipients on a
-    * single path in `recipients`, it should be kept.
+    * A view needs to be discarded if and only if it has incorrect recipients on all paths in
+    * `recipients`. Conversely, if a view has correct recipients on a single path in `recipients`,
+    * it should be kept.
     *
     * @param context
     *   precomputed information
@@ -308,7 +378,7 @@ class RecipientsValidator[I](
     * @param recipients
     *   the declared recipients for the view at mainViewPosition
     * @return
-    *   the position of the view to be discarded (if any)
+    *   the position with incorrect recipients (if any)
     */
   private def checkRecipientsTree(
       context: Context,
@@ -323,7 +393,7 @@ class RecipientsValidator[I](
 
     if (allRecipientPathsViewToRoot.sizeCompare(1) > 0) {
       errorBuilder += Error(
-        s"Received a request with id ${context.requestId} where the view at $mainViewPosition has a non-linear recipients tree. " +
+        s"Received a request with id ${context.requestId} where the view at ${mainViewPosition.position} has a non-linear recipients tree. " +
           s"Processing all paths of the tree.\n$recipients",
         mayBeDueToTopologyChange = false,
       )
@@ -341,9 +411,9 @@ class RecipientsValidator[I](
     res
   }
 
-  /** Yields the closest (i.e. bottom-most) ancestor of a view (if any) that needs to be discarded
-    * due to incorrect recipients in `recipientsPathViewToRoot`. Also reports a security alert on
-    * any detected violation of privacy.
+  /** Yields the closest (i.e. bottom-most) ancestor of a view (if any) with incorrect recipients in
+    * `recipientsPathViewToRoot`. Also reports a security alert on any detected violation of
+    * privacy.
     *
     * @param context
     *   precomputed information
@@ -355,9 +425,10 @@ class RecipientsValidator[I](
     *   the declared recipients of the view at `mainViewPosition` ordered view to root; so the order
     *   is the same as in the elements of `mainViewPosition`.
     * @return
-    *   the position of the view to be discarded (if any) together with the corresponding reason (as
+    *   the position with incorrect recipients (if any) together with the corresponding reason (as
     *   security alert)
     */
+  @SuppressWarnings(Array("org.wartremover.warts.Equals"))
   private def checkRecipientsPath(
       context: Context,
       mainRecipients: Recipients,
@@ -367,6 +438,13 @@ class RecipientsValidator[I](
   )(implicit traceContext: TraceContext): Option[BadViewPosition] = {
     val Context(requestId, informeeParticipantsOfPositionAndParty) =
       context
+
+    def discarding(viewPosition: List[MerklePathElement]): String =
+      if (!checkPerCopy) s"Discarding $viewPosition with all ancestors..."
+      else if (viewPosition == mainViewPosition)
+        s"Discarding this copy of the view at $mainViewPosition..."
+      else
+        s"Using this copy of the view at $mainViewPosition only below $viewPosition..."
 
     IterableUtil
       .zipAllOption(
@@ -390,12 +468,11 @@ class RecipientsValidator[I](
         case (None, Some(viewPosition)) =>
           if (informeeParticipantsOfPositionAndParty.contains(viewPosition)) {
             // If we receive a view, we also need to receive corresponding recipient groups for the view and all descendants.
-            // This is not the case here, so we need to discard the view at viewPosition.
+            // This is not the case here, so we need to discard the view at viewPosition (or this copy).
 
             val error =
               s"Received a request with id $requestId where the view at $mainViewPosition has " +
-                s"no recipients group for $viewPosition. " +
-                s"Discarding $viewPosition with all ancestors..."
+                s"no recipients group for $viewPosition. " + discarding(viewPosition)
 
             Some(
               BadViewPosition(ViewPosition(viewPosition), error, mayBeDueToTopologyChange = false)
@@ -414,8 +491,13 @@ class RecipientsValidator[I](
           // Hence, we should have received the current view.
           // Alarm, as this is not the case.
           val error =
-            s"Received a request with id $requestId where the view at $viewPosition is missing. " +
-              s"Discarding all ancestors of $viewPosition..."
+            if (checkPerCopy)
+              s"Received a request with id $requestId where the view at $mainViewPosition has " +
+                s"a recipients group for the missing view at $viewPosition. " +
+                discarding(viewPosition)
+            else
+              s"Received a request with id $requestId where the view at $viewPosition is missing. " +
+                discarding(viewPosition)
 
           Some(BadViewPosition(ViewPosition(viewPosition), error, mayBeDueToTopologyChange = false))
 
@@ -448,7 +530,7 @@ class RecipientsValidator[I](
           lazy val error =
             s"Received a request with id $requestId where the view at $mainViewPosition has " +
               s"missing recipients $missingRecipients for the view at $viewPosition. " +
-              s"Discarding $viewPosition with all ancestors..."
+              discarding(viewPosition)
           Option.when(missingRecipients.nonEmpty)(
             BadViewPosition(
               ViewPosition(viewPosition),

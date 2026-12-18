@@ -3,6 +3,8 @@
 
 package com.digitalasset.canton.networking.grpc.ratelimiting
 
+import cats.Eq
+import cats.syntax.eq.*
 import com.digitalasset.base.error.RpcError
 
 import scala.annotation.tailrec
@@ -16,6 +18,7 @@ sealed trait LimitResult {
 }
 
 object LimitResult {
+  implicit val eqLimitResult: Eq[LimitResult] = Eq.fromUniversalEquals
 
   type FullMethodName = String
   type IsStream = Boolean
@@ -27,7 +30,7 @@ object LimitResult {
       def loop(todo: List[LimitResultCheck], result: LimitResult): LimitResult =
         todo match {
           case Nil => result
-          case _ if result != UnderLimit => result
+          case _ if result =!= UnderLimit => result
           case head :: tail => loop(tail, head(fullMethodName, isStream))
         }
       loop(checks, UnderLimit)

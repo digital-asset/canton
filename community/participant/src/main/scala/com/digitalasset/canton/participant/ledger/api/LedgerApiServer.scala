@@ -379,6 +379,7 @@ object LedgerApiServer {
             packagePreferenceBackend = packagePreferenceBackend,
             trafficEnforcementEnabled = trafficEnforcementBackendO.isDefined,
             apiLoggingConfig = apiLoggingConfig,
+            executionContext = executionContext,
           )(httpApiMetrics)
             .afterReleased(initializationLogger.info("JSON-API HTTP Server is released"))
         } yield ()

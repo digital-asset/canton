@@ -4,6 +4,7 @@
 package com.digitalasset.canton.crypto.provider.jce
 
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.crypto.*
 import com.digitalasset.canton.serialization.DeserializationError
 import com.digitalasset.canton.util.EitherUtil
@@ -58,7 +59,7 @@ object JceSymmetricEncryption {
   ): Either[EncryptionError, ByteString] =
     for {
       _ <- EitherUtil.condUnit(
-        symmetricKey.size() == SymmetricKeyScheme.Aes128Gcm.keySizeInBytes,
+        symmetricKey.size() === SymmetricKeyScheme.Aes128Gcm.keySizeInBytes,
         EncryptionError.InvalidSymmetricKey(
           s"AES-128 key must be ${SymmetricKeyScheme.Aes128Gcm.keySizeInBytes} bytes, " +
             s"but got ${symmetricKey.size()} bytes."
@@ -98,7 +99,7 @@ object JceSymmetricEncryption {
   ): Either[DecryptionError, ByteString] =
     for {
       _ <- EitherUtil.condUnit(
-        symmetricKey.size() == SymmetricKeyScheme.Aes128Gcm.keySizeInBytes,
+        symmetricKey.size() === SymmetricKeyScheme.Aes128Gcm.keySizeInBytes,
         DecryptionError.InvalidSymmetricKey(
           s"AES-128 key must be ${SymmetricKeyScheme.Aes128Gcm.keySizeInBytes} bytes, " +
             s"but got ${symmetricKey.size()} bytes."

@@ -3,6 +3,7 @@
 
 package com.daml.grpc.adapter.utils
 
+import com.digitalasset.canton.discard.Implicits.DiscardOps
 import io.grpc.stub.{ClientCallStreamObserver, ClientResponseObserver}
 
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -26,10 +27,10 @@ class BufferingObserver[T](limit: Option[Int] = None) extends ClientResponseObse
   override def onCompleted(): Unit = {
     val vec = Vector.newBuilder[T]
     buffer.forEach((e) => vec += e)
-    promise.trySuccess(vec.result())
-    ()
+    promise.trySuccess(vec.result()).discard
   }
 
+  @SuppressWarnings(Array("org.wartremover.warts.Null"))
   override def onNext(value: T): Unit = {
     size.updateAndGet { curr =>
       if (limit.fold(false)(_ <= curr)) {

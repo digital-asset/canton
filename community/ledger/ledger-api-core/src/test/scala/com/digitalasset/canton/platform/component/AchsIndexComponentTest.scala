@@ -443,7 +443,7 @@ class AchsIndexComponentTest
     val repairRepetitions = 10
     val repairUpdates = (1 to repairRepetitions)
       .map { _ =>
-        repairCreates(recordTime = nextRecordTime, payloadLength = 42)(repairTxSize)
+        participantEventCreate(recordTime = nextRecordTime, payloadLength = 42)(repairTxSize)
       }
       .toVector
       .appended(CommitRepair() -> Vector.empty) // commit the repair to advance the ledger end
@@ -704,7 +704,7 @@ class AchsIndexComponentTest
     )
 
     // Acquire the indexer and invoke it directly with a shutdown signal.
-    implicit val resourceContext: ResourceContext = ResourceContext(system.dispatcher)
+    implicit val resourceContext: ResourceContext = ResourceContext(executorService)
     testServices.indexResource.release().futureValue
 
     val indexerResource = indexerResourceOwner(

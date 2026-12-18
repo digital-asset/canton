@@ -5,6 +5,7 @@ package com.digitalasset.canton.participant.protocol.party.acsreplication
 
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.concurrent.FutureSupervisor
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, NonNegativeLong, PositiveInt}
@@ -18,20 +19,32 @@ import com.digitalasset.canton.logging.NamedLoggerFactory
 import com.digitalasset.canton.participant.admin.data.ActiveContract
 import com.digitalasset.canton.participant.admin.party.AcsReplicationTestInterceptor
 import com.digitalasset.canton.participant.admin.party.acsreplication.AcsReplicationStatus
-import com.digitalasset.canton.participant.config.AlphaAcsReplicationSourceConfig
+import com.digitalasset.canton.participant.config.AcsReplicationSourceConfig
 import com.digitalasset.canton.participant.ledger.api.LedgerApiStore
 import com.digitalasset.canton.participant.protocol.party.*
 import com.digitalasset.canton.participant.store
 import com.digitalasset.canton.participant.store.AcsReplicationProgress
+import com.digitalasset.canton.sequencing.client.channel.SequencerChannelProtocolProcessor.SendPayloadError
 import com.digitalasset.canton.topology.{ParticipantId, PartyId, PhysicalSynchronizerId}
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.{EitherTUtil, MonadUtil}
+import com.digitalasset.canton.version.ProtocolVersion
 import com.digitalasset.canton.{RepairCounter, checked}
-import com.digitalasset.nonempty.{NonEmpty, NonEmptyUtil}
+import com.digitalasset.nonempty.NonEmpty
 import com.google.protobuf.ByteString
 import org.apache.pekko.stream.Materializer
 
 import scala.concurrent.ExecutionContext
+
+import AcsReplicationSourceParticipantProcessor.{
+  ContractOverheadBytes,
+  IndexedAcsBatch,
+  MessageOverheadBytes,
+  contractOrdinalRanges,
+  errorWithinLimit,
+  sendBatchesOrStop,
+  splitToFit,
+}
 
 /** The source participant processor exposes a party's active contracts on a specified synchronizer
   * and timestamp to a target participant as part of Online Party Replication.
@@ -84,7 +97,7 @@ final class AcsReplicationSourceParticipantProcessor private (
     protected val replicationProgressState: AcsReplicationProgress,
     protected val onError: String => Unit,
     protected val onDisconnect: (String, TraceContext) => Unit,
-    config: AlphaAcsReplicationSourceConfig,
+    config: AcsReplicationSourceConfig,
     protected val futureSupervisor: FutureSupervisor,
     protected val exitOnFatalFailures: Boolean,
     protected val timeouts: ProcessingTimeout,
@@ -123,6 +136,12 @@ final class AcsReplicationSourceParticipantProcessor private (
           handleSendAcsUpTo(maxOrdinal)
         case AcsReplicationTargetParticipantMessage.Initialize(minOrdinal) =>
           handleInitialize(minOrdinal)
+        case AcsReplicationTargetParticipantMessage.Cancel(reason) =>
+          logger.info(
+            s"Target participant no longer needs the ACS: ${reason
+                .map(c => if (c.isControl) ' ' else c)}"
+          )
+          EitherTUtil.unitUS[String]
       }
     } yield ())
   }
@@ -140,16 +159,13 @@ final class AcsReplicationSourceParticipantProcessor private (
         (),
         "Target participant has not initialized source participant",
       )
-      previousMaxOrdinalInclusive = processorStore.contractOrdinalToSendUpToExclusive.unwrap - 1
-      // Check that the target participant is requesting higher contract ordinals.
-      _ <- EitherT.cond[FutureUnlessShutdown](
-        maxContractOrdinalInclusive.unwrap > previousMaxOrdinalInclusive,
-        (),
-        s"Target participant requested contract ordinals that are not strictly increasing $maxContractOrdinalInclusive compared to previous ordinal $previousMaxOrdinalInclusive",
+      contractOrdinalToSendUpToExclusive <- EitherT.fromEither[FutureUnlessShutdown](
+        AcsReplicationSourceParticipantProcessor.contractOrdinalToSendUpToExclusive(
+          processorStore.contractOrdinalToSendUpToExclusive,
+          maxContractOrdinalInclusive,
+        )
       )
-      _ = processorStore.setContractOrdinalToSendUpToExclusive(
-        maxContractOrdinalInclusive + NonNegativeLong.one // +1 for inclusive to exclusive
-      )
+      _ = processorStore.setContractOrdinalToSendUpToExclusive(contractOrdinalToSendUpToExclusive)
     } yield progressAcsReplication()
   }
 
@@ -196,7 +212,7 @@ final class AcsReplicationSourceParticipantProcessor private (
             !hasEndOfACSBeenReached &&
             testOnlyInterceptor.onSourceParticipantProgress(
               processorStore
-            ) == AcsReplicationTestInterceptor.Proceed &&
+            ) === AcsReplicationTestInterceptor.Proceed &&
             processorStore.initialContractOrdinalInclusiveO.isDefined &&
             processorStore.sentContractsCount.unwrap < processorStore.contractOrdinalToSendUpToExclusive.unwrap
         )(
@@ -232,67 +248,111 @@ final class AcsReplicationSourceParticipantProcessor private (
         (haveReachedEndOfAcs, contractBatches) = acsReader.readContracts(
           maxNumActiveContractsToProcess
         )
-        numContractsSending = contractBatches.flatten.size
-
-        _ <- EitherTUtil.ifThenET(numContractsSending > 0) {
-          val contractBatchesNE = contractBatches.map(NonEmptyUtil.fromUnsafe)
-          sendContracts(contractBatchesNE, fromInclusive, numContractsSending).map(_ =>
-            processorStore
-              .increaseSentContractsCount(NonNegativeInt.tryCreate(numContractsSending))
-              .discard
-          )
-        }
-
-        sentContractCount = processorStore.sentContractsCount
-
-        // If there aren't enough contracts, send that we have reached the end of the ACS.
-        _ <- EitherTUtil.ifThenET(haveReachedEndOfAcs) {
-          val acsDigest = acsReader.extractAcsDigest()
-          sendEndOfAcs(s"End of ACS after $sentContractCount contracts", acsDigest)
-        }
-
-        _ <- replicationProgressState.updateAcsReplicationProgress(
-          requestId,
-          AcsReplicationStatus.EphemeralSequencerChannelProgress(
-            sentContractCount,
-            RepairCounter.Genesis, // write-persistence not used by SP
-            Some(acsReader.getAcsDigestHash),
-            // Let the PartyReplicator know the SP is done, but let the TP, the channel owner, close the channel.
-            fullyProcessedAcs = haveReachedEndOfAcs,
-            Some(this),
-          ),
+        acsBatches = splitAcsBatches(contractBatches.flatMap(NonEmpty.from(_)), fromInclusive)
+        stopped <- sendBatchesOrStop[IndexedAcsBatch](
+          acsBatches,
+          sendAcsBatch(_),
+          sendTooLargeReason(_, _),
+          () => sendCompleted("cannot send the ACS"),
+        )
+        _ <- EitherTUtil.ifThenET(!stopped)(
+          completeAcsBatches(acsBatches, acsReader, haveReachedEndOfAcs)
         )
       } yield ()
     }
 
-  private def sendContracts(
+  private def completeAcsBatches(
+      acsBatches: Seq[IndexedAcsBatch],
+      acsReader: AcsReplicationAcsReader,
+      haveReachedEndOfAcs: Boolean,
+  )(implicit traceContext: TraceContext): EitherT[FutureUnlessShutdown, String, Unit] = {
+    processorStore
+      .increaseSentContractsCount(NonNegativeInt.tryCreate(acsBatches.map(_.contracts.size).sum))
+      .discard
+    val sentContractCount = processorStore.sentContractsCount
+    for {
+      // If there aren't enough contracts, send that we have reached the end of the ACS.
+      _ <- EitherTUtil.ifThenET(haveReachedEndOfAcs) {
+        val acsDigest = acsReader.extractAcsDigest()
+        sendEndOfAcs(s"End of ACS after $sentContractCount contracts", acsDigest)
+      }
+
+      _ <- replicationProgressState.updateAcsReplicationProgress(
+        requestId,
+        AcsReplicationStatus.EphemeralSequencerChannelProgress(
+          sentContractCount,
+          RepairCounter.Genesis, // write-persistence not used by SP
+          Some(acsReader.getAcsDigestHash),
+          // Let the PartyReplicator know the SP is done, but let the TP, the channel owner, close the channel.
+          fullyProcessedAcs = haveReachedEndOfAcs,
+          Some(this),
+        ),
+      )
+    } yield ()
+  }
+
+  /** Splits the batches whose message would exceed the channel's limit per message whatever its
+    * content, and numbers their contracts.
+    */
+  private def splitAcsBatches(
       contractBatches: Seq[NonEmpty[Seq[ActiveContract]]],
       firstContractOrdinal: NonNegativeLong,
-      numContractsSending: Int,
-  )(implicit
+  ): Seq[IndexedAcsBatch] = {
+    val batches = maxPayloadSize.fold(contractBatches)(limit =>
+      contractBatches.flatMap(
+        splitToFit(
+          _,
+          (contract: ActiveContract) =>
+            contract.contract.serializedSize.toLong + ContractOverheadBytes,
+          limit.unwrap.toLong - MessageOverheadBytes,
+        )
+      )
+    )
+    contractOrdinalRanges(firstContractOrdinal, batches.map(_.size)).zip(batches).map {
+      case ((fromInclusive, toInclusive), batch) =>
+        IndexedAcsBatch(batch, fromInclusive, toInclusive)
+    }
+  }
+
+  /** Serializes the batch only now, so that a read's batches are not all held at once. */
+  private def sendAcsBatch(batch: IndexedAcsBatch)(implicit
+      traceContext: TraceContext
+  ): EitherT[FutureUnlessShutdown, SendPayloadError, Unit] = {
+    val acsBatch = AcsReplicationSourceParticipantMessage(
+      AcsReplicationSourceParticipantMessage.AcsBatch(batch.contracts)
+    )(AcsReplicationSourceParticipantMessage.protocolVersionRepresentativeFor(protocolVersion))
+    sendPayloadWithinLimits(
+      s"ACS batch from ${batch.fromInclusive} to ${batch.toInclusive}",
+      acsBatch.toByteString,
+    )
+  }
+
+  private def tooLargeCause(batch: IndexedAcsBatch, rejection: String): String = {
+    val contracts = batch.contracts.forgetNE match {
+      case Seq(contract) =>
+        val contractId = contract.contract.createdEvent.fold("")(_.contractId)
+        s"Contract $contractId (ordinal ${batch.fromInclusive})"
+      case _ => s"Contract ordinals ${batch.fromInclusive} to ${batch.toInclusive}"
+    }
+    s"$contracts cannot be sent in one channel message: $rejection. The receiving member's limit is " +
+      s"the synchronizer parameter maxRequestSize at $asOf; the sequencer applies a changed " +
+      "maxRequestSize after a restart. " +
+      "Alternatively, replicate the party's ACS with an ACS export and import."
+  }
+
+  /** Tells the target participant why the ACS cannot be sent, if the reason fits in a channel
+    * message.
+    */
+  private def sendTooLargeReason(batch: IndexedAcsBatch, rejection: String)(implicit
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, String, Unit] = {
-    logger.debug(
-      s"Source participant sending ${contractBatches.size} batches with contract ordinals from ${firstContractOrdinal.unwrap} to ${firstContractOrdinal.unwrap + numContractsSending - 1}"
-    )
-    val indexedContractBatches = contractBatches.zipWithIndex.map { case (batch, index) =>
-      val fromInclusive = firstContractOrdinal +
-        (checked(NonNegativeLong.tryCreate(index.toLong)) * checked(
-          NonNegativeLong.tryCreate(config.acsBatchSize.unwrap.toLong)
-        ))
-      val toInclusive = fromInclusive + checked(NonNegativeLong.tryCreate(batch.size.toLong - 1L))
-      (batch, (fromInclusive, toInclusive))
-    }
-    MonadUtil.sequentialTraverse_(indexedContractBatches) {
-      case (contracts, (fromInclusive, toInclusive)) =>
-        val acsBatch = AcsReplicationSourceParticipantMessage(
-          AcsReplicationSourceParticipantMessage.AcsBatch(contracts)
-        )(
-          AcsReplicationSourceParticipantMessage.protocolVersionRepresentativeFor(
-            protocolVersion
-          )
-        )
-        sendPayload(s"ACS batch from $fromInclusive to $toInclusive", acsBatch.toByteString)
+    val cause = tooLargeCause(batch, rejection)
+    logger.warn(s"Cannot send the ACS: $cause")
+    maxPayloadSize.flatMap(errorWithinLimit(cause, _, protocolVersion)) match {
+      case Some(error) => sendPayload("error", error.toByteString)
+      case None =>
+        logger.info("Ending the channel without the reason, as it does not fit in a message")
+        EitherTUtil.unitUS
     }
   }
 
@@ -327,7 +387,9 @@ final class AcsReplicationSourceParticipantProcessor private (
       cryptoClient <- EitherT.fromEither[FutureUnlessShutdown](
         getCryptoClient.toRight(s"Need crypto client for signing")
       )
-      // Use signing key valid at the ACS snapshot asOf timestamp.
+      // Use the signing key valid at asOf, which both participants agree on, so that a key
+      // rotation during the replication does not fail it. The digest is sent only over the
+      // authenticated channel, which uses the participants' current keys.
       snapshot <- EitherT.right[String](cryptoClient.snapshot(asOf))
       acsDigestHash = Hash
         .build(HashPurpose.AcsReplicationDigest, HashAlgorithm.Sha256)
@@ -357,6 +419,123 @@ final class AcsReplicationSourceParticipantProcessor private (
 }
 
 object AcsReplicationSourceParticipantProcessor {
+
+  /** Upper bound on what an ACS batch message adds to its contracts, apart from their framing. */
+  private[acsreplication] val MessageOverheadBytes: Long = 64L
+
+  /** Upper bound on the framing of one contract in an ACS batch message. */
+  private[acsreplication] val ContractOverheadBytes: Long = 12L
+
+  /** Splits a batch, keeping its order, into the fewest consecutive batches whose total size stays
+    * within the limit. An element above the limit forms a batch of its own.
+    */
+  private[acsreplication] def splitToFit[T](
+      batch: NonEmpty[Seq[T]],
+      size: T => Long,
+      limit: Long,
+  ): Seq[NonEmpty[Seq[T]]] = {
+    val (completed, current, _) =
+      batch.forgetNE.foldLeft((Vector.empty[Vector[T]], Vector.empty[T], 0L)) {
+        case ((completed, current, currentSize), element) =>
+          val elementSize = size(element)
+          if (current.nonEmpty && currentSize + elementSize > limit)
+            (completed :+ current, Vector(element), elementSize)
+          else (completed, current :+ element, currentSize + elementSize)
+      }
+    (completed :+ current).flatMap(NonEmpty.from(_))
+  }
+
+  /** Sends the batches in order. At the first batch above the channel's size limits, sends the
+    * reason why it cannot be sent instead and ends the channel. This does not fail the replication
+    * on the source participant: the end of the channel is handled as any disconnect, so that a
+    * later attempt of the target participant can succeed, for example after the sequencer's limit
+    * has been raised. Returns whether it stopped.
+    */
+  private[acsreplication] def sendBatchesOrStop[B](
+      batches: Seq[B],
+      sendBatch: B => EitherT[FutureUnlessShutdown, SendPayloadError, Unit],
+      sendReason: (B, String) => EitherT[FutureUnlessShutdown, String, Unit],
+      endChannel: () => EitherT[FutureUnlessShutdown, String, Unit],
+  )(implicit executionContext: ExecutionContext): EitherT[FutureUnlessShutdown, String, Boolean] =
+    MonadUtil.foldLeftM[EitherT[FutureUnlessShutdown, String, *], Boolean, B](false, batches) {
+      case (true, _) => EitherT.rightT[FutureUnlessShutdown, String](true)
+      case (false, batch) =>
+        EitherT(sendBatch(batch).value.map {
+          case Right(()) => Right(None)
+          case Left(SendPayloadError.PayloadTooLarge(rejection)) => Right(Some(rejection))
+          case Left(SendPayloadError.Failed(error)) => Left(error)
+        }).flatMap {
+          case None => EitherT.rightT[FutureUnlessShutdown, String](false)
+          case Some(rejection) =>
+            sendReason(batch, rejection).flatMap(_ => endChannel()).map(_ => true)
+        }
+    }
+
+  /** The error message with the cause, shortened so that it fits in the channel's limit per
+    * message, or None if not even one character of the cause fits.
+    */
+  private[acsreplication] def errorWithinLimit(
+      cause: String,
+      maxPayloadSize: NonNegativeInt,
+      protocolVersion: ProtocolVersion,
+  ): Option[AcsReplicationSourceParticipantMessage] = {
+    def error(reason: String) = AcsReplicationSourceParticipantMessage(
+      AcsReplicationSourceParticipantMessage.Error(reason),
+      protocolVersion,
+    )
+    val reason = cause.take(AcsReplicationSourceParticipantMessage.Error.MaxReasonLength)
+    // Removing a character removes at least one byte.
+    val excessBytes = error(reason).toByteString.size - maxPayloadSize.unwrap
+    Option
+      .when(reason.length > excessBytes)(error(reason.dropRight(excessBytes.max(0))))
+      .filter(_.toByteString.size <= maxPayloadSize.unwrap)
+  }
+
+  /** The inclusive contract ordinals of consecutive batches of the specified sizes. */
+  private[acsreplication] def contractOrdinalRanges(
+      firstContractOrdinal: NonNegativeLong,
+      batchSizes: Seq[Int],
+  ): Seq[(NonNegativeLong, NonNegativeLong)] =
+    batchSizes.zip(batchSizes.scanLeft(firstContractOrdinal.unwrap)(_ + _)).map {
+      case (batchSize, fromInclusive) =>
+        (
+          checked(NonNegativeLong.tryCreate(fromInclusive)),
+          checked(NonNegativeLong.tryCreate(fromInclusive + batchSize - 1L)),
+        )
+    }
+
+  /** An ACS batch with the ordinals of its contracts. */
+  private[acsreplication] final case class IndexedAcsBatch(
+      contracts: NonEmpty[Seq[ActiveContract]],
+      fromInclusive: NonNegativeLong,
+      toInclusive: NonNegativeLong,
+  )
+
+  /** Validates the contract ordinal requested by the target participant and converts it to the
+    * exclusive upper bound that the source participant tracks. Separate function for unit testing.
+    *
+    * @param currentExclusive
+    *   The exclusive contract ordinal up to which the source participant has been asked to send.
+    * @param requestedMaxInclusive
+    *   The inclusive contract ordinal requested by the untrusted target participant.
+    * @return
+    *   The new exclusive upper bound, or an error if the requested ordinal is not strictly
+    *   increasing or is too large to have an exclusive upper bound.
+    */
+  private[acsreplication] def contractOrdinalToSendUpToExclusive(
+      currentExclusive: NonNegativeLong,
+      requestedMaxInclusive: NonNegativeLong,
+  ): Either[String, NonNegativeLong] =
+    for {
+      // Check that the target participant is requesting higher contract ordinals.
+      _ <- Either.cond(
+        requestedMaxInclusive.unwrap >= currentExclusive.unwrap,
+        (),
+        s"Target participant requested contract ordinals that are not strictly increasing $requestedMaxInclusive compared to previous ordinal ${currentExclusive.unwrap - 1}",
+      )
+      value <- NonNegativeLong.create(requestedMaxInclusive.unwrap + 1L).leftMap(_.message)
+    } yield value
+
   def initialize(
       psid: PhysicalSynchronizerId,
       partyId: PartyId,
@@ -369,7 +548,7 @@ object AcsReplicationSourceParticipantProcessor {
       replicationProgressState: store.AcsReplicationProgress,
       onError: String => Unit,
       onDisconnect: (String, TraceContext) => Unit,
-      config: AlphaAcsReplicationSourceConfig,
+      config: AcsReplicationSourceConfig,
       ledgerApiStore: LedgerApiStore,
       futureSupervisor: FutureSupervisor,
       exitOnFatalFailures: Boolean,

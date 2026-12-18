@@ -11,6 +11,9 @@ import org.scalatest.*
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
+import scala.annotation.nowarn
+
+@nowarn("msg=match may not be exhaustive")
 class NormalizeRollbacksSpec extends AnyWordSpec with Matchers with Inside {
 
   import NormalizeRollbackSpec.*

@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.util
 
+import cats.Eq
 import com.digitalasset.canton.RepairCounter
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.ledger.participant.state.SynchronizerIndex
@@ -36,6 +37,8 @@ final case class TimeOfChange private (
 }
 
 object TimeOfChange extends PrettyPrintingCompanion[TimeOfChange] {
+
+  implicit val eqTimeOfChange: Eq[TimeOfChange] = Eq.fromUniversalEquals
 
   /** Builds a time of change in non-repair cases such as conflict detection/request tracking and
     * timestamp-based boundaries such as pruning and ACS commitments.

@@ -5,6 +5,7 @@ package com.digitalasset.canton.topology.processing
 
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.functor.*
 import com.digitalasset.canton.concurrent.FutureSupervisor
 import com.digitalasset.canton.config.{BatchAggregatorConfig, ProcessingTimeout, TopologyConfig}
@@ -77,7 +78,7 @@ class TopologyStateProcessorImpl private[processing] (
   override protected val loggerFactory: NamedLoggerFactory =
     // only add the `store` key for the authorized store. In case this TopologyStateProcessor is for a synchronizer,
     // it will already have the `synchronizer` key, so having `store` with the same synchronizerId is just a waste
-    if (store.storeId == AuthorizedStore) {
+    if (store.storeId === AuthorizedStore) {
       loggerFactoryParent.append("store", store.storeId.toString)
     } else loggerFactoryParent
 
@@ -307,7 +308,7 @@ class TopologyStateProcessorImpl private[processing] (
       for {
         expected <- value.nextSerialOrRejection
         _ <- Either.cond(
-          expected == toValidate.serial,
+          expected === toValidate.serial,
           (),
           TopologyTransactionRejection.Processor
             .SerialMismatch(actual = toValidate.serial, expected = expected),
@@ -348,7 +349,7 @@ class TopologyStateProcessorImpl private[processing] (
       toValidate: GenericSignedTopologyTransaction,
   ): (Boolean, GenericSignedTopologyTransaction) =
     inStore match {
-      case Some(value) if value.hash == toValidate.hash =>
+      case Some(value) if value.hash === toValidate.hash =>
         (true, value.addSignatures(toValidate.signatures))
       case _ => (false, toValidate)
     }

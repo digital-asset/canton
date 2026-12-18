@@ -27,6 +27,7 @@ import com.digitalasset.canton.topology.store.{
 import com.digitalasset.canton.topology.{DefaultTestIdentities, SequencerId, TestingOwnerWithKeys}
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.PekkoUtil
+import com.digitalasset.canton.version.ProtocolVersion
 import com.digitalasset.canton.{BaseTest, HasExecutionContext}
 import org.apache.pekko.NotUsed
 import org.apache.pekko.actor.ActorSystem
@@ -44,9 +45,7 @@ class BftTopologyForInitDownloaderTest
     with FlagCloseable {
 
   private val testMember = DefaultTestIdentities.mediatorId
-  private val testRequest = TopologyStateForInitRequest(testMember)(
-    TopologyStateForInitRequest.protocolVersionRepresentativeFor(testedProtocolVersion)
-  )
+  private val testRequest = TopologyStateForInitRequest(testMember)
   private val testingTransactions =
     new TestingOwnerWithKeys(testMember, loggerFactory, executorService).TestingTransactions
   private val tx1 = StoredTopologyTransaction(
@@ -65,18 +64,22 @@ class BftTopologyForInitDownloaderTest
   )
   private val validHash = {
     val hashBuilder = TopologyStateHash.build()
-    hashBuilder.add(tx1)
-    hashBuilder.add(tx2)
+    if (testedProtocolVersion > ProtocolVersion.v38) {
+      hashBuilder.addTransaction(tx1, testedProtocolVersion)
+      hashBuilder.addTransaction(tx2, testedProtocolVersion)
+    } else {
+      hashBuilder.addHash(tx1.hash).addHash(tx2.hash)
+    }
 
     TopologyStateForInitHashResponse(
-      hashBuilder.finish().hash
+      hashBuilder.finish()
     )
   }
   private val invalidHash = {
     val hashBuilder = TopologyStateHash.build()
-    hashBuilder.add(tx1)
+    hashBuilder.addTransaction(tx1, testedProtocolVersion)
     TopologyStateForInitHashResponse(
-      hashBuilder.finish().hash
+      hashBuilder.finish()
     )
   }
 
@@ -105,6 +108,7 @@ class BftTopologyForInitDownloaderTest
           downloadSnapshot =
             (_, _) => EitherT.pure[FutureUnlessShutdown, String](testDownloadResponse),
           acceptableSequencersO = None,
+          protocolVersion = testedProtocolVersion,
         )
         .futureValueUS
         .leftOrFail("Expected a hash disagreement")
@@ -112,8 +116,7 @@ class BftTopologyForInitDownloaderTest
       errorMessage should include("Bft hash mismatch for downloaded topology state for init")
     }
 
-    "succeed on download matching expected bft hash" in {
-
+    "succeed on download matching the expected bft hash" in {
       val response = BftTopologyForInitDownloader
         .downloadAndVerifyTopologyTxs(
           maxRetries = 0,
@@ -126,6 +129,7 @@ class BftTopologyForInitDownloaderTest
           downloadSnapshot =
             (_, _) => EitherT.pure[FutureUnlessShutdown, String](testDownloadResponse),
           acceptableSequencersO = None,
+          protocolVersion = testedProtocolVersion,
         )
         .futureValueUS
         .valueOrFail("Expected a successful download")
@@ -178,6 +182,7 @@ class BftTopologyForInitDownloaderTest
           retryDelay = 1.second,
           request = testRequest,
           acceptableSequencersO = None,
+          protocolVersion = testedProtocolVersion,
         )
         .futureValueUS
 

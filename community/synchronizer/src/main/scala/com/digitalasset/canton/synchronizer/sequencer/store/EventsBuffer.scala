@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.store
 
+import cats.syntax.eq.*
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.discard.Implicits.*
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
@@ -157,7 +158,7 @@ class EventsBuffer(
     }
 
     // signal that the buffer is at or exceeded the memory limit
-    memoryUsed.get() == maxEventsBufferMemory || eventsBuffer.get().sizeIs < targetSize
+    memoryUsed.get() === maxEventsBufferMemory || eventsBuffer.get().sizeIs < targetSize
   }
 
   /** Empty the buffer for events, i.e. in case of a writer failure

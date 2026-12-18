@@ -14,8 +14,9 @@ import com.digitalasset.canton.ledger.api.{
   CumulativeFilter,
   EventFormat,
   ParticipantAuthorizationFormat,
+  TemplatePartyFilter,
+  TemplatePartyUpdateFormat,
   TopologyFormat,
-  UpdateFormat,
 }
 import com.digitalasset.canton.ledger.participant.state.index.IndexService
 import com.digitalasset.canton.ledger.participant.state.index.IndexUpdateService.UpdatesResponse
@@ -56,12 +57,13 @@ class InternalIndexServiceImpl(
           indexService
             .getActiveContracts(
               eventFormat = EventFormat(
-                filtersByParty =
-                  partyIds.view.map(_ -> CumulativeFilter.templateWildcardFilter(true)).toMap,
-                filtersForAnyParty =
-                  Option.when(partyIds.isEmpty)(CumulativeFilter.templateWildcardFilter(true)),
+                filter = TemplatePartyFilter(
+                  filtersByParty =
+                    partyIds.view.map(_ -> CumulativeFilter.templateWildcardFilter(true)).toMap,
+                  filtersForAnyParty =
+                    Option.when(partyIds.isEmpty)(CumulativeFilter.templateWildcardFilter(true)),
+                ),
                 verbose = false,
-                filtersByContractId = Seq.empty,
               ),
               activeAt = validAt,
               rangeInfo = AcsRangeInfo.assertFromContinuationTokenBytes(continuationToken),
@@ -86,7 +88,7 @@ class InternalIndexServiceImpl(
             .updates(
               begin = Some(Offset.tryFromLong(fromExclusive)),
               endAt = None,
-              updateFormat = UpdateFormat(
+              updateFormat = TemplatePartyUpdateFormat(
                 includeTransactions = None,
                 includeReassignments = None,
                 includeTopologyEvents = Some(
@@ -124,7 +126,7 @@ class InternalIndexServiceImpl(
       logMarker = "Internal ACS Updates Stream",
       inputParamsForLogging = s"synchronizerId: $synchronizerId, fromExclusive: $fromExclusive",
     ) { implicit traceContext =>
-      val updateFormat = UpdateFormat(
+      val updateFormat = TemplatePartyUpdateFormat(
         includeTransactions = None,
         includeReassignments = None,
         includeTopologyEvents = Some(

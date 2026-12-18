@@ -3,7 +3,9 @@
 
 package com.digitalasset.canton.synchronizer.sequencer
 
+import cats.Eq
 import cats.data.Chain
+import cats.syntax.eq.*
 import com.digitalasset.canton.crypto.Signature
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.logging.ErrorLoggingContext
@@ -23,7 +25,7 @@ final case class InFlightAggregationUpdate(
       OptionUtil.mergeWith(this.freshAggregation, other.freshAggregation) {
         (thisFresh, otherFresh) =>
           ErrorUtil.requireState(
-            thisFresh == otherFresh,
+            thisFresh === otherFresh,
             s"Cannot merge in-flight aggregation updates with different metadata: $thisFresh vs. $otherFresh",
           )
           thisFresh
@@ -46,6 +48,10 @@ final case class FreshInFlightAggregation(
     maxSequencingTimestamp: CantonTimestamp,
     rule: AggregationRule,
 )
+
+object FreshInFlightAggregation {
+  implicit val eqFreshInFlightAggregation: Eq[FreshInFlightAggregation] = Eq.fromUniversalEquals
+}
 
 final case class AggregatedSender(
     sender: Member,

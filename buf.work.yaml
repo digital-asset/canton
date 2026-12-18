@@ -1,11 +1,13 @@
 # Used by `buf build`
 version: v1
 directories:
-  # All module roots of the directories in which we have Protobuf files whose continuity we want to track
+  # Module roots used for linting and Protobuf continuity checks
+  # Continuity exemptions are configured in protobuf-continuity-check/
   # Update `protobufExternalDeps` in build.sbt when adding or removing target/protobuf_external dirs
   - community/admin-api/src/main/protobuf
   - community/base/src/main/protobuf
   - community/synchronizer/src/main/protobuf
+  - community/traffic-enforcement/api/protobuf
   - community/ledger-api-proto/src/main/protobuf
   - community/ledger/ledger-api-core/src/main/protobuf
   - community/lib/google-common-protos-scala/target/protobuf_external

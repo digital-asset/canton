@@ -37,6 +37,10 @@ class BenchtoolDumpRestoreITSpec extends BenchtoolSandboxFixtureIsolated with Ha
   final val CreateCount = 20
   final val ConsumedFraction = 0.5
   final val Timeout = 30.seconds
+  // Each dump and restore of a database: with `DockerPostgresDumpRestore.MaxFailureOverhead`, well
+  // below the test's 2 minutes, so that a stuck one fails with its output and the sessions on the
+  // database rather than a bare timeout.
+  private val DumpRestoreCommandTimeout = Some(30.seconds)
 
   private var system: ActorSystem[SpawnProtocol.Command] = _
 
@@ -88,7 +92,11 @@ class BenchtoolDumpRestoreITSpec extends BenchtoolSandboxFixtureIsolated with Ha
         _ <- submission.performSubmission(submissionConfig)
         beforeDrop <- acsEvents(apiServices, allocatedParties)
         _ <- Future(stopAll())
-        _ <- postgresPlugin.dumpAllDatabases(actualConfig, tempDirectory)
+        _ <- postgresPlugin.dumpAllDatabases(
+          actualConfig,
+          tempDirectory,
+          dockerCommandTimeout = DumpRestoreCommandTimeout,
+        )
         _ <- postgresPlugin
           .recreateDatabases(actualConfig)
           .onShutdown(fail("recreateDatabases was aborted"))
@@ -96,7 +104,11 @@ class BenchtoolDumpRestoreITSpec extends BenchtoolSandboxFixtureIsolated with Ha
         apiServices <- ledgerApiServices
         afterDrop <- acsEvents(apiServices, allocatedParties)
         _ <- Future(stopAll())
-        _ <- postgresPlugin.restoreAllDatabases(actualConfig, tempDirectory)
+        _ <- postgresPlugin.restoreAllDatabases(
+          actualConfig,
+          tempDirectory,
+          dockerCommandTimeout = DumpRestoreCommandTimeout,
+        )
         _ <- Future(startAll())
         apiServices <- ledgerApiServices
         afterRestore <- acsEvents(apiServices, allocatedParties)

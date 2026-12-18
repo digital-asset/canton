@@ -7,6 +7,7 @@ import com.daml.jwt.{StandardJWTPayload, StandardJWTTokenFormat}
 import com.daml.ledger.api.v2.admin.package_management_service.*
 import com.daml.test.evidence.scalatest.ScalaTestSupport.Implicits.*
 import com.digitalasset.base.error.ErrorsAssertions
+import com.digitalasset.canton.config.Confidential.Implicits.*
 import com.digitalasset.canton.config.{AuthServiceConfig, CantonConfig}
 import com.digitalasset.canton.integration.plugins.{UseBftSequencer, UseH2}
 import com.digitalasset.canton.integration.tests.ledgerapi.SuppressionRules.{
@@ -48,7 +49,9 @@ class AudienceBasedTokenAuthIT extends ServiceCallAuthTests with ErrorsAssertion
     )
   )
 
-  val expectedAudienceToken: StandardJWTPayload = StandardJWTPayload(
+  // The expiry must be computed at use time because the suite can wait
+  // for minutes in the ConcurrentEnvironmentLimiter queue after instantiation
+  def expectedAudienceToken: StandardJWTPayload = StandardJWTPayload(
     issuer = None,
     participantId = None,
     userId = participantAdmin,
@@ -58,24 +61,24 @@ class AudienceBasedTokenAuthIT extends ServiceCallAuthTests with ErrorsAssertion
     scope = None,
   )
 
-  override val adminToken: StandardJWTPayload = expectedAudienceToken
+  override def adminToken: StandardJWTPayload = expectedAudienceToken
 
-  val multipleAudienceWithExpectedToken: StandardJWTPayload =
+  def multipleAudienceWithExpectedToken: StandardJWTPayload =
     expectedAudienceToken.copy(audiences = List(ExpectedAudience, "additionalAud"))
 
-  val noAudienceToken: StandardJWTPayload =
+  def noAudienceToken: StandardJWTPayload =
     expectedAudienceToken.copy(audiences = List())
 
-  val wrongAudienceToken: StandardJWTPayload =
+  def wrongAudienceToken: StandardJWTPayload =
     expectedAudienceToken.copy(audiences = List("aud1", "aud2"))
 
-  val expiredToken: StandardJWTPayload =
+  def expiredToken: StandardJWTPayload =
     expectedAudienceToken.copy(exp = Some(Instant.now().plusNanos(Duration.ofDays(-1).toNanos)))
 
-  val unknownUserToken: StandardJWTPayload =
+  def unknownUserToken: StandardJWTPayload =
     expectedAudienceToken.copy(userId = "unknown_user")
 
-  val scopeToken: StandardJWTPayload = expectedAudienceToken.copy(scope = Some("someScope"))
+  def scopeToken: StandardJWTPayload = expectedAudienceToken.copy(scope = Some("someScope"))
 
   serviceCallName should {
     "allow access to an endpoint with the token which is matching intended audience" taggedAs securityAsset

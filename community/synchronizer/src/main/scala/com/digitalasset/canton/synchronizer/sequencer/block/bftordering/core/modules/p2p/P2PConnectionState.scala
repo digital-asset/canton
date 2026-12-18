@@ -20,7 +20,10 @@ trait P2PConnectionState {
 
   def isOutgoing(p2pEndpointId: P2PEndpoint.Id): Boolean
 
-  def isConnected(p2pAddressId: P2PAddress.Id)(implicit traceContext: TraceContext): Boolean
+  def hasSender(p2pAddressId: P2PAddress.Id)(implicit traceContext: TraceContext): Boolean
+
+  /** Checks the sender and optional endpoint binding in the same state snapshot. */
+  def hasAuthenticatedSender(p2pEndpointId: Option[P2PEndpoint.Id], nodeId: BftNodeId): Boolean
 
   def associateP2PEndpointIdToBftNodeId(
       p2pAddress: P2PAddress
@@ -55,9 +58,13 @@ trait P2PConnectionState {
     *
     * The network reference is never (re)created lazily by other accessors, such as
     * [[getNetworkRef]] or connection shutdown, which only ever read an already-created reference.
+    *
+    * With `requireLiveSender`, a node-addressed reference is only installed if a live sender exists
+    * for the node, checked atomically with the installation.
     */
   def addNetworkRefIfMissing(
-      p2pAddressId: P2PAddress.Id
+      p2pAddressId: P2PAddress.Id,
+      requireLiveSender: Boolean = false,
   )(
       actionIfPresent: () => Unit
   )(

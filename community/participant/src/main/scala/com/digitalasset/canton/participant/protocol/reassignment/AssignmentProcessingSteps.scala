@@ -5,6 +5,7 @@ package com.digitalasset.canton.participant.protocol.reassignment
 
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.functor.*
 import cats.syntax.traverse.*
 import com.digitalasset.canton.config.RequireTypes.NonNegativeLong
@@ -33,6 +34,7 @@ import com.digitalasset.canton.participant.protocol.submission.{
   EncryptedViewMessageFactory,
   SeedGenerator,
 }
+import com.digitalasset.canton.participant.protocol.validation.LegacyContractV11StoreCheck
 import com.digitalasset.canton.participant.protocol.{EngineController, ProcessingSteps}
 import com.digitalasset.canton.participant.store.*
 import com.digitalasset.canton.participant.sync.SyncEphemeralState
@@ -67,6 +69,7 @@ private[reassignment] class AssignmentProcessingSteps(
     targetCrypto: SynchronizerCryptoClient,
     seedGenerator: SeedGenerator,
     override protected val contractValidator: ContractValidator,
+    legacyContractV11StoreCheck: LegacyContractV11StoreCheck,
     staticSynchronizerParameters: Target[StaticSynchronizerParameters],
     clock: Clock,
     val protocolVersion: Target[ProtocolVersion],
@@ -108,6 +111,7 @@ private[reassignment] class AssignmentProcessingSteps(
     participantId,
     reassignmentCoordination,
     contractValidator,
+    legacyContractV11StoreCheck,
     loggerFactory,
   )
 
@@ -118,7 +122,7 @@ private[reassignment] class AssignmentProcessingSteps(
       reassignmentId: ReassignmentId,
       submissionInfo: ReassignmentSubmissionInfo,
       contractsBatch: ContractsReassignmentBatch,
-      sourceSynchronizer: Source[PhysicalSynchronizerId],
+      sourceSynchronizer: Source[OpaquePhysicalSynchronizerId],
       mediator: MediatorGroupRecipient,
       reassigningParticipants: Set[ParticipantId],
       unassignmentTs: CantonTimestamp,
@@ -189,9 +193,12 @@ private[reassignment] class AssignmentProcessingSteps(
           Some(signingTimestampOverrides),
         )
         .leftMap(ReassignmentSigningError.apply)
-      mediatorMessage = fullTree.mediatorMessage(
-        submittingParticipantSignature,
-        staticSynchronizerParameters.map(_.protocolVersion),
+      mediatorMessage <- EitherT.fromEither[FutureUnlessShutdown](
+        fullTree
+          .mediatorMessage(submittingParticipantSignature)
+          .leftMap[ReassignmentProcessorError](
+            UnsupportedProtocolVersion(fullTree.targetSynchronizer.unwrap, _)
+          )
       )
       recipientsSet <- activeParticipantsOfParty(stakeholders.all.toSeq)
       _ <- ReassignmentValidation
@@ -299,7 +306,7 @@ private[reassignment] class AssignmentProcessingSteps(
        Because an upgrade of the target synchronizer can happen between unassignment
        and assignment, the comparison needs to be logical.
        */
-      _ = if (unassignmentData.targetPsid.map(_.logical) != psid.map(_.logical))
+      _ = if (unassignmentData.targetPsid.map(_.logical) =!= psid.map(_.logical))
         throw new IllegalStateException(
           s"Assignment $reassignmentId: Reassignment data for ${unassignmentData.targetPsid
               .map(_.logical)} found on wrong synchronizer ${psid.map(_.logical)}"
@@ -347,7 +354,9 @@ private[reassignment] class AssignmentProcessingSteps(
       )
 
       _ = reassignmentMetrics.submitted.inc()(
-        ReassignmentMetrics.assignment(sourceSynchronizer.map(_.logical), psid.map(_.logical))
+        ReassignmentMetrics
+          .assignment(sourceSynchronizer.map(_.logical), psid.map(_.logical))
+          .withExtraLabels("origin" -> submissionParam.submissionInfo.origin.label)
       )
 
     } yield submission
@@ -421,7 +430,7 @@ private[reassignment] class AssignmentProcessingSteps(
       )(deserializeTree)
       .flatMap { multiView =>
         EitherT.cond(
-          multiView.viewTrees.lengthIs == 1,
+          multiView.viewTrees.length === 1,
           (
             WithRecipients(multiView.viewTrees.head1, envelope.recipients),
             message.submittingParticipantSignature,
@@ -438,7 +447,7 @@ private[reassignment] class AssignmentProcessingSteps(
   )(implicit
       traceContext: TraceContext
   ): Either[ReassignmentProcessorError, ActivenessSet] =
-    if (Target(parsedRequest.fullViewTree.psid) == psid) {
+    if (Target(parsedRequest.fullViewTree.psid) === psid.map(_.opaque)) {
       val contractIds = parsedRequest.fullViewTree.contracts.contractIds.toSet
       val contractCheck = ActivenessCheck.tryCreate(
         checkFresh = Set.empty,
@@ -476,6 +485,7 @@ private[reassignment] class AssignmentProcessingSteps(
       engineController: EngineController,
       decisionTimeTickRequest: SynchronizerTimeTracker.TickRequest,
       publishUpdate: PublishUpdateViaRecordOrderPublisher[SequencedEventUpdate],
+      submissionTopologySnapshotO: Option[TopologySnapshot],
   )(implicit
       traceContext: TraceContext
   ): EitherT[
@@ -494,7 +504,10 @@ private[reassignment] class AssignmentProcessingSteps(
     for {
       reassignmentDataE <- EitherT.right[ReassignmentProcessorError](
         reassignmentCoordination
-          .waitForStartedUnassignmentToCompletePhase7(reassignmentId, sourceSynchronizer)
+          .waitForStartedUnassignmentToCompletePhase7(
+            reassignmentId,
+            sourceSynchronizer.map(_.logical),
+          )
           .flatMap(_ => reassignmentLookup.lookup(reassignmentId).value)
       )
 
@@ -559,7 +572,7 @@ private[reassignment] class AssignmentProcessingSteps(
   }
 
   override def getCommitSetAndContractsToBeStoredAndEventFactory(
-      event: WithOpeningErrors[AggregatedSignedContent[Deliver[Batch[DefaultOpenEnvelope]]]],
+      resultTs: CantonTimestamp,
       verdict: Verdict,
       pendingRequestData: PendingAssignment,
       pendingSubmissionDataO: Option[PendingSubmissionData],
@@ -620,7 +633,6 @@ private[reassignment] class AssignmentProcessingSteps(
       // Additional validation requested during security audit as DIA-003-013.
       // Activeness of the mediator already gets checked in Phase 3,
       // this additional validation covers the case that the mediator gets deactivated between Phase 3 and Phase 7.
-      resultTs = event.event.content.timestamp
       topologySnapshotAtTs <- EitherT(
         targetCrypto.ips.awaitSnapshot(resultTs).map(snapshot => Either.right(Target(snapshot)))
       )
@@ -680,13 +692,15 @@ private[reassignment] class AssignmentProcessingSteps(
                   assignmentValidationResult.isReassigningParticipant
                 )
 
-            _ = if (storedInReassignmentStore)
-              reassignmentMetrics.finalized.inc()(
-                ReassignmentMetrics.assignment(
-                  assignmentValidationResult.sourcePsid.map(_.logical),
-                  psid.map(_.logical),
-                )
+            _ = if (storedInReassignmentStore) {
+              val source = assignmentValidationResult.sourcePsid.map(_.logical)
+              val target = psid.map(_.logical)
+              reassignmentMetrics.finalized.inc()(ReassignmentMetrics.assignment(source, target))
+              val duration = resultTs - assignmentValidationResult.unassignmentTs
+              reassignmentMetrics.duration.update(math.max(0L, duration.toMillis))(
+                ReassignmentMetrics.synchronizers(source, target)
               )
+            }
             update = assignmentValidationResult.createReassignmentAccepted(
               psid.map(_.logical),
               shouldEmitCompletion(assignmentValidationResult.submitterMetadata, freshOwnTimelyTx),
@@ -812,7 +826,7 @@ object AssignmentProcessingSteps {
       reassignmentId: ReassignmentId,
       submitterMetadata: ReassignmentSubmitterMetadata,
       contracts: ContractsReassignmentBatch,
-      sourceSynchronizer: Source[PhysicalSynchronizerId],
+      sourceSynchronizer: Source[OpaquePhysicalSynchronizerId],
       targetSynchronizer: Target[PhysicalSynchronizerId],
       targetMediator: MediatorGroupRecipient,
       assignmentUuid: UUID,

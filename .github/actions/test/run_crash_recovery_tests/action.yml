@@ -45,6 +45,10 @@ inputs:
     description: Succeed even if the test command fails
     required: false
     default: 'false'
+  failed_only_rerun:
+    description: Whether to rerun failed test classes once when the rerun policy allows it
+    required: false
+    default: 'true'
   test_file:
     description: Input test file for sharding
     required: false
@@ -110,6 +114,7 @@ runs:
         selection_shard_index: ${{ inputs.selection_shard_index }}
         skip_cleanup: true
         succeed_on_error: ${{ inputs.succeed_on_error }}
+        failed_only_rerun: ${{ inputs.failed_only_rerun }}
         test_file: ${{ inputs.test_file }}
         timeout: 240m
         timings_file: ${{ inputs.timings_file }}

@@ -4,8 +4,8 @@
 package com.digitalasset.daml.lf
 package data
 
-import com.daml.crypto.MessageDigestPrototype
 import com.daml.scalautil.Statement.discard
+import com.digitalasset.daml.lf.data.support.crypto.MessageDigestPrototype
 import com.google.common.io.BaseEncoding
 import com.google.protobuf.ByteString
 

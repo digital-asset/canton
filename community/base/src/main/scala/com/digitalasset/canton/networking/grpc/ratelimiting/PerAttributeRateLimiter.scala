@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.networking.grpc.ratelimiting
 
+import cats.syntax.eq.*
 import com.daml.metrics.CacheMetrics
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.caching.{CaffeineCache, ConcurrentCache}
@@ -10,6 +11,7 @@ import com.digitalasset.canton.config.{PerAttributeRateLimitConfig, RateLimitCon
 import com.digitalasset.canton.logging.TracedLogger
 import com.digitalasset.canton.metrics.RateLimitMetrics
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.EqInstances.eqCaffeineRemovalCause
 import com.github.benmanes.caffeine.cache.{Caffeine, RemovalCause, RemovalListener}
 
 import java.time.Duration
@@ -42,7 +44,7 @@ class PerAttributeRateLimiter(
 
   private val evictionListener: RemovalListener[String, TokenBucketRateLimiter] =
     (key: String, _: TokenBucketRateLimiter, cause: RemovalCause) => {
-      if (cause == RemovalCause.SIZE) {
+      if (cause === RemovalCause.SIZE) {
         implicit val tc: TraceContext = TraceContext.empty
         val message =
           s"Rate limiter cache for $name (attribute '$attribute') exceeded its maximum size of " +

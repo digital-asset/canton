@@ -6,9 +6,15 @@ package com.digitalasset.canton.platform.store.backend
 import com.digitalasset.canton.data.Offset
 import com.digitalasset.canton.platform.Party
 import com.digitalasset.canton.platform.store.backend.DbDto.IdFilter
-import com.digitalasset.canton.platform.store.interning.StringInterningBuilder
+import com.digitalasset.canton.platform.store.interning.{
+  InternalIdLookup,
+  MockStringInterning,
+  StringInternalizingBuilderDomainForIndexing,
+  StringInternalizingBuilderForIndexing,
+}
 import com.digitalasset.canton.protocol.TestUpdateId
 import com.digitalasset.canton.topology.SynchronizerId
+import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.daml.lf.data.Ref
 import com.digitalasset.daml.lf.data.Ref.{
   ChoiceName,
@@ -22,12 +28,16 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
 import scala.collection.mutable
+import scala.concurrent.Future
+import scala.util.chaining.scalaUtilChainingOps
 
 class DbDtoSpec extends AnyWordSpec with Matchers {
 
   import StorageBackendTestValues.*
 
   implicit private val DbDtoEqual: org.scalactic.Equality[DbDto] = ScalatestEqualityHelpers.DbDtoEq
+  implicit val noOpBuilder: StringInternalizingBuilderForIndexing =
+    new MockStringInterning().internalizingBuilderForIndexing
 
   val updateId = TestUpdateId("mock_hash")
   val updateIdByteArray = updateId.toProtoPrimitive.toByteArray
@@ -83,6 +93,7 @@ class DbDtoSpec extends AnyWordSpec with Matchers {
           internal_contract_id = 3,
           create_key_hash = Some("hash"),
           notPersistedContractKey = Some(someContractKey),
+          builder = noOpBuilder,
         ),
         DbDto.IdFilterActivateStakeholder(
           IdFilter(
@@ -90,6 +101,7 @@ class DbDtoSpec extends AnyWordSpec with Matchers {
             template_id = someTemplateId,
             party_id = someParty3,
             first_per_sequential_id = true,
+            builder = noOpBuilder,
           )
         ),
         DbDto.IdFilterActivateStakeholder(
@@ -98,6 +110,7 @@ class DbDtoSpec extends AnyWordSpec with Matchers {
             template_id = someTemplateId,
             party_id = someParty4,
             first_per_sequential_id = false,
+            builder = noOpBuilder,
           )
         ),
         DbDto.IdFilterActivateWitness(
@@ -106,6 +119,7 @@ class DbDtoSpec extends AnyWordSpec with Matchers {
             template_id = someTemplateId,
             party_id = someParty2,
             first_per_sequential_id = true,
+            builder = noOpBuilder,
           )
         ),
       )
@@ -164,6 +178,7 @@ class DbDtoSpec extends AnyWordSpec with Matchers {
           internal_contract_id = 3,
           create_key_hash = Some("abc"),
           notPersistedContractKey = Some(someContractKey),
+          builder = noOpBuilder,
         ),
         DbDto.IdFilterActivateStakeholder(
           IdFilter(
@@ -171,6 +186,7 @@ class DbDtoSpec extends AnyWordSpec with Matchers {
             template_id = someTemplateId,
             party_id = someParty3,
             first_per_sequential_id = true,
+            builder = noOpBuilder,
           )
         ),
         DbDto.IdFilterActivateStakeholder(
@@ -179,6 +195,7 @@ class DbDtoSpec extends AnyWordSpec with Matchers {
             template_id = someTemplateId,
             party_id = someParty4,
             first_per_sequential_id = false,
+            builder = noOpBuilder,
           )
         ),
       )
@@ -233,6 +250,7 @@ class DbDtoSpec extends AnyWordSpec with Matchers {
           internal_contract_id = 3,
           create_key_hash = Some("abc"),
           notPersistedContractKey = Some(someContractKey),
+          builder = noOpBuilder,
         ),
         DbDto.IdFilterActivateStakeholder(
           IdFilter(
@@ -240,6 +258,7 @@ class DbDtoSpec extends AnyWordSpec with Matchers {
             template_id = someTemplateId,
             party_id = someParty3,
             first_per_sequential_id = true,
+            builder = noOpBuilder,
           )
         ),
         DbDto.IdFilterActivateStakeholder(
@@ -248,6 +267,7 @@ class DbDtoSpec extends AnyWordSpec with Matchers {
             template_id = someTemplateId,
             party_id = someParty4,
             first_per_sequential_id = false,
+            builder = noOpBuilder,
           )
         ),
       )
@@ -325,6 +345,7 @@ class DbDtoSpec extends AnyWordSpec with Matchers {
           stakeholders = someParties("1", "2", "3"),
           ledger_effective_time = Some(13),
           notPersistedContractKey = Some(someContractKey),
+          builder = noOpBuilder,
         ),
         DbDto.IdFilterDeactivateStakeholder(
           IdFilter(
@@ -332,6 +353,7 @@ class DbDtoSpec extends AnyWordSpec with Matchers {
             template_id = someTemplateId,
             party_id = Ref.Party.assertFromString("1"),
             first_per_sequential_id = true,
+            builder = noOpBuilder,
           )
         ),
         DbDto.IdFilterDeactivateStakeholder(
@@ -340,6 +362,7 @@ class DbDtoSpec extends AnyWordSpec with Matchers {
             template_id = someTemplateId,
             party_id = Ref.Party.assertFromString("2"),
             first_per_sequential_id = false,
+            builder = noOpBuilder,
           )
         ),
         DbDto.IdFilterDeactivateStakeholder(
@@ -348,6 +371,7 @@ class DbDtoSpec extends AnyWordSpec with Matchers {
             template_id = someTemplateId,
             party_id = Ref.Party.assertFromString("3"),
             first_per_sequential_id = false,
+            builder = noOpBuilder,
           )
         ),
         DbDto.IdFilterDeactivateWitness(
@@ -356,6 +380,7 @@ class DbDtoSpec extends AnyWordSpec with Matchers {
             template_id = someTemplateId,
             party_id = someParty2,
             first_per_sequential_id = true,
+            builder = noOpBuilder,
           )
         ),
       )
@@ -426,6 +451,7 @@ class DbDtoSpec extends AnyWordSpec with Matchers {
           stakeholders = someParties("1", "2", "3"),
           ledger_effective_time = None,
           notPersistedContractKey = Some(someContractKey),
+          builder = noOpBuilder,
         ),
         DbDto.IdFilterDeactivateStakeholder(
           IdFilter(
@@ -433,6 +459,7 @@ class DbDtoSpec extends AnyWordSpec with Matchers {
             template_id = someTemplateId,
             party_id = Ref.Party.assertFromString("1"),
             first_per_sequential_id = true,
+            builder = noOpBuilder,
           )
         ),
         DbDto.IdFilterDeactivateStakeholder(
@@ -441,6 +468,7 @@ class DbDtoSpec extends AnyWordSpec with Matchers {
             template_id = someTemplateId,
             party_id = Ref.Party.assertFromString("2"),
             first_per_sequential_id = false,
+            builder = noOpBuilder,
           )
         ),
         DbDto.IdFilterDeactivateStakeholder(
@@ -449,6 +477,7 @@ class DbDtoSpec extends AnyWordSpec with Matchers {
             template_id = someTemplateId,
             party_id = Ref.Party.assertFromString("3"),
             first_per_sequential_id = false,
+            builder = noOpBuilder,
           )
         ),
       )
@@ -515,6 +544,7 @@ class DbDtoSpec extends AnyWordSpec with Matchers {
           stakeholders = someParties("1", "2", "3"),
           ledger_effective_time = None,
           notPersistedContractKey = Some(someContractKey),
+          builder = noOpBuilder,
         ),
         DbDto.IdFilterDeactivateStakeholder(
           IdFilter(
@@ -522,6 +552,7 @@ class DbDtoSpec extends AnyWordSpec with Matchers {
             template_id = someTemplateId,
             party_id = Ref.Party.assertFromString("1"),
             first_per_sequential_id = true,
+            builder = noOpBuilder,
           )
         ),
         DbDto.IdFilterDeactivateStakeholder(
@@ -530,6 +561,7 @@ class DbDtoSpec extends AnyWordSpec with Matchers {
             template_id = someTemplateId,
             party_id = Ref.Party.assertFromString("2"),
             first_per_sequential_id = false,
+            builder = noOpBuilder,
           )
         ),
         DbDto.IdFilterDeactivateStakeholder(
@@ -538,6 +570,7 @@ class DbDtoSpec extends AnyWordSpec with Matchers {
             template_id = someTemplateId,
             party_id = Ref.Party.assertFromString("3"),
             first_per_sequential_id = false,
+            builder = noOpBuilder,
           )
         ),
       )
@@ -607,6 +640,7 @@ class DbDtoSpec extends AnyWordSpec with Matchers {
           package_id = Some(somePackageId),
           ledger_effective_time = Some(13),
           traffic_cost = Some(186L),
+          builder = noOpBuilder,
         ),
         DbDto.IdFilterVariousWitness(
           IdFilter(
@@ -614,6 +648,7 @@ class DbDtoSpec extends AnyWordSpec with Matchers {
             template_id = someTemplateId,
             party_id = someParty2,
             first_per_sequential_id = true,
+            builder = noOpBuilder,
           )
         ),
       )
@@ -683,6 +718,7 @@ class DbDtoSpec extends AnyWordSpec with Matchers {
           package_id = Some(somePackageId),
           ledger_effective_time = Some(13),
           traffic_cost = Some(186L),
+          builder = noOpBuilder,
         ),
         DbDto.IdFilterVariousWitness(
           IdFilter(
@@ -690,6 +726,7 @@ class DbDtoSpec extends AnyWordSpec with Matchers {
             template_id = someTemplateId,
             party_id = someParty2,
             first_per_sequential_id = true,
+            builder = noOpBuilder,
           )
         ),
       )
@@ -747,6 +784,7 @@ class DbDtoSpec extends AnyWordSpec with Matchers {
           package_id = None,
           ledger_effective_time = None,
           traffic_cost = Some(186L),
+          builder = noOpBuilder,
         ),
         DbDto.IdFilterVariousWitness(
           IdFilter(
@@ -754,47 +792,69 @@ class DbDtoSpec extends AnyWordSpec with Matchers {
             template_id = someTemplateId,
             party_id = someParty2,
             first_per_sequential_id = true,
+            builder = noOpBuilder,
           )
         ),
       )
     }
   }
 
-  "DbDto.provideInternedStrings" should {
+  "DbDto.provideStrings" should {
     import StorageBackendTestValues.*
 
-    class TestBuilder extends StringInterningBuilder {
+    class TestBuilder extends StringInternalizingBuilderForIndexing {
       val templates: mutable.Builder[String, List[String]] = List.newBuilder[String]
-      override def addTemplateId(templateId: NameTypeConRef): Unit =
-        templates.addOne(templateId.toString)
+      override def templateId: StringInternalizingBuilderDomainForIndexing[NameTypeConRef] =
+        TestStringInternalizingBuilderDomain(_.toString.pipe(templates.addOne))
 
       val packages: mutable.Builder[String, List[String]] = List.newBuilder[String]
-      override def addPackageId(packageId: PackageId): Unit = packages.addOne(packageId)
+      override def packageId: StringInternalizingBuilderDomainForIndexing[PackageId] =
+        TestStringInternalizingBuilderDomain(_.toString.pipe(packages.addOne))
 
       val parties: mutable.Builder[String, List[String]] = List.newBuilder[String]
-      override def addParty(party: Party): Unit = parties.addOne(party)
+      override def party: StringInternalizingBuilderDomainForIndexing[Party] =
+        TestStringInternalizingBuilderDomain(_.toString.pipe(parties.addOne))
 
       val syncs: mutable.Builder[String, List[String]] = List.newBuilder[String]
-      override def addSynchronizerId(synchronizerId: SynchronizerId): Unit =
-        syncs.addOne(synchronizerId.toProtoPrimitive)
+      override def synchronizerId: StringInternalizingBuilderDomainForIndexing[SynchronizerId] =
+        TestStringInternalizingBuilderDomain(_.toProtoPrimitive.pipe(syncs.addOne))
 
       val users: mutable.Builder[String, List[String]] = List.newBuilder[String]
-      override def addUserId(userId: UserId): Unit = users.addOne(userId)
+      override def userId: StringInternalizingBuilderDomainForIndexing[UserId] =
+        TestStringInternalizingBuilderDomain(_.toString.pipe(users.addOne))
 
       val ps: mutable.Builder[String, List[String]] = List.newBuilder[String]
-      override def addParticipantId(participantId: ParticipantId): Unit = ps.addOne(participantId)
+      override def participantId: StringInternalizingBuilderDomainForIndexing[ParticipantId] =
+        TestStringInternalizingBuilderDomain(_.toString.pipe(ps.addOne))
 
       val choices: mutable.Builder[String, List[String]] = List.newBuilder[String]
-      override def addChoiceName(choiceName: ChoiceName): Unit = choices.addOne(choiceName)
+      override def choiceName: StringInternalizingBuilderDomainForIndexing[ChoiceName] =
+        TestStringInternalizingBuilderDomain(_.toString.pipe(choices.addOne))
 
       val interfaces: mutable.Builder[String, List[String]] = List.newBuilder[String]
-      override def addInterfaceId(interfaceId: Identifier): Unit =
-        interfaces.addOne(interfaceId.toString)
+      override def interfaceId: StringInternalizingBuilderDomainForIndexing[Identifier] =
+        TestStringInternalizingBuilderDomain(_.toString.pipe(interfaces.addOne))
+
+      override def internNewRawStringsForIndexing(
+          recentlyInternedNewRawStrings: collection.Map[String, Int]
+      ): (Iterable[(Int, String)], Int) =
+        throw new UnsupportedOperationException()
+
+      override def resolve(implicit
+          traceContext: TraceContext
+      ): Future[InternalIdLookup] =
+        throw new UnsupportedOperationException()
+    }
+
+    case class TestStringInternalizingBuilderDomain[T](f: T => Unit)
+        extends StringInternalizingBuilderDomainForIndexing[T] {
+      override def add(t: T): Unit = f(t)
+      override def lookup(t: T): Int = 0
     }
 
     "provide correct strings for interning for create" in {
       val testBuilder = new TestBuilder
-      dtosCreate()().headOption.value.provideInternedStrings(testBuilder)
+      dtosCreate()()(testBuilder).headOption.value.provideStrings()
       testBuilder.parties.result().toSet shouldBe Set(
         "submitter1",
         "submitter2",
@@ -812,7 +872,7 @@ class DbDtoSpec extends AnyWordSpec with Matchers {
 
     "provide correct strings for interning for assign" in {
       val testBuilder = new TestBuilder
-      dtosAssign()().headOption.value.provideInternedStrings(testBuilder)
+      dtosAssign()()(testBuilder).headOption.value.provideStrings()
       testBuilder.parties.result().toSet shouldBe Set("submitter1")
       testBuilder.templates.result().toSet shouldBe Set()
       testBuilder.packages.result().toSet shouldBe Set("representativepackage")
@@ -828,7 +888,7 @@ class DbDtoSpec extends AnyWordSpec with Matchers {
 
     "provide correct strings for interning for consuming exercise" in {
       val testBuilder = new TestBuilder
-      dtosConsumingExercise().headOption.value.provideInternedStrings(testBuilder)
+      dtosConsumingExercise()(testBuilder).headOption.value.provideStrings()
       testBuilder.parties.result().toSet shouldBe Set(
         "submitter1",
         "submitter2",
@@ -850,7 +910,7 @@ class DbDtoSpec extends AnyWordSpec with Matchers {
 
     "provide correct strings for interning for unassign" in {
       val testBuilder = new TestBuilder
-      dtosUnassign().headOption.value.provideInternedStrings(testBuilder)
+      dtosUnassign()(testBuilder).headOption.value.provideStrings()
       testBuilder.parties.result().toSet shouldBe Set("submitter1", "stakeholder1", "stakeholder2")
       testBuilder.templates.result().toSet shouldBe Set("#tem:pl:ate")
       testBuilder.packages.result().toSet shouldBe Set("package")
@@ -864,9 +924,35 @@ class DbDtoSpec extends AnyWordSpec with Matchers {
       testBuilder.interfaces.result().toSet shouldBe Set()
     }
 
+    "provide correct strings for interning for added participant event" in {
+      val testBuilder = new TestBuilder
+      dtosAdd()()(testBuilder).headOption.value.provideStrings()
+      testBuilder.parties.result().toSet shouldBe Set()
+      testBuilder.templates.result().toSet shouldBe Set()
+      testBuilder.packages.result().toSet shouldBe Set("representativepackage")
+      testBuilder.syncs.result().toSet shouldBe Set("x::sourcesynchronizer")
+      testBuilder.users.result().toSet shouldBe Set()
+      testBuilder.ps.result().toSet shouldBe Set()
+      testBuilder.choices.result().toSet shouldBe Set()
+      testBuilder.interfaces.result().toSet shouldBe Set()
+    }
+
+    "provide correct strings for interning for removed participant event" in {
+      val testBuilder = new TestBuilder
+      dtosRemove()(testBuilder).headOption.value.provideStrings()
+      testBuilder.parties.result().toSet shouldBe Set("stakeholder1", "stakeholder2")
+      testBuilder.templates.result().toSet shouldBe Set("#tem:pl:ate")
+      testBuilder.packages.result().toSet shouldBe Set("package")
+      testBuilder.syncs.result().toSet shouldBe Set("x::sourcesynchronizer")
+      testBuilder.users.result().toSet shouldBe Set()
+      testBuilder.ps.result().toSet shouldBe Set()
+      testBuilder.choices.result().toSet shouldBe Set()
+      testBuilder.interfaces.result().toSet shouldBe Set()
+    }
+
     "provide correct strings for interning for witnessed create" in {
       val testBuilder = new TestBuilder
-      dtosWitnessedCreate()().headOption.value.provideInternedStrings(testBuilder)
+      dtosWitnessedCreate()()(testBuilder).headOption.value.provideStrings()
       testBuilder.parties.result().toSet shouldBe Set(
         "submitter1",
         "submitter2",
@@ -884,7 +970,7 @@ class DbDtoSpec extends AnyWordSpec with Matchers {
 
     "provide correct strings for interning for witnessed exercised" in {
       val testBuilder = new TestBuilder
-      dtosWitnessedExercised().headOption.value.provideInternedStrings(testBuilder)
+      dtosWitnessedExercised()(testBuilder).headOption.value.provideStrings()
       testBuilder.parties.result().toSet shouldBe Set(
         "submitter1",
         "submitter2",
@@ -904,7 +990,7 @@ class DbDtoSpec extends AnyWordSpec with Matchers {
 
     "provide correct strings for interning for PTP" in {
       val testBuilder = new TestBuilder
-      dtoPartyToParticipant(Offset.tryFromLong(1L), 10).provideInternedStrings(testBuilder)
+      dtoPartyToParticipant(Offset.tryFromLong(1L), 10)(testBuilder).provideStrings()
       testBuilder.parties.result().toSet shouldBe Set("party")
       testBuilder.templates.result().toSet shouldBe Set()
       testBuilder.packages.result().toSet shouldBe Set()
@@ -917,7 +1003,7 @@ class DbDtoSpec extends AnyWordSpec with Matchers {
 
     "provide correct strings for interning for completion" in {
       val testBuilder = new TestBuilder
-      dtoCompletion(Offset.tryFromLong(1L)).provideInternedStrings(testBuilder)
+      dtoCompletion(Offset.tryFromLong(1L))(testBuilder).provideStrings()
       testBuilder.parties.result().toSet shouldBe Set("signatory")
       testBuilder.templates.result().toSet shouldBe Set()
       testBuilder.packages.result().toSet shouldBe Set()
@@ -930,7 +1016,7 @@ class DbDtoSpec extends AnyWordSpec with Matchers {
 
     "provide correct strings for interning for transaction meta" in {
       val testBuilder = new TestBuilder
-      dtoTransactionMeta(Offset.tryFromLong(1L), 1, 1).provideInternedStrings(testBuilder)
+      dtoTransactionMeta(Offset.tryFromLong(1L), 1, 1)(testBuilder).provideStrings()
       testBuilder.parties.result().toSet shouldBe Set()
       testBuilder.templates.result().toSet shouldBe Set()
       testBuilder.packages.result().toSet shouldBe Set()
@@ -943,7 +1029,33 @@ class DbDtoSpec extends AnyWordSpec with Matchers {
 
     "provide correct strings for interning for sequencer index moved" in {
       val testBuilder = new TestBuilder
-      DbDto.SequencerIndexMoved(someSynchronizerId).provideInternedStrings(testBuilder)
+      DbDto.SequencerIndexMoved(someSynchronizerId, testBuilder).provideStrings()
+      testBuilder.parties.result().toSet shouldBe Set()
+      testBuilder.templates.result().toSet shouldBe Set()
+      testBuilder.packages.result().toSet shouldBe Set()
+      testBuilder.syncs.result().toSet shouldBe Set("x::sourcesynchronizer")
+      testBuilder.users.result().toSet shouldBe Set()
+      testBuilder.ps.result().toSet shouldBe Set()
+      testBuilder.choices.result().toSet shouldBe Set()
+      testBuilder.interfaces.result().toSet shouldBe Set()
+    }
+
+    "provide correct strings for interning for generic topology event" in {
+      val testBuilder = new TestBuilder
+      dtoGenericTopologyEvent(Offset.tryFromLong(1L), 1L)(testBuilder).provideStrings()
+      testBuilder.parties.result().toSet shouldBe Set()
+      testBuilder.templates.result().toSet shouldBe Set()
+      testBuilder.packages.result().toSet shouldBe Set()
+      testBuilder.syncs.result().toSet shouldBe Set("x::sourcesynchronizer")
+      testBuilder.users.result().toSet shouldBe Set()
+      testBuilder.ps.result().toSet shouldBe Set()
+      testBuilder.choices.result().toSet shouldBe Set()
+      testBuilder.interfaces.result().toSet shouldBe Set()
+    }
+
+    "provide correct strings for interning for acs commitment" in {
+      val testBuilder = new TestBuilder
+      dtoAcsCommitment(Offset.tryFromLong(1L), 1L)(testBuilder).provideStrings()
       testBuilder.parties.result().toSet shouldBe Set()
       testBuilder.templates.result().toSet shouldBe Set()
       testBuilder.packages.result().toSet shouldBe Set()
@@ -963,9 +1075,10 @@ class DbDtoSpec extends AnyWordSpec with Matchers {
             someTemplateId,
             someParty,
             first_per_sequential_id = false,
+            builder = testBuilder,
           )
         )
-        .provideInternedStrings(testBuilder)
+        .provideStrings()
       testBuilder.parties.result().toSet shouldBe Set("party")
       testBuilder.templates.result().toSet shouldBe Set("#pkg-name:Mod:Template")
       testBuilder.packages.result().toSet shouldBe Set()

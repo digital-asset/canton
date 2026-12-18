@@ -6,7 +6,7 @@ package com.digitalasset.canton.synchronizer.sequencer
 import cats.data.EitherT
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeLong, PositiveInt}
-import com.digitalasset.canton.crypto.{HashPurpose, Signature}
+import com.digitalasset.canton.crypto.{HashPurpose, TestSignatures}
 import com.digitalasset.canton.data.{CantonTimestamp, SynchronizerSuccessor}
 import com.digitalasset.canton.error.CantonBaseError
 import com.digitalasset.canton.health.HealthListener
@@ -118,10 +118,6 @@ class BaseSequencerTest extends AsyncWordSpec with BaseTest with FailOnShutdown 
     val newlyRegisteredMembers =
       mutable
         .Set[Member]() // we're using the scalatest serial execution context so don't need a concurrent collection
-    override protected def sendAsyncInternal(submission: SubmissionRequest)(implicit
-        traceContext: TraceContext
-    ): EitherT[FutureUnlessShutdown, CantonBaseError, Unit] =
-      EitherTUtil.unitUS
     override protected def sendAsyncSignedInternal(
         signedSubmission: SignedContent[SubmissionRequest],
         skipLsuChecks: Boolean = false,
@@ -276,7 +272,7 @@ class BaseSequencerTest extends AsyncWordSpec with BaseTest with FailOnShutdown 
       for {
         _ <- sequencer
           .sendAsyncSigned(
-            SignedContent(request, Signature.noSignature, None, testedProtocolVersion)
+            SignedContent(request, TestSignatures.noSignature, None, testedProtocolVersion)
           )
           .value
           .failOnShutdown

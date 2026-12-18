@@ -41,9 +41,13 @@ final case class TimeProof private (
     with HasCryptographicEvidence {
 
   require(
-    event.signedEvent.content eq deliver,
+    eventContentIsDeliver,
     "Time proof event must be the content of the provided signed sequencer event",
   )
+
+  // `deliver` must be the very object wrapped by `event`, hence reference equality
+  @SuppressWarnings(Array("org.wartremover.warts.Equals"))
+  private def eventContentIsDeliver: Boolean = event.signedEvent.content eq deliver
 
   def timestamp: CantonTimestamp = deliver.timestamp
 

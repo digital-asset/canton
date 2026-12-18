@@ -5,7 +5,7 @@ package com.digitalasset.canton.ledger.runner.common
 
 import com.daml.jwt.JwtTimestampLeeway
 import com.digitalasset.canton.config
-import com.digitalasset.canton.config.RequireTypes.NonNegativeLong
+import com.digitalasset.canton.config.RequireTypes.{NonNegativeLong, NonNegativeNumeric}
 import com.digitalasset.canton.ledger.runner.common.OptConfigValue.{
   optReaderEnabled,
   optWriterEnabled,
@@ -30,6 +30,7 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.{Assertion, EitherValues}
 import org.scalatestplus.scalacheck.ScalaCheckPropertyChecks
 import pureconfig.error.ConfigReaderFailures
+import pureconfig.generic.semiauto.*
 import pureconfig.{ConfigConvert, ConfigReader, ConfigSource, ConfigWriter}
 
 import java.time.Duration
@@ -66,6 +67,18 @@ class PureConfigReaderWriterSpec
     }
   }
 
+  import PureConfigReaderWriter.Secure.*
+
+  private implicit val indexerConfigReader: ConfigReader[IndexerConfig] = {
+    import NonNegativeNumeric.*
+    deriveReader[IndexerConfig]
+  }
+
+  private implicit val indexerConfigWriter: ConfigWriter[IndexerConfig] = {
+    import NonNegativeNumeric.*
+    deriveWriter[IndexerConfig]
+  }
+
   def testReaderWriterIsomorphism(secure: Boolean): Unit = {
     val readerWriter = new PureConfigReaderWriter(secure)
     import readerWriter.*
@@ -75,8 +88,8 @@ class PureConfigReaderWriterSpec
     testReaderWriterIsomorphism(secure, ArbitraryConfig.identityProviderManagementConfig)
     testReaderWriterIsomorphism(secure, ArbitraryConfig.connectionPoolConfig)
     testReaderWriterIsomorphism(secure, ArbitraryConfig.postgresDataSourceConfig)
-    testReaderWriterIsomorphism(secure, ArbitraryConfig.dataSourceProperties)
     testReaderWriterIsomorphism(secure, ArbitraryConfig.achsConfig)
+    testReaderWriterIsomorphism(secure, ArbitraryConfig.dataSourceProperties)
     testReaderWriterIsomorphism(
       secure,
       ArbitraryConfig.rateLimitingConfig,
@@ -89,8 +102,6 @@ class PureConfigReaderWriterSpec
 
   testReaderWriterIsomorphism(secure = true)
   testReaderWriterIsomorphism(secure = false)
-
-  import PureConfigReaderWriter.Secure.*
 
   behavior of "Duration"
 
@@ -402,12 +413,12 @@ class PureConfigReaderWriterSpec
 
   it should "support current defaults" in {
     val value = validIndexerConfigValue
-    convert(indexerConfigConvert, value).value shouldBe IndexerConfig()
+    convert(indexerConfigReader, value).value shouldBe IndexerConfig()
   }
 
   it should "not support unknown keys" in {
     val value = "unknown-key=yes\n" + validIndexerConfigValue
-    convert(indexerConfigConvert, value).left.value.prettyPrint(0) should include(
+    convert(indexerConfigReader, value).left.value.prettyPrint(0) should include(
       "Unknown key"
     )
   }
@@ -418,7 +429,7 @@ class PureConfigReaderWriterSpec
         |    valid-at-distance-target = 100
         |    last-populated-distance-target = 50
         |}""".stripMargin + validIndexerConfigValue
-    convert(indexerConfigConvert, value).value shouldBe
+    convert(indexerConfigReader, value).value shouldBe
       IndexerConfig(achsConfig =
         Some(
           AchsConfig(

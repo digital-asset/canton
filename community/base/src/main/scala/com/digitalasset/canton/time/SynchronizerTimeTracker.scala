@@ -460,7 +460,7 @@ class SynchronizerTimeTracker(
             // schedule next update
             val nextF =
               clock
-                .scheduleAtCancelledOnShutdown(
+                .scheduleAt(
                   _ => maybeScheduleUpdate(immediately = false),
                   s"${getClass.getName}: scheduling next update",
                   updateBy.value,
@@ -523,7 +523,7 @@ class SynchronizerTimeTracker(
           val expectUpdateBy = latestTimestamp.add(minObservationDuration).immediateSuccessor
 
           clock
-            .scheduleAtCancelledOnShutdown(
+            .scheduleAt(
               action = performUpdate,
               taskName = "min-observation",
               expectUpdateBy,

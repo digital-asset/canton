@@ -3,8 +3,6 @@
 
 package com.digitalasset.canton.platform.store.backend.common
 
-import com.digitalasset.canton.platform.store.interning.StringInterning
-
 import java.lang
 import java.sql.PreparedStatement
 import scala.reflect.ClassTag
@@ -23,16 +21,13 @@ import scala.reflect.ClassTag
 private[backend] abstract class Field[From, To, Converted](implicit
     classTag: ClassTag[Converted]
 ) {
-  def extract: StringInterning => From => To
+  def extract: From => To
   def convert: To => Converted
   def selectFieldExpression(inputFieldName: String): String = inputFieldName
 
-  final def toArray(
-      input: Vector[From],
-      stringInterning: StringInterning,
-  ): Array[Converted] =
+  final def toArray(input: Vector[From]): Array[Converted] =
     input.view
-      .map(extract(stringInterning) andThen convert)
+      .map(extract andThen convert)
       .toArray(classTag)
 
   @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
@@ -62,65 +57,65 @@ private[backend] trait TrivialOptionalField[From, To >: Null <: AnyRef]
   override def convert: Option[To] => To = _.orNull
 }
 
-private[backend] final case class StringField[From](extract: StringInterning => From => String)
+private[backend] final case class StringField[From](extract: From => String)
     extends TrivialField[From, String]
 
 private[backend] final case class StringOptional[From](
-    extract: StringInterning => From => Option[String]
+    extract: From => Option[String]
 ) extends TrivialOptionalField[From, String]
 
-private[backend] final case class Bytea[From](extract: StringInterning => From => Array[Byte])
+private[backend] final case class Bytea[From](extract: From => Array[Byte])
     extends TrivialField[From, Array[Byte]]
 
 private[backend] final case class ByteaOptional[From](
-    extract: StringInterning => From => Option[Array[Byte]]
+    extract: From => Option[Array[Byte]]
 ) extends TrivialOptionalField[From, Array[Byte]]
 
-private[backend] final case class Integer[From](extract: StringInterning => From => Int)
+private[backend] final case class Integer[From](extract: From => Int)
     extends TrivialField[From, Int]
 
-private[backend] final case class BooleanField[From](extract: StringInterning => From => Boolean)
+private[backend] final case class BooleanField[From](extract: From => Boolean)
     extends TrivialField[From, Boolean]
 
-private[backend] final case class IntOptional[From](extract: StringInterning => From => Option[Int])
+private[backend] final case class IntOptional[From](extract: From => Option[Int])
     extends Field[From, Option[Int], java.lang.Integer] {
   @SuppressWarnings(Array("org.wartremover.warts.Null"))
   override def convert: Option[Int] => java.lang.Integer = _.map(Int.box).orNull
 }
 
-private[backend] final case class Bigint[From](extract: StringInterning => From => Long)
+private[backend] final case class Bigint[From](extract: From => Long)
     extends TrivialField[From, Long]
 
 private[backend] final case class BigintOptional[From](
-    extract: StringInterning => From => Option[Long]
+    extract: From => Option[Long]
 ) extends Field[From, Option[Long], java.lang.Long] {
   @SuppressWarnings(Array("org.wartremover.warts.Null"))
   override def convert: Option[Long] => java.lang.Long = _.map(Long.box).orNull
 }
 
-private[backend] final case class Smallint[From](extract: StringInterning => From => Int)
+private[backend] final case class Smallint[From](extract: From => Int)
     extends TrivialField[From, Int]
 
 private[backend] final case class SmallintOptional[From](
-    extract: StringInterning => From => Option[Int]
+    extract: From => Option[Int]
 ) extends Field[From, Option[Int], java.lang.Integer] {
   @SuppressWarnings(Array("org.wartremover.warts.Null"))
   override def convert: Option[Int] => java.lang.Integer = _.map(Int.box).orNull
 }
 
 private[backend] final case class BooleanOptional[From](
-    extract: StringInterning => From => Option[Boolean]
+    extract: From => Option[Boolean]
 ) extends Field[From, Option[Boolean], java.lang.Boolean] {
   @SuppressWarnings(Array("org.wartremover.warts.Null"))
   override def convert: Option[Boolean] => lang.Boolean = _.map(Boolean.box).orNull
 }
 
 private[backend] final case class BooleanMandatory[From](
-    extract: StringInterning => From => Boolean
+    extract: From => Boolean
 ) extends TrivialField[From, Boolean]
 
 private[backend] final case class StringArray[From](
-    extract: StringInterning => From => Iterable[String]
+    extract: From => Iterable[String]
 ) extends Field[From, Iterable[String], Array[String]] {
   override def convert: Iterable[String] => Array[String] = _.toArray
 }

@@ -124,6 +124,10 @@ trait KmsDriver extends api.KmsDriver with AutoCloseable {
     * the given asymmetric encryption algorithm specification. If the `algoSpec` is not compatible
     * with the key spec of `keyId` then this method must fail with a non-retryable exception.
     *
+    * If the KMS positively reports that the ciphertext is invalid, the returned future must fail
+    * with a `KmsDriverInvalidCiphertextException`. Any other failure, in particular one that
+    * depends on the KMS or its configuration, must fail with a `KmsDriverException`.
+    *
     * @param ciphertext
     *   The asymmetrically encrypted ciphertext that needs to be decrypted. The length of the
     *   ciphertext depends on the parameters of the asymmetric encryption algorithm. Implementations

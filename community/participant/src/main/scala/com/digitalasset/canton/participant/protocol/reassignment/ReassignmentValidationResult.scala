@@ -67,7 +67,8 @@ private[reassignment] trait ReassignmentValidationResult {
       commonValidationResult.submitterCheckResult.isEmpty &&
       commonValidationResult.reassignmentIdResult.isEmpty &&
       commonValidationResult.multiSynchronizerFeatureFlagCheckResult.isEmpty &&
-      commonValidationResult.replayCheckResult.isEmpty
+      commonValidationResult.replayCheckResult.isEmpty &&
+      commonValidationResult.storeCheckResult.isEmpty
 
 }
 
@@ -95,6 +96,10 @@ private[reassignment] object ReassignmentValidationResult {
     /** Only set on the submitting participant: a replay is detected with the submission tracker
       */
     def replayCheckResult: Option[ReassignmentValidationError]
+
+    /** Mismatch between the contracts of the request and the copies in the local contract store.
+      */
+    def storeCheckResult: Option[ReassignmentValidationError]
   }
 
   private[reassignment] trait ReassigningParticipantValidationResult {

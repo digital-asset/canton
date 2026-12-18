@@ -21,6 +21,8 @@ import com.digitalasset.canton.metrics.LedgerApiServerMetrics
 import com.digitalasset.canton.platform.apiserver.execution.CommandProgressTracker
 import com.digitalasset.canton.tracing.{Spanning, TestTelemetrySetup, TraceContextGrpc}
 import com.digitalasset.daml.lf.data.Ref
+import com.google.protobuf.timestamp.Timestamp as ProtoTimestamp
+import io.grpc.{Status, StatusRuntimeException}
 import org.mockito.captor.ArgCaptor
 import org.mockito.{ArgumentMatchersSugar, MockitoSugar}
 import org.scalatest.BeforeAndAfterEach
@@ -123,6 +125,19 @@ class ApiCommandSubmissionServiceSpec
         .map { _ =>
           succeed
         }
+    }
+
+    "report an invalid argument on invalid timestamp for min_ledger_time" in {
+      val request = aSubmitRequest.update(
+        _.commands.minLedgerTimeAbs := ProtoTimestamp(seconds = Long.MaxValue)
+      )
+
+      recoverToExceptionIf[StatusRuntimeException](
+        grpcCommandSubmissionService(createMockCommandSubmissionService).submit(request)
+      ).map { err =>
+        err.getStatus.getCode shouldBe Status.Code.INVALID_ARGUMENT
+        err.getStatus.getDescription should include("min_ledger_time_abs")
+      }
     }
   }
 

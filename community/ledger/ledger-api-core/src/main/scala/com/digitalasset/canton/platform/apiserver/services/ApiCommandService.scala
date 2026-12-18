@@ -162,7 +162,7 @@ class ApiCommandService(
                       filtersByParty = Map.empty,
                       filtersForAnyParty = Some(Filters(Nil)),
                       verbose = false,
-                      filtersByContractId = Seq.empty,
+                      filtersByContractId = None,
                     )
                   )
                 )
@@ -230,7 +230,7 @@ object ApiCommandService {
               filtersByParty = actAs.map(party => party -> wildcard).toMap,
               filtersForAnyParty = None,
               verbose = true,
-              filtersByContractId = Seq.empty,
+              filtersByContractId = None,
             )
           ),
           transactionShape = TRANSACTION_SHAPE_ACS_DELTA,

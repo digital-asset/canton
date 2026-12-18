@@ -18,6 +18,7 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 import org.scalatestplus.scalacheck.ScalaCheckPropertyChecks
 
+import scala.annotation.nowarn
 import scala.collection.immutable.{ArraySeq, TreeMap}
 import scala.reflect.ClassTag
 
@@ -32,7 +33,7 @@ class CostModelV0Test extends AnyWordSpec with Matchers with ScalaCheckPropertyC
       minSucc: PosInt = 10,
   )(implicit sized: Sized[T]): Unit =
     s"approximate real footprint of $name" in {
-      forAll(sized.gen(0), minSuccessful(minSucc)) { x: T =>
+      forAll(sized.gen(0), minSuccessful(minSucc)) { (x: T) =>
         sized.bloat(x)
 
         val shallowFootprint = sized.shallowFootprint(x)
@@ -214,6 +215,7 @@ abstract class Sized[T] {
   def bloat(x: T) = () // try to expand the footprint of the object (e.g. filling internal caches)
 }
 
+@nowarn("msg=match may not be exhaustive")
 object Sized {
 
   import CostModelTest.*

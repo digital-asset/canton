@@ -8,6 +8,7 @@ import com.daml.ledger.api.v2.admin.package_management_service.PackageManagement
 import com.digitalasset.canton.auth.RequiredClaim.ApiArea
 import com.digitalasset.canton.auth.{Authorizer, ClaimApiArea}
 import com.digitalasset.canton.ledger.api.ProxyCloseable
+import com.digitalasset.canton.ledger.api.auth.RequiredClaims
 import com.digitalasset.canton.ledger.api.grpc.GrpcApiService
 import io.grpc.ServerServiceDefinition
 
@@ -30,12 +31,12 @@ final class PackageManagementServiceAuthorization(
 
   override def uploadDarFile(request: UploadDarFileRequest): Future[UploadDarFileResponse] =
     authorizer.rpc(service.uploadDarFile)(
-      ApiArea(ClaimApiArea.packagesWrite.area)
+      RequiredClaims.uploadDarFile[UploadDarFileRequest]()*
     )(request)
 
   override def validateDarFile(request: ValidateDarFileRequest): Future[ValidateDarFileResponse] =
     authorizer.rpc(service.validateDarFile)(
-      ApiArea(ClaimApiArea.ledgerRead.area)
+      RequiredClaims.validateDarFile[ValidateDarFileRequest]()*
     )(request)
 
   override def bindService(): ServerServiceDefinition =

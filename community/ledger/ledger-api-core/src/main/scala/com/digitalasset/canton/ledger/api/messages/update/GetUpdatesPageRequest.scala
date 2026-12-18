@@ -4,7 +4,7 @@
 package com.digitalasset.canton.ledger.api.messages.update
 
 import com.digitalasset.canton.data.Offset
-import com.digitalasset.canton.ledger.api.UpdateFormat
+import com.digitalasset.canton.ledger.api.{FilterType, UpdateFormat}
 import com.google.protobuf.ByteString
 
 final case class GetUpdatesPageRequest(
@@ -15,7 +15,7 @@ final case class GetUpdatesPageRequest(
     endInclusive: Option[Offset],
     continueStreamFromIncl: Option[Offset],
     maxPageSize: Int,
-    updateFormat: UpdateFormat,
+    updateFormat: UpdateFormat[FilterType],
     descendingOrder: Boolean,
     requestChecksum: ByteString,
     participantChecksum: ByteString,

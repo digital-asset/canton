@@ -199,7 +199,7 @@ sealed trait ConsoleCommandIntegrationTestWithSharedEnv
 //  registerPlugin(new UseBftSequencer(loggerFactory))
 //}
 
-final class ConsoleCommandReferenceIntegrationTestWithSharedEnvPostgres
+final class ConsoleCommandIntegrationTestWithSharedEnvPostgres
     extends ConsoleCommandIntegrationTestWithSharedEnv {
   registerPlugin(new UsePostgres(loggerFactory))
   registerPlugin(new UseBftSequencer(loggerFactory))

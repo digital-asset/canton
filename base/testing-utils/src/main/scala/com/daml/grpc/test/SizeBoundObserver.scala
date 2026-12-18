@@ -3,14 +3,21 @@
 
 package com.daml.grpc.test
 
+import com.digitalasset.canton.util.Mutex
 import io.grpc.Context.CancellableContext
 import io.grpc.stub.StreamObserver
 
+import java.util.concurrent.atomic.AtomicLong
+
+@SuppressWarnings(
+  Array("org.wartremover.warts.Null")
+)
 private[test] final class SizeBoundObserver[A](
     sizeCap: Int,
     delegate: StreamObserver[A],
     cancellableContext: CancellableContext,
 ) extends StreamObserver[A] {
+  private val lock: Mutex = new Mutex
 
   if (sizeCap < 0) {
     throw new IllegalArgumentException(
@@ -21,23 +28,23 @@ private[test] final class SizeBoundObserver[A](
     val _ = cancellableContext.cancel(null)
   }
 
-  private var counter = 0
+  private val counter: AtomicLong = new AtomicLong(0)
 
-  override def onNext(value: A): Unit = synchronized {
+  override def onNext(value: A): Unit = lock.exclusive {
     delegate.onNext(value)
-    counter += 1
-    if (counter == sizeCap) {
+    val current = counter.incrementAndGet()
+    if (current == sizeCap) {
       delegate.onCompleted()
       val _ = cancellableContext.cancel(null)
     }
   }
 
-  override def onError(t: Throwable): Unit = synchronized {
+  override def onError(t: Throwable): Unit = lock.exclusive {
     delegate.onError(t)
     val _ = cancellableContext.cancel(null)
   }
 
-  override def onCompleted(): Unit = synchronized {
+  override def onCompleted(): Unit = lock.exclusive {
     delegate.onCompleted()
     val _ = cancellableContext.cancel(null)
   }

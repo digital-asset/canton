@@ -14,6 +14,7 @@ import com.digitalasset.canton.topology.store.TopologyStoreId.SynchronizerStore
 import com.digitalasset.canton.topology.{MediatorId, Member, ParticipantId, SequencerId}
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.PekkoUtil
+import com.digitalasset.canton.version.ProtocolVersion
 import io.grpc.Status
 import org.apache.pekko.NotUsed
 import org.apache.pekko.stream.Materializer
@@ -115,8 +116,8 @@ final class StoreBasedTopologyStateForInitializationService(
       traceContext: TraceContext,
   ): Source[GenericStoredTopologyTransaction, NotUsed] = {
     val referenceSequencedTimeF = getReferenceTime(member)
-    val sourceF = referenceSequencedTimeF.map { referenceSequencedTimeO =>
-      referenceSequencedTimeO
+    val sourceF = referenceSequencedTimeF.map { referenceTimeO =>
+      referenceTimeO
         .map { case (referenceSequencedTime, effectiveFrom) =>
           logger.info(
             s"Fetching initial topology state at ${referenceSequencedTime.value} for $member active at $effectiveFrom"
@@ -152,16 +153,25 @@ final class StoreBasedTopologyStateForInitializationService(
       materializer: Materializer,
       traceContext: TraceContext,
   ): FutureUnlessShutdown[Hash] =
-    getReferenceTime(member).flatMap { referenceSequencedTimeO =>
-      referenceSequencedTimeO
+    getReferenceTime(member).flatMap { referenceTimeO =>
+      referenceTimeO
         .map { case (referenceSequencedTime, effectiveFrom) =>
           logger.info(
             s"Computing initial topology state hash at ${referenceSequencedTime.value} for $member active at $effectiveFrom"
           )
-          synchronizerTopologyStore
-            .findEssentialStateHashAtSequencedTime(
-              referenceSequencedTime
-            )
+          if (synchronizerTopologyStore.protocolVersion > ProtocolVersion.v38) {
+            synchronizerTopologyStore
+              .findEssentialStateHashAtSequencedTimeV2(
+                referenceSequencedTime
+              )
+          } else {
+            synchronizerTopologyStore
+              .findEssentialStateHashAtSequencedTime(
+                referenceSequencedTime
+              )
+
+          }
+
         }
         .getOrElse(
           synchronizerTopologyStore

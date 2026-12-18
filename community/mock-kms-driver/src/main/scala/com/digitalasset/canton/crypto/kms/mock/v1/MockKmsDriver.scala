@@ -19,6 +19,8 @@ import com.digitalasset.canton.crypto.{
   EncryptionPublicKey,
   Fingerprint,
   KeyName,
+  PublicDecryptionError,
+  PublicWithTransparencyDecryptionError,
   SigningKeyUsage,
   SigningPublicKey,
   SymmetricKey,
@@ -69,6 +71,18 @@ class MockKmsDriver(
   private def mapErr[A](operation: String)(
       result: => EitherT[FutureUnlessShutdown, String, A]
   )(implicit traceContext: TraceContext): Future[A] =
+    mapErrWith[String, A](operation)(result)(failed(operation, _))
+
+  private def failed(operation: String, err: String): Throwable =
+    KmsDriverException(
+      new RuntimeException(s"KMS operation `$operation` failed: $err"),
+      // JCE crypto provider does not fail due to transient errors like network issues in cloud KMSs
+      retryable = false,
+    )
+
+  private def mapErrWith[E, A](operation: String)(
+      result: => EitherT[FutureUnlessShutdown, E, A]
+  )(toException: E => Throwable)(implicit traceContext: TraceContext): Future[A] =
     EitherTUtil.toFuture {
       loggerKms
         .withLogging(
@@ -77,13 +91,7 @@ class MockKmsDriver(
         )(result)
         // Recovered in DriverKms.monitor
         .failOnShutdownToAbortException(operation)
-        .leftMap { err =>
-          KmsDriverException(
-            new RuntimeException(s"KMS operation `$operation` failed: $err"),
-            // JCE crypto provider does not fail due to transient errors like network issues in cloud KMSs
-            retryable = false,
-          )
-        }
+        .leftMap(toException)
     }
 
   private def applySigningLatency(
@@ -199,20 +207,38 @@ class MockKmsDriver(
       algoSpec: EncryptionAlgoSpec,
   )(traceContext: Context): Future[Array[Byte]] =
     TraceContext.withOpenTelemetryContext(traceContext) { implicit tc: TraceContext =>
-      mapErr("decrypt asymmetric") {
+      val operation = "decrypt asymmetric"
+      mapErrWith[Throwable, Array[Byte]](operation) {
         for {
-          _ <- EitherTUtil.condUnitET[FutureUnlessShutdown](
-            supportedEncryptionAlgoSpecs.contains(algoSpec),
-            s"Unsupported encryption algorithm spec: $algoSpec",
-          )
+          _ <- EitherTUtil
+            .condUnitET[FutureUnlessShutdown](
+              supportedEncryptionAlgoSpecs.contains(algoSpec),
+              s"Unsupported encryption algorithm spec: $algoSpec",
+            )
+            .leftMap(failed(operation, _))
           algo = KmsDriverSpecsConverter.convertToCryptoEncryptionAlgoSpec(algoSpec)
-          fingerprint <- Fingerprint.fromString(keyId).toEitherT[FutureUnlessShutdown]
+          fingerprint <- Fingerprint
+            .fromString(keyId)
+            .toEitherT[FutureUnlessShutdown]
+            .leftMap(failed(operation, _))
           encrypted = AsymmetricEncrypted(ByteString.copyFrom(ciphertext), algo, fingerprint)
           decrypted <- crypto.privateCrypto
             .decrypt(encrypted)(Right(_))
-            .leftMap(err => s"Failed to decrypt with key $fingerprint: $err")
+            .leftMap[Throwable] { err =>
+              val reason = s"Failed to decrypt with key $fingerprint: $err"
+              lazy val invalidCiphertext =
+                KmsDriverInvalidCiphertextException(
+                  new RuntimeException(s"KMS operation `$operation` failed: $reason")
+                )
+              // Report ciphertext failures like a KMS that positively reports an invalid ciphertext
+              err match {
+                case _: PublicDecryptionError | _: PublicWithTransparencyDecryptionError =>
+                  invalidCiphertext
+                case _ => failed(operation, reason)
+              }
+            }
         } yield decrypted.toByteArray
-      }
+      }(identity)
     }
 
   override def encryptSymmetric(data: Array[Byte], keyId: String)(
@@ -310,21 +336,10 @@ object MockKmsDriver extends Kms.SupportedSchemes {
     SigningKeySpec,
   }
 
-  // The Mock KMS driver supports all schemes supported by JCE except for ML-DSA-65 which is not supported by the KMS Driver v1
-  val supportedSigningKeySpecs: NonEmpty[Set[SigningKeySpec]] =
-    // ML-DSA-65 is not supported by the KMS Driver v1
-    NonEmpty
-      .from(Jce.signingKeys.supported - SigningKeySpec.MlDsa65)
-      .getOrElse(
-        throw new RuntimeException("MockKmsDriver must support at least one signing key spec")
-      )
+  // The Mock KMS driver supports all schemes supported by JCE
+  val supportedSigningKeySpecs: NonEmpty[Set[SigningKeySpec]] = Jce.signingKeys.supported
   val supportedSigningAlgoSpecs: NonEmpty[Set[SigningAlgorithmSpec]] =
-    // ML-DSA-65 is not supported by the KMS Driver v1
-    NonEmpty
-      .from(Jce.signingAlgorithms.supported - SigningAlgorithmSpec.MlDsa65)
-      .getOrElse(
-        throw new RuntimeException("MockKmsDriver must support at least one signing algo spec")
-      )
+    Jce.signingAlgorithms.supported
   val supportedEncryptionKeySpecs: NonEmpty[Set[EncryptionKeySpec]] = Jce.encryptionKeys.supported
   val supportedEncryptionAlgoSpecs: NonEmpty[Set[EncryptionAlgorithmSpec]] =
     Jce.encryptionAlgorithms.supported

@@ -3,11 +3,12 @@
 
 package com.digitalasset.canton.util.collection
 
-import cats.FlatMap
 import cats.data.Chain
 import cats.kernel.Semigroup
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.foldable.*
+import cats.{Eq, FlatMap}
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.logging.ErrorLoggingContext
 import com.digitalasset.canton.util.EitherUtil.*
@@ -219,6 +220,7 @@ object MapsUtil {
   def updateWithConcurrently[K, V <: AnyRef](map: concurrent.Map[K, V], key: K)(
       f: V => V
   ): Boolean = {
+    @SuppressWarnings(Array("org.wartremover.warts.Equals"))
     @tailrec def go(): Boolean = map.get(key) match {
       case None => false
       case Some(current) =>
@@ -238,13 +240,15 @@ object MapsUtil {
     */
   def tryPutIdempotent[K, V](map: concurrent.Map[K, V], key: K, value: V)(implicit
       loggingContext: ErrorLoggingContext
-  ): Unit =
+  ): Unit = {
+    implicit val eqV: Eq[V] = Eq.fromUniversalEquals
     map.putIfAbsent(key, value).foreach { oldValue =>
       ErrorUtil.requireState(
-        oldValue == value,
+        oldValue === value,
         s"Map key $key already has value $oldValue assigned to it. Cannot insert $value.",
       )
     }
+  }
 
   /** Merges two maps, combining values for intersecting keys.
     *
@@ -303,7 +307,7 @@ object MapsUtil {
   def toNonConflictingMap[K, V](it: Iterable[(K, V)]): Either[Map[K, Set[V]], Map[K, V]] = {
     val set = it.toSet
     val map = set.toMap
-    if (map.sizeCompare(set) == 0) Right(map)
+    if (map.sizeCompare(set) === 0) Right(map)
     else
       Left(set.groupBy { case (k, _) => k }.collect {
         case (k, v) if v.sizeIs > 1 => (k, v.map { case (_, v2) => v2 })
@@ -360,12 +364,14 @@ object MapsUtil {
       key: K,
       newValue: V,
       errorFn: (K, V, V) => E,
-  ): Either[E, Unit] =
+  ): Either[E, Unit] = {
+    implicit val eqV: Eq[V] = Eq.fromUniversalEquals
     map.putIfAbsent(key, newValue) match {
       case None => Either.unit
       case Some(oldValue) =>
-        Either.cond(oldValue == newValue, (), errorFn(key, oldValue, newValue))
+        Either.cond(oldValue === newValue, (), errorFn(key, oldValue, newValue))
     }
+  }
 
   /** Inserts `newValue` at `key` if absent.
     *

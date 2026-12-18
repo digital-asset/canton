@@ -16,7 +16,7 @@ import com.digitalasset.canton.config.RequireTypes.{
   PositiveInt,
 }
 import com.digitalasset.canton.health.HealthQuasiComponent
-import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
+import com.digitalasset.canton.lifecycle.{FutureUnlessShutdown, LifeCycle}
 import com.digitalasset.canton.logging.NamedLoggerFactory
 import com.digitalasset.canton.networking.Endpoint
 import com.digitalasset.canton.protocol.StaticSynchronizerParameters
@@ -90,6 +90,11 @@ class DirectSequencerConnectionPool(
   override def getConnectionsHealthStatus: Seq[HealthQuasiComponent] = Seq(
     directConnection.health
   )
+
+  override protected def onClosed(): Unit = {
+    super.onClosed()
+    LifeCycle.close(directConnection)(logger)
+  }
 
   override def nbSequencers: NonNegativeInt = NonNegativeInt.one
 

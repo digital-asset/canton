@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.data
 
+import cats.Eq
 import cats.implicits.*
 import com.digitalasset.canton.ProtoDeserializationError
 import com.digitalasset.canton.crypto.*
@@ -184,7 +185,7 @@ abstract class MerkleTreeLeaf[+A <: HasCryptographicEvidence](val hashOps: HashO
   def subtrees: Seq[MerkleTree[?]] = Seq.empty
 
   override lazy val rootHash: RootHash = {
-    if (hashPurpose == HashPurpose.MerkleTreeInnerNode) {
+    if (hashPurpose === HashPurpose.MerkleTreeInnerNode) {
       throw new IllegalStateException(
         s"HashPurpose must not be a ${HashPurpose.description(hashPurpose)}"
       )
@@ -229,6 +230,7 @@ object MerkleTree {
 
   /** Command indicating whether and how to blind a Merkle tree. */
   sealed trait BlindingCommand extends Product with Serializable
+  implicit val eqBlindingCommand: Eq[BlindingCommand] = Eq.fromUniversalEquals
 
   case object BlindSubtree extends BlindingCommand
 

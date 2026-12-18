@@ -4,12 +4,14 @@
 package com.digitalasset.canton.health
 
 import cats.Eval
+import cats.syntax.eq.*
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.logging.TracedLogger
 import com.digitalasset.canton.logging.pretty.Pretty
 import com.digitalasset.canton.logging.pretty.Pretty.*
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.EqInstances.eqServingStatus
 import io.grpc.health.v1.HealthCheckResponse.ServingStatus
 
 trait HealthService
@@ -54,7 +56,7 @@ final class DependenciesHealthService(
   override protected def combineDependentStates: ServingStatus =
     if (
       criticalDependencies.forall(!_.isFailed) && serviceCriticalDependencies.forall(
-        _.getState == ServingStatus.SERVING
+        _.getState === ServingStatus.SERVING
       )
     ) ServingStatus.SERVING
     else ServingStatus.NOT_SERVING

@@ -48,12 +48,15 @@ import com.digitalasset.canton.topology.transaction.ParticipantPermission
 import com.digitalasset.canton.topology.{KnownPhysicalSynchronizerId, PartyId}
 import com.digitalasset.canton.version.ProtocolVersion
 import com.digitalasset.canton.{BaseTest, SynchronizerAlias}
+import com.digitalasset.nonempty.NonEmpty
 import org.apache.pekko.stream.scaladsl.Sink
 import org.scalatest.Assertion
 
+import scala.annotation.nowarn
 import scala.jdk.CollectionConverters.*
 import scala.util.{Success, Try}
 
+@nowarn("msg=Marked as deprecated in proto file")
 final class ParticipantMigrateSynchronizerIntegrationTest
     extends CommunityIntegrationTest
     with SharedEnvironment
@@ -159,6 +162,15 @@ final class ParticipantMigrateSynchronizerIntegrationTest
 
     participant1.ledger_api.javaapi.state.acs.await(M.iou.Iou.COMPANION)(alice).discard
     participant2.ledger_api.javaapi.state.acs.await(M.iou.Iou.COMPANION)(bob).discard
+  }
+
+  "create and archive a contract on the synchronizer that is deleted later" in { implicit env =>
+    import env.*
+
+    val alice = grabParty(participant1, "Alice")
+    val bob = grabParty(participant2, "Bob")
+    val iou = IouSyntax.createIou(participant1, Some(daId))(alice, bob)
+    IouSyntax.archive(participant1, Some(daId))(iou, alice).discard
   }
 
   "Migration command doesn't run while synchronizer is connected" in { implicit env =>
@@ -334,7 +346,7 @@ final class ParticipantMigrateSynchronizerIntegrationTest
                 .ephemeral
                 .ledgerApiIndexer
                 .ledgerApiStore
-                .stringInterningView
+                .stringInterning
               val internedPid2 = stringInterning1.participantId.internalize(participant2.id.toLf)
               val toLookup1 = Seq(internedPid2 -> period)
               val matched1 = participant1.underlying.value.sync.syncPersistentStateManager
@@ -352,7 +364,7 @@ final class ParticipantMigrateSynchronizerIntegrationTest
                 .ephemeral
                 .ledgerApiIndexer
                 .ledgerApiStore
-                .stringInterningView
+                .stringInterning
               val internedPid1 = stringInterning2.participantId.internalize(participant1.id.toLf)
               val toLookup2 = Seq(internedPid1 -> period)
 
@@ -427,7 +439,11 @@ final class ParticipantMigrateSynchronizerIntegrationTest
       .setStatus(
         daName,
         KnownPhysicalSynchronizerId(daId),
-        SynchronizerConnectionConfigStore.HardMigratingSource,
+        expectedStatuses = NonEmpty(
+          Set,
+          SynchronizerConnectionConfigStore.Inactive: SynchronizerConnectionConfigStore.Status,
+        ),
+        newStatus = SynchronizerConnectionConfigStore.HardMigratingSource,
       )
       .value
       .futureValueUS
@@ -436,7 +452,11 @@ final class ParticipantMigrateSynchronizerIntegrationTest
       .setStatus(
         acmeName,
         KnownPhysicalSynchronizerId(acmeId),
-        SynchronizerConnectionConfigStore.HardMigratingTarget,
+        expectedStatuses = NonEmpty(
+          Set,
+          SynchronizerConnectionConfigStore.Active: SynchronizerConnectionConfigStore.Status,
+        ),
+        newStatus = SynchronizerConnectionConfigStore.HardMigratingTarget,
       )
       .value
       .futureValueUS
@@ -531,6 +551,170 @@ final class ParticipantMigrateSynchronizerIntegrationTest
     }
 
     mediator1.stop()
+  }
+
+  "Restarting after the purge does not start ACS commitment processing for the purged synchronizer" in {
+    implicit env =>
+      import env.*
+
+      def commitmentPipelines =
+        participant1.underlying.value.participantServices.acsCommitmentProcessorManager.asEval.value.synchronizers.keySet
+
+      // Without the fix, the restart starts a digest processor for the purged synchronizer, which fails
+      // because there is no active connection to it. The second stop then fails to close it.
+      participant1.stop()
+      participant1.start()
+      participant1.synchronizers.reconnect_all()
+
+      eventually()(commitmentPipelines should contain(acmeId.logical))
+      commitmentPipelines should not contain daId.logical
+
+      participant1.stop()
+      participant1.start()
+      participant1.synchronizers.reconnect_all()
+  }
+
+  "Can not unregister a connected synchronizer" in { implicit env =>
+    import env.*
+
+    // make sure that participant1 is connected to acme
+    participant1.synchronizers.reconnect(acmeName)
+
+    assertThrowsAndLogsCommandFailures(
+      participant1.repair.delete_synchronizer_config(acmeId, unregister = true),
+      _.shouldBeCantonErrorCode(SyncServiceError.SyncServiceSynchronizersMustBeOffline),
+    )
+    participant1.synchronizers.config(acmeName) should not be empty
+    participant1.underlying.value.sync.aliasManager
+      .synchronizerIdForAlias(acmeName) shouldBe Some(acmeId.logical)
+  }
+
+  "Deleting only the config of the purged synchronizer keeps it registered, which blocks pruning" in {
+    implicit env =>
+      import env.*
+
+      val alice = grabParty(participant1, "Alice")
+      val bob = grabParty(participant2, "Bob")
+      val iou = IouSyntax.createIou(participant1, Some(acmeId))(alice, bob)
+      val archiveOffset = IouSyntax.archive(participant1, Some(acmeId))(iou, alice).offset
+
+      participant1.repair.delete_synchronizer_config(daId)
+
+      participant1.synchronizers.config(daName) shouldBe empty
+      participant1.underlying.value.sync.aliasManager
+        .synchronizerIdForAlias(daName) shouldBe Some(daId.logical)
+
+      assertThrowsAndLogsCommandFailures(
+        participant1.pruning.prune(archiveOffset),
+        entry => {
+          entry.shouldBeCantonErrorCode(UnsafeToPrune)
+          entry.message should include("`unregister = true`")
+          entry.message should include(daId.toProtoPrimitive)
+        },
+      )
+  }
+
+  "Restarting with the purged synchronizer still registered but without a config does not start ACS commitment processing for it" in {
+    implicit env =>
+      import env.*
+
+      def commitmentPipelines =
+        participant1.underlying.value.participantServices.acsCommitmentProcessorManager.asEval.value.synchronizers.keySet
+
+      // This is the reported state: without the fix, the restart starts a digest processor for the
+      // synchronizer, which fails, and the next stop (or going passive) fails to close it.
+      (1 to 2).foreach { _ =>
+        participant1.stop()
+        participant1.start()
+        participant1.synchronizers.reconnect_all()
+
+        participant1.underlying.value.sync.aliasManager
+          .synchronizerIdForAlias(daName) shouldBe Some(daId.logical)
+        eventually()(commitmentPipelines should contain(acmeId.logical))
+        commitmentPipelines should not contain daId.logical
+      }
+  }
+
+  "Unregistering the purged synchronizer after its config was deleted unblocks pruning, also after a restart" in {
+    implicit env =>
+      import env.*
+
+      def sync = participant1.underlying.value.sync
+      def assertDaIsUnknown(): Assertion = {
+        sync.aliasManager.synchronizerIdForAlias(daName) shouldBe None
+        sync.aliasManager.physicalSynchronizerIds should not contain daId
+        sync.syncPersistentStateManager.getAllLogical.keySet should not contain daId.logical
+      }
+
+      // create and archive contracts on acme, so that pruning past the archive on da becomes safe
+      val alice = grabParty(participant1, "Alice")
+      val bob = grabParty(participant2, "Bob")
+      val archiveOffsetsOnAcme = (1 to 5).map { _ =>
+        val iou = IouSyntax.createIou(participant1, Some(acmeId))(alice, bob)
+        IouSyntax.archive(participant1, Some(acmeId))(iou, alice).offset
+      }
+
+      // the config was already deleted in the previous step
+      participant1.repair.delete_synchronizer_config(daId, unregister = true)
+
+      sync.aliasManager.synchronizerIdForAlias(daName) shouldBe None
+      sync.aliasManager.physicalSynchronizerIds should not contain daId
+
+      // the unregistered synchronizer does not block pruning
+      eventually() {
+        participant1.health.ping(participant2)
+        loggerFactory.assertLogsUnorderedOptional(
+          Try(participant1.pruning.prune(archiveOffsetsOnAcme.head)) shouldBe a[Success[?]],
+          LogEntryOptionality.Optional -> (_.shouldBeCantonErrorCode(UnsafeToPrune)),
+        )
+      }
+
+      participant1.stop()
+      participant1.start()
+      participant1.synchronizers.reconnect_all()
+
+      assertDaIsUnknown()
+      participant1.health.ping(participant2)
+
+      // neither a config nor a registration is left
+      assertThrowsAndLogsCommandFailures(
+        participant1.repair.delete_synchronizer_config(daId, unregister = true),
+        _.shouldBeCantonErrorCode(SyncServiceError.SyncServiceUnknownSynchronizer),
+      )
+  }
+
+  "Connecting again after unregistering registers the synchronizer again and keeps its data" in {
+    implicit env =>
+      import env.*
+
+      def sync = participant1.underlying.value.sync
+      def assertAcmeIsRegistered(): Assertion = {
+        sync.aliasManager.synchronizerIdForAlias(acmeName) shouldBe Some(acmeId.logical)
+        sync.aliasManager.physicalSynchronizerIds should contain(acmeId)
+      }
+
+      val alice = grabParty(participant1, "Alice")
+      val bob = grabParty(participant2, "Bob")
+      def acs = participant1.ledger_api.state.acs.of_party(alice).map(_.contractId).toSet
+      val acsBefore = acs
+
+      participant1.synchronizers.disconnect(acmeName)
+      participant1.repair.delete_synchronizer_config(acmeId, unregister = true)
+      sync.aliasManager.synchronizerIdForAlias(acmeName) shouldBe None
+
+      participant1.synchronizers.connect_local(sequencer2, alias = acmeName)
+      assertAcmeIsRegistered()
+      acs shouldBe acsBefore
+
+      participant1.stop()
+      participant1.start()
+      participant1.synchronizers.reconnect_all()
+
+      assertAcmeIsRegistered()
+      acs shouldBe acsBefore
+      val iou = IouSyntax.createIou(participant1, Some(acmeId))(alice, bob)
+      IouSyntax.archive(participant1, Some(acmeId))(iou, alice).discard
+      participant1.health.ping(participant2, synchronizerId = Some(acmeId))
   }
 }
 
@@ -730,7 +914,11 @@ final class ParticipantMigrateSynchronizerCrashRecoveryIntegrationTest
       .setStatus(
         daName,
         KnownPhysicalSynchronizerId(daId),
-        SynchronizerConnectionConfigStore.HardMigratingSource,
+        expectedStatuses = NonEmpty(
+          Set,
+          SynchronizerConnectionConfigStore.Inactive: SynchronizerConnectionConfigStore.Status,
+        ),
+        newStatus = SynchronizerConnectionConfigStore.HardMigratingSource,
       )
       .value
       .futureValueUS
@@ -740,7 +928,11 @@ final class ParticipantMigrateSynchronizerCrashRecoveryIntegrationTest
       .setStatus(
         acmeName,
         KnownPhysicalSynchronizerId(acmeId),
-        SynchronizerConnectionConfigStore.HardMigratingTarget,
+        expectedStatuses = NonEmpty(
+          Set,
+          SynchronizerConnectionConfigStore.Active: SynchronizerConnectionConfigStore.Status,
+        ),
+        newStatus = SynchronizerConnectionConfigStore.HardMigratingTarget,
       )
       .value
       .futureValueUS

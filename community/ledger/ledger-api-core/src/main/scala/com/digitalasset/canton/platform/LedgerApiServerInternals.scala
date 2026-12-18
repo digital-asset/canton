@@ -10,7 +10,7 @@ import com.digitalasset.canton.platform.apiserver.execution.CommandProgressTrack
 import com.digitalasset.canton.platform.config.IndexServiceConfig
 import com.digitalasset.canton.platform.index.InMemoryStateUpdater
 import com.digitalasset.canton.platform.store.cache.MutableLedgerEndCache
-import com.digitalasset.canton.platform.store.interning.StringInterningView
+import com.digitalasset.canton.platform.store.interning.StringInterningImpl
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.daml.lf.data.Ref
 import io.opentelemetry.api.trace.Tracer
@@ -30,7 +30,7 @@ object LedgerApiServerInternals {
       loggerFactory: NamedLoggerFactory,
   )(
       mutableLedgerEndCache: MutableLedgerEndCache,
-      stringInterningView: StringInterningView,
+      stringInterning: StringInterningImpl,
   )(implicit
       traceContext: TraceContext,
       scheduler: ScheduledExecutorService,
@@ -43,6 +43,8 @@ object LedgerApiServerInternals {
         bufferedStreamsPageSize = indexServiceConfig.bufferedStreamsPageSize,
         maxContractStateCacheSize = indexServiceConfig.maxContractStateCacheSize,
         maxContractKeyStateCacheSize = indexServiceConfig.maxContractKeyStateCacheSize,
+        invalidateContractStateCacheOnArchivalWriteBack =
+          indexServiceConfig.invalidateContractStateCacheOnArchivalWriteBack,
         maxTransactionsInMemoryFanOutBufferSize =
           indexServiceConfig.maxTransactionsInMemoryFanOutBufferSize,
         executionContext = executionContext,
@@ -50,7 +52,7 @@ object LedgerApiServerInternals {
         metrics = metrics,
         tracer = tracer,
         loggerFactory = loggerFactory,
-      )(mutableLedgerEndCache, stringInterningView)
+      )(mutableLedgerEndCache, stringInterning)
 
       inMemoryStateUpdater <- InMemoryStateUpdater.owner(
         inMemoryState = inMemoryState,

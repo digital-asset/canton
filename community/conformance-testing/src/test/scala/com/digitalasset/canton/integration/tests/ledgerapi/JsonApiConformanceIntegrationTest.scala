@@ -40,9 +40,9 @@ sealed trait JsonApiConformanceBase
   protected def inclusions: TestInclusions
   protected def exclusions: Set[String] = Set.empty
 
-  // This is local patience config - used only to wait for a shard end
+  // This is local patience config - used only to wait for a shard end.
   protected val testSummariesPatience: PatienceConfig =
-    PatienceConfig(timeout = scaled(Span(500, Seconds)))
+    PatienceConfig(timeout = scaled(Span(900, Seconds)))
 
   protected def testCaseName: String
 

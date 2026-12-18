@@ -40,6 +40,8 @@ test-bong-benchmark.sh "$@"
 
 test-sync-disconnect-reconnect.sh "$@"
 
+test-with-ml-dsa.sh "$@"
+
 echo
 echo "***** Deleting recordings..."
 rm -rf "$RECORDINGS_DIR"

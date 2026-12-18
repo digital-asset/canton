@@ -26,7 +26,7 @@ import com.digitalasset.canton.sequencing.traffic.TrafficControlErrors.TrafficCo
 import com.digitalasset.canton.sequencing.traffic.TrafficControlProcessor.TrafficControlSubscriber
 import com.digitalasset.canton.topology.PhysicalSynchronizerId
 import com.digitalasset.canton.tracing.TraceContext
-import com.digitalasset.canton.util.MonadUtil
+import com.digitalasset.canton.util.{ErrorUtil, MonadUtil}
 import com.digitalasset.nonempty.NonEmpty
 
 import java.util.concurrent.atomic.AtomicReference
@@ -56,24 +56,30 @@ class TrafficControlProcessor(
   ): FutureUnlessShutdown[Unit] = {
     import SubscriptionStart.*
 
-    val tsStart = start match {
+    val tsStartE: Either[String, CantonTimestamp] = start match {
       case FreshSubscription =>
         // Use the max timestamp from the store. If the store is empty, use a minimum value
-        maxFromStoreO.getOrElse(CantonTimestamp.MinValue)
+        Right(maxFromStoreO.getOrElse(CantonTimestamp.MinValue))
 
       case CleanHeadResubscriptionStart(cleanPrehead) =>
         // The first processed event will be at some ts after `cleanPrehead`
-        cleanPrehead
+        Right(cleanPrehead)
 
       case ReplayResubscriptionStart(firstReplayed, _) =>
         // The first processed event will be at ts `firstReplayed`
-        firstReplayed.immediatePredecessor
+        firstReplayed.safeImmediatePredecessor
     }
 
-    logger.debug(s"Initializing traffic controller handler at start=$start with ts=$tsStart")
-    notifyListenersOfTimestamp(tsStart)
-
-    FutureUnlessShutdown.unit
+    tsStartE match {
+      case Left(err) =>
+        ErrorUtil.invalidStateAsyncShutdown(
+          s"Cannot initialize the traffic controller handler at immediate predecessor of start=$start: $err"
+        )
+      case Right(tsStart) =>
+        logger.debug(s"Initializing traffic controller handler at start=$start with ts=$tsStart")
+        notifyListenersOfTimestamp(tsStart)
+        FutureUnlessShutdown.unit
+    }
   }
 
   override def apply(

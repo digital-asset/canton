@@ -316,9 +316,6 @@ class FutureSupervisorImplTest extends FutureSupervisorTest {
       // Creating a lot of log lines in a short amount of time can overwhelm the logging system.
       // The future supervisor should therefore produce summaries in case futures are piling up.
 
-      def isInitialWarn(entry: LogEntry): Boolean =
-        entry.message.contains(" has not completed after ")
-
       def isSlowCompletion(entry: LogEntry): Boolean =
         entry.message.contains(" succeed successfully but slow after ")
 
@@ -453,8 +450,47 @@ class FutureSupervisorImplTest extends FutureSupervisorTest {
 
     }
 
+    "cap the log level to the max specified" in {
+      val warnLimit = config.NonNegativeDuration.ofSeconds(1)
+      val supervisor =
+        new FutureSupervisor.Impl(warnLimit, loggerFactory, maxLogLevel = Level.INFO)(
+          scheduledExecutor()
+        )
+
+      val tc1 = TraceContext.createNew("group-1")
+
+      val promise1a = Promise[Unit]()
+      val promise1b = Promise[Unit]()
+      loggerFactory.assertLogsSeq(SuppressionRule.LevelAndAbove(Level.INFO))(
+        {
+          supervisor.supervised("future-1a", logLevel = Level.WARN)(promise1a.future)(
+            ErrorLoggingContext.fromTracedLogger(logger)(tc1)
+          )
+          supervisor.supervised("future-1b", logLevel = Level.ERROR)(promise1b.future)(
+            ErrorLoggingContext.fromTracedLogger(logger)(tc1)
+          )
+
+          Threading.sleep(FutureSupervisor.Impl.defaultCheckMs + warnLimit.duration.toMillis)
+
+          eventually() {
+            val entries = loggerFactory.fetchRecordedLogEntries
+            entries.filter(isInitialWarn) should have size 2
+            entries.count(isSummary) should be >= 1
+          }
+
+          supervisor.stop()
+        },
+        entries => {
+          forAll(entries)(_.level shouldBe Level.INFO)
+        },
+      )
+    }
+
+    def isInitialWarn(entry: LogEntry): Boolean =
+      entry.message.contains(" has not completed after ")
+
     def isSummary(entry: LogEntry): Boolean = entry.message.contains(
-      s"Supervised futures for the following trace IDs have not completed with alert log level"
+      "Supervised futures for the following trace IDs have not completed with alert log level"
     )
   }
 }

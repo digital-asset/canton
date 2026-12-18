@@ -3,11 +3,13 @@
 
 package com.digitalasset.canton.health
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.logging.TracedLogger
 import com.digitalasset.canton.logging.pretty.Pretty
 import com.digitalasset.canton.logging.pretty.Pretty.*
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.EqInstances.eqServingStatus
 import io.grpc.health.v1.HealthCheckResponse.ServingStatus
 
 /** A [[LivenessHealthService]] aggregates [[CloseableHealthComponent]]s under dependencies. Once
@@ -36,7 +38,7 @@ final class LivenessHealthService(
   override protected def prettyState: Pretty[ServingStatus] = Pretty[ServingStatus]
 
   override protected def refreshFromDependencies()(implicit traceContext: TraceContext): Unit =
-    if (getState == ServingStatus.SERVING) {
+    if (getState === ServingStatus.SERVING) {
       super.refreshFromDependencies()
     }
 

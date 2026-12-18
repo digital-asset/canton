@@ -14,9 +14,11 @@ import org.scalatest.wordspec.AnyWordSpec
 import org.scalatestplus.scalacheck.ScalaCheckPropertyChecks
 
 import java.math.BigDecimal
+import scala.annotation.nowarn
 import scala.collection.immutable.VectorMap
 import scala.language.implicitConversions
 
+@nowarn("msg=match may not be exhaustive")
 class ParsersSpec extends AnyWordSpec with ScalaCheckPropertyChecks with Matchers {
 
   implicit val parserParameters: ParserParameters[this.type] = ParserParameters.default

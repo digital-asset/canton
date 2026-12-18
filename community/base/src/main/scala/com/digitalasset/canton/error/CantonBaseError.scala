@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.error
 
+import cats.syntax.eq.*
 import com.digitalasset.base.error.{
   BaseError,
   ErrorCategory,
@@ -177,7 +178,7 @@ object CantonBaseError {
     val code = errorCode.category.grpcCode.getOrElse(
       throw new IllegalArgumentException(s"Error code $errorCode does not have a gRPC code")
     )
-    Option.when(status.code == code.value() && statusErrorCodes(status).contains(errorCode.id))(
+    Option.when(status.code === code.value() && statusErrorCodes(status).contains(errorCode.id))(
       status.message
     )
   }

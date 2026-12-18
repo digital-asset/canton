@@ -40,6 +40,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.topology.BlacklistLeaderSelectionPolicyConfig
 import com.digitalasset.canton.time.PositiveFiniteDuration
 import com.digitalasset.canton.topology.SequencerId
+import com.digitalasset.canton.version.ProtocolVersionValidation
 
 import scala.util.{Failure, Success, Try}
 
@@ -140,7 +141,10 @@ object SequencerBftAdminData {
     case object Disconnected extends PeerEndpointHealthStatus
     case object Unauthenticated extends PeerEndpointHealthStatus
     final case class Authenticated(sequencerId: SequencerId) extends PeerEndpointHealthStatus {
-      override protected val pretty: Pretty[Authenticated.this.type] =
+      override def prettyCompanion: PrettyPrintingCompanion[Authenticated] = Authenticated
+    }
+    object Authenticated extends PrettyPrintingCompanion[Authenticated] {
+      override protected val pretty: Pretty[Authenticated] =
         prettyOfClass(param("sequencerId", _.sequencerId))
     }
   }
@@ -416,7 +420,10 @@ object SequencerBftAdminData {
 
   object OrderingTopology {
 
-    def fromProto(response: GetOrderingTopologyResponse): Either[String, OrderingTopology] = for {
+    def fromProto(
+        pvv: ProtocolVersionValidation,
+        response: GetOrderingTopologyResponse,
+    ): Either[String, OrderingTopology] = for {
       sequencers <- response.sequencerIds.map { sequencerIdString =>
         for {
           sequencerId <- SequencerId
@@ -442,7 +449,7 @@ object SequencerBftAdminData {
         case DynamicSequencingParameters.Empty =>
           Left(FieldNotSet("dynamicSequencingParameters"))
         case DynamicSequencingParameters.DynamicSequencingParametersPayload31(value) =>
-          topology.SequencingParameters.fromProto31(value)
+          topology.SequencingParameters.fromProto31(pvv, value)
       }
       parameters <- parsedParameters.leftMap(_.toString)
     } yield OrderingTopology(response.currentEpoch, sequencers, leaders, blacklisted, parameters)

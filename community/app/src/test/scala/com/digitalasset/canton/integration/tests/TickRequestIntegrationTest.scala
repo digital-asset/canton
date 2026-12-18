@@ -60,7 +60,7 @@ sealed trait TickRequestIntegrationTest
 
   private val setBalanceRequestSubmissionWindowSize = config.PositiveFiniteDuration.ofMinutes(5L)
   private lazy val trafficControlParameters = TrafficControlParameters(
-    maxBaseTrafficAmount = NonNegativeNumeric.tryCreate(20 * 1000L),
+    maxBaseTrafficAmount = NonNegativeNumeric.tryCreate(100 * 1000L),
     readVsWriteScalingFactor = InternalTrafficControlParameters.DefaultReadVsWriteScalingFactor,
     // Enough to bootstrap the synchronizer and connect the participant after 1 second
     maxBaseTrafficAccumulationDuration = config.PositiveFiniteDuration.ofSeconds(1L),

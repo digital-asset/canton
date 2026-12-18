@@ -73,7 +73,9 @@ class TemporaryStoreRegistry(
   )(implicit traceContext: TraceContext): Either[TopologyManagerError, Unit] = {
     logger.info(s"Dropping temporary topology store $storeId")
     registeredStores.remove(storeId) match {
-      case Some(_) => Right(())
+      case Some(manager) =>
+        LifeCycle.close(manager, manager.store)(logger)
+        Right(())
       case None => Left(TopologyManagerError.TopologyStoreUnknown.Failure(storeId))
     }
   }
@@ -81,6 +83,8 @@ class TemporaryStoreRegistry(
   def managers(): Seq[TemporaryTopologyManager] = registeredStores.values.toList
   def stores(): Seq[TopologyStore[TemporaryStore]] = managers().map(_.store)
 
-  override protected def onClosed(): Unit =
-    LifeCycle.close(registeredStores.values)(logger)
+  override protected def onClosed(): Unit = {
+    val managersAndStores = registeredStores.values.flatMap(manager => Seq(manager, manager.store))
+    LifeCycle.close(managersAndStores)(logger)
+  }
 }

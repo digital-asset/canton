@@ -9,7 +9,7 @@ import com.digitalasset.canton.config.RequireTypes.Port
 import com.digitalasset.canton.health.ComponentStatus
 import com.digitalasset.canton.health.admin.data.NodeStatus.{multiline, portsString}
 import com.digitalasset.canton.health.admin.data.{NodeStatus, TopologyQueueStatus}
-import com.digitalasset.canton.logging.pretty.Pretty
+import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrintingCompanion}
 import com.digitalasset.canton.topology.{PhysicalSynchronizerId, UniqueIdentifier}
 import com.digitalasset.canton.version.ReleaseVersion
 
@@ -25,24 +25,28 @@ final case class MediatorNodeStatus(
     components: Seq[ComponentStatus],
     version: ReleaseVersion,
 ) extends NodeStatus.Status {
-  override protected def pretty: Pretty[MediatorNodeStatus] =
-    prettyOfString(_ =>
-      Seq(
-        s"Node uid: ${uid.toProtoPrimitive}",
-        s"Synchronizer id: ${psid.toProtoPrimitive}",
-        show"Uptime: $uptime",
-        s"Ports: ${portsString(ports)}",
-        s"Active: $active",
-        s"Components: ${multiline(components.map(_.toString))}",
-        s"Version: ${version.fullVersion}",
-        s"Protocol version: ${psid.protocolVersion}",
-      ).mkString(System.lineSeparator())
-    )
+  override def prettyCompanion: PrettyPrintingCompanion[MediatorNodeStatus] = MediatorNodeStatus
 
   def toMediatorStatusProto: mediatorV30.MediatorStatusResponse.MediatorStatusResponseStatus =
     mediatorV30.MediatorStatusResponse.MediatorStatusResponseStatus(
       commonStatus = toProtoV30.some,
       physicalSynchronizerId = psid.toProtoPrimitive,
       protocolVersion = psid.protocolVersion.toProtoPrimitive,
+    )
+}
+
+object MediatorNodeStatus extends PrettyPrintingCompanion[MediatorNodeStatus] {
+  override protected val pretty: Pretty[MediatorNodeStatus] =
+    prettyOfString(status =>
+      Seq(
+        s"Node uid: ${status.uid.toProtoPrimitive}",
+        s"Synchronizer id: ${status.psid.toProtoPrimitive}",
+        show"Uptime: ${status.uptime}",
+        s"Ports: ${portsString(status.ports)}",
+        s"Active: ${status.active}",
+        s"Components: ${multiline(status.components.map(_.toString))}",
+        s"Version: ${status.version.fullVersion}",
+        s"Protocol version: ${status.psid.protocolVersion}",
+      ).mkString(System.lineSeparator())
     )
 }

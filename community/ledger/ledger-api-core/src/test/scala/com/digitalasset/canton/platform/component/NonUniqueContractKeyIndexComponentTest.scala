@@ -90,6 +90,7 @@ class NonUniqueContractKeyIndexComponentTest extends AnyFlatSpec with IndexCompo
           targetSynchronizer = Target(targetSynchronizerId),
           submitter = Option(party),
           reassignmentId = ReassignmentId.tryCreate("00"),
+          unassignmentRecordTime = CantonTimestamp.Epoch,
           isReassigningParticipant = true,
         ),
         reassignment = reassignmentBatch,

@@ -20,7 +20,8 @@ and can be overridden with ``ROTA_SHEET_ID``.
 roster_people.json (sibling file) format:
     slack_id_by_name: {"Full Name": "U…", …}  every person who can appear in a column.
     fallback_pool:    ["Full Name", …]          who is pinged when the sheet is unreadable.
-Name matching against the sheet is accent- and case-insensitive (trimmed).
+Name matching against the sheet is accent- and case-insensitive (trimmed). Keys may be a full name
+(tabs up to 2026H2) or an email local part such as "first.last" (tabs from 2027H1).
 
 Tab/week assumption: the tab is ``YYYYH1``/``YYYYH2`` derived from the current week's
 Monday, and that week's row is expected to live in the tab matching its Monday. A week
@@ -90,13 +91,13 @@ JOB_ROTATION: dict[str, str] = {
 
 # Test jobs ping the Flaky Canton rota, since fixing a broken test is theirs, while the CI
 # rota keeps build and infrastructure failures. Matched as prefixes of the CircleCI workflow
-# job name (CIRCLE_JOB), so a version bump (test_36 to test_38) is covered without an edit.
+# job name (CIRCLE_JOB), so a version bump (test_37 to test_38) is covered without an edit.
 # "test_3" is deliberately not "test_", which would also catch the infra jobs
 # test_docker_images and test_ping_*. A new test job family needs a new prefix here.
 # The GHA red-main action calls this too, with the failed infra job name, and the prefixes
 # also cover the GHA test job names (the flaky pipeline pings Flaky Canton for those anyway).
-# The GHA per-commit crash_recovery_test_37* jobs are infra jobs on purpose, they are tests, so
-# they ping Flaky Canton like the CircleCI nightly job of the same name.
+# The GHA per-commit crash_recovery_test_37* jobs are tests, so they ping Flaky Canton like
+# the CircleCI nightly job of the same name.
 TEST_JOB_PREFIXES: tuple[str, ...] = (
     "test_3",
     "test_dev",
@@ -544,8 +545,8 @@ def self_test() -> None:
 
     # rotation_for_job: mapped jobs route to their rota, everything else to CI
     assert rotation_for_job("blackduck") == "release-blackduck"
-    assert rotation_for_job("nightly_integration_test_36") == "flaky-canton"
-    assert rotation_for_job("test_36") == "flaky-canton"
+    assert rotation_for_job("nightly_integration_test_37") == "flaky-canton"
+    assert rotation_for_job("test_37") == "flaky-canton"
     assert rotation_for_job("test_38") == "flaky-canton"  # a version bump needs no edit
     assert rotation_for_job("postgres_conformance_test_19") == "flaky-canton"
     assert rotation_for_job("compile") == "ci"
@@ -585,9 +586,10 @@ def self_test() -> None:
     assert rotations_for_jobs("blackduck") == ["release-blackduck"]
     assert rotation_for_job("test_docker_images") == "ci"  # infra job despite the test_ name
     assert rotation_for_job("test_ping_arm") == "ci"
-    assert rotation_for_job("crash_recovery_test_37") == "flaky-canton"  # GHA infra job, a test
+    assert rotation_for_job("crash_recovery_test_37") == "flaky-canton"
+    assert rotation_for_job("crash_recovery_test_37_requires_external_kms") == "flaky-canton"
     assert rotation_for_job("stability_test") == "flaky-canton"
-    assert rotation_for_job("ledger_api_compatibility_tests_37") == "flaky-canton"
+    assert rotation_for_job("ledger_api_compatibility_tests_38") == "flaky-canton"
     assert rotation_for_job("test_data_continuity_dumps") == "flaky-canton"
     assert rotation_for_job("unit_test") == "ci"
     assert rotation_for_job("") == "ci"

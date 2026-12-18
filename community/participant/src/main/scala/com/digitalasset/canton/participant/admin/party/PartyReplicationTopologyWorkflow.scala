@@ -5,6 +5,7 @@ package com.digitalasset.canton.participant.admin.party
 
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.crypto.Hash
@@ -226,13 +227,13 @@ class PartyReplicationTopologyWorkflow(
       _ <- EitherT(
         partyToParticipantTopologyHeadO(partyId, topologyContext.topologyStore).map(txO =>
           Either.cond(
-            txO.exists(_.mapping.participants.exists(_.participantId == sourceParticipantId)),
+            txO.exists(_.mapping.participants.exists(_.participantId === sourceParticipantId)),
             (),
             s"Party $partyId is not hosted by source participant $sourceParticipantId",
           )
         )
       )
-      _ <- EitherTUtil.ifThenET(participantId == targetParticipantId)(
+      _ <- EitherTUtil.ifThenET(participantId === targetParticipantId)(
         authorizeByTargetParticipant(params, topologyContext)
       )
       // Only verify the authorized topology once the expected serial has been authorized.
@@ -247,7 +248,7 @@ class PartyReplicationTopologyWorkflow(
       // Insist that our serial is the latest head state to raise an error if a potentially conflicting
       // topology transaction has been authorized in the meantime.
       _ <- EitherT.cond[FutureUnlessShutdown](
-        partyToParticipantTopologyPartyAddedO.forall(serial == _.serial),
+        partyToParticipantTopologyPartyAddedO.forall(serial === _.serial),
         (),
         s"Specified serial $serial does not match the newest serial ${partyToParticipantTopologyPartyAddedO
             .map(_.serial)} when adding $partyId to $targetParticipantId as part of $requestId. Has there been another potentially conflicting party hosting modification?",
@@ -272,7 +273,7 @@ class PartyReplicationTopologyWorkflow(
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, String, Unit] = {
     require(
-      participantId == params.targetParticipantId,
+      participantId === params.targetParticipantId,
       "must only be called on target participant",
     )
     for {
@@ -320,7 +321,7 @@ class PartyReplicationTopologyWorkflow(
         participantPermission,
       ) = params
 
-    require(participantId == targetParticipantId, "must only be called on target participant")
+    require(participantId === targetParticipantId, "must only be called on target participant")
 
     val topologyStore = topologyContext.topologyStore
     val topologyManager = topologyContext.topologyManager
@@ -345,9 +346,9 @@ class PartyReplicationTopologyWorkflow(
           topologyStore,
           proposal = true,
         ).map(_.filter { proposal =>
-          proposal.serial == serial && (proposal.mapping match {
+          proposal.serial === serial && (proposal.mapping match {
             case PartyToParticipant(partyId, _thresholdMayDiffer, participants, _) =>
-              partyId == ptpProposal.partyId && participants == ptpProposal.participants
+              partyId === ptpProposal.partyId && participants === ptpProposal.participants
           })
         })
       )
@@ -379,11 +380,11 @@ class PartyReplicationTopologyWorkflow(
               forceFlags = ForceFlags.none,
             )
             .map { proposalSignedByTP =>
-              (proposalSignedByTP.transaction == existingProposal.transaction.transaction &&
+              (proposalSignedByTP.transaction === existingProposal.transaction.transaction &&
                 // since signatures don't compare by content, check the size
                 proposalSignedByTP.signatures.sizeCompare(
                   existingProposal.transaction.signatures
-                ) == 0).tap(
+                ) === 0).tap(
                 if (_)
                   logger.debug(
                     s"Onboarding proposal for party replication $requestId and party $partyId on target participant $targetParticipantId already signed by TP"
@@ -465,14 +466,14 @@ class PartyReplicationTopologyWorkflow(
       // Check that the SP and TP are now indeed authorized to host the party.
       _ <- EitherT.cond[FutureUnlessShutdown](
         partyToParticipantTopologyPartyAdded.mapping.participants.exists(p =>
-          p.participantId == targetParticipantId && p.onboarding
+          p.participantId === targetParticipantId && p.onboarding
         ),
         (),
         s"Target participant $targetParticipantId not authorized to onboard party $partyId even though just added as part of request $requestId.",
       )
       _ <- EitherT.cond[FutureUnlessShutdown](
         partyToParticipantTopologyPartyAdded.mapping.participants.exists(
-          _.participantId == sourceParticipantId
+          _.participantId === sourceParticipantId
         ),
         (),
         s"Source participant $sourceParticipantId authorization to host party $partyId has been removed, but is necessary for request $requestId.",
@@ -545,7 +546,7 @@ class PartyReplicationTopologyWorkflow(
       ptpHeadTxn <- EitherT(
         partyToParticipantTopologyHeadO(partyId, topologyStore).map(txO =>
           txO
-            .filter(_.mapping.participants.exists(_.participantId == targetParticipantId))
+            .filter(_.mapping.participants.exists(_.participantId === targetParticipantId))
             .toRight(
               AuthorizeClearanceError.PartyNotHosted(
                 s"${requestIdLogPart}Party $partyId is not hosted by target participant $targetParticipantId"
@@ -561,7 +562,7 @@ class PartyReplicationTopologyWorkflow(
         .fromEither[FutureUnlessShutdown](
           if (
             ptpHeadTxn.mapping.participants
-              .exists(p => p.participantId == targetParticipantId && p.onboarding)
+              .exists(p => p.participantId === targetParticipantId && p.onboarding)
           ) {
             ptpHeadTxn.serial.increment
               .leftMap(_.message)
@@ -594,7 +595,7 @@ class PartyReplicationTopologyWorkflow(
           EitherT.rightT[FutureUnlessShutdown, AuthorizeClearanceError](FlagNotSet)
 
         case Some((ptpProposal, serial))
-            if participantId == targetParticipantId && latestSynchronizerTimestampObservedO.isDefined =>
+            if participantId === targetParticipantId && latestSynchronizerTimestampObservedO.isDefined =>
           // This is the target participant, and it is responsible for clearing the flag
           logger.info(
             s"${requestIdLogPart}About to clear party $partyId onboarding flag on target participant"
@@ -716,7 +717,7 @@ class PartyReplicationTopologyWorkflow(
         partyToParticipantTopologyHeadO(partyId, topologyContext.topologyStore)
       )
       headWithState = headO.flatMap(head =>
-        head.mapping.participants.find(_.participantId == participantId).map(head -> _.state)
+        head.mapping.participants.find(_.participantId === participantId).map(head -> _.state)
       )
       status <- headWithState match {
         case Some((head, HostingState.Freezing)) =>

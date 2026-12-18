@@ -28,12 +28,14 @@ service CommandService {
   rpc SubmitAndWait(SubmitAndWaitRequest) returns (SubmitAndWaitResponse);
 
   // Submits a single composite command, waits for its result, and returns the transaction.
+  // This endpoint does not accept ``filters_by_contract_id`` in ``EventFormat``.
   // Propagates the gRPC error of failed submissions including Daml interpretation errors.
   //
   // Required permissions: ``ledger:act`` and ``CanActAs`` for the relevant parties.
   rpc SubmitAndWaitForTransaction(SubmitAndWaitForTransactionRequest) returns (SubmitAndWaitForTransactionResponse);
 
   // Submits a single composite reassignment command, waits for its result, and returns the reassignment.
+  // This endpoint does not accept ``filters_by_contract_id`` in ``EventFormat``.
   // Propagates the gRPC error of failed submission.
   //
   // Required permissions: ``ledger:act`` and ``CanActAs`` for the relevant parties.

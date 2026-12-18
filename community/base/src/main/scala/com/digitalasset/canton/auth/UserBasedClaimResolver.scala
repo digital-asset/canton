@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.auth
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.logging.{ErrorLoggingContext, LoggingContextWithTrace}
 import com.digitalasset.canton.user.store.UserManagementStore
 import com.digitalasset.canton.user.{IdentityProviderId, User, UserRight}
@@ -91,7 +92,7 @@ class UserBasedClaimResolver(
       identityProviderId: IdentityProviderId,
       user: User,
   )(implicit errorLoggingContext: ErrorLoggingContext): Future[Unit] =
-    if (user.identityProviderId != identityProviderId) {
+    if (user.identityProviderId =!= identityProviderId) {
       Future.failed(
         AuthorizationChecksErrors.PermissionDenied
           .Reject(
@@ -174,7 +175,7 @@ object UserBasedClaimResolver {
       .filter {
         // There is no such thing as being an IDP admin for the default IDP:
         // the default IDP indicates a lack of an IDP, rather than behaving like a real one.
-        case UserRight.IdentityProviderAdmin if identityProviderId == IdentityProviderId.Default =>
+        case UserRight.IdentityProviderAdmin if identityProviderId === IdentityProviderId.Default =>
           false
         case _ => true
       }

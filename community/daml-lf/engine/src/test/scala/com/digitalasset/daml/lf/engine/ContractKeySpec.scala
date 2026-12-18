@@ -45,6 +45,7 @@ import org.scalatest.prop.TableDrivenPropertyChecks
 import org.scalatest.wordspec.AnyWordSpec
 
 import java.util.zip.ZipInputStream
+import scala.annotation.nowarn
 import scala.collection.immutable.ArraySeq
 import scala.language.implicitConversions
 
@@ -58,6 +59,7 @@ class ContractKeySpecConductor extends ContractKeySpec(ExecutionMode.Conductor)
     "org.wartremover.warts.Product",
   )
 )
+@nowarn("msg=match may not be exhaustive")
 abstract class ContractKeySpec(executionMode: ExecutionMode)
     extends AnyWordSpec
     with Matchers

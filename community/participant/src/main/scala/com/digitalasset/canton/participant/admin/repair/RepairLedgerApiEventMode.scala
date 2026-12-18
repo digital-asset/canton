@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.admin.repair
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.ReassignmentCounter
 import com.digitalasset.canton.participant.ParticipantNodeParameters
 
@@ -29,7 +30,7 @@ private[repair] object RepairLedgerApiEventMode {
     */
   case object ByReassignmentCounter extends RepairLedgerApiEventMode {
     override def useReassignmentEvent(reassignmentCounter: ReassignmentCounter): Boolean =
-      reassignmentCounter != ReassignmentCounter.Genesis
+      reassignmentCounter =!= ReassignmentCounter.Genesis
   }
 
   def fromParameters(parameters: ParticipantNodeParameters): RepairLedgerApiEventMode =

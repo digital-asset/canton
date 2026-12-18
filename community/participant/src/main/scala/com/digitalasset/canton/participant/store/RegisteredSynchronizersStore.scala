@@ -34,6 +34,13 @@ trait SynchronizerAliasAndIdStore extends AutoCloseable {
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, SynchronizerAliasAndIdStore.Error, Unit]
 
+  /** Removes the mapping for the given physical synchronizer id. Other physical synchronizer ids
+    * registered under the same alias are kept. Does nothing if the id is not registered.
+    */
+  def removeMapping(psid: PhysicalSynchronizerId)(implicit
+      traceContext: TraceContext
+  ): FutureUnlessShutdown[Unit]
+
   /** Retrieves the current mapping from synchronizer alias to id
     */
   def aliasToSynchronizerIdMap(implicit

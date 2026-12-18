@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.statetransfer
 
+import cats.syntax.eq.*
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
@@ -37,11 +38,13 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   Output,
 }
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.FairBoundedQueue
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.FairBoundedQueue.BudgetProvider
 import com.digitalasset.canton.tracing.{TraceContext, Traced}
 import com.digitalasset.canton.util.SingleUseCell
 import com.digitalasset.canton.util.collection.BoundedQueue.DropStrategy
 import com.digitalasset.canton.version.ProtocolVersion
 import com.digitalasset.nonempty.NonEmpty
+import com.google.common.annotations.VisibleForTesting
 
 import java.time.Instant
 import scala.util.{Failure, Success}
@@ -109,6 +112,12 @@ class StateTransferManager[E <: Env[E]](
     config.epochStateTransferFutureEpochQueueMaxSize,
     config.epochStateTransferFutureEpochQueuePerNodeQuota,
     DropStrategy.DropNewest,
+    budgetProvider =
+      BudgetProvider(config.epochStateTransferFutureEpochQueueMaxTotalItemSizePerNodeQuota),
+    itemSizeOf =
+      if (config.epochStateTransferFutureEpochQueueMaxTotalItemSizePerNodeQuota.isDefined) { x =>
+        x.message.signedMessage.toProtoV30.serializedSize
+      } else { _ => 0 },
   )
   @SuppressWarnings(Array("org.wartremover.warts.Var"))
   private var highestEpochWeSpeculativelyRequestedBlocksOf: Option[EpochNumber] = None
@@ -161,7 +170,7 @@ class StateTransferManager[E <: Env[E]](
     val responsesForNewEpoch =
       postponedResponses
         .dequeueAll(_.forEpoch <= newEpochNumber)
-        .filter(_.forEpoch == newEpochNumber)
+        .filter(_.forEpoch === newEpochNumber)
 
     responsesForNewEpoch
       .foreach(delayedMessage => context.self.asyncSend(delayedMessage.message))
@@ -179,7 +188,7 @@ class StateTransferManager[E <: Env[E]](
               // A queued (possibly invalid) response may carry certificates from other epochs; only
               //  certificates for the epoch being transferred count towards its completion, otherwise a peer
               //  could suppress the immediate request with foreign-epoch blocks and force a timeout wait.
-              .filter(_.prePrepare.message.blockMetadata.epochNumber == newEpochNumber)
+              .filter(_.prePrepare.message.blockMetadata.epochNumber === newEpochNumber)
               .map(_.prePrepare.message.blockMetadata.blockNumber)
         }
         .flatten
@@ -288,7 +297,9 @@ class StateTransferManager[E <: Env[E]](
     val epochWeAreCurrentlyTransferring = latestCompletedEpoch + 1
     val windowSize = config.epochStateTransferHowManyFutureEpochsToDownloadInParallel.value
 
-    epochWeAreCurrentlyTransferring < epochOfCommitCertificate && epochOfCommitCertificate <= epochWeAreCurrentlyTransferring + windowSize
+    inStateTransfer && // We should only accept future epoch blocks if we are in state transfer
+    epochWeAreCurrentlyTransferring < epochOfCommitCertificate &&
+    epochOfCommitCertificate <= epochWeAreCurrentlyTransferring + windowSize
   }
 
   /** Handles a state transfer message; if it's a response, it's handled in the context of the epoch
@@ -597,13 +608,24 @@ class StateTransferManager[E <: Env[E]](
   )(implicit traceContext: TraceContext): Unit = {
     val prePrepare = commitCert.prePrepare.message
     val blockMetadata = prePrepare.blockMetadata
-    val isBlockLastInEpoch = blockMetadata.blockNumber == currentEpochInfo.lastBlockNumber
+    val isBlockLastInEpoch = blockMetadata.blockNumber === currentEpochInfo.lastBlockNumber
 
     // Blocks within an epoch can be received and stored out of order, but that's fine because the Output module
     //  orders them (has a Peano queue).
     logger.debug(s"State transfer sending block $blockMetadata to Output")
     messageSender.sendBlockToOutput(prePrepare, isBlockLastInEpoch)
   }
+
+  @VisibleForTesting
+  private[statetransfer] def startStateTransferForTesting(startEpoch: EpochNumber)(
+      abort: String => Nothing
+  ): Unit =
+    initStateTransfer(startEpoch)(abort)
+
+  @VisibleForTesting
+  private[statetransfer] def getPostponedResponsesForTesting
+      : Seq[StateTransferMessage.UnverifiedStateTransferMessage] =
+    postponedResponses.dump.map(_.message)
 }
 
 sealed trait StateTransferMessageResult extends Product with Serializable

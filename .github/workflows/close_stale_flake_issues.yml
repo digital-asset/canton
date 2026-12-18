@@ -5,6 +5,10 @@ on:
     - cron: '0 5 * * 1-5' # Every workday at 05:00 UTC
   workflow_dispatch:
     inputs:
+      stale_days:
+        description: 'Close issues with no failure in this many days (whole number, at least 7, empty for the script default)'
+        type: string
+        default: ''
       dry_run:
         description: 'Print what would be closed without actually closing'
         type: boolean
@@ -36,13 +40,15 @@ jobs:
       issues: write
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # Passed via env so the free-text input is never parsed as shell code. Empty uses the script default.
+      STALE_DAYS: ${{ inputs.stale_days }}
     steps:
       - uses: actions/checkout@v5
 
       - name: Close stale flake issues
         uses: ./.github/actions/nix/nix_run
         with:
-          command: python3 scripts/ci/close_stale_flake_issues.py ${{ inputs.dry_run == true && '--dry-run' || '' }}
+          command: python3 scripts/ci/close_stale_flake_issues.py ${STALE_DAYS:+--stale-days "$STALE_DAYS"} ${{ inputs.dry_run == true && '--dry-run' || '' }}
 
   # A failed or cancelled scheduled run pings the CI rota in #team-canton-internal, so it is not
   # left red in the Actions tab with nobody looking. A manual run has someone watching it.

@@ -304,7 +304,8 @@ final class GeneratorsMessages(
     } yield InformeeMessage(fullInformeeTree, submittingParticipantSignature, protocolVersion)
   )
 
-  implicit val asymmetricEncrypted: Arbitrary[AsymmetricEncrypted[SecureRandomness]] = Arbitrary(
+  implicit val asymmetricEncryptedWithSecureRandomnessArb
+      : Arbitrary[AsymmetricEncrypted[SecureRandomness]] = Arbitrary(
     for {
       encrypted <- byteStringArb.arbitrary
       encryptionAlgorithmSpec <- encryptionAlgorithmSpecArb.arbitrary
@@ -331,6 +332,11 @@ final class GeneratorsMessages(
       viewEncryptionScheme = viewEncryptionScheme,
       submittingParticipantSignature = signatureO,
       protocolVersion = protocolVersion,
+      // The declared decompressed size is not serialized with the message:
+      // closedUncompressedEnvelopeArb generates the declared sizes of a batch, and
+      // EnvelopeOperationsTest checks that opening an envelope passes its declared size
+      // to the message
+      declaredDecompressedSize = NonNegativeInt.zero,
     )
   )
 
@@ -338,9 +344,12 @@ final class GeneratorsMessages(
     for {
       tree <- Arbitrary.arbitrary[AssignmentViewTree]
       submittingParticipantSignature <- Arbitrary.arbitrary[Signature]
-    } yield AssignmentMediatorMessage(tree, submittingParticipantSignature)(
-      AssignmentMediatorMessage.protocolVersionRepresentativeFor(protocolVersion)
-    )
+      targetPsid = tree.commonData.tryUnwrap.targetSynchronizerId.unwrap.parseAsPhysical().value
+    } yield AssignmentMediatorMessage
+      .create(tree, submittingParticipantSignature, targetPsid)(
+        AssignmentMediatorMessage.protocolVersionRepresentativeFor(protocolVersion)
+      )
+      .value
   )
 
   val unassignmentMediatorMessageArb: Arbitrary[UnassignmentMediatorMessage] = Arbitrary(

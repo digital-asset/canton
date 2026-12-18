@@ -3,12 +3,16 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.PeanoQueue
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.EpochState.Segment
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.PbftBlockState.SendPbftMessage
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.data.EpochStore.Block
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.BftOrderingIdentifiers.BlockNumber
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.BftOrderingIdentifiers.{
+  BlockNumber,
+  ViewNumber,
+}
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.topology.Membership
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.ConsensusSegment.ConsensusMessage.{
   PrePrepare,
@@ -30,7 +34,7 @@ object PrePrepareStoreCoordinator {
       completedBlocks: Seq[Block],
       abort: String => Nothing,
   ): PrePrepareStoreCoordinator = {
-    val isLeaderOfThisView: Boolean = membership.myId == segment.originalLeader
+    val isLeaderOfThisView: Boolean = membership.myId === segment.originalLeader
     if (isLeaderOfThisView)
       new MySegmentCoordinator(segment, completedBlocks, abort)
     else new NoopCoordinator
@@ -73,7 +77,7 @@ object PrePrepareStoreCoordinator {
     def canStoreAndSendPrePrepare(send: SendPbftMessage[PrePrepare]): Boolean = {
       val msg = send.pbftMessage.message
       val msgBlockNumber = msg.blockMetadata.blockNumber
-      if (msg.viewNumber != 0)
+      if (msg.viewNumber =!= ViewNumber.First)
         abort("we don't expect pre-prepares for view numbers higher than 0 to be sent and stored")
       else
         headBlockNumber.filter(head => msgBlockNumber > head).fold(true) { _ =>
@@ -86,7 +90,9 @@ object PrePrepareStoreCoordinator {
     // and we can check if there are any previously delayed pre-prepares that can now be sent (and stored)
     def onPrePrepareStored(stored: PrePrepareStored): Option[SendPbftMessage[PrePrepare]] =
       if (
-        stored.viewNumber == 0 && segment.slotNumbers.contains(stored.blockMetadata.blockNumber)
+        stored.viewNumber === ViewNumber.First && segment.slotNumbers.contains(
+          stored.blockMetadata.blockNumber
+        )
       ) {
         val blockSegmentIndex = segment.slotNumbers.indexOf(stored.blockMetadata.blockNumber).toLong
         storedPrePrepareQueue.insert(blockSegmentIndex, stored.blockMetadata.blockNumber)

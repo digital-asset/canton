@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.validation
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.version.ProtocolVersion
 import com.digitalasset.nonempty.{NonEmpty, NonEmptyUtil}
 
@@ -47,7 +48,7 @@ object ValidationParam {
   ): ValidationParam[A] = {
     val versions = (entry +: moreEntries).map(_._1)
     require(
-      versions.distinct.sizeIs == versions.size,
+      versions.distinct.sizeCompare(versions) === 0,
       s"a protocol version may carry at most one value, got $versions",
     )
     // Non-empty by construction: `entry` is always present.

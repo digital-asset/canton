@@ -191,7 +191,7 @@ class JsonUpgradingTests extends HttpTestFuns with HttpServiceUserFixture.UserTo
             )
           ),
           verbose = false,
-          filtersByContractId = Seq.empty,
+          filtersByContractId = None,
         )
         endOffset = env.participant1.ledger_api.state.end()
         messagesStream <- fixture.getStream(
@@ -224,7 +224,7 @@ class JsonUpgradingTests extends HttpTestFuns with HttpServiceUserFixture.UserTo
         )
         messages <- Future(messagesStream)
       } yield inside(messages.head.value.contractEntry) {
-        case JsActiveContract(created_event, _, _) =>
+        case JsActiveContract(created_event, _, _, _) =>
           created_event.templateId.packageId should be(
             v1.upgrade.Upgrading.PACKAGE_ID
           )

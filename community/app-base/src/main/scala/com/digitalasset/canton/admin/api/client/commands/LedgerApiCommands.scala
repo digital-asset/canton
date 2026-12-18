@@ -199,7 +199,6 @@ import com.digitalasset.canton.ledger.client.services.admin.IdentityProviderConf
 import com.digitalasset.canton.logging.ErrorLoggingContext
 import com.digitalasset.canton.logging.pretty.{
   Pretty,
-  PrettyPrinting,
   PrettyPrintingCompanion,
   PrettyPrintingFromCompanion,
 }
@@ -1648,7 +1647,7 @@ object LedgerApiCommands {
 
     sealed abstract class GetUpdateCommand[Req](implicit ec: ExecutionContext)
         extends BaseCommand[Req, Option[GetUpdateResponse], Option[UpdateWrapper]]
-        with PrettyPrinting {
+        with PrettyPrintingFromCompanion {
 
       @GrpcServiceInvocationMethod
       protected def getUpdate(service: UpdateServiceStub, request: Req): Future[GetUpdateResponse]
@@ -1687,7 +1686,11 @@ object LedgerApiCommands {
       ): Future[GetUpdateResponse] =
         service.getUpdateById(request)
 
-      override protected def pretty: Pretty[GetUpdateById] =
+      override def prettyCompanion: PrettyPrintingCompanion[GetUpdateById] = GetUpdateById
+    }
+
+    object GetUpdateById extends PrettyPrintingCompanion[GetUpdateById] {
+      override protected val pretty: Pretty[GetUpdateById] =
         prettyOfClass(
           param("id", _.id.unquoted),
           param("updateFormat", _.updateFormat.toString.unquoted),
@@ -1710,7 +1713,11 @@ object LedgerApiCommands {
       ): Future[GetUpdateResponse] =
         service.getUpdateByOffset(request)
 
-      override protected def pretty: Pretty[GetUpdateByOffset] =
+      override def prettyCompanion: PrettyPrintingCompanion[GetUpdateByOffset] = GetUpdateByOffset
+    }
+
+    object GetUpdateByOffset extends PrettyPrintingCompanion[GetUpdateByOffset] {
+      override protected val pretty: Pretty[GetUpdateByOffset] =
         prettyOfClass(
           param("offset", _.offset),
           param("updateFormat", _.updateFormat.toString.unquoted),
@@ -1733,7 +1740,11 @@ object LedgerApiCommands {
       ): Future[GetUpdateResponse] =
         service.getUpdateByHash(request)
 
-      override protected def pretty: Pretty[GetUpdateByHash] =
+      override def prettyCompanion: PrettyPrintingCompanion[GetUpdateByHash] = GetUpdateByHash
+    }
+
+    object GetUpdateByHash extends PrettyPrintingCompanion[GetUpdateByHash] {
+      override protected val pretty: Pretty[GetUpdateByHash] =
         prettyOfClass(
           param("hash", _.hash.toByteArray.map("%02x".format(_)).mkString.unquoted),
           param("updateFormat", _.updateFormat.toString.unquoted),
@@ -2187,7 +2198,7 @@ object LedgerApiCommands {
                     )
                   ),
                   verbose = true,
-                  filtersByContractId = Seq.empty,
+                  filtersByContractId = None,
                 )
               )
             ),
@@ -2321,7 +2332,7 @@ object LedgerApiCommands {
                           .toMap,
                         filtersForAnyParty = None,
                         verbose = true,
-                        filtersByContractId = Seq.empty,
+                        filtersByContractId = None,
                       )
                     )
                   ),
@@ -2599,8 +2610,7 @@ object LedgerApiCommands {
         Right(
           GetActiveContractsRequest(
             activeAtOffset = activeAtOffset,
-            eventFormat =
-              Some(EventFormat(parties.map((_, filter)).toMap, None, verbose, Seq.empty)),
+            eventFormat = Some(EventFormat(parties.map((_, filter)).toMap, None, verbose, None)),
             streamContinuationToken = None,
             includeIncompleteReassignments = includeIncompleteReassignments,
           )
@@ -2815,7 +2825,7 @@ object LedgerApiCommands {
           filtersForAnyParty = Option.when(requestingParties.isEmpty)(filters),
           filtersByParty = requestingParties.map(_ -> filters).toMap,
           verbose = true,
-          filtersByContractId = Seq.empty,
+          filtersByContractId = None,
         )
         Right(
           GetEventsByContractIdRequest(

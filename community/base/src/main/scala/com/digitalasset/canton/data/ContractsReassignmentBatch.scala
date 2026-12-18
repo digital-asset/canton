@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.data
 
+import cats.Eq
 import cats.syntax.either.*
 import com.digitalasset.canton.ProtoDeserializationError.ContractDeserializationError
 import com.digitalasset.canton.protocol.{ContractInstance, LfContractId, Stakeholders, v30, v31}
@@ -40,6 +41,8 @@ final case class ContractReassignment(
 }
 
 object ContractReassignment {
+
+  implicit val eqContractReassignment: Eq[ContractReassignment] = Eq.fromUniversalEquals
 
   /** In v30 the validation package ids are not transmitted, so they are derived from the contract's
     * template package id.

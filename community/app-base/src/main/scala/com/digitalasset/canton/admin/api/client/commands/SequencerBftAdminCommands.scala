@@ -5,6 +5,7 @@ package com.digitalasset.canton.admin.api.client.commands
 
 import cats.implicits.toTraverseOps
 import cats.syntax.either.*
+import com.digitalasset.canton.admin.api.client.AdminApiResponseValidation
 import com.digitalasset.canton.sequencer.admin.v30.SequencerBftAdministrationServiceGrpc.SequencerBftAdministrationServiceStub
 import com.digitalasset.canton.sequencer.admin.v30.{
   AddPeerEndpointRequest,
@@ -201,7 +202,7 @@ object SequencerBftAdminCommands {
     override protected def handleResponse(
         response: GetOrderingTopologyResponse
     ): Either[String, OrderingTopology] =
-      OrderingTopology.fromProto(response)
+      OrderingTopology.fromProto(AdminApiResponseValidation.Trusted, response)
   }
 
   final case class SetPerformanceMetricsEnabled(enabled: Boolean)

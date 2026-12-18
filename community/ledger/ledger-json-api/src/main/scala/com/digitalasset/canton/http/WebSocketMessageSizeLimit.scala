@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.http
 
+import com.digitalasset.canton.concurrent.DirectExecutionContext.directExecutionContext
 import org.apache.pekko.NotUsed
 import org.apache.pekko.http.scaladsl.model.ws.{
   BinaryMessage,
@@ -17,7 +18,7 @@ import org.apache.pekko.stream.scaladsl.{Flow, Sink}
 import org.apache.pekko.stream.{FlowShape, Graph, Materializer}
 
 import scala.annotation.tailrec
-import scala.concurrent.{ExecutionContext, Future}
+import scala.concurrent.Future
 
 /** Bounds the size of every single inbound websocket message.
   *
@@ -80,8 +81,6 @@ object WebSocketMessageSizeLimit {
   private[http] def limitFlow(maxBytes: Long)(implicit
       mat: Materializer
   ): Flow[Message, Message, NotUsed] = {
-    implicit val ec: ExecutionContext = mat.executionContext
-
     // Fails within the fragment stream, so that pekko's cancellation of the inbound message
     // stream also carries this exception.
     def bounded[A](weight: A => Long): Flow[A, A, NotUsed] =
@@ -104,7 +103,7 @@ object WebSocketMessageSizeLimit {
         m.textStream
           .via(bounded(utf8Length))
           .runWith(Sink.fold(new java.lang.StringBuilder)(_.append(_)))
-          .map(sb => TextMessage.Strict(sb.toString))
+          .map(sb => TextMessage.Strict(sb.toString))(directExecutionContext)
       // The JSON Ledger API websocket endpoints only accept text messages. Reject binary ones
       // without consuming their data.
       case _: BinaryMessage => Future.failed(new MessageBinaryNotSupportedException)

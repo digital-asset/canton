@@ -620,19 +620,21 @@ abstract class LedgerPruningIntegrationTest
     val (immediateDivulgedP1, immediateDivulgedContract) =
       participant1.immediateDivulgeIou(alice, divulgeIouByExerciseContract)
     contractFor(participant1, daId, immediateDivulgedP1.contractId) should not be empty
-    // Immediately divulged contracts are stored in the ContractStore
-    // eventually since participant1.immediateDivulgeIou() above only waits for participant1
+    // eventually since participant1.immediateDivulgeIou() above only waits for participant1.
+    // Wait on P2's Ledger API rather than its ContractStore: the indexer stores the contract
+    // before it advances the ledger end, which bounds the updates streams below.
     logger.debug(s"Find immediately divulged contract ${immediateDivulgedP1.contractId} on P2")
     eventually() {
-      contractFor(participant2, daId, immediateDivulgedP1.contractId) should not be empty
+      participant2.ledgerEffects(bob, end2AtStart).map(_._1.contractId) should contain(
+        immediateDivulgedP1.contractId
+      )
     }
+    // Immediately divulged contracts are stored in the ContractStore
+    contractFor(participant2, daId, immediateDivulgedP1.contractId) should not be empty
     checkCreatedEventFor(participant1, immediateDivulgedP1.contractId, alice)
     participant2
       .acsDeltas(bob, end2AtStart)
       .map(_._1.contractId) should not contain immediateDivulgedP1.contractId
-    participant2.ledgerEffects(bob, end2AtStart).map(_._1.contractId) should contain(
-      immediateDivulgedP1.contractId
-    )
     participant2
       .acsDeltas(alice, end2AtStart)
       .map(_._1.contractId) should not contain immediateDivulgedP1.contractId
@@ -674,15 +676,19 @@ abstract class LedgerPruningIntegrationTest
       aliceStakeholderCreatedContract.id,
     )
     contractFor(participant1, daId, aliceStakeholderCreatedP1.contractId) should not be empty
+    // eventually since participant1.retroactiveDivulgeAndArchiveIou() above only waits for
+    // participant1; the negative checks below are only meaningful once P2 has indexed the transaction.
+    eventually() {
+      participant2.ledgerEffects(bob, end2AtStart).map(_._1.contractId) should contain(
+        aliceStakeholderCreatedP1.contractId
+      )
+    }
     // Retroactively divulged contracts are not stored in the ContractStore
     contractFor(participant2, daId, aliceStakeholderCreatedP1.contractId) shouldBe empty
     checkCreatedEventFor(participant1, aliceStakeholderCreatedP1.contractId, alice)
     participant2
       .acsDeltas(bob, end2AtStart)
       .map(_._1.contractId) should not contain aliceStakeholderCreatedP1.contractId
-    participant2.ledgerEffects(bob, end2AtStart).map(_._1.contractId) should contain(
-      aliceStakeholderCreatedP1.contractId
-    )
     participant2
       .acsDeltas(alice, end2AtStart)
       .map(_._1.contractId) should not contain aliceStakeholderCreatedP1.contractId

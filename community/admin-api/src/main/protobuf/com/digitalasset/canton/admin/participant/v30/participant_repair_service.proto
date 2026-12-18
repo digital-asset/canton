@@ -358,6 +358,9 @@ message PerformLateLsuRequest {
 
   string physical_synchronizer_id = 1;
   Successor successor = 2;
+
+  // Overrides of safety checks. Unspecified or unknown values are rejected.
+  repeated LsuForceFlag force_flags = 3;
 }
 
 message PerformLateLsuResponse {}
@@ -366,6 +369,13 @@ message DeleteSynchronizerConnectionConfigRequest {
   // The physical synchronizer id of the synchronizer for which to delete the config
   // Required
   string physical_synchronizer_id = 1;
+
+  // Also remove the physical synchronizer id from the registered synchronizers, so that its stores
+  // are no longer loaded and pruning no longer considers it. Requires the participant to be
+  // disconnected from the synchronizer. Succeeds also if the config was already deleted, as long as
+  // the physical synchronizer id is still registered.
+  // Optional, defaults to false.
+  bool unregister = 2;
 }
 
 message DeleteSynchronizerConnectionConfigResponse {}

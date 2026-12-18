@@ -55,7 +55,7 @@ class InMemoryMetricsFactory extends LabeledMetricsFactory {
       info: MetricInfo,
       gaugeSupplier: () => T,
   )(implicit context: MetricsContext): CloseableGauge = {
-    metrics.addAsyncGauge(info.name, context, gaugeSupplier)
+    discard(metrics.addAsyncGauge(info.name, context, gaugeSupplier))
     SimpleCloseableGauge(
       info,
       () => discard(metrics.asyncGauges.get(info.name).foreach(_.remove(context))),
@@ -66,7 +66,7 @@ class InMemoryMetricsFactory extends LabeledMetricsFactory {
       info: MetricInfo,
       gaugeSupplier: () => T,
   )(implicit context: MetricsContext): Unit =
-    metrics.addAsyncGauge(info.name, context, gaugeSupplier)
+    discard(metrics.addAsyncGauge(info.name, context, gaugeSupplier))
 
   override def meter(info: MetricInfo)(implicit
       context: MetricsContext
@@ -86,7 +86,7 @@ object InMemoryMetricsFactory extends InMemoryMetricsFactory {
 
   type StoredMetric[Metric] = ConcurrentMap[MetricsContext, Metric]
   type MetricsByName[Metric] = ConcurrentMap[MetricName, StoredMetric[Metric]]
-  case class MetricsState(
+  final case class MetricsState(
       timers: MetricsByName[InMemoryTimer],
       gauges: MetricsByName[InMemoryGauge[?]],
       meters: MetricsByName[InMemoryMeter],
@@ -234,6 +234,7 @@ object InMemoryMetricsFactory extends InMemoryMetricsFactory {
     ): Unit = addToContext(markers, initialContext.merge(context), value)
   }
 
+  @SuppressWarnings(Array("org.wartremover.warts.FinalCaseClass")) // extended in tests
   case class InMemoryCounter(override val info: MetricInfo, initialContext: MetricsContext)
       extends Counter {
 

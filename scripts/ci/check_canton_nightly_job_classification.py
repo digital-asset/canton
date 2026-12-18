@@ -70,6 +70,7 @@ FLAKY_COMMON_PATH = Path(__file__).with_name("flaky_common.py").relative_to(REPO
 # of the guard.
 EXCLUDED = {
     # GitHub Actions only
+    "deployment_smoke_latest_snapshot",
     "notify",
     "pick_runner",
     "validate_jobs",

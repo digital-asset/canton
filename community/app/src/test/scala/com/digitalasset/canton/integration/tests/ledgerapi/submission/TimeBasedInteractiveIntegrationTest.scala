@@ -10,6 +10,7 @@ import com.digitalasset.canton.admin.api.client.commands.LedgerApiCommands.Updat
 import com.digitalasset.canton.admin.api.client.data.TemplateId.fromIdentifier
 import com.digitalasset.canton.damltests.java.cycle.Cycle
 import com.digitalasset.canton.damltests.java.statictimetest.Pass
+import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.integration.*
 import com.digitalasset.canton.integration.plugins.UseProgrammableSequencer
@@ -17,6 +18,7 @@ import com.digitalasset.canton.integration.tests.ledgerapi.submission.BaseIntera
 import com.digitalasset.canton.integration.util.TestUtils
 import com.digitalasset.canton.integration.util.UpdateFormatHelpers.getUpdateFormat
 import com.digitalasset.canton.logging.LogEntry
+import com.digitalasset.canton.serialization.ProtoConverter
 import com.digitalasset.canton.synchronizer.sequencer.HasProgrammableSequencer
 import com.digitalasset.canton.topology.{ExternalParty, ForceFlags}
 import com.digitalasset.canton.{HasExecutionContext, config}
@@ -370,8 +372,61 @@ final class TimeBasedInteractiveIntegrationTest
             fail(s"Did not expect: $other")
         }
       }
-
     }
 
+    "accept a transaction whose preparation time is after its ledger effective time" in {
+      implicit env =>
+        import env.*
+        val simClock = env.environment.simClock.value
+
+        // The command does not use getTime, so the preparation time follows the requested min ledger time
+        // while the ledger time is picked at execution, i.e. earlier than the preparation time.
+        val preparationTime = simClock.now.plusSeconds(20)
+        val prepared = ppn.ledger_api.interactive_submission.prepare(
+          Seq(aliceE.partyId),
+          Seq(createCycleCommand(aliceE, "preparation-after-ledger-time")),
+          minLedgerTimeAbs = Some(preparationTime.toInstant),
+          hashingSchemeVersion = testedApiHashingSchemeVersion,
+        )
+        CantonTimestamp.assertFromLong(
+          prepared.preparedTransaction.value.metadata.value.preparationTime
+        ) shouldBe preparationTime
+
+        val signatures = Map(
+          aliceE.partyId -> global_secret.sign(prepared.preparedTransactionHash, aliceE)
+        )
+
+        val (submissionId, ledgerEnd) = exec(prepared, signatures, epn)
+        val completion = findCompletion(submissionId, ledgerEnd, aliceE, epn)
+        completion.status.value.code shouldBe Status.Code.OK.value()
+
+        val updateFormat = getUpdateFormat(
+          Set(aliceE.partyId),
+          Seq(
+            fromIdentifier(
+              com.daml.ledger.api.v2.value.Identifier.fromJavaProto(Cycle.TEMPLATE_ID.toProto)
+            )
+          ),
+          TRANSACTION_SHAPE_LEDGER_EFFECTS,
+        )
+
+        eventually() {
+          inside(
+            defaultConfirmingParticipant(env).ledger_api.updates
+              .update_by_id(completion.updateId, updateFormat)
+              .value
+          ) {
+            case w: TransactionWrapper =>
+              val let = CantonTimestamp.assertFromInstant(
+                ProtoConverter.InstantConverter
+                  .fromProtoPrimitive(w.transaction.effectiveAt.value)
+                  .value
+              )
+              let should be < preparationTime
+            case other =>
+              fail(s"Did not expect: $other")
+          }
+        }
+    }
   }
 }

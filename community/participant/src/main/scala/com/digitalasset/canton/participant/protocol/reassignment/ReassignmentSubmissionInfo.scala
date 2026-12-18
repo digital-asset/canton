@@ -17,6 +17,9 @@ import com.digitalasset.canton.{
 /** Information about the submitter of a reassignment, as given by the caller of the submission. The
   * [[com.digitalasset.canton.data.ReassignmentSubmitterMetadata]] of the request is built from it
   * once the max sequencing time of the request is known.
+  *
+  * @param origin
+  *   what triggered the submission. Only used for metrics, not part of the request.
   */
 final case class ReassignmentSubmissionInfo(
     submitter: LfPartyId,
@@ -25,6 +28,7 @@ final case class ReassignmentSubmissionInfo(
     submissionId: Option[LedgerSubmissionId],
     userId: LedgerUserId,
     workflowId: Option[LfWorkflowId],
+    origin: ReassignmentOrigin,
 ) {
 
   /** Starting with [[com.digitalasset.canton.version.ProtocolVersion.v38]], the submitter metadata
@@ -44,4 +48,19 @@ final case class ReassignmentSubmissionInfo(
       workflowId = workflowId,
       maxSequencingTime = Option.when(protocolVersion >= ProtocolVersion.v38)(maxSequencingTime),
     )
+}
+
+/** What triggered the submission of an unassignment or an assignment on this participant. */
+sealed abstract class ReassignmentOrigin(val label: String) extends Product with Serializable
+
+object ReassignmentOrigin {
+
+  /** A reassignment command submitted explicitly. */
+  case object Manual extends ReassignmentOrigin("manual")
+
+  /** A transaction whose input contracts must be brought to one synchronizer. */
+  case object Automatic extends ReassignmentOrigin("automatic")
+
+  /** The automatic assignment that follows an unassignment. */
+  case object AutomaticAssignment extends ReassignmentOrigin("automatic-assignment")
 }

@@ -18,7 +18,7 @@ usage() {
   echo "                                   - ed25519 # The signature must be in the format described at https://datatracker.ietf.org/doc/html/rfc8032#section-3.3"
   echo "                                   - ecdsa256 # The signature must be in the DER format following https://datatracker.ietf.org/doc/html/rfc3279#section-2.2.3"
   echo "                                   - ecdsa384 # The signature must be in the DER format following https://datatracker.ietf.org/doc/html/rfc3279#section-2.2.3"
-  echo "                                   - mldsa65 # The signature must be in the DER format following https://datatracker.ietf.org/doc/html/rfc3279#section-2.2.3"
+  echo "                                   - mldsa65 # The signature must be in the format defined in https://doi.org/10.6028/NIST.FIPS.204 (Algorithm 26)"
   echo "  Note that for ed25519 the format is different from the format defined in IEEE P1363, which uses concatenation in big-endian form."
   echo "                                   (required)."
   echo "  --output <prefix>               Output prefix for the generated files (required)."
@@ -55,31 +55,10 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --signature-algorithm)
-      SIGNATURE_ALGORITHM_SPEC="$2"
-      case "$SIGNATURE_ALGORITHM_SPEC" in
-        # [start-doc-entry: algo spec]
-        ed25519)
-          SIGNATURE_ALGORITHM_SPEC="SIGNING_ALGORITHM_SPEC_ED25519"
-          SIGNATURE_FORMAT="SIGNATURE_FORMAT_CONCAT"
-          ;;
-        ecdsa256)
-          SIGNATURE_ALGORITHM_SPEC="SIGNING_ALGORITHM_SPEC_EC_DSA_SHA_256"
-          SIGNATURE_FORMAT="SIGNATURE_FORMAT_DER"
-          ;;
-        ecdsa384)
-          SIGNATURE_ALGORITHM_SPEC="SIGNING_ALGORITHM_SPEC_EC_DSA_SHA_384"
-          SIGNATURE_FORMAT="SIGNATURE_FORMAT_DER"
-          ;;
-        mldsa65)
-          SIGNATURE_ALGORITHM_SPEC="SIGNING_ALGORITHM_SPEC_ML_DSA_65"
-          SIGNATURE_FORMAT="SIGNATURE_FORMAT_DER"
-          ;;
-        # [end-doc-entry: algo spec]
-        *)
-          echo "Error: Invalid value for --signature-algorithm. Valid values are: ed25519, ecdsa256, ecdsa384, mldsa65."
-          exit 1
-          ;;
-      esac
+      if ! resolve_signature_algorithm "$2"; then
+        echo "Error: Invalid value for --signature-algorithm. Valid values are: ed25519, ecdsa256, ecdsa384, mldsa65."
+        exit 1
+      fi
       shift 2
       ;;
     --output)

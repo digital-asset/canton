@@ -587,9 +587,9 @@ class ParticipantPartiesAdministrationGroup(
 
   @Help.Summary("Obtain status on a pending ACS replication", FeatureFlag.Preview)
   @Help.Description(
-    """Retrieve status information on an ACS replication previously triggered either via
-      |the `add_party_async` or `get_remote_acs`
-      |endpoint by specifying the previously returned request id parameter.
+    """Retrieve status information on an ACS replication, such as one triggered by
+      |`add_party_async` or `get_remote_acs`, by its request id.
+      |`add_party_async` returns the request id; `get_remote_acs` does not.
       """
   )
   def get_acs_replication_status(acsReplicationRequestId: String): AcsReplicationStatus =
@@ -1039,7 +1039,9 @@ class ParticipantPartiesAdministrationGroup(
       |Upon successful completion, the command writes a GZIP-compressed ACS snapshot
       |file. While designed to work in tandem with the `import_party_acs` command, the
       |resulting file is a standard ACS snapshot that can also be used with other
-      |compatible commands (such as `repair.import_acs`).
+      |compatible commands (such as `repair.import_acs`). Unlike in the output of
+      |`export_party_acs`, the contracts may carry only `contract_id`,
+      |`created_event_blob` and `representative_package_id`.
       |
       |Re-invoking the command with the same arguments while a previous invocation has not
       |completed restarts the remote read from scratch

@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.mediator
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
@@ -79,7 +80,7 @@ class MediatorPruningScheduler(
           },
           _ => {
             logger.info(s"Pruned up to $minTimestamp")
-            if (minTimestamp == retentionTimestamp) JobScheduler.Done
+            if (minTimestamp === retentionTimestamp) JobScheduler.Done
             else
               JobScheduler.MoreWorkToPerform
           },

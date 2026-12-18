@@ -3,6 +3,8 @@
 
 package slick.util
 
+import cats.Eq
+import cats.syntax.eq.*
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.typesafe.scalalogging.Logger
 import slick.util.AsyncExecutor.{PrioritizedRunnable, WithConnection}
@@ -36,13 +38,15 @@ class AsyncExecutorWithMetrics(
     registerMbeans: Boolean = false,
 ) extends AsyncExecutorWithShutdown {
 
+  private implicit val eqPriority: Eq[AsyncExecutor.Priority] = Eq.fromUniversalEquals
+
   @volatile private[this] lazy val mbeanName = new ObjectName(
     s"slick:type=AsyncExecutor,name=$name"
   );
 
   // Before init: 0, during init: 1, after init: 2, during/after shutdown: 3
   private[this] val state = new AtomicInteger(0)
-  override def isShuttingDown: Boolean = state.get() == 3
+  override def isShuttingDown: Boolean = state.get() === 3
 
   @volatile private[this] var executor: ThreadPoolExecutor = _
 
@@ -66,7 +70,7 @@ class AsyncExecutorWithMetrics(
         // the number of connections is limited (lest high-priority tasks may be holding all connections and low/mid
         // priority tasks all threads -- resulting in a deadlock).
         require(
-          maxConnections == Integer.MAX_VALUE,
+          maxConnections === Integer.MAX_VALUE,
           "When using queueSize == 0 (direct hand-off), maxConnections must be Integer.MAX_VALUE.",
         )
 
@@ -76,7 +80,7 @@ class AsyncExecutorWithMetrics(
         // the number of connections is limited (lest high-priority tasks may be holding all connections and low/mid
         // priority tasks all threads -- resulting in a deadlock).
         require(
-          maxConnections == Integer.MAX_VALUE,
+          maxConnections === Integer.MAX_VALUE,
           "When using queueSize == -1 (unlimited), maxConnections must be Integer.MAX_VALUE.",
         )
 
@@ -91,7 +95,7 @@ class AsyncExecutorWithMetrics(
         // The only way to prevent problems is to have minThreads == maxThreads when using the
         // ManagedArrayBlockingQueue.
         require(
-          minThreads == maxThreads,
+          minThreads === maxThreads,
           "When using queueSize > 0, minThreads == maxThreads is required.",
         )
 
@@ -128,7 +132,7 @@ class AsyncExecutorWithMetrics(
       override def beforeExecute(t: Thread, r: Runnable): Unit = {
         (r, queue) match {
           case (pr: PrioritizedRunnable, q: BlockingQueue[Runnable])
-              if pr.priority() != WithConnection =>
+              if pr.priority() =!= WithConnection =>
             if (q.isInstanceOf[ManagedArrayBlockingQueue]) {
               q.asInstanceOf[ManagedArrayBlockingQueue].attemptPrepare(pr).discard
             }
@@ -244,7 +248,7 @@ class AsyncExecutorWithMetrics(
     } catch { case NonFatal(ex) => logger.error("Error unregistering MBean", ex) }
   }
 
-  def close(): Unit = if (state.getAndSet(3) == 2) {
+  def close(): Unit = if (state.getAndSet(3) === 2) {
     unregisterMbeans()
     executor.shutdownNow()
     if (!executor.awaitTermination(30, TimeUnit.SECONDS))
@@ -258,7 +262,7 @@ class AsyncExecutorWithMetrics(
     def newThread(r: Runnable): Thread = {
       val t = new Thread(group, r, namePrefix + threadNumber.getAndIncrement, 0)
       if (!t.isDaemon) t.setDaemon(true)
-      if (t.getPriority != Thread.NORM_PRIORITY) t.setPriority(Thread.NORM_PRIORITY)
+      if (t.getPriority =!= Thread.NORM_PRIORITY) t.setPriority(Thread.NORM_PRIORITY)
       t
     }
   }

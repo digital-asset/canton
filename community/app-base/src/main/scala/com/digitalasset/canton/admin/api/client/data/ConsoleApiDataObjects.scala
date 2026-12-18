@@ -13,6 +13,7 @@ import com.digitalasset.canton.logging.pretty.{
   PrettyPrintingCompanion,
   PrettyPrintingFromCompanion,
 }
+import com.digitalasset.canton.sequencing.SequencerConnections as SequencerConnectionsInternal
 import com.digitalasset.canton.serialization.ProtoConverter
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.topology.*
@@ -22,6 +23,7 @@ final case class ListConnectedSynchronizersResult(
     synchronizerAlias: SynchronizerAlias,
     physicalSynchronizerId: PhysicalSynchronizerId,
     healthy: Boolean,
+    sequencerConnections: Option[SequencerConnections],
 ) {
   def synchronizerId: SynchronizerId = physicalSynchronizerId.logical
 }
@@ -36,6 +38,7 @@ object ListConnectedSynchronizersResult {
       synchronizerId,
       physicalSynchronizerId,
       healthy,
+      sequencerConnectionsP,
     ) =
       value
     for {
@@ -57,11 +60,14 @@ object ListConnectedSynchronizersResult {
         ),
       )
       synchronizerAlias <- SynchronizerAlias.fromProtoPrimitive(synchronizerAlias)
-
+      sequencerConnectionsInternal <- sequencerConnectionsP.traverse(
+        SequencerConnectionsInternal.fromProtoV30
+      )
     } yield ListConnectedSynchronizersResult(
       synchronizerAlias = synchronizerAlias,
       physicalSynchronizerId = psid,
       healthy = healthy,
+      sequencerConnections = sequencerConnectionsInternal.map(SequencerConnections.fromInternal),
     )
   }
 }

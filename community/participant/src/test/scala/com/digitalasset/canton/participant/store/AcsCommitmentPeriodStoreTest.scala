@@ -207,6 +207,21 @@ trait AcsCommitmentPeriodStoreTest
           remaining should contain theSameElementsAs periodsToKeep
         }
       }
+
+      "delete nothing after the maximal timestamp" inUS {
+        val store = newStore()
+        val periods = Seq(
+          CommitmentMatchPeriod.outstanding(p1, ts(1), ts(10), "P1:1-10"),
+          CommitmentMatchPeriod.outstanding(p2, ts(4), ts(15), "P2:4-15"),
+        )
+        for {
+          _ <- store.markOutstanding(periods)
+          _ <- store.deleteOutstandingAfter(CantonTimestamp.MaxValue)
+          remaining <- store.lookupOutstanding(Seq(p1 -> cp(0, 100), p2 -> cp(0, 100)))
+        } yield {
+          remaining should contain theSameElementsAs periods
+        }
+      }
     }
 
     "prune" should {

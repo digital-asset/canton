@@ -144,6 +144,7 @@ class StateCacheSpec
     stateCache.putBatch(
       2L,
       Map("key" -> "value", "key2" -> "value2"),
+      Set.empty,
     )
     asyncUpdatePromise.completeWith(Future.successful("should not update the cache"))
 
@@ -157,17 +158,44 @@ class StateCacheSpec
     }
   }
 
+  it should "not let an older asynchronous update overwrite a synchronous invalidation" in {
+    val cache = mock[ConcurrentCache[String, String]]
+    val stateCache = StateCache[String, String](
+      initialCacheEventSeqIdIndex = 0L,
+      emptyLedgerState = "",
+      cache = cache,
+      registerUpdateTimer = cacheUpdateTimer,
+      loggerFactory = loggerFactory,
+    )
+
+    val asyncUpdatePromise = Promise[String]()
+    val putAsyncResult =
+      stateCache.putAsync(
+        "key",
+        Map(0L -> asyncUpdatePromise.future).withDefault(_ => fail()),
+      )
+    stateCache.putBatch(1L, Map.empty, Set("key"))
+    asyncUpdatePromise.completeWith(Future.successful("stale value"))
+
+    putAsyncResult.map { _ =>
+      verify(cache).invalidateAll(Set("key"))
+      // Async update with older `validAt` should not insert in the cache
+      verifyNoMoreInteractions(cache)
+      succeed
+    }
+  }
+
   it should "not update the cache if called with a non-increasing `validAt`" in {
     val cache = mock[ConcurrentCache[String, String]]
     val stateCache = StateCache[String, String](0L, "", cache, cacheUpdateTimer, loggerFactory)
 
-    stateCache.putBatch(2L, Map("key" -> "value"))
+    stateCache.putBatch(2L, Map("key" -> "value"), Set.empty)
     loggerFactory.assertLogs(
       within = {
         // `Put` at a decreasing validAt
-        stateCache.putBatch(1L, Map("key" -> "earlier value"))
+        stateCache.putBatch(1L, Map("key" -> "earlier value"), Set.empty)
         stateCache
-          .putBatch(2L, Map("key" -> "value at same validAt"))
+          .putBatch(2L, Map("key" -> "value at same validAt"), Set.empty)
       },
       assertions = _.warningMessage should include(
         "Ignoring incoming synchronous update at an index at event sequential ID(1) equal to or before the cache index (2)"
@@ -188,7 +216,7 @@ class StateCacheSpec
     val stateCache = buildStateCache(10L)
 
     // Pre-populate cache.
-    stateCache.putBatch(1L, Map("key1" -> "initial", "key2" -> "to-invalidate"))
+    stateCache.putBatch(1L, Map("key1" -> "initial", "key2" -> "to-invalidate"), Set.empty)
 
     stateCache.putBatchCond(
       validAtEventSeqId = 2L,
@@ -210,7 +238,11 @@ class StateCacheSpec
 
   it should "pass only entries from `keys` that are present in the cache to the change function" in {
     val stateCache = buildStateCache(10L)
-    stateCache.putBatch(1L, Map("present-1" -> "v1", "present-2" -> "v2", "unrelated" -> "vU"))
+    stateCache.putBatch(
+      1L,
+      Map("present-1" -> "v1", "present-2" -> "v2", "unrelated" -> "vU"),
+      Set.empty,
+    )
 
     val captured: AtomicReference[Option[Map[String, String]]] = new AtomicReference(None)
     stateCache.putBatchCond(
@@ -319,6 +351,7 @@ class StateCacheSpec
     stateCache.putBatch(
       2L,
       Map(syncUpdateKey -> "some initial value"),
+      Set.empty,
     )
     stateCache.get(syncUpdateKey) shouldBe Some("some initial value")
 

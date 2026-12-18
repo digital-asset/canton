@@ -9,6 +9,7 @@ import com.daml.ledger.api.v2.admin.party_management_service.{
   AllocatePartyResponse,
 }
 import com.daml.tls.TlsClientConfig
+import com.digitalasset.canton.HasExecutorService
 import com.digitalasset.canton.console.LocalParticipantReference
 import com.digitalasset.canton.http.json.v2.Endpoints
 import com.digitalasset.canton.http.json.v2.JsPartyManagementCodecs.*
@@ -36,11 +37,11 @@ import scala.collection.concurrent.TrieMap
 import scala.concurrent.{ExecutionContext, Future}
 
 @SuppressWarnings(Array("org.wartremover.warts.NonUnitStatements"))
-trait HttpTestFuns extends HttpJsonApiTestBase with HttpServiceUserFixture {
+trait HttpTestFuns extends HttpJsonApiTestBase with HttpServiceUserFixture with HasExecutorService {
   import AbstractHttpServiceIntegrationTestFuns.*
   import HttpTestFuns.*
 
-  implicit val ec: ExecutionContext = system.dispatcher
+  implicit val ec: ExecutionContext = executorService
 
   // Creation of client context is expensive (due to keystore creation - we cache it)
   private val clientConnectionContextMap =

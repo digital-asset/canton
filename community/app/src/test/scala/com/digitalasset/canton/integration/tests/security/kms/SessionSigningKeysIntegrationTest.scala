@@ -22,7 +22,6 @@ import com.digitalasset.canton.integration.{
   CommunityIntegrationTest,
   ConfigTransform,
   ConfigTransforms,
-  EnvironmentSetupPlugin,
   SharedEnvironment,
 }
 
@@ -150,7 +149,7 @@ class MockKmsDriverSessionSigningKeysIntegrationTestPostgres
   setupPlugins(
     // TODO(#25069): Add persistence to mock KMS driver to support auto-init = false
     withAutoInit = true,
-    storagePlugin = Option.empty[EnvironmentSetupPlugin],
+    storagePlugin = Some(new UsePostgres(loggerFactory)),
     sequencerPlugin = new UseBftSequencer(loggerFactory),
   )
 }

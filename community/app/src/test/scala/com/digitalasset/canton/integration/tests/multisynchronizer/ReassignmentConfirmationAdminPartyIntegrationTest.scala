@@ -141,6 +141,58 @@ sealed trait ReassignmentConfirmationAdminPartyIntegrationTest
       acmeConfirmations(participant2) shouldBe 1
     }
 
+    "confirm an unassignment if it is an observer of the contract" in { implicit env =>
+      import env.*
+
+      val daConfirmations = new TrieMap[ParticipantId, Int]()
+
+      val iou =
+        IouSyntax.createIou(participant1, Some(daId))(signatory, participant2.adminParty)
+
+      programmableSequencers(daName).setPolicy_("confirmations count")(
+        countConfirmationResponsesPolicy(daConfirmations)
+      )
+
+      participant2.ledger_api.commands
+        .submit_unassign(participant2.adminParty, Seq(iou.id.toLf), daId, acmeId)
+
+      // Both the signatory and the admin party of the submitting participant confirm
+      daConfirmations.toMap shouldBe Map(participant1.id -> 1, participant2.id -> 1)
+
+      programmableSequencers(daName).resetPolicy()
+    }
+
+    "confirm an assignment if it is an observer of the contract" in { implicit env =>
+      import env.*
+
+      val acmeConfirmations = new TrieMap[ParticipantId, Int]()
+
+      val iou =
+        IouSyntax.createIou(participant1, Some(daId))(signatory, participant2.adminParty)
+
+      // Submitted by participant1, whose admin party is not a stakeholder of the contract
+      val reassignmentId = participant1.ledger_api.commands
+        .submit_unassign(signatory, Seq(iou.id.toLf), daId, acmeId)
+        .reassignmentId
+
+      programmableSequencers(acmeName).setPolicy_("confirmations count")(
+        countConfirmationResponsesPolicy(acmeConfirmations)
+      )
+
+      participant2.ledger_api.commands
+        .submit_assign(participant2.adminParty, reassignmentId, daId, acmeId)
+
+      // Both the signatory and the admin party of the submitting participant confirm
+      acmeConfirmations.toMap shouldBe Map(participant1.id -> 1, participant2.id -> 1)
+
+      participant2.ledger_api.state.acs
+        .active_contracts_of_party(party = participant2.adminParty)
+        .find(_.createdEvent.value.contractId == iou.id.contractId)
+        .map(_.synchronizerId) shouldBe Some(acmeId.logical.toProtoPrimitive)
+
+      programmableSequencers(acmeName).resetPolicy()
+    }
+
     "fail if the admin party does not confirm the reassignment" in { implicit env =>
       import env.*
 

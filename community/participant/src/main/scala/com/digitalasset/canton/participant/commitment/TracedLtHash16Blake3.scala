@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.commitment
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.crypto.LtHash16Blake3
 import com.digitalasset.canton.crypto.LtHash16Blake3.LtHash16Blake3Impl
 import com.digitalasset.canton.logging.pretty.{
@@ -150,7 +151,7 @@ private[commitment] class TracedLtHash16Blake3Impl private (
   /** Equality is based on the digest, not the traced changes.
     */
   override def equals(obj: Any): Boolean = obj match {
-    case traced: TracedLtHash16Blake3Impl => this.digest == traced.digest
+    case traced: TracedLtHash16Blake3Impl => this.digest === traced.digest
     case _ => false
   }
 

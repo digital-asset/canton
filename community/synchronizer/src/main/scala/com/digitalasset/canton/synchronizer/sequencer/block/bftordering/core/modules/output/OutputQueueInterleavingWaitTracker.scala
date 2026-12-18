@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.output
 
+import cats.syntax.eq.*
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.synchronizer.metrics.BftOrderingMetrics
@@ -129,7 +130,7 @@ private[output] final class OutputQueueInterleavingWaitTracker(
     * is taken against a clean state.
     */
   def onMetricsEnabledMaybeChanged(): Unit =
-    if (metrics.performance.enabled != enabledMirror)
+    if (metrics.performance.enabled =!= enabledMirror)
       reset()
 
   /** Clears all interleaving-wait bookkeeping and re-bases the open interval to now. */

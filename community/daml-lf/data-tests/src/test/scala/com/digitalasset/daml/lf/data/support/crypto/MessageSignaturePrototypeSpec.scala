@@ -1,0 +1,16 @@
+// Copyright (c) 2026 Digital Asset (Switzerland) GmbH and/or its affiliates. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package com.digitalasset.daml.lf.data
+package support.crypto
+
+import org.scalatest.flatspec.AnyFlatSpec
+import org.scalatest.matchers.should.Matchers
+
+class MessageSignaturePrototypeSpec extends AnyFlatSpec with Matchers {
+  behavior of MessageSignaturePrototype.getClass.getSimpleName
+
+  it should "expose algorithm" in {
+    MessageSignaturePrototype.Secp256k1.algorithm shouldBe "NONEwithECDSA"
+  }
+}

@@ -7,8 +7,10 @@ package data
 import scala.annotation.tailrec
 
 // Trampolines for stack-safety
+@deprecated("Use cats.Eval instead, see #37876", since = "3.8")
 private[lf] object Trampoline {
 
+  @deprecated("Use cats.Eval instead, see #37876", since = "3.8")
   private[lf] sealed trait Trampoline[A] {
 
     @tailrec

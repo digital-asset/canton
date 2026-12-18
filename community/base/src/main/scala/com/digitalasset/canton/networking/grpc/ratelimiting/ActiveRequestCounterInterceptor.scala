@@ -145,9 +145,14 @@ class ActiveRequestCounterInterceptor(
   private val logSuspended = new AtomicBoolean(false)
 
   // Implements a Leaky Bucket algorithm for log suppression.
-  private def errorFactory(methodName: FullMethodName, ip: String)(implicit
+  // TODO(#39634) extract this into a shared helper, IpAwareRateLimitInterceptor.logRejection has
+  //  the same bucket
+  private[ratelimiting] def errorFactory(methodName: FullMethodName, ip: String)(implicit
       traceContext: TraceContext
-  ): Unit = {
+  ): Unit = if (maxLoggingRatePerSecond.value > 0) {
+    // A rate of zero means that no rejection is logged at all. The leaky bucket below cannot
+    // express that: its cap would be -1, every count would stay below the rate, and so every
+    // single rejection would be logged.
     val err = CantonGrpcUtil.GrpcErrors.Overloaded
       .TooManyConcurrentRequests(methodName, ip)
     val (count, _) = logFrequency.updateAndGet { case (count, lastLogged) =>

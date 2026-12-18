@@ -12,6 +12,7 @@ import com.digitalasset.canton.environment.{
 }
 import com.digitalasset.canton.synchronizer.block.AsyncWriterParameters
 import com.digitalasset.canton.synchronizer.sequencer.time.DisasterRecoverySequencingTimeUpperBound
+import com.digitalasset.canton.version.{ProtocolVersion, ReleaseVersion}
 
 trait SequencerParameters {
   def maxConfirmationRequestsBurstFactor: PositiveDouble
@@ -34,8 +35,8 @@ trait SequencerParameters {
   *   Whether the sequencer writes are async or sync
   * @param timeAdvancingTopology
   *   How the sequencer should send time advancing broadcasts after topology transactions
-  * @param alphaSequencerChannelSupport
-  *   Configures sequencer channels. TODO(#21339): Unsafe until resource caps in place.
+  * @param sequencerChannelSupport
+  *   Configures sequencer channels.
   * @param requestLimits
   *   optional stream limit for the number of active requests or streams
   * @param maxAuthTokensPerMember
@@ -53,6 +54,9 @@ trait SequencerParameters {
   * @param disableReleaseVersionHandshakeCheck
   *   If set to true, then the sequencer will skip checking that the client binary aligns 100% with
   *   the server binary when the server is running an unstable protocol version.
+  * @param minimumClientBinaryVersion
+  *   Minimum client release version per protocol version, unless release version checks are
+  *   disabled.
   * @param enablePrevalidation
   *   if true then we will prevalidate signatures in a separate stage before processing
   * @param enableAsyncSequencerLogging
@@ -64,7 +68,7 @@ final case class SequencerNodeParameters(
     maxConfirmationRequestsBurstFactor: PositiveDouble,
     asyncWriter: AsyncWriterParameters,
     timeAdvancingTopology: TimeAdvancingTopologyConfig,
-    alphaSequencerChannelSupport: Option[AlphaSequencerChannelConfig] = None,
+    sequencerChannelSupport: Option[SequencerChannelConfig] = Some(SequencerChannelConfig()),
     sequencerApiLimits: Map[String, NonNegativeInt] = Map.empty,
     warnOnUndefinedLimits: Boolean = true,
     requestLimits: Option[ActiveRequestLimitsConfig] = None,
@@ -75,6 +79,7 @@ final case class SequencerNodeParameters(
     disableSubmissionChecksForTesting: Boolean = false,
     lsuConfig: SequencerLsuConfig,
     disableReleaseVersionHandshakeCheck: Boolean = false,
+    minimumClientBinaryVersion: Map[ProtocolVersion, ReleaseVersion] = Map.empty,
     enablePrevalidation: Boolean = true, // can be removed in 3.7
     enableAsyncSequencerLogging: Boolean = false,
     override val batchingConfig: SequencerBatchingConfig = SequencerBatchingConfig(),

@@ -5,6 +5,7 @@ package com.digitalasset.canton.resource
 
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.daml.nameof.NameOf.functionFullName
 import com.digitalasset.canton.config.{DbConfig, ProcessingTimeout}
 import com.digitalasset.canton.lifecycle.UnlessShutdown
@@ -40,7 +41,7 @@ object DbStringEncodingCheck extends HasLoggerName {
           .headOption
           .toRight(left = DbMigrations.DatabaseError(s"Could not read Postgres server encoding"))
           .map(encodingString =>
-            if (encodingString != UTF8Encoding)
+            if (encodingString =!= UTF8Encoding)
               loggingContext.error(
                 s"Expected Postgres server character set encoding to be set to $UTF8Encoding to be able to store every UTF8 string possible. Instead observing $encodingString server encoding. This could lead to problems as certain UTF8 strings might be impossible to be stored in the database. Setting $UTF8Encoding as the database encoding for canton databases is highly recommended."
               )

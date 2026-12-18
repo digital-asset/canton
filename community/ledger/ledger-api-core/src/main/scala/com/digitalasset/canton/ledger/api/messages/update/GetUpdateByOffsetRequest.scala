@@ -4,9 +4,9 @@
 package com.digitalasset.canton.ledger.api.messages.update
 
 import com.digitalasset.canton.data.Offset
-import com.digitalasset.canton.ledger.api.UpdateFormat
+import com.digitalasset.canton.ledger.api.{TemplatePartyFilter, UpdateFormat}
 
 final case class GetUpdateByOffsetRequest(
     offset: Offset,
-    updateFormat: UpdateFormat,
+    updateFormat: UpdateFormat[TemplatePartyFilter],
 )

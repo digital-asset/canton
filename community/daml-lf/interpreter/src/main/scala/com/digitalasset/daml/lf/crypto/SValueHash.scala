@@ -7,7 +7,6 @@ package com.digitalasset.daml.lf
 // bazel package so that it can depend on SValues, which we do not want the transaction package to depend on.
 package crypto
 
-import com.daml.crypto.MessageDigestPrototype
 import com.daml.scalautil.Statement.discard
 import com.digitalasset.daml.lf.crypto.Hash.{
   Builder,
@@ -21,6 +20,7 @@ import com.digitalasset.daml.lf.crypto.Hash.{
 }
 import com.digitalasset.daml.lf.crypto.HashUtils.{HashTracer, formatByteToHexString}
 import com.digitalasset.daml.lf.data.Ref.{Identifier, Name}
+import com.digitalasset.daml.lf.data.support.crypto.MessageDigestPrototype
 import com.digitalasset.daml.lf.data.{Bytes, FrontStack, ImmArray, Ref}
 import com.digitalasset.daml.lf.language.Ast.VariantConName
 import com.digitalasset.daml.lf.speedy.SValue
@@ -114,6 +114,7 @@ object SValueHash {
     val TEXT_MAP_TAG: Byte = 13
     val GEN_MAP_TAG: Byte = 14
     val CONTRACT_ID_TAG: Byte = 15
+    val UINT256_TAG: Byte = 16
 
     val END_OF_RECORD: Byte = 0xff.toByte
   }
@@ -177,6 +178,9 @@ object SValueHash {
         case SValue.SContractId(cid) =>
           addByte(CONTRACT_ID_TAG, "CONTRACT_ID_TAG")
             .addCid(cid)
+        case SValue.SUint256(v) =>
+          addByte(UINT256_TAG, "UINT256_TAG")
+            .addBytes(data.Uint256.toByteArray(v), "uint256")
         case SValue.SOptional(opt) =>
           addByte(OPTIONAL_TAG, "OPTIONAL_TAG")
             .addOptional(opt)

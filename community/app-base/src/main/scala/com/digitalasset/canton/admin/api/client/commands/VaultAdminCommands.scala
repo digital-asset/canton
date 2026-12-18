@@ -248,7 +248,11 @@ object VaultAdminCommands {
     ): Either[String, EncryptionPublicKey] =
       response.publicKey
         .toRight("No public key returned")
-        .flatMap(k => EncryptionPublicKey.fromProtoV30(k).leftMap(_.toString))
+        .flatMap(k =>
+          EncryptionPublicKey
+            .fromProtoV30(AdminApiResponseValidation.Trusted, k)
+            .leftMap(_.toString)
+        )
 
     // may time some time if we need to wait for entropy
     override def timeoutType: TimeoutType = DefaultUnboundedTimeout
@@ -323,7 +327,11 @@ object VaultAdminCommands {
     ): Either[String, EncryptionPublicKey] =
       response.publicKey
         .toRight("No public key returned")
-        .flatMap(k => EncryptionPublicKey.fromProtoV30(k).leftMap(_.toString))
+        .flatMap(k =>
+          EncryptionPublicKey
+            .fromProtoV30(AdminApiResponseValidation.Trusted, k)
+            .leftMap(_.toString)
+        )
 
   }
 
@@ -385,6 +393,9 @@ object VaultAdminCommands {
 
   }
 
+  private def redactPassword(password: Option[String]): String =
+    if (password.isDefined) "Some(<redacted>)" else "None"
+
   final case class ImportKeyPair(
       keyPair: ByteString,
       name: Option[String],
@@ -394,6 +405,10 @@ object VaultAdminCommands {
         v30.ImportKeyPairResponse,
         Unit,
       ] {
+
+    // Neither the (possibly unencrypted) private key nor the password may end up in logs or errors
+    override def toString: String =
+      s"ImportKeyPair(keyPair=<redacted, ${keyPair.size()} bytes>, name=$name, password=${redactPassword(password)})"
 
     override protected def createRequest(): Either[String, v30.ImportKeyPairRequest] =
       Right(
@@ -424,6 +439,10 @@ object VaultAdminCommands {
         v30.ExportKeyPairResponse,
         ByteString,
       ] {
+
+    // The password must not end up in logs or errors
+    override def toString: String =
+      s"ExportKeyPair(fingerprint=$fingerprint, protocolVersion=$protocolVersion, password=${redactPassword(password)})"
 
     override protected def createRequest(): Either[String, v30.ExportKeyPairRequest] =
       Right(

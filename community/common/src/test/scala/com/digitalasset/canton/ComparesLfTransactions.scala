@@ -6,7 +6,11 @@ package com.digitalasset.canton
 import com.daml.ledger.javaapi.data.Identifier
 import com.digitalasset.canton.ComparesLfTransactions.TxTree
 import com.digitalasset.canton.logging.pretty.PrettyTestInstances.*
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.protocol.*
 import com.digitalasset.daml.lf.data.{FrontStack, ImmArray}
 import com.digitalasset.daml.lf.transaction.NodeId
@@ -77,14 +81,18 @@ object ComparesLfTransactions {
   /** The TxTree class adds the ability to arrange LfTransaction nodes in a tree structure rather
     * than the flat node-id-based arrangement.
     */
-  final case class TxTree(lfNode: LfNode, childNodes: TxTree*) extends PrettyPrinting {
-    override lazy val pretty: Pretty[TxTree] = prettyOfClass(
-      unnamedParam(_.lfNode),
-      unnamedParamIfNonEmpty(_.childNodes),
-    )
+  final case class TxTree(lfNode: LfNode, childNodes: TxTree*) extends PrettyPrintingFromCompanion {
+    override def prettyCompanion: PrettyPrintingCompanion[TxTree] = TxTree
 
     def lfTransaction: LfVersionedTransaction =
       buildLfTransaction(this)
+  }
+
+  object TxTree extends PrettyPrintingCompanion[TxTree] {
+    override protected val pretty: Pretty[TxTree] = prettyOfClass(
+      unnamedParam(_.lfNode),
+      unnamedParamIfNonEmpty(_.childNodes),
+    )
   }
 
   def buildLfTransaction(trees: TxTree*): LfVersionedTransaction = {

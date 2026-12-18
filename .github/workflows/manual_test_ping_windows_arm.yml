@@ -1,0 +1,56 @@
+# Compiles and packages Canton Community, then runs the ping tests on Windows and ARM.
+#
+# How to trigger:
+#   gh workflow run manual_test_ping_windows_arm.yml --ref <branch>
+name: Manual Test Ping Windows and ARM
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pick_runner:
+    name: Pick runner
+    if: ${{ contains(fromJSON('["DACH-NY/canton", "digital-asset/canton"]'), github.repository) }}
+    runs-on: ubuntu-latest
+    outputs:
+      runner: ${{ steps.pick_runner.outputs.runner }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github
+      - id: pick_runner
+        uses: ./.github/actions/utils/pick_runner
+
+  compile:
+    name: Compile
+    uses: ./.github/workflows/_compile.yml
+    needs: [pick_runner]
+    secrets: inherit
+    with:
+      reset_classes_if_requested: true
+      runner: ${{ needs.pick_runner.outputs.runner }}
+
+  package_community:
+    name: Package Community
+    needs: [pick_runner, compile]
+    uses: ./.github/workflows/_package_community.yml
+    secrets: inherit
+    with:
+      is_nightly_workflow: false
+      is_manual: true
+      runner: ${{ needs.pick_runner.outputs.runner }}
+
+  test_ping_windows:
+    name: Test Ping Windows
+    needs: [package_community]
+    uses: ./.github/workflows/_test_ping_windows.yml
+    with:
+      runner: windows-latest
+
+  test_ping_arm:
+    name: Test Ping ARM
+    needs: [package_community]
+    uses: ./.github/workflows/_test_ping_arm.yml

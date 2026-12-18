@@ -11,7 +11,7 @@ import com.digitalasset.canton.ledger.participant.state.{
   SynchronizerUpdate,
   Update,
 }
-import com.digitalasset.canton.logging.NamedLoggerFactory
+import com.digitalasset.canton.logging.{LoggingContextWithTrace, NamedLoggerFactory}
 import com.digitalasset.canton.metrics.LedgerApiServerMetrics
 import com.digitalasset.canton.platform.store.backend.{
   DbDto,
@@ -23,21 +23,24 @@ import com.digitalasset.canton.platform.store.backend.{
 import com.digitalasset.canton.platform.store.cache.MutableLedgerEndCache
 import com.digitalasset.canton.platform.store.dao.events.{CompressionStrategy, LfValueTranslation}
 import com.digitalasset.canton.platform.store.interning.{
-  InternizingStringInterningView,
-  StringInterning,
+  StringInternalizingBuilderForIndexing,
+  UpdatingStringInterning,
 }
 import com.digitalasset.canton.topology.SynchronizerId
+import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.Mutex
 import com.digitalasset.daml.lf.data.Ref
 import com.digitalasset.daml.lf.value.Value.ContractId
 
 import java.sql.Connection
 import scala.collection.mutable
-import scala.concurrent.Future
+import scala.concurrent.{ExecutionContext, Future}
 import scala.util.chaining.scalaUtilChainingOps
 
 trait SequentialWriteDao {
-  def store(connection: Connection, offset: Offset, update: Option[Update]): Unit
+  def store(offset: Offset, update: Option[Update])(implicit
+      loggingContextWithTrace: LoggingContextWithTrace
+  ): Future[Unit]
 }
 
 object SequentialWriteDao {
@@ -46,28 +49,30 @@ object SequentialWriteDao {
       metrics: LedgerApiServerMetrics,
       compressionStrategy: CompressionStrategy,
       ledgerEndCache: MutableLedgerEndCache,
-      stringInterningView: StringInterning & InternizingStringInterningView,
+      stringInterning: UpdatingStringInterning,
+      dbDispatcher: DbDispatcher,
       ingestionStorageBackend: IngestionStorageBackend[?],
       parameterStorageBackend: ParameterStorageBackend,
       loggerFactory: NamedLoggerFactory,
-  ): SequentialWriteDao =
+  )(implicit ec: ExecutionContext): SequentialWriteDao =
     MetricsContext.withMetricLabels("participant_id" -> participantId) { implicit mc =>
       SequentialWriteDaoImpl(
         ingestionStorageBackend = ingestionStorageBackend,
         parameterStorageBackend = parameterStorageBackend,
-        updateToDbDtos = offset =>
-          UpdateToDbDto(
-            translation = new LfValueTranslation(
-              metrics = metrics,
-              engineO = None,
-              loadPackage = (_, _) => Future.successful(None),
-              loggerFactory = loggerFactory,
-            ),
-            compressionStrategy = compressionStrategy,
-            metrics,
-          )(mc)(offset),
+        updateToDbDtos = UpdateToDbDto(
+          translation = new LfValueTranslation(
+            metrics = metrics,
+            engineO = None,
+            loadPackage = (_, _) => Future.successful(None),
+            loggerFactory = loggerFactory,
+          ),
+          compressionStrategy = compressionStrategy,
+          metrics,
+        )(mc),
         ledgerEndCache = ledgerEndCache,
-        stringInterningView = stringInterningView,
+        stringInterning = stringInterning,
+        dbDispatcher = dbDispatcher,
+        metrics = metrics,
       )
     }
 
@@ -76,10 +81,13 @@ object SequentialWriteDao {
 private[dao] final case class SequentialWriteDaoImpl[DbBatch](
     ingestionStorageBackend: IngestionStorageBackend[DbBatch],
     parameterStorageBackend: ParameterStorageBackend,
-    updateToDbDtos: Offset => Update => Iterator[DbDto],
+    updateToDbDtos: StringInternalizingBuilderForIndexing => Offset => Update => Iterator[DbDto],
     ledgerEndCache: MutableLedgerEndCache,
-    stringInterningView: StringInterning & InternizingStringInterningView,
-) extends SequentialWriteDao {
+    stringInterning: UpdatingStringInterning,
+    dbDispatcher: DbDispatcher,
+    metrics: LedgerApiServerMetrics,
+)(implicit ec: ExecutionContext)
+    extends SequentialWriteDao {
 
   @SuppressWarnings(Array("org.wartremover.warts.Var"))
   private var lastEventSeqId: Long = _
@@ -147,55 +155,56 @@ private[dao] final case class SequentialWriteDaoImpl[DbBatch](
       case notEvent => notEvent
     }.toVector
 
-  override def store(connection: Connection, offset: Offset, update: Option[Update]): Unit =
-    (lock.exclusive {
-      lazyInit(connection)
+  override def store(offset: Offset, update: Option[Update])(implicit
+      loggingContextWithTrace: LoggingContextWithTrace
+  ): Future[Unit] = {
+    val builder: StringInternalizingBuilderForIndexing =
+      stringInterning.internalizingBuilderForIndexing
+    val dbDtosWithoutEventSeqIds = update
+      .map(updateToDbDtos(builder)(offset))
+      .map(_.toVector)
+      .getOrElse(Vector.empty)
+      .tapEach(_.provideStrings())
+    for {
+      _ <- builder.resolve(TraceContext.empty)
+      (newInternedRawStrings, lastId) = builder.internNewRawStringsForIndexing(Map.empty)
+      _ <- dbDispatcher.executeSql(metrics.index.db.storeTransactionDbMetrics) {
+        implicit connection =>
+          lock.exclusive {
+            lazyInit(connection)
+            val dbDtos = adaptEventSeqIds(dbDtosWithoutEventSeqIds.iterator)
+            lastStringInterningId = lastId
+            dbDtos
+              .++(newInternedRawStrings.map(DbDto.StringInterningDto.from))
+              .pipe(ingestionStorageBackend.batch)
+              .pipe(ingestionStorageBackend.insertBatch(connection, _))
 
-      val dbDtos = update
-        .map(updateToDbDtos(offset))
-        .map(adaptEventSeqIds)
-        .getOrElse(Vector.empty)
+            parameterStorageBackend.updateLedgerEnd(
+              LedgerEnd(
+                lastOffset = offset,
+                lastEventSeqId = lastEventSeqId,
+                lastStringInterningId = lastStringInterningId,
+                lastPublicationTime = CantonTimestamp.MinValue,
+                synchronizerIndices = update match {
+                  case Some(u: SequencedUpdate) => Map(u.synchronizerId -> u.synchronizerIndex)
+                  case _ => Map()
+                },
+              )
+            )(connection)
 
-      val dbDtosWithStringInterning =
-        dbDtos
-          .pipe(stringInterningView.distinctNewRawStrings)
-          .pipe(stringInterningView.internize)
-          .map(DbDto.StringInterningDto.from)
-          .pipe(newEntries =>
-            newEntries.lastOption
-              .fold(dbDtos) { last =>
-                lastStringInterningId = last.internalId
-                dbDtos ++ newEntries
-              }
-          )
-
-      dbDtosWithStringInterning
-        .pipe(ingestionStorageBackend.batch(_, stringInterningView))
-        .pipe(ingestionStorageBackend.insertBatch(connection, _))
-
-      parameterStorageBackend.updateLedgerEnd(
-        LedgerEnd(
-          lastOffset = offset,
-          lastEventSeqId = lastEventSeqId,
-          lastStringInterningId = lastStringInterningId,
-          lastPublicationTime = CantonTimestamp.MinValue,
-          synchronizerIndices = update match {
-            case Some(u: SequencedUpdate) => Map(u.synchronizerId -> u.synchronizerIndex)
-            case _ => Map()
-          },
-        )
-      )(connection)
-
-      ledgerEndCache.update(
-        LedgerEnd(
-          lastOffset = offset,
-          lastEventSeqId = lastEventSeqId,
-          lastStringInterningId = lastStringInterningId,
-          lastPublicationTime = CantonTimestamp.MinValue,
-          synchronizerIndices = update.toList.collect { case u: SynchronizerUpdate =>
-            u.synchronizerId -> u.synchronizerIndex
-          }.toMap,
-        )
-      )
-    })
+            ledgerEndCache.update(
+              LedgerEnd(
+                lastOffset = offset,
+                lastEventSeqId = lastEventSeqId,
+                lastStringInterningId = lastStringInterningId,
+                lastPublicationTime = CantonTimestamp.MinValue,
+                synchronizerIndices = update.toList.collect { case u: SynchronizerUpdate =>
+                  u.synchronizerId -> u.synchronizerIndex
+                }.toMap,
+              )
+            )
+          }
+      }
+    } yield ()
+  }
 }

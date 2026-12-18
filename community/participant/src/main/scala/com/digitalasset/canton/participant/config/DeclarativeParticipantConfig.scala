@@ -3,12 +3,14 @@
 
 package com.digitalasset.canton.participant.config
 
+import cats.Eq
 import cats.implicits.toTraverseOps
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.daml.jwt.JwksUrl
 import com.digitalasset.canton.config.CantonRequireTypes.String255
-import com.digitalasset.canton.config.ConfidentialConfigWriter
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, PositiveInt}
+import com.digitalasset.canton.config.{Confidential, ConfidentialConfigWriter}
 import com.digitalasset.canton.crypto.ValidatedPemCertificate
 import com.digitalasset.canton.networking.Endpoint
 import com.digitalasset.canton.participant.synchronizer.SynchronizerConnectionConfig
@@ -88,7 +90,8 @@ final case class DeclarativeParticipantConfig(
   */
 final case class DeclarativeDarConfig(
     location: String,
-    requestHeaders: Map[String, String] = Map(),
+    // Header values are marked confidential since they can contain authorization details.
+    requestHeaders: Confidential.HttpRequestHeaders = Confidential.HttpRequestHeaders.empty,
     expectedMainPackage: Option[String] = None,
     synchronizers: Seq[String] = Seq.empty,
 )
@@ -149,9 +152,9 @@ final case class DeclarativeUserRightsConfig(
     actAs: Set[String] = Set(),
     readAs: Set[String] = Set(),
     executeAs: Set[String] = Set(),
+    actAsAnyParty: Boolean = false,
     readAsAnyParty: Boolean = false,
     executeAsAnyParty: Boolean = false,
-    actAsAnyParty: Boolean = false,
     participantAdmin: Boolean = false,
     identityProviderAdmin: Boolean = false,
 )
@@ -213,14 +216,14 @@ final case class DeclarativeUserConfig(
       rights = rights.copy(
         actAs = rights.actAs.map(mapParty),
         readAs = rights.readAs.map(mapParty),
+        executeAs = rights.executeAs.map(mapParty),
       ),
     )(resourceVersion)
   }
 
   def referencedParties: Set[PartyId] =
-    rights.readAs.map(PartyId.tryFromProtoPrimitive) ++ rights.actAs.map(
-      PartyId.tryFromProtoPrimitive
-    ) ++ primaryParty.map(PartyId.tryFromProtoPrimitive)
+    (rights.actAs ++ rights.readAs ++ rights.executeAs ++ primaryParty)
+      .map(PartyId.tryFromProtoPrimitive)
 
   def removeParties(unknown: Set[PartyId]): DeclarativeUserConfig = {
     val unknownStrings = unknown.map(_.toProtoPrimitive)
@@ -229,13 +232,14 @@ final case class DeclarativeUserConfig(
       rights = rights.copy(
         actAs = rights.actAs.diff(unknownStrings),
         readAs = rights.readAs.diff(unknownStrings),
+        executeAs = rights.executeAs.diff(unknownStrings),
       ),
     )(resourceVersion)
   }
 
   def needsUserChange(other: DeclarativeUserConfig): Boolean =
-    primaryParty != other.primaryParty || isDeactivated != other.isDeactivated || annotations != other.annotations ||
-      primaryPartyAuthentication != other.primaryPartyAuthentication
+    primaryParty =!= other.primaryParty || isDeactivated =!= other.isDeactivated || annotations =!= other.annotations ||
+      primaryPartyAuthentication =!= other.primaryPartyAuthentication
 
 }
 
@@ -264,7 +268,7 @@ final case class DeclarativeSequencerConnectionConfig(
     } yield pem.orElse(customTrustCertificatesFromNode)
 
   def isEquivalent(other: DeclarativeSequencerConnectionConfig): Boolean =
-    endpoints == other.endpoints && transportSecurity == other.transportSecurity && customTrustCertificatesAsByteString == other.customTrustCertificatesAsByteString
+    endpoints.forgetNE === other.endpoints.forgetNE && transportSecurity === other.transportSecurity && customTrustCertificatesAsByteString === other.customTrustCertificatesAsByteString
 
 }
 
@@ -302,13 +306,14 @@ final case class DeclarativeConnectionConfig(
 ) {
 
   def isEquivalent(other: DeclarativeConnectionConfig): Boolean = {
-    val areConnectionsEquivalent = connections.keySet == other.connections.keySet &&
-      connections.forall { case (name, conn) =>
-        other.connections.get(name).exists(_.isEquivalent(conn))
-      }
+    val areConnectionsEquivalent =
+      connections.keySet.forgetNE === other.connections.keySet.forgetNE &&
+        connections.forall { case (name, conn) =>
+          other.connections.get(name).exists(_.isEquivalent(conn))
+        }
 
     if (areConnectionsEquivalent)
-      this.copy(connections = other.connections) == other
+      this.copy(connections = other.connections) === other
     else false
   }
 
@@ -345,6 +350,10 @@ final case class DeclarativeConnectionConfig(
 }
 
 object DeclarativeConnectionConfig {
+
+  implicit val eqDeclarativeConnectionConfig: Eq[DeclarativeConnectionConfig] =
+    Eq.fromUniversalEquals
+
   def tryCreate(
       alias: String,
       independentEndpoints: Map[String, Endpoint],
@@ -418,14 +427,18 @@ object DeclarativeParticipantConfig {
 
     val confidentialWriter = new ConfidentialConfigWriter(confidential)
 
+    implicit def confidentialValueWriter[A: ConfigWriter]: ConfigWriter[Confidential[A]] =
+      confidentialWriter.confidentialValueWriter[A]
+
     implicit val synchronizerAliasReader: ConfigWriter[SynchronizerAlias] =
       ConfigWriter.toString(_.unwrap)
 
     implicit val declarativeParticipantConfigWriter: ConfigWriter[DeclarativeParticipantConfig] = {
-      implicit val darConfigWriter: ConfigWriter[DeclarativeDarConfig] =
-        confidentialWriter[DeclarativeDarConfig](c =>
-          c.copy(requestHeaders = c.requestHeaders.map { case (k, v) => (k, "*****") })
-        )
+      implicit val darConfigWriter: ConfigWriter[DeclarativeDarConfig] = {
+        implicit val httpRequestHeadersWriter: ConfigWriter[Confidential.HttpRequestHeaders] =
+          confidentialWriter.httpRequestHeadersWriter
+        deriveWriter[DeclarativeDarConfig]
+      }
 
       implicit val permissionWriter: ConfigWriter[ParticipantPermissionConfig] = {
         implicit val submissionWriter: ConfigWriter[ParticipantPermissionConfig.Submission.type] =

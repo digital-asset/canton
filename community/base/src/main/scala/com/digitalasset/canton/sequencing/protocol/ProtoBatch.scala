@@ -3,10 +3,11 @@
 
 package com.digitalasset.canton.sequencing.protocol
 
-import com.digitalasset.canton.protocol.v32
+import com.digitalasset.canton.protocol.{v32, v33}
 
 /** A small abstraction so we can reuse some deserialization logic in [[SubmissionRequest]] and
   * [[SequencedEvent]]
   */
 sealed trait ProtoBatch extends Product with Serializable
 final case class ProtoBatchV32(wrapped: v32.CompressedBatch) extends ProtoBatch
+final case class ProtoBatchV33(wrapped: v33.CompressedBatch) extends ProtoBatch

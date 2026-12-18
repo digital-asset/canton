@@ -80,7 +80,7 @@ class InMemoryLogicalSyncPersistentState(
 
   override val acsDigestStore: AcsDigestStore = {
     val underlying = InMemoryAcsDigestStore.create(
-      ledgerApiStore.map(_.stringInterningView),
+      ledgerApiStore.map(_.stringInterning),
       loggerFactory,
     )
     new BatchingAcsDigestStore(
@@ -93,7 +93,7 @@ class InMemoryLogicalSyncPersistentState(
 
   override val acsCommitmentPeriodStore: AcsCommitmentPeriodStore =
     new InMemoryAcsCommitmentPeriodStore(
-      ledgerApiStore.map(_.stringInterningView),
+      ledgerApiStore.map(_.stringInterning),
       loggerFactory,
       futureSupervisor,
       enableAdditionalConsistencyChecks,
@@ -174,7 +174,14 @@ class InMemoryPhysicalSyncPersistentState(
 
   override def isMemory: Boolean = true
 
-  override def close(): Unit = ()
+  override def close(): Unit =
+    LifeCycle.close(
+      topologyStore,
+      sequencedEventStore,
+      connectivityStatusStore,
+      sendTrackerStore,
+      submissionTrackerStore,
+    )(logger)
 
   override protected def doInitialize()(implicit
       traceContext: TraceContext

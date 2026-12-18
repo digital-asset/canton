@@ -59,8 +59,10 @@ import com.digitalasset.canton.grpc.ByteStringStreamObserver
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging, TracedLogger}
 import com.digitalasset.canton.participant.ParticipantNode
 import com.digitalasset.canton.participant.admin.ResourceLimits
+import com.digitalasset.canton.participant.admin.data.LsuForceFlag
 import com.digitalasset.canton.participant.admin.inspection.SyncStateInspection
 import com.digitalasset.canton.participant.commitment.DigestConsistencyCheckProcessor
+import com.digitalasset.canton.participant.protocol.messages.{AcsCommitmentState, ComputedAcsDigest}
 import com.digitalasset.canton.participant.pruning.AcsCommitmentProcessor.{
   ReceivedCmtState,
   SentCmtState,
@@ -105,6 +107,7 @@ import com.digitalasset.canton.util.*
 import com.digitalasset.canton.version.ReleaseVersion
 import com.digitalasset.canton.{SequencerAlias, SynchronizerAlias, config}
 import io.grpc.Context
+import shapeless.ops.coproduct.Inject
 
 import java.time.Instant
 import scala.concurrent.ExecutionContext
@@ -1054,6 +1057,69 @@ class CommitmentsAdministrationGroup(
   }
 
   @Help.Summary(
+    "List participant's digest hashes computed for a given counterparticipant and a given validity"
+  )
+  @Help.Description(
+    """Retrieves the digest hashes computed by the participant for the specified:
+      | - synchronizer
+      | - validity (time range)
+      | - counterparticipant
+      |
+      |Returns an error if there are no offsets within the specified validity.
+      |
+      |Optional filtering through the parameters:
+      |- includeIntermediateDigests: when true, the results include also digests for non-tick
+      |  checkpoints (example: PartyHostingChange). Otherwise (default), the results only
+      |  contain digests for tick checkpoints (reconciliation and affirmation)
+      """
+  )
+  def lookup_computed_acs_digests(
+      synchronizerId: SynchronizerId,
+      validity: TimeRange,
+      counterparticipantId: ParticipantId,
+      includeIntermediateDigests: Boolean = false,
+  ): Seq[ComputedAcsDigest] =
+    consoleEnvironment.run(
+      runner.adminCommand(
+        LookupComputedAcsDigests(
+          synchronizerId,
+          validity,
+          counterparticipantId,
+          includeIntermediateDigests,
+        )
+      )
+    )
+
+  @Help.Summary(
+    "List the participant's commitment states for a given counterparticipant and a given time range"
+  )
+  @Help.Description(
+    """Retrieves the participant's commitment states for the specified:
+      | - synchronizer
+      | - validity
+      | - counterparticipant
+      |
+      | The size of the response can be limited by the limit parameter.
+      """
+  )
+  def lookup_acs_commitment_states(
+      synchronizerId: SynchronizerId,
+      timeRange: TimeRange,
+      counterparticipantId: ParticipantId,
+      limit: PositiveInt = PositiveInt.tryCreate(1000),
+  ): Seq[AcsCommitmentState] =
+    consoleEnvironment.run(
+      runner.adminCommand(
+        LookupAcsCommitmentStates(
+          synchronizerId,
+          timeRange,
+          counterparticipantId,
+          limit,
+        )
+      )
+    )
+
+  @Help.Summary(
     "List participant's counter-participants, their ACS commitments, and the commitment state"
   )
   @Help.Description(
@@ -1768,8 +1834,14 @@ trait ParticipantAdministration extends FeatureFlagFilter {
       FeatureFlag.Preview,
     )
     @Help.Description(
-      """Can be used to remove a DAR from the participant, if the following conditions are
-        |satisfied:
+      """WARNING: DAR removal is experimental and not supported in production.
+        |         Removing a DAR containing packages still in use can block
+        |         transaction processing or disrupt Ledger API event rendering.
+        |         Removal can also leave in-memory caches out of sync with the
+        |         package store. Only remove a DAR if you are certain its packages
+        |         are no longer needed and restart the participant afterward.
+        |
+        |Remove a DAR from the participant if the following conditions are satisfied:
         |1. The main package of the DAR must be unused -- there should be no active contract from
         |   this package
         |
@@ -2080,7 +2152,14 @@ trait ParticipantAdministration extends FeatureFlagFilter {
       FeatureFlag.Preview,
     )
     @Help.Description(
-      """The standard operation of this command checks that a package is unused and unvetted,
+      """WARNING: Package removal is experimental and not supported in production.
+        |         Removing a package still in use can block transaction processing
+        |         or disrupt Ledger API event rendering.
+        |         Removal can also leave in-memory caches out of sync with the
+        |         package store. Only remove a package if you are certain
+        |         it is no longer needed and restart the participant afterward.
+        |
+        |The standard operation of this command checks that a package is unused and unvetted,
         |and if so removes the package. The force flag can be used to disable the checks, but
         |do not use the force flag unless you are certain you know what you are doing.
         """
@@ -2560,6 +2639,8 @@ trait ParticipantAdministration extends FeatureFlagFilter {
         |  to have been effected on all local nodes.
         |- validation: Whether to validate the connectivity and ids of the given sequencers
         |  (default All)
+        |- sequencerAlias: alias to use for the sequencer connection.
+        |  Defaults to "SequencerConnection.Default".
         """
     )
     def connect(
@@ -2838,6 +2919,58 @@ trait ParticipantAdministration extends FeatureFlagFilter {
         validation: SequencerConnectionValidation = SequencerConnectionValidation.All,
         physicalSynchronizerId: Option[PhysicalSynchronizerId] = None,
     ): Unit =
+      modifyActiveConfig(
+        synchronizerAlias,
+        cfg => Right(modifier(cfg)),
+        validation,
+        physicalSynchronizerId,
+      )
+
+    @Help.Summary("Modify one sequencer connection of an existing active synchronizer connection")
+    @Help.Description(
+      """Only the sequencer connection selected by the given sequencer alias or sequencer id is
+        |modified; the rest of the synchronizer connection config is left unchanged.
+        |If a logical synchronizer upgrade has been announced, the config for the successor
+        |synchronizer gets updated automatically on the basis of the provided config for the
+        |active synchronizer.
+        |Parameters:
+        |- synchronizerAlias: Alias of the synchronizer
+        |- sequencerSelector: Selector of the sequencer whose connection is to be modified.
+        |  Can be either sequencer alias or sequencer id.
+        |  An error is returned if the synchronizer connection has no sequencer connection
+        |  with this alias or sequencer id, or if several sequencer connections have this
+        |  sequencer id.
+        |- modifier: The change to be applied to the sequencer connection. It must not change
+        |  the sequencer alias.
+        |- validation: The validations which need to be done to the connection.
+        |- physicalSynchronizerId: Physical id of the synchronizer. If empty, the currently
+        |  active connection will be updated (if none is active, an error is returned).
+        |  If not empty, the active synchronizer must match the provided physical synchronizer id.
+        """
+    )
+    def modify_sequencer_connection[S](
+        synchronizerAlias: SynchronizerAlias,
+        sequencerSelector: S,
+        modifier: SequencerConnection => SequencerConnection,
+        validation: SequencerConnectionValidation = SequencerConnectionValidation.All,
+        physicalSynchronizerId: Option[PhysicalSynchronizerId] = None,
+    )(implicit inj: Inject[SequencerConnections.SequencerSelector, S]): Unit =
+      modifyActiveConfig(
+        synchronizerAlias,
+        cfg =>
+          cfg.sequencerConnections
+            .modifySelected(sequencerSelector, modifier)
+            .map(newConnections => cfg.copy(sequencerConnections = newConnections)),
+        validation,
+        physicalSynchronizerId,
+      )
+
+    private def modifyActiveConfig(
+        synchronizerAlias: SynchronizerAlias,
+        modifier: SynchronizerConnectionConfig => Either[String, SynchronizerConnectionConfig],
+        validation: SequencerConnectionValidation,
+        physicalSynchronizerId: Option[PhysicalSynchronizerId],
+    ): Unit =
       consoleEnvironment.runE {
         for {
           registeredSynchronizers <- adminCommand(
@@ -2856,7 +2989,7 @@ trait ParticipantAdministration extends FeatureFlagFilter {
                 .map(psid => s" with physical synchronizer id $psid")
                 .getOrElse("")
             )
-          newConfig <- Try(modifier(cfg)).toEither.leftMap(_.toString)
+          newConfig <- Try(modifier(cfg)).toEither.leftMap(_.toString).flatten
           _ <- Either.cond(
             newConfig.synchronizerAlias == cfg.synchronizerAlias,
             (),
@@ -2910,16 +3043,24 @@ trait ParticipantAdministration extends FeatureFlagFilter {
         |- sequencerSuccessors:
         |     The sequencer connection definitions to connect to the new sequencers.
         |     SHOULD contain one entry for each sequencer currently registered by the participant
+        |- forceFlags: Overrides of safety checks (`LsuForceFlag`).
         |""")
     def perform_manual_lsu(
         currentPsid: PhysicalSynchronizerId,
         successorPsid: PhysicalSynchronizerId,
         upgradeTime: Option[CantonTimestamp],
         sequencerSuccessors: Map[SequencerId, GrpcConnection],
+        forceFlags: Set[LsuForceFlag] = Set.empty,
     ): Unit = consoleEnvironment.run {
       adminCommand(
         ParticipantAdminCommands.SynchronizerConnectivity
-          .PerformManualLsu(currentPsid, successorPsid, upgradeTime, Left(sequencerSuccessors))
+          .PerformManualLsu(
+            currentPsid,
+            successorPsid,
+            upgradeTime,
+            Left(sequencerSuccessors),
+            forceFlags,
+          )
       )
     }
 
@@ -2942,16 +3083,18 @@ trait ParticipantAdministration extends FeatureFlagFilter {
         |     If empty:
         |       - Clean synchronizer index from ledger api server will be used.
         |- config: Config for the the new synchronizer
+        |- forceFlags: Overrides of safety checks (`LsuForceFlag`).
         |""")
     def perform_manual_lsu(
         currentPsid: PhysicalSynchronizerId,
         successorPsid: PhysicalSynchronizerId,
         upgradeTime: Option[CantonTimestamp],
         config: SynchronizerConnectionConfig,
+        forceFlags: Set[LsuForceFlag],
     ): Unit = consoleEnvironment.run {
       adminCommand(
         ParticipantAdminCommands.SynchronizerConnectivity
-          .PerformManualLsu(currentPsid, successorPsid, upgradeTime, Right(config))
+          .PerformManualLsu(currentPsid, successorPsid, upgradeTime, Right(config), forceFlags)
       )
     }
 

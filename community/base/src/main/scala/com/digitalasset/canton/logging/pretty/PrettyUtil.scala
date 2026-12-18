@@ -3,6 +3,8 @@
 
 package com.digitalasset.canton.logging.pretty
 
+import cats.Eq
+import cats.syntax.eq.*
 import cats.syntax.functorFilter.*
 import com.digitalasset.canton.logging.pretty.Pretty
 import com.digitalasset.canton.logging.pretty.PrettyUtil.nullTree
@@ -35,7 +37,7 @@ trait PrettyUtil {
           firstNonAnonymousSuperclass(clazz.getSuperclass)
         } else clazz
 
-      if (inst == null) nullTree
+      if (Option(inst).isEmpty) nullTree
       else {
         val simpleName = firstNonAnonymousSuperclass(inst.getClass).getSimpleName
         Tree.Apply(simpleName, getParamTrees.mapFilter(_(inst)).iterator)
@@ -46,7 +48,7 @@ trait PrettyUtil {
     */
   def prettyOfClassWithName[T](name: String)(getParamTrees: (T => Option[Tree])*): Pretty[T] =
     inst => {
-      if (inst == null) nullTree
+      if (Option(inst).isEmpty) nullTree
       else {
         Tree.Apply(name, getParamTrees.mapFilter(_(inst)).iterator)
       }
@@ -55,7 +57,7 @@ trait PrettyUtil {
   /** A tree presenting the type name only. (E.g., for case objects.)
     */
   def prettyOfObject[T <: Product]: Pretty[T] = inst =>
-    if (inst == null) nullTree else treeOfString(inst.productPrefix)
+    if (Option(inst).isEmpty) nullTree else treeOfString(inst.productPrefix)
 
   /** A tree consisting of a labelled node with the given children. */
   def prettyNode[T](label: String, children: (T => Option[Tree])*): Pretty[T] =
@@ -75,8 +77,10 @@ trait PrettyUtil {
       name: String,
       getValue: T => V,
       default: V,
-  ): T => Option[Tree] =
-    param(name, getValue, getValue(_) != default)
+  ): T => Option[Tree] = {
+    implicit val eqV: Eq[V] = Eq.fromUniversalEquals
+    param(name, getValue, getValue(_) =!= default)
+  }
 
   private def conditionalParam[T, V](
       getValue: T => V,
@@ -144,13 +148,13 @@ trait PrettyUtil {
     * parameter.
     */
   def prettyOfParam[T, V: Pretty](getValue: T => V): Pretty[T] = inst =>
-    if (inst == null) nullTree else getValue(inst).toTree
+    if (Option(inst).isEmpty) nullTree else getValue(inst).toTree
 
   /** Creates a pretty instance from a string function. Do not use this with lengthy strings, as
     * line wrapping is not supported.
     */
   def prettyOfString[T](toString: T => String): Pretty[T] = inst =>
-    if (inst == null) nullTree else treeOfString(toString(inst))
+    if (Option(inst).isEmpty) nullTree else treeOfString(toString(inst))
 
   private def treeOfString(s: String): Tree =
     if (s.isEmpty) {
@@ -173,10 +177,9 @@ trait PrettyUtil {
     // Need to restrict to Product subtypes as the Walker cannot faithfully deal with arbitrary types.
     new Walker {
       override def additionalHandlers: PartialFunction[Any, Tree] = {
-        case p: PrettyPrinting if !c.runtimeClass.isInstance(p) => p.prettyInternal.treeOf(p)
         case p: PrettyPrintingFromCompanion if !c.runtimeClass.isInstance(p) =>
           p.prettyCompanion.prettyInternal.treeOf(p)
-        case p: Product if p.productArity == 0 => treeOfString(p.productPrefix)
+        case p: Product if p.productArity === 0 => treeOfString(p.productPrefix)
       }
     }.treeify(
       _,
@@ -214,7 +217,7 @@ object PrettyUtil extends PrettyUtil {
     def apply[U: Pretty, V: Pretty](first: T => U, infixOp: String, second: T => V): Pretty[T] = {
       inst =>
         import Pretty.PrettyOps
-        if (inst == null) nullTree
+        if (Option(inst).isEmpty) nullTree
         else Tree.Infix(first(inst).toTree, infixOp, second(inst).toTree)
     }
   }
@@ -225,12 +228,14 @@ object PrettyUtil extends PrettyUtil {
 
 /** A trait for case classes that should be pretty-printed with their name only.
   */
-trait PrettyNameOnlyCase extends Product with PrettyPrinting {
-  @SuppressWarnings(Array("org.wartremover.warts.Product"))
-  override protected def pretty: Pretty[this.type] = prettyOfObject
+trait PrettyNameOnlyCase extends Product with PrettyPrintingFromCompanion {
+  override def prettyCompanion: PrettyPrintingCompanion[this.type] = PrettyNameOnlyCase
 }
-object PrettyNameOnlyCase {
+object PrettyNameOnlyCase extends PrettyPrintingCompanion[PrettyNameOnlyCase] {
   import scala.language.implicitConversions
+
+  @SuppressWarnings(Array("org.wartremover.warts.Product"))
+  override protected val pretty: Pretty[PrettyNameOnlyCase] = prettyOfObject
 
   implicit def toString(pt: PrettyNameOnlyCase): String = pt.toString
 }

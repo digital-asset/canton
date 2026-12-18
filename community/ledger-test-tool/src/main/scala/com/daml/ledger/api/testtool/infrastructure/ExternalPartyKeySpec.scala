@@ -4,6 +4,7 @@
 package com.daml.ledger.api.testtool.infrastructure
 
 import com.daml.ledger.api.v2.crypto as lapicrypto
+import com.digitalasset.canton.crypto.provider.jce.JceSecurityProvider
 import org.bouncycastle.jce.ECNamedCurveTable
 
 import java.security.{KeyPair, KeyPairGenerator, Signature}
@@ -19,6 +20,9 @@ sealed trait ExternalPartyKeySpec {
 }
 
 object ExternalPartyKeySpec {
+
+  private lazy val bouncyCastleProvider = JceSecurityProvider.bouncyCastleProvider
+
   case object EcCurve25519 extends ExternalPartyKeySpec {
     override def name = "EcCurve25519"
 
@@ -81,13 +85,13 @@ object ExternalPartyKeySpec {
 
     override def keyInstance() = {
       val spec = ECNamedCurveTable.getParameterSpec("secp256k1")
-      val keyGen = KeyPairGenerator.getInstance("EC", "BC")
+      val keyGen = KeyPairGenerator.getInstance("EC", bouncyCastleProvider)
       keyGen.initialize(spec)
       keyGen.generateKeyPair()
     }
 
     override def signatureInstance() =
-      Signature.getInstance("SHA256withECDSA", "BC")
+      Signature.getInstance("SHA256withECDSA", bouncyCastleProvider)
 
     override val keySpec = lapicrypto.SigningKeySpec.SIGNING_KEY_SPEC_EC_SECP256K1
     override val keyFormat =
@@ -97,13 +101,33 @@ object ExternalPartyKeySpec {
       lapicrypto.SigningAlgorithmSpec.SIGNING_ALGORITHM_SPEC_EC_DSA_SHA_256
   }
 
+  case object MlDsa65 extends ExternalPartyKeySpec {
+    override def name = "MlDsa65"
+
+    override def keyInstance() = {
+      val keyGen = KeyPairGenerator.getInstance("ML-DSA-65", bouncyCastleProvider)
+      keyGen.generateKeyPair()
+    }
+
+    override def signatureInstance() =
+      Signature.getInstance("ML-DSA-65", bouncyCastleProvider)
+
+    override val keySpec = lapicrypto.SigningKeySpec.SIGNING_KEY_SPEC_ML_DSA_65
+    override val keyFormat =
+      lapicrypto.CryptoKeyFormat.CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO
+    override val signatureFormat = lapicrypto.SignatureFormat.SIGNATURE_FORMAT_CONCAT
+    override val signatureAlgorithmSpec =
+      lapicrypto.SigningAlgorithmSpec.SIGNING_ALGORITHM_SPEC_ML_DSA_65
+  }
+
   lazy val default: ExternalPartyKeySpec = EcCurve25519
 
-  // TODO(i33297): Add ML-DSA-65 and SLH-DSA
+  // TODO(i33297): Add SLH-DSA
   lazy val supported = List[ExternalPartyKeySpec](
     EcCurve25519,
     EcP256,
     EcP384,
     EcSecp256k1,
+    MlDsa65,
   )
 }

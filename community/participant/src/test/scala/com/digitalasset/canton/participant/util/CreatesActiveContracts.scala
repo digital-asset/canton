@@ -95,6 +95,7 @@ private[participant] trait CreatesActiveContracts {
       ),
       synchronizerId = psid.logical.toProtoPrimitive,
       reassignmentCounter = ReassignmentCounter.Genesis.unwrap,
+      recordTime = None,
     )
 
     ActiveContract.create(lapiActiveContract)(testedProtocolVersion)

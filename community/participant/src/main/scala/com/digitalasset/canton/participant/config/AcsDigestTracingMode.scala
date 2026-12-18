@@ -3,11 +3,15 @@
 
 package com.digitalasset.canton.participant.config
 
+import cats.Eq
+
 /** Setting for how the ACS digest tracing is conducted.
   */
 sealed trait AcsDigestTracingMode extends Product with Serializable
 
 object AcsDigestTracingMode {
+
+  implicit val eqAcsDigestTracingMode: Eq[AcsDigestTracingMode] = Eq.fromUniversalEquals
 
   /** No tracing
     */

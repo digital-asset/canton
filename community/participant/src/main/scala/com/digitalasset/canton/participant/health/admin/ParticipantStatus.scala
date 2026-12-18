@@ -13,7 +13,7 @@ import com.digitalasset.canton.health.admin.data.NodeStatus.{
   protocolVersionsString,
 }
 import com.digitalasset.canton.health.admin.data.{NodeStatus, TopologyQueueStatus}
-import com.digitalasset.canton.logging.pretty.Pretty
+import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrintingCompanion}
 import com.digitalasset.canton.participant.sync.ConnectedSynchronizer.SubmissionReady
 import com.digitalasset.canton.topology.{
   ParticipantId,
@@ -49,19 +49,7 @@ final case class ParticipantStatus(
       case (synchronizerId, submissionReady) if !submissionReady.unwrap => synchronizerId
     }
 
-  override protected def pretty: Pretty[ParticipantStatus] =
-    prettyOfString(_ =>
-      (Seq(
-        s"Participant id: ${id.toProtoPrimitive}",
-        show"Uptime: $uptime",
-        s"Ports: ${portsString(ports)}",
-        s"Connected synchronizers: ${multiline(connectedHealthySynchronizers.map(_.toString))}",
-        s"Unhealthy synchronizers: ${multiline(connectedUnhealthySynchronizers.map(_.toString))}",
-        s"Active: $active",
-        s"Components: ${multiline(ComponentStatus.renderGrouped(components))}",
-        s"Version: ${version.fullVersion}",
-      ) ++ protocolVersionsString(supportedProtocolVersions)).mkString(System.lineSeparator())
-    )
+  override def prettyCompanion: PrettyPrintingCompanion[ParticipantStatus] = ParticipantStatus
 
   /** Restricts the status to the given synchronizer: node-level components (without a synchronizer
     * label) are kept, while connected synchronizers and synchronizer-labeled components are kept
@@ -105,4 +93,21 @@ final case class ParticipantStatus(
       supportedProtocolVersions = supportedProtocolVersions.map(_.toProtoPrimitive),
     )
   }
+}
+
+object ParticipantStatus extends PrettyPrintingCompanion[ParticipantStatus] {
+  override protected val pretty: Pretty[ParticipantStatus] =
+    prettyOfString(status =>
+      (Seq(
+        s"Participant id: ${status.id.toProtoPrimitive}",
+        show"Uptime: ${status.uptime}",
+        s"Ports: ${portsString(status.ports)}",
+        s"Connected synchronizers: ${multiline(status.connectedHealthySynchronizers.map(_.toString))}",
+        s"Unhealthy synchronizers: ${multiline(status.connectedUnhealthySynchronizers.map(_.toString))}",
+        s"Active: ${status.active}",
+        s"Components: ${multiline(ComponentStatus.renderGrouped(status.components))}",
+        s"Version: ${status.version.fullVersion}",
+      ) ++ protocolVersionsString(status.supportedProtocolVersions))
+        .mkString(System.lineSeparator())
+    )
 }

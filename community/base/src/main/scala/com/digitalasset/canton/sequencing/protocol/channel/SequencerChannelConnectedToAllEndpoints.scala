@@ -3,11 +3,16 @@
 
 package com.digitalasset.canton.sequencing.protocol.channel
 
+import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
 import com.digitalasset.canton.sequencer.api.v30
+import com.digitalasset.canton.serialization.ProtoConverter
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.version.*
 
-final case class SequencerChannelConnectedToAllEndpoints()(
+/** @param maxRequestSize
+  *   Largest serialized channel request, in bytes, that the sequencer accepts on the channel.
+  */
+final case class SequencerChannelConnectedToAllEndpoints(maxRequestSize: NonNegativeInt)(
     override val representativeProtocolVersion: RepresentativeProtocolVersion[
       SequencerChannelConnectedToAllEndpoints.type
     ]
@@ -17,7 +22,7 @@ final case class SequencerChannelConnectedToAllEndpoints()(
     SequencerChannelConnectedToAllEndpoints
 
   def toProtoV30: v30.SequencerChannelConnectedToAllEndpoints =
-    v30.SequencerChannelConnectedToAllEndpoints()
+    v30.SequencerChannelConnectedToAllEndpoints(maxRequestSize.unwrap)
 }
 
 object SequencerChannelConnectedToAllEndpoints
@@ -26,7 +31,7 @@ object SequencerChannelConnectedToAllEndpoints
 
   val versioningTable: VersioningTable = VersioningTable(
     ProtoVersion(-1) -> UnsupportedProtoCodec(),
-    ProtoVersion(30) -> VersionedProtoCodec(ProtocolVersion.sequencerChannel)(
+    ProtoVersion(30) -> VersionedProtoCodec(ProtocolVersion.v38)(
       v30.SequencerChannelConnectedToAllEndpoints
     )(
       supportedProtoVersion(_)(fromProtoV30),
@@ -35,18 +40,23 @@ object SequencerChannelConnectedToAllEndpoints
   )
 
   def apply(
-      protocolVersion: ProtocolVersion
+      maxRequestSize: NonNegativeInt,
+      protocolVersion: ProtocolVersion,
   ): SequencerChannelConnectedToAllEndpoints =
-    SequencerChannelConnectedToAllEndpoints()(
+    SequencerChannelConnectedToAllEndpoints(maxRequestSize)(
       protocolVersionRepresentativeFor(protocolVersion)
     )
 
   def fromProtoV30(
       sequencerChannelConnectedToAllEndpointsP: v30.SequencerChannelConnectedToAllEndpoints
   ): ParsingResult[SequencerChannelConnectedToAllEndpoints] = {
-    val v30.SequencerChannelConnectedToAllEndpoints() = sequencerChannelConnectedToAllEndpointsP
+    val v30.SequencerChannelConnectedToAllEndpoints(maxRequestSizeP) =
+      sequencerChannelConnectedToAllEndpointsP
     for {
+      maxRequestSize <- ProtoConverter
+        .parsePositiveInt("max_request_size", maxRequestSizeP)
+        .map(_.toNonNegative)
       rpv <- protocolVersionRepresentativeFor(ProtoVersion(30))
-    } yield SequencerChannelConnectedToAllEndpoints()(rpv)
+    } yield SequencerChannelConnectedToAllEndpoints(maxRequestSize)(rpv)
   }
 }

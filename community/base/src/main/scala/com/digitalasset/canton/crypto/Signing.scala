@@ -3,11 +3,12 @@
 
 package com.digitalasset.canton.crypto
 
-import cats.Order
 import cats.data.EitherT
 import cats.instances.order.*
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.traverse.*
+import cats.{Eq, Order}
 import com.digitalasset.base.error.*
 import com.digitalasset.canton.ProtoDeserializationError
 import com.digitalasset.canton.ProtoDeserializationError.InvariantViolation
@@ -246,50 +247,59 @@ final case class Signature private (
     )
 
   @nowarn("msg=Raw in object SignatureFormat is deprecated")
-  private[crypto] def migrate(): Option[Signature] =
-    Option.when(format == SignatureFormat.Raw) {
-      val newFormat = signingAlgorithmSpec match {
-        case Some(algo) =>
-          algo match {
-            case SigningAlgorithmSpec.EcDsaSha256 | SigningAlgorithmSpec.EcDsaSha384 |
-                SigningAlgorithmSpec.MlDsa65 =>
-              SignatureFormat.Der
-            case SigningAlgorithmSpec.Ed25519 => SignatureFormat.Concat
-          }
+  private[crypto] def migrate(): Option[Signature] = {
+    val newFormatO = (format, signingAlgorithmSpec) match {
+      // Legacy ML-DSA signatures are labelled `Der`, but use the `Concat` encoding
+      case (SignatureFormat.Der, Some(SigningAlgorithmSpec.MlDsa65)) =>
+        Some(SignatureFormat.Concat)
 
-        case None =>
-          // We don't have the signing algo spec. This is a backwards-compatibility case, which should happen
-          // mostly for pre-existing topology transaction signatures.
-          //
-          // We try to look at the signature to determine its format:
-          //  * EdDSA `Concat` signatures are always 64 bytes
-          //  * ECDSA `Der` signatures are encoded as an ASN.1 SEQUENCE of two INTEGER's. This contains 6 bytes
-          //     for type tags and lengths, and two integers in the range [1..n-1] (with n related to the key size),
-          //     encoded without padding.
-          //
-          // The absence of padding in the ASN.1 encoding makes the size of Der signatures variable, and theoretically
-          // possible to also be 64 bytes. For this to happen though, the two integers must be just the right size
-          // (small enough but not too small) to exactly compensate for the 6 extra bytes. A quick empirical test
-          // generating ~50'000 ECDSA-SHA256 signatures encountered most of the time sizes between 70 and 72 bytes, and
-          // very rarely 69 bytes (< 0.3% of the cases), with nothing lower.
-          //
-          // We consider the chances of incorrectly guessing a Der signature as Concat small enough that they can
-          // be ignored for our use case (famous last words...).
+      case (SignatureFormat.Raw, Some(algo)) =>
+        algo match {
+          case SigningAlgorithmSpec.EcDsaSha256 | SigningAlgorithmSpec.EcDsaSha384 =>
+            Some(SignatureFormat.Der)
+          case SigningAlgorithmSpec.Ed25519 => Some(SignatureFormat.Concat)
+          // ML-DSA signatures never use the legacy `Raw` format
+          case SigningAlgorithmSpec.MlDsa65 => None
+        }
 
-          if (signature.size == 64) SignatureFormat.Concat else SignatureFormat.Der
-      }
+      case (SignatureFormat.Raw, None) =>
+        // We don't have the signing algo spec. This is a backwards-compatibility case, which should happen
+        // mostly for pre-existing topology transaction signatures.
+        //
+        // We try to look at the signature to determine its format:
+        //  * EdDSA `Concat` signatures are always 64 bytes
+        //  * ECDSA `Der` signatures are encoded as an ASN.1 SEQUENCE of two INTEGER's. This contains 6 bytes
+        //     for type tags and lengths, and two integers in the range [1..n-1] (with n related to the key size),
+        //     encoded without padding.
+        //
+        // The absence of padding in the ASN.1 encoding makes the size of Der signatures variable, and theoretically
+        // possible to also be 64 bytes. For this to happen though, the two integers must be just the right size
+        // (small enough but not too small) to exactly compensate for the 6 extra bytes. A quick empirical test
+        // generating ~50'000 ECDSA-SHA256 signatures encountered most of the time sizes between 70 and 72 bytes, and
+        // very rarely 69 bytes (< 0.3% of the cases), with nothing lower.
+        //
+        // We consider the chances of incorrectly guessing a Der signature as Concat small enough that they can
+        // be ignored for our use case (famous last words...).
 
-      Signature(newFormat, signature, signedBy, signingAlgorithmSpec, signatureDelegation)
+        Some(if (signature.size === 64) SignatureFormat.Concat else SignatureFormat.Der)
+
+      case _ => None
     }
+
+    newFormatO.map(Signature(_, signature, signedBy, signingAlgorithmSpec, signatureDelegation))
+  }
 
   @VisibleForTesting
   @nowarn("msg=Raw in object SignatureFormat is deprecated")
   // Inverse operation from migrate(): used in tests to produce legacy signatures.
-  private[crypto] def reverseMigrate(): Signature = copy(format = format match {
-    case SignatureFormat.Der | SignatureFormat.Concat => SignatureFormat.Raw
-    case SignatureFormat.Symbolic => format
-    case SignatureFormat.Raw => throw new IllegalStateException("Original signature has Raw format")
-  })
+  private[crypto] def reverseMigrate(): Signature =
+    copy(format = (format, signingAlgorithmSpec) match {
+      case (SignatureFormat.Concat, Some(SigningAlgorithmSpec.MlDsa65)) => SignatureFormat.Der
+      case (SignatureFormat.Der | SignatureFormat.Concat, _) => SignatureFormat.Raw
+      case (SignatureFormat.Symbolic, _) => format
+      case (SignatureFormat.Raw, _) =>
+        throw new IllegalStateException("Original signature has Raw format")
+    })
 
   override def prettyCompanion: PrettyPrintingCompanion[Signature] = Signature
 
@@ -320,17 +330,10 @@ object Signature
       signatureDelegation: Option[SignatureDelegation],
   ): Fingerprint = signatureDelegation.map(_.delegatingKeyId).getOrElse(signedBy)
 
-  val noSignature: Signature =
-    Signature.create(
-      SignatureFormat.Symbolic,
-      ByteString.EMPTY,
-      Fingerprint.tryFromString("no-fingerprint"),
-      None,
-    )
-  val noSignatures: NonEmpty[Seq[Signature]] = NonEmpty(Seq, noSignature)
-
   // TODO(#34479): HasVersionedWrapper deserializers do not get a pvv.
   @SuppressWarnings(Array("com.digitalasset.canton.NoProtocolVersionValidation"))
+  // This codec is only used for trusted local DB reads,
+  // where data was already validated before storage. Untrusted messages call fromProtoV30(pvv, proto) directly.
   val supportedProtoVersions: SupportedProtoVersions = SupportedProtoVersions(
     ProtoVersion(30) -> ProtoCodec(
       ProtocolVersion.minimum,
@@ -347,7 +350,12 @@ object Signature
   ): ParsingResult[Signature] =
     for {
       format <- SignatureFormat.fromProtoEnum(signatureP.format, "format")
-      signature = signatureP.signature
+      signature <- ProtoValidation.validateLength(
+        bytes = signatureP.signature,
+        field = "signature",
+        pvv,
+        maxLength = CryptoLimits.MaxSignatureSizeBytes,
+      )
       longTermKeyId <- ProtoValidation.validateThen(
         signatureP.signedBy,
         "signed_by",
@@ -359,7 +367,7 @@ object Signature
         signatureP.signingAlgorithmSpec,
       )
       signatureDelegationO <- signatureP.signatureDelegation.traverse(signatureDelegationP =>
-        SignatureDelegation.fromProtoV30(signatureDelegationP, longTermKeyId)
+        SignatureDelegation.fromProtoV30(pvv, signatureDelegationP, longTermKeyId)
       )
       // If a signature delegation is present, the `signedBy` field in the protobuf message does not contain
       // the key that signed the message. Instead, it holds the long-term key that was used to sign
@@ -400,11 +408,16 @@ object Signature
 
 /** This is a variation of Signature without signedBy, used when we don't know which key was used to
   * sign.
+  *
+  * @param expectedKeySpec
+  *   the only key spec the signing key may have. Keys with another spec are not tried, which
+  *   prevents algorithm confusion (e.g., an ES256 signature checked against a secp256k1 key).
   */
 final case class SignatureWithoutSigner(
     format: SignatureFormat,
     signature: ByteString,
     signingAlgorithmSpec: SigningAlgorithmSpec,
+    expectedKeySpec: SigningKeySpec,
 )
 
 /** Defines the validity period of a session signing key delegation within a specific synchronizer
@@ -424,9 +437,7 @@ final case class SignatureDelegationValidityPeriod(
     with HasCryptographicEvidence {
 
   val toExclusive: CantonTimestamp =
-    Either
-      .catchOnly[IllegalArgumentException](fromInclusive.add(periodLength.asJava))
-      .getOrElse(CantonTimestamp.MaxValue)
+    fromInclusive.safeAdd(periodLength.asJava).getOrElse(CantonTimestamp.MaxValue)
 
   def covers(timestamp: CantonTimestamp): Boolean =
     timestamp >= fromInclusive && timestamp < toExclusive
@@ -491,7 +502,7 @@ final case class SignatureDelegation private[crypto] (
   // All session signing keys must be an ASN.1 + DER-encoding of X.509 SubjectPublicKeyInfo structure and be
   // set to be used for protocol messages
   require(
-    sessionKey.format == CryptoKeyFormat.DerX509Spki &&
+    sessionKey.format === CryptoKeyFormat.DerX509Spki &&
       SigningKeyUsage.matchesRelevantUsages(sessionKey.usage, SigningKeyUsage.ProtocolOnly) &&
       signature.signatureDelegation.isEmpty // we don't support recursive delegations
   )
@@ -555,13 +566,13 @@ object SignatureDelegation extends PrettyPrintingCompanion[SignatureDelegation] 
     for {
       _ <-
         Either.cond(
-          sessionKey.format == CryptoKeyFormat.DerX509Spki,
+          sessionKey.format === CryptoKeyFormat.DerX509Spki,
           (),
           s"session key must be in ${CryptoKeyFormat.DerX509Spki.name} format (${sessionKey.format})",
         )
       _ <-
         Either.cond(
-          sessionKey.usage == SigningKeyUsage.ProtocolWithProofOfOwnership,
+          sessionKey.usage === SigningKeyUsage.ProtocolWithProofOfOwnership,
           (),
           s"session key must only be used for protocol messages (${sessionKey.usage})",
         )
@@ -598,15 +609,22 @@ object SignatureDelegation extends PrettyPrintingCompanion[SignatureDelegation] 
   }
 
   def fromProtoV30(
+      pvv: ProtocolVersionValidation,
       signatureP: v30.SignatureDelegation,
       longTermKeyId: Fingerprint,
   ): ParsingResult[SignatureDelegation] =
     for {
       scheme <- SigningKeySpec.fromProtoEnum(signatureP.sessionKeySpec, "session_key_spec")
+      sessionKeyBytes <- ProtoValidation.validateLength(
+        bytes = signatureP.sessionKey,
+        field = "session_key",
+        pvv = pvv,
+        maxLength = CryptoLimits.MaxSigningPublicKeySizeBytes,
+      )
       sessionKey <- SigningPublicKey
         .create(
           CryptoKeyFormat.DerX509Spki,
-          signatureP.sessionKey,
+          sessionKeyBytes,
           scheme,
           SigningKeyUsage.ProtocolOnly,
         )
@@ -615,6 +633,7 @@ object SignatureDelegation extends PrettyPrintingCompanion[SignatureDelegation] 
             CryptoParseAndValidationError(err.show)
           )
         )
+      _ <- PublicKey.validateNamedCurve(pvv, sessionKey)
       fromInclusive <-
         CantonTimestamp.fromProtoPrimitive(
           signatureP.validityPeriodFromInclusive
@@ -627,7 +646,12 @@ object SignatureDelegation extends PrettyPrintingCompanion[SignatureDelegation] 
       // Duration is already validated as positive and non-zero during parsing,
       // so calling Positive.create method here is unnecessary.
       periodLength = PositiveFiniteDuration.ofSeconds(validityPeriodDurationSeconds.value.toLong)
-      signatureRaw = signatureP.signature
+      signatureRaw <- ProtoValidation.validateLength(
+        bytes = signatureP.signature,
+        field = "signature",
+        pvv = pvv,
+        maxLength = CryptoLimits.MaxSignatureSizeBytes,
+      )
       signatureFormat <- SignatureFormat.fromProtoEnum(signatureP.format, "format")
       signatureAlgorithmSpecO <- SigningAlgorithmSpec.fromProtoEnumOption(
         "signing_algorithm_spec",
@@ -667,6 +691,8 @@ sealed trait SignatureFormat extends Product with Serializable with PrettyPrinti
 }
 
 object SignatureFormat extends PrettyPrintingCompanion[SignatureFormat] {
+  implicit val eqSignatureFormat: Eq[SignatureFormat] = Eq.fromUniversalEquals
+
   override protected val pretty: Pretty[SignatureFormat] = prettyOfString(_.name)
 
   /** ASN.1 + DER-encoding of the `r` and `s` integers, as defined in
@@ -679,13 +705,12 @@ object SignatureFormat extends PrettyPrintingCompanion[SignatureFormat] {
     override def toProtoEnum: v30.SignatureFormat = v30.SignatureFormat.SIGNATURE_FORMAT_DER
   }
 
-  /** Concatenation of the `r` and `s` integers in little-endian form, as defined in
-    * https://datatracker.ietf.org/doc/html/rfc8032#section-3.3
-    *
-    * Note that this is different from the format defined in IEEE P1363, which uses concatenation in
-    * big-endian form.
-    *
-    * Used for EdDSA signatures.
+  /** Concatenation of the signature components as defined by the signature scheme:
+    *   - EdDSA: `R || S` in little-endian form, as defined in
+    *     https://datatracker.ietf.org/doc/html/rfc8032#section-3.3. Note that this is different
+    *     from the format defined in IEEE P1363, which uses concatenation in big-endian form.
+    *   - ML-DSA: the signature encoding defined in https://doi.org/10.6028/NIST.FIPS.204 (Algorithm
+    *     26, `sigEncode`).
     */
   case object Concat extends SignatureFormat {
     override val name: String = "Concat"
@@ -715,10 +740,9 @@ object SignatureFormat extends PrettyPrintingCompanion[SignatureFormat] {
 
   def fromSigningAlgoSpec(signingAlgoSpec: SigningAlgorithmSpec): SignatureFormat =
     signingAlgoSpec match {
-      case SigningAlgorithmSpec.EcDsaSha256 | SigningAlgorithmSpec.EcDsaSha384 |
-          SigningAlgorithmSpec.MlDsa65 =>
+      case SigningAlgorithmSpec.EcDsaSha256 | SigningAlgorithmSpec.EcDsaSha384 =>
         SignatureFormat.Der
-      case SigningAlgorithmSpec.Ed25519 => SignatureFormat.Concat
+      case SigningAlgorithmSpec.Ed25519 | SigningAlgorithmSpec.MlDsa65 => SignatureFormat.Concat
     }
 
   def fromProtoEnum(
@@ -757,6 +781,8 @@ sealed trait SigningKeyUsage extends Product with Serializable with PrettyPrinti
 }
 
 object SigningKeyUsage extends PrettyPrintingCompanion[SigningKeyUsage] {
+  implicit val eqSigningKeyUsages: Eq[NonEmpty[Set[SigningKeyUsage]]] = Eq.fromUniversalEquals
+
   override protected val pretty: Pretty[SigningKeyUsage] = prettyOfString(_.identifier)
 
   val All: NonEmpty[Set[SigningKeyUsage]] =
@@ -799,11 +825,11 @@ object SigningKeyUsage extends PrettyPrintingCompanion[SigningKeyUsage] {
     */
   def fromDbTypeToSigningKeyUsage(dbTypeInt: Int): Option[SigningKeyUsage] =
     // The identifier delegation was deprecated and has been removed, so we ignore it.
-    if (dbTypeInt == 1) None
+    if (dbTypeInt === 1) None
     else
       Some(
         All
-          .find(sku => sku.dbType == dbTypeInt.toByte)
+          .find(sku => sku.dbType === dbTypeInt.toByte)
           .getOrElse(throw new DbDeserializationException(s"Unknown key usage id: $dbTypeInt"))
       )
 
@@ -980,6 +1006,7 @@ object SigningKeySpec extends PrettyPrintingCompanion[SigningKeySpec] {
     // Name of the elliptic curve as expected by Java's ECGenParameterSpec (JCA standard name)
     override val jcaCurveName: String = "Ed25519"
     override val experimental: Boolean = false
+    override val pqc: Boolean = false
   }
 
   /** Elliptic Curve Key from the P-256 curve (aka secp256r1) as defined in
@@ -991,6 +1018,7 @@ object SigningKeySpec extends PrettyPrintingCompanion[SigningKeySpec] {
       v30.SigningKeySpec.SIGNING_KEY_SPEC_EC_P256
     override val jcaCurveName: String = "secp256r1"
     override val experimental: Boolean = false
+    override val pqc: Boolean = false
   }
 
   /** Elliptic Curve Key from the P-384 curve (aka secp384r1) as defined in
@@ -1002,6 +1030,7 @@ object SigningKeySpec extends PrettyPrintingCompanion[SigningKeySpec] {
       v30.SigningKeySpec.SIGNING_KEY_SPEC_EC_P384
     override val jcaCurveName: String = "secp384r1"
     override val experimental: Boolean = false
+    override val pqc: Boolean = false
   }
 
   /** Elliptic Curve Key from SECG P256k1 curve (aka secp256k1) commonly used in bitcoin and
@@ -1013,19 +1042,18 @@ object SigningKeySpec extends PrettyPrintingCompanion[SigningKeySpec] {
       v30.SigningKeySpec.SIGNING_KEY_SPEC_EC_SECP256K1
     override val jcaCurveName: String = "secp256k1"
     override val experimental: Boolean = false
+    override val pqc: Boolean = false
   }
 
   /** PQC Signing key spec for ML-DSA-65 as defined in https://doi.org/10.6028/NIST.FIPS.204
-    *
-    * Considered experimental until we have more confidence in the security of the scheme and its
-    * implementation.
     */
   case object MlDsa65 extends SigningKeySpec with MlDsaKeySpec {
     override val name: String = "ML-DSA-65"
     override def toProtoEnum: v30.SigningKeySpec =
       v30.SigningKeySpec.SIGNING_KEY_SPEC_ML_DSA_65
     override def jcaParameterSpec: MLDSAParameterSpec = MLDSAParameterSpec.ml_dsa_65
-    override val experimental: Boolean = true
+    override val experimental: Boolean = false
+    override val pqc: Boolean = true
   }
 
   def fromProtoEnum(
@@ -1055,9 +1083,7 @@ object SigningKeySpec extends PrettyPrintingCompanion[SigningKeySpec] {
       keySchemeP: v30.SigningKeyScheme = v30.SigningKeyScheme.SIGNING_KEY_SCHEME_UNSPECIFIED,
   ): ParsingResult[SigningKeySpec] =
     // return better error if neither field is set
-    if (
-      keySpecP == v30.SigningKeySpec.SIGNING_KEY_SPEC_UNSPECIFIED && keySchemeP.isSigningKeySchemeUnspecified
-    )
+    if (keySpecP.isSigningKeySpecUnspecified && keySchemeP.isSigningKeySchemeUnspecified)
       Left(ProtoDeserializationError.FieldNotSet("key_spec and scheme"))
     else
       SigningKeySpec.fromProtoEnum(keySpecP, "key_spec").leftFlatMap {
@@ -1128,6 +1154,7 @@ object SigningAlgorithmSpec extends PrettyPrintingCompanion[SigningAlgorithmSpec
     override def approximateSignatureSize: Int = 64
     override def jcaAlgorithmName: String = "Ed25519"
     override def experimental: Boolean = false
+    override def pqc: Boolean = false
   }
 
   /** Elliptic Curve Digital Signature Algorithm with SHA256 as defined in
@@ -1144,6 +1171,7 @@ object SigningAlgorithmSpec extends PrettyPrintingCompanion[SigningAlgorithmSpec
     override def approximateSignatureSize: Int = 64
     override def jcaAlgorithmName: String = "SHA256withECDSA"
     override def experimental: Boolean = false
+    override def pqc: Boolean = false
   }
 
   /** Elliptic Curve Digital Signature Algorithm with SHA384 as defined in
@@ -1160,24 +1188,23 @@ object SigningAlgorithmSpec extends PrettyPrintingCompanion[SigningAlgorithmSpec
     override def approximateSignatureSize: Int = 96
     override def jcaAlgorithmName: String = "SHA384withECDSA"
     override def experimental: Boolean = false
+    override def pqc: Boolean = false
   }
 
   /** PQC Signing algorithm spec for ML-DSA-65 as defined in https://doi.org/10.6028/NIST.FIPS.204
-    *
-    * Considered experimental until we have more confidence in the security of the scheme and its
-    * implementation.
     */
   case object MlDsa65 extends SigningAlgorithmSpec {
     override val name: String = "ML-DSA-65"
     override val supportedSigningKeySpecs: NonEmpty[Set[SigningKeySpec]] =
       NonEmpty.mk(Set, SigningKeySpec.MlDsa65)
     override val supportedSignatureFormats: NonEmpty[Set[SignatureFormat]] =
-      NonEmpty.mk(Set, SignatureFormat.Der)
+      NonEmpty.mk(Set, SignatureFormat.Concat)
     override def toProtoEnum: v30.SigningAlgorithmSpec =
       v30.SigningAlgorithmSpec.SIGNING_ALGORITHM_SPEC_ML_DSA_65
     override def approximateSignatureSize: Int = 3309
     override def jcaAlgorithmName: String = "ML-DSA-65"
-    override def experimental: Boolean = true
+    override def experimental: Boolean = false
+    override def pqc: Boolean = true
   }
 
   def toProtoEnumOption(
@@ -1298,12 +1325,12 @@ final case class SigningKeyPair private (publicKey: SigningPublicKey, privateKey
     extends CryptoKeyPair[SigningPublicKey, SigningPrivateKey] {
 
   require(
-    publicKey.usage == privateKey.usage,
+    publicKey.usage === privateKey.usage,
     s"Public [${publicKey.usage}] and private [${publicKey.usage}] key must have the same key usage",
   )
 
   require(
-    publicKey.keySpec == privateKey.keySpec,
+    publicKey.keySpec === privateKey.keySpec,
     s"Public [${publicKey.keySpec}] and private[${privateKey.keySpec}] key must have the same key spec",
   )
 
@@ -1381,11 +1408,15 @@ object SigningKeyPair {
   ): SigningKeyPair = SigningKeyPair(publicKey, privateKey)
 
   def fromProtoV30(
-      signingKeyPairP: v30.SigningKeyPair
+      pvv: ProtocolVersionValidation,
+      signingKeyPairP: v30.SigningKeyPair,
   ): ParsingResult[SigningKeyPair] =
+    // No separate key-pair length check is needed here: `v30.SigningKeyPair` only wraps
+    // `private_key` (validated in `SigningPrivateKey.fromProtoV30`), the public key is derived
+    // directly from it, and outer versioned-envelope bytes are bounded in `CryptoKeyPair.fromByteString`.
     for {
       privateKey <- ProtoConverter.parseRequired(
-        SigningPrivateKey.fromProtoV30,
+        (keyP: v30.SigningPrivateKey) => SigningPrivateKey.fromProtoV30(pvv, keyP),
         "private_key",
         signingKeyPairP.privateKey,
       )
@@ -1467,8 +1498,7 @@ final case class SigningPublicKey private (
         mkNewKeyO(ByteString.copyFrom(subjectPublicKeyInfo))
 
       case (SigningKeySpec.EcP256, CryptoKeyFormat.Der) |
-          (SigningKeySpec.EcP384, CryptoKeyFormat.Der) |
-          (SigningKeySpec.MlDsa65, CryptoKeyFormat.Der) =>
+          (SigningKeySpec.EcP384, CryptoKeyFormat.Der) =>
         mkNewKeyO(key)
 
       case _ => Right(None)
@@ -1494,8 +1524,7 @@ final case class SigningPublicKey private (
         )
 
       case (SigningKeySpec.EcP256, CryptoKeyFormat.DerX509Spki) |
-          (SigningKeySpec.EcP384, CryptoKeyFormat.DerX509Spki) |
-          (SigningKeySpec.MlDsa65, CryptoKeyFormat.DerX509Spki) =>
+          (SigningKeySpec.EcP384, CryptoKeyFormat.DerX509Spki) =>
         Some(
           SigningPublicKey(CryptoKeyFormat.Der, key, keySpec, usage, dataForFingerprintO = None)()
         )
@@ -1583,7 +1612,7 @@ object SigningPublicKey
         .leftMap(err => SigningKeyCreationError.KeyParseAndValidateError(err.show))
       keyAfterMigration = keyAfterMigrationO match {
         case None => keyBeforeMigration
-        case Some(migratedKey) if migratedKey.id == keyBeforeMigration.id =>
+        case Some(migratedKey) if migratedKey.id === keyBeforeMigration.id =>
           migratedKey
         case Some(migratedKey) =>
           throw new IllegalStateException(
@@ -1606,10 +1635,16 @@ object SigningPublicKey
         publicKeyP.scheme,
       )
       usage <- SigningKeyUsage.fromProtoListWithDefaultV30(pvv, publicKeyP.usage)
+      keyBytes <- ProtoValidation.validateLength(
+        bytes = publicKeyP.publicKey,
+        field = "public_key",
+        pvv = pvv,
+        maxLength = CryptoLimits.MaxSigningPublicKeySizeBytes,
+      )
       signingPublicKey <- SigningPublicKey
         .create(
           format,
-          publicKeyP.publicKey,
+          keyBytes,
           keySpec,
           usage,
         )
@@ -1618,6 +1653,7 @@ object SigningPublicKey
             CryptoParseAndValidationError(err.toString)
           )
         )
+      _ <- PublicKey.validateCurve(pvv, signingPublicKey)
     } yield signingPublicKey
 
   def collect(initialKeys: Map[Member, Seq[PublicKey]]): Map[Member, Seq[SigningPublicKey]] =
@@ -1708,8 +1744,7 @@ final case class SigningPrivateKey private (
         // Encode the private key with a PKCS#8 DER-encoded PrivateKeyInfo structure
         JcePrivateCrypto.encodeEd25519PrivateKey(key).map(mkNewKeyO)
       case (SigningKeySpec.EcP256, CryptoKeyFormat.Der) |
-          (SigningKeySpec.EcP384, CryptoKeyFormat.Der) |
-          (SigningKeySpec.MlDsa65, CryptoKeyFormat.Der) =>
+          (SigningKeySpec.EcP384, CryptoKeyFormat.Der) =>
         Right(mkNewKeyO(key))
 
       case _ => Right(None)
@@ -1736,8 +1771,7 @@ final case class SigningPrivateKey private (
         )
 
       case (SigningKeySpec.EcP256, CryptoKeyFormat.DerPkcs8Pki) |
-          (SigningKeySpec.EcP384, CryptoKeyFormat.DerPkcs8Pki) |
-          (SigningKeySpec.MlDsa65, CryptoKeyFormat.DerPkcs8Pki) =>
+          (SigningKeySpec.EcP384, CryptoKeyFormat.DerPkcs8Pki) =>
         Some(
           SigningPrivateKey(id, CryptoKeyFormat.Der, key, keySpec, usage)()
         )
@@ -1760,10 +1794,14 @@ final case class SigningPrivateKey private (
 }
 
 object SigningPrivateKey extends HasVersionedMessageCompanionE[SigningPrivateKey] {
+  // TODO(#34479): HasVersionedWrapper deserializers do not get a pvv.
+  @SuppressWarnings(Array("com.digitalasset.canton.NoProtocolVersionValidation"))
   val supportedProtoVersions: SupportedProtoVersions = SupportedProtoVersions(
     ProtoVersion(30) -> ProtoCodec(
       ProtocolVersion.minimum,
-      supportedProtoVersion(v30.SigningPrivateKey)(fromProtoV30),
+      supportedProtoVersion(v30.SigningPrivateKey)(
+        fromProtoV30(ProtocolVersionValidation.NoValidation, _)
+      ),
       _.toProtoV30,
     )
   )
@@ -1799,17 +1837,16 @@ object SigningPrivateKey extends HasVersionedMessageCompanionE[SigningPrivateKey
       validatedKey <- keyAfterMigration.validated
     } yield validatedKey
 
-  // TODO(#34479): pass the pvv once it is threaded into the private key parsers.
-  @SuppressWarnings(Array("com.digitalasset.canton.NoProtocolVersionValidation"))
   @nowarn("cat=deprecation")
   def fromProtoV30(
-      privateKeyP: v30.SigningPrivateKey
+      pvv: ProtocolVersionValidation,
+      privateKeyP: v30.SigningPrivateKey,
   ): ParsingResult[SigningPrivateKey] =
     for {
       id <- ProtoValidation.validateThen(
         privateKeyP.id,
         "id",
-        ProtocolVersionValidation.NoValidation,
+        pvv,
       )(Fingerprint.fromProtoPrimitive)
       format <- CryptoKeyFormat.fromProtoEnum(privateKeyP.format, "format")
       keySpec <- SigningKeySpec.fromProtoEnumWithDefaultScheme(
@@ -1817,11 +1854,17 @@ object SigningPrivateKey extends HasVersionedMessageCompanionE[SigningPrivateKey
         privateKeyP.scheme,
       )
       usage <- SigningKeyUsage.fromProtoListWithDefaultV30(
-        ProtocolVersionValidation.NoValidation,
+        pvv,
         privateKeyP.usage,
       )
+      keyBytes <- ProtoValidation.validateLength(
+        bytes = privateKeyP.privateKey,
+        field = "private_key",
+        pvv = pvv,
+        maxLength = CryptoLimits.MaxSigningPrivateKeySizeBytes,
+      )
       key <- SigningPrivateKey
-        .create(id, format, privateKeyP.privateKey, keySpec, usage)
+        .create(id, format, keyBytes, keySpec, usage)
         .leftMap(err =>
           ProtoDeserializationError.CryptoDeserializationError(
             CryptoParseAndValidationError(err.show)
@@ -1934,6 +1977,17 @@ object SigningError {
   object UnknownSigningKey extends PrettyPrintingCompanion[UnknownSigningKey] {
     override protected val pretty: Pretty[UnknownSigningKey] = prettyOfClass(
       param("keyId", _.keyId)
+    )
+  }
+
+  /** The hashes to sign together with one signature cannot form a tree, e.g., there are too many */
+  final case class InvalidHashSequence(error: String) extends SigningError {
+    override def prettyCompanion: PrettyPrintingCompanion[InvalidHashSequence] =
+      InvalidHashSequence
+  }
+  object InvalidHashSequence extends PrettyPrintingCompanion[InvalidHashSequence] {
+    override protected val pretty: Pretty[InvalidHashSequence] = prettyOfClass(
+      unnamedParam(_.error.unquoted)
     )
   }
 
@@ -2406,6 +2460,8 @@ final case class SigningKeysWithThreshold(
 }
 
 object SigningKeysWithThreshold {
+  implicit val eqSigningKeysWithThreshold: Eq[SigningKeysWithThreshold] = Eq.fromUniversalEquals
+
   private def createFromSeq(
       keys: NonEmpty[Seq[SigningPublicKey]],
       threshold: PositiveInt,
@@ -2441,7 +2497,7 @@ object SigningKeysWithThreshold {
         )
       keysNE <-
         ProtoConverter.parseRequiredNonEmpty(
-          SigningPublicKey.fromProtoV30(pvv, _),
+          (keyP: v30.SigningPublicKey) => SigningPublicKey.fromProtoV30(pvv, keyP),
           "keys",
           keysSeqP,
         )

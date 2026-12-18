@@ -5,6 +5,7 @@ package com.digitalasset.canton.participant.store.db
 
 import cats.data.EitherT
 import cats.syntax.bifunctor.*
+import cats.syntax.eq.*
 import com.daml.nameof.NameOf.functionFullName
 import com.digitalasset.canton.SynchronizerAlias
 import com.digitalasset.canton.config.ProcessingTimeout
@@ -72,7 +73,7 @@ class DbRegisteredSynchronizersStore(
             case Some(existingAlias) =>
               EitherT.fromEither[DBIO](
                 Either.cond(
-                  existingAlias == alias,
+                  existingAlias === alias,
                   (),
                   SynchronizerIdAlreadyAdded(psid, existingAlias): Error,
                 )
@@ -134,7 +135,7 @@ class DbRegisteredSynchronizersStore(
 
     _ <- EitherT.fromEither[DBIO](
       psidsForAlias
-        .find(_.logical != synchronizerId.logical)
+        .find(_.logical =!= synchronizerId.logical)
         .map(existing =>
           InconsistentLogicalSynchronizerIds(
             alias = alias,
@@ -160,13 +161,22 @@ class DbRegisteredSynchronizersStore(
     _ <- EitherT.fromEither[DBIO](
       otherRows
         .collectFirst {
-          case (existingAlias, existingPsid) if existingPsid.logical == psid.logical =>
+          case (existingAlias, existingPsid) if existingPsid.logical === psid.logical =>
             LogicalSynchronizerIdAlreadyAdded(psid, alias, existingAlias)
         }
         .toLeft(())
         .leftWiden[Error]
     )
   } yield ()
+
+  override def removeMapping(psid: PhysicalSynchronizerId)(implicit
+      traceContext: TraceContext
+  ): FutureUnlessShutdown[Unit] =
+    storage
+      .update_(
+        sqlu"delete from par_registered_synchronizers where physical_synchronizer_id = $psid",
+        functionFullName,
+      )
 
   override def aliasToSynchronizerIdMap(implicit
       traceContext: TraceContext

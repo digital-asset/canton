@@ -5,7 +5,10 @@ package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewo
 
 import com.digitalasset.canton.BaseTest
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.BftOrderingIdentifiers.BftNodeId
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.topology.OrderingTopology
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.topology.{
+  OrderingTopology,
+  OrderingTopologyForTesting,
+}
 import org.scalatest.wordspec.AsyncWordSpec
 
 import OrderingTopology.{
@@ -53,7 +56,7 @@ class OrderingTopologyTest extends AsyncWordSpec with BaseTest {
           (otherIds.take(6), 7, 3, 5),
         )
       ) { (nodes, size, weakQuorum, strongQuorum) =>
-        val topology = OrderingTopology.forTesting(nodes + myId)(testedProtocolVersion)
+        val topology = OrderingTopologyForTesting(nodes + myId)(testedProtocolVersion)
         topology.nodes.size shouldBe size
 
         topology.weakQuorum shouldBe weakQuorum

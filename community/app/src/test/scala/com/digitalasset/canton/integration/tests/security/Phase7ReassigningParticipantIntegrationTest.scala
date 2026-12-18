@@ -166,7 +166,7 @@ final class Phase7ReassigningParticipantIntegrationTest
       sourceSynchronizer = Source(daId),
       targetSynchronizer = Target(target.getOrElse(acmeId)),
       pureCrypto = crypto,
-      targetTimestamp = Target(environment.clock.now),
+      submitterTargetTimestamp = Target(environment.clock.now),
     )
 
     val fullTree: FullUnassignmentTree = helpers

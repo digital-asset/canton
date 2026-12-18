@@ -23,7 +23,10 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   BlockMetadata,
   EpochInfo,
 }
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.topology.Membership
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.topology.{
+  Membership,
+  MembershipForTesting,
+}
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.Consensus.RetransmissionsMessage.RetransmissionResponse
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.ConsensusSegment.ConsensusMessage.{
   Commit,
@@ -295,7 +298,7 @@ object RetransmissionMessageValidatorTest {
     )
   val myId: BftNodeId = BftNodeId("self")
   val otherId: BftNodeId = BftNodeId(s"node0")
-  def membership(implicit pv: ProtocolVersion): Membership = Membership.forTesting(myId)
+  def membership(implicit pv: ProtocolVersion): Membership = MembershipForTesting(myId)
   def epoch(implicit pv: ProtocolVersion): Epoch = Epoch(epochInfo, membership, membership)
 
   def retransmissionRequest(segments: NonEmpty[Seq[SegmentStatus]])(implicit

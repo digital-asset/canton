@@ -268,7 +268,7 @@ class AcsCommitmentSenderImpl(
               )
               clock
                 // using scheduleAt instead of scheduleAfter, so we're not using a delay when the sender is catching up
-                .scheduleAtCancelledOnShutdown(
+                .scheduleAt(
                   action = _ => {
                     logger.info(s"Sending commitments for checkpoint $cp")
                     sendAcsCommitments(cp.timepoint).value.map((cp, _))
@@ -544,7 +544,6 @@ class AcsCommitmentSenderImpl(
     for {
       activeCounterparticipants <- EitherT.right(
         cryptoApi.ips.currentSnapshotApproximation.flatMap(
-          // A retained trust certificate alone does not authorize receiving commitments.
           _.activeParticipants(counterparticipants).map(_.toSet)
         )
       )
@@ -568,7 +567,7 @@ class AcsCommitmentSenderImpl(
           case Some(delay) =>
             EitherT(
               clock
-                .scheduleAfterCancelledOnShutdown(
+                .scheduleAfter(
                   action = _ => sendSingleBatch(recursionStep, timestamp, limits).value,
                   taskName = s"${getClass.getName}: send ACS commitments batch with a delay",
                   delta = DurationConverters.toJava(delay),
@@ -604,18 +603,21 @@ class AcsCommitmentSenderImpl(
       digest: InternalAcsDigest,
       timestamp: CantonTimestamp,
   ): Either[String, AcsCommitment] =
-    AcsCommitment.create(
-      synchronizerId = synchronizerId,
-      sender = participantId.toLf,
-      counterparticipant = digest.participantId.toLf,
-      period = CommitmentPeriod
-        .tryCreate(
-          fromExclusive = digest.timestamp.immediatePredecessor,
-          toInclusive = timestamp,
-        ),
-      digest = digest.digest,
-      protocolVersion = synchronizerId.protocolVersion,
-    )
+    for {
+      fromExclusive <- digest.timestamp.safeImmediatePredecessor
+      commitment <- AcsCommitment.create(
+        synchronizerId = synchronizerId,
+        sender = participantId.toLf,
+        counterparticipant = digest.participantId.toLf,
+        period = CommitmentPeriod
+          .tryCreate(
+            fromExclusive = fromExclusive,
+            toInclusive = timestamp,
+          ),
+        digest = digest.digest,
+        protocolVersion = synchronizerId.protocolVersion,
+      )
+    } yield commitment
 
   private def makeAcsCommitmentSummary(
       counterparticipants: Seq[LedgerParticipantId],

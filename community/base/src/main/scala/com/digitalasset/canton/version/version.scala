@@ -4,7 +4,6 @@
 package com.digitalasset.canton
 
 import cats.Id
-import com.digitalasset.canton.util.ReassignmentTag
 import com.digitalasset.canton.version.{ProtocolVersion, RepresentativeProtocolVersion}
 import com.google.protobuf.ByteString
 
@@ -30,12 +29,6 @@ package object version {
       ValueClass <: HasRepresentativeProtocolVersion,
       DeserializedValueClass <: HasRepresentativeProtocolVersion,
   ] = VersioningCompanion2F[Id, ValueClass, DeserializedValueClass]
-
-  type VersioningCompanionContextTaggedPVValidation2[
-      ValueClass <: HasRepresentativeProtocolVersion,
-      T[X] <: ReassignmentTag[X],
-      RawContext,
-  ] = VersioningCompanionContextTaggedPVValidation2F[Id, ValueClass, T, RawContext]
 
   type VersioningCompanionContext2[
       ValueClass <: HasRepresentativeProtocolVersion,
@@ -90,12 +83,6 @@ package object version {
       ValueClass <: HasRepresentativeProtocolVersion,
       DeserializedValueClass <: HasRepresentativeProtocolVersion,
   ] = VersioningCompanion2F[Either[String, *], ValueClass, DeserializedValueClass]
-
-  type VersioningCompanionContextTaggedPVValidation2E[
-      ValueClass <: HasRepresentativeProtocolVersion,
-      T[X] <: ReassignmentTag[X],
-      RawContext,
-  ] = VersioningCompanionContextTaggedPVValidation2F[Either[String, *], ValueClass, T, RawContext]
 
   type VersioningCompanionContext2E[
       ValueClass <: HasRepresentativeProtocolVersion,

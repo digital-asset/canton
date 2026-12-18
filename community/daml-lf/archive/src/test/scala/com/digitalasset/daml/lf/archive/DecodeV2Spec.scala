@@ -3,12 +3,12 @@
 
 package com.digitalasset.daml.lf.archive
 
-import com.daml.crypto.MessageDigestPrototype
 import com.digitalasset.daml.SafeProto
 import com.digitalasset.daml.lf.archive.DamlLf2
 import com.digitalasset.daml.lf.archive.{DamlLf, DamlLf2 as PLF}
 import com.digitalasset.daml.lf.data.ImmArray.ImmArraySeq
 import com.digitalasset.daml.lf.data.Ref.PackageId
+import com.digitalasset.daml.lf.data.support.crypto.MessageDigestPrototype
 import com.digitalasset.daml.lf.data.{Numeric, Ref}
 import com.digitalasset.daml.lf.language.Util.*
 import com.digitalasset.daml.lf.language.{Ast, LanguageVersion as LV}
@@ -17,11 +17,13 @@ import org.scalatest.wordspec.AnyWordSpec
 import org.scalatest.{Inside, OptionValues}
 import org.scalatestplus.scalacheck.ScalaCheckPropertyChecks
 
+import java.io.File
 import java.math.BigDecimal
-import java.nio.file.Paths
+import scala.annotation.nowarn
 import scala.jdk.CollectionConverters.*
 import scala.util.{Failure, Success, Try}
 
+@nowarn("msg=match may not be exhaustive")
 class DecodeV2Spec
     extends AnyWordSpec
     with Matchers
@@ -1726,10 +1728,12 @@ class DecodeV2Spec
 
   "decodeModuleRef" should {
 
-    lazy val Right(ArchivePayload.Lf2(pkgId, pkgProto, minorVersion, _)) =
-      ArchiveReader.fromFile(
-        Paths.get(getClass.getClassLoader.getResource("DarReaderTest.dalf").toURI)
-      )
+    lazy val ArchivePayload.Lf2(pkgId, pkgProto, minorVersion, _) =
+      TestReaders.DarReader
+        .assertReadArchiveFromFile(
+          new File(getClass.getClassLoader.getResource("DarReaderTest.dar").toURI)
+        )
+        .main
 
     lazy val extId = {
       val dalf1 = pkgProto

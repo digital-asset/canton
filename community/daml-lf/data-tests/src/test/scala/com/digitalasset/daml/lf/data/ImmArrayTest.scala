@@ -7,8 +7,11 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import org.scalatestplus.scalacheck.Checkers
 
+import scala.annotation.nowarn
+
 import ImmArray.ImmArraySeq
 
+@nowarn("msg=match may not be exhaustive")
 class ImmArrayTest extends AnyFlatSpec with Matchers with Checkers {
 
   behavior of "toString"
