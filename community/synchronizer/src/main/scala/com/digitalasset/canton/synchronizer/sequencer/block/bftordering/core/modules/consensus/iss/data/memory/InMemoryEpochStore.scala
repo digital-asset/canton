@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.data.memory
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.bindings.pekko.PekkoModuleSystem.{
@@ -216,7 +217,7 @@ abstract class GenericInMemoryEpochStore[E <: Env[E]]
       Try {
         val blocksInEpoch = blocks.view
           .filter { case (_, CompletedBlock(prePrepare, _)) =>
-            prePrepare.message.blockMetadata.epochNumber == activeEpoch.info.number
+            prePrepare.message.blockMetadata.epochNumber === activeEpoch.info.number
           }
           .values
           .toSeq
@@ -382,7 +383,7 @@ abstract class GenericInMemoryEpochStore[E <: Env[E]]
               epochs.get(epochNumber) match {
                 case Some(EpochStatus(epochInfo, _)) =>
                   val isBlockLastInEpoch =
-                    epochInfo.lastBlockNumber == blockNumber
+                    epochInfo.lastBlockNumber === blockNumber
                   Success(
                     orderedBlocks :+
                       OrderedBlockForOutput(

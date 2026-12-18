@@ -8,9 +8,11 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 import org.scalatestplus.scalacheck.ScalaCheckDrivenPropertyChecks
 
+import scala.annotation.nowarn
 import scala.jdk.CollectionConverters.*
 import scala.util.Random
 
+@nowarn("msg=match may not be exhaustive")
 class Utf8Spec extends AnyWordSpec with Matchers with ScalaCheckDrivenPropertyChecks {
 
   private def codepointToString(cp: Int): String =
@@ -115,7 +117,7 @@ class Utf8Spec extends AnyWordSpec with Matchers with ScalaCheckDrivenPropertyCh
       val naiveOrdering =
         Ordering.by((s: String) => s.codePoints().toArray.toSeq)
 
-      forAll { list: List[String] =>
+      forAll { (list: List[String]) =>
         list.sorted(naiveOrdering) shouldBe list.sorted(Utf8.Ordering)
       }
 

@@ -283,7 +283,7 @@ trait EncryptionTest extends AsyncWordSpec with BaseTest with CryptoTestHelper w
             Seq(
               // if this test runs for a KMS this warning message will be emitted by the KMS
               _.warningMessage should include regex
-                s"KMS operation `asymmetric decrypting with key KmsKeyId\\(.*\\)` failed: KmsDecryptError",
+                s"KMS operation `asymmetric decrypting with key KmsKeyId\\(.*\\)` failed: Kms(Decrypt|InvalidCiphertext)Error",
               // Aws logs a failure here
               _.warningMessage should (include("Request") and include("failed")),
             ),
@@ -291,7 +291,11 @@ trait EncryptionTest extends AsyncWordSpec with BaseTest with CryptoTestHelper w
         )
       } yield {
         messageErr1.map(_.left.value shouldBe a[DecryptionWithWrongKey])
-        messageErr2.left.value shouldBe a[FailedToDecrypt]
+        // Decrypting with the wrong key is a defect of the ciphertext: every provider, including
+        // a KMS that reports the ciphertext as invalid, must return a public failure.
+        inside(messageErr2.left.value) { case err: FailedToDecrypt =>
+          err.isLocalFailure shouldBe false
+        }
       }
     }
   }

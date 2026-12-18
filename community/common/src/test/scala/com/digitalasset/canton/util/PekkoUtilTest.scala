@@ -10,7 +10,6 @@ import cats.syntax.functorFilter.*
 import com.daml.metrics.api.testing.InMemoryMetricsFactory.InMemoryCounter
 import com.daml.metrics.api.{MetricInfo, MetricName, MetricQualification, MetricsContext}
 import com.daml.scalautil.Statement.discard
-import com.digitalasset.canton.BaseTestWordSpec
 import com.digitalasset.canton.concurrent.Threading
 import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
 import com.digitalasset.canton.discard.Implicits.DiscardOps
@@ -37,6 +36,7 @@ import com.digitalasset.canton.util.PekkoUtil.{
 }
 import com.digitalasset.canton.util.PekkoUtilTest.HealthStateCollector.beAnExpectedHealthFailureState
 import com.digitalasset.canton.util.Thereafter.syntax.*
+import com.digitalasset.canton.{BaseTestWordSpec, HasExecutionContext}
 import com.digitalasset.nonempty.NonEmpty
 import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.stream.scaladsl.{Flow, Keep, Sink, Source}
@@ -62,17 +62,16 @@ import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger, AtomicLong, At
 import scala.annotation.tailrec
 import scala.collection.concurrent.TrieMap
 import scala.concurrent.duration.{DurationInt, FiniteDuration}
-import scala.concurrent.{ExecutionContext, Future, Promise}
+import scala.concurrent.{Future, Promise}
 import scala.util.control.NonFatal
 import scala.util.{Random, Try}
 
 class PekkoUtilTest
     extends TestKit(ActorSystem(classOf[PekkoUtilTest].getSimpleName))
     with BaseTestWordSpec
-    with BeforeAndAfterAll {
+    with BeforeAndAfterAll
+    with HasExecutionContext {
   import PekkoUtilTest.*
-
-  implicit val executionContext: ExecutionContext = system.dispatcher
 
   override def afterAll(): Unit = {
     TestKit.shutdownActorSystem(system)

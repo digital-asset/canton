@@ -227,7 +227,10 @@ abstract class LsuTrafficAccountingIntegrationTest extends LsuBase with TrafficB
       participant1.health.ping(participant2)
 
       val alice = participant1.parties.enable("Alice")
+      // Refill the base traffic of participant2 before each of its submissions: it has no extra traffic
+      environment.simClock.value.advance(Duration.ofSeconds(1))
       val bank = participant2.parties.enable("Bank")
+      environment.simClock.value.advance(Duration.ofSeconds(1))
       IouSyntax.createIou(participant2)(bank, alice).discard
 
       // Before upgrade time has been reached on the old sequencer we expect an error
@@ -393,19 +396,28 @@ abstract class LsuTrafficAccountingIntegrationTest extends LsuBase with TrafficB
       import env.*
       val clock = env.environment.simClock.value
 
+      // The sequencers charge traffic at their latest block time, so wait for them to reach the new time
+      def refillBaseTraffic(): Unit = {
+        clock.advance(trafficControlParameters.maxBaseTrafficAccumulationDuration.asJava)
+        Seq(sequencer3, sequencer4).foreach(
+          waitForTargetTimeOnSequencer(_, clock.now, logger).discard
+        )
+      }
+
       val trafficBefore = participant2.traffic_control.traffic_state(daId)
       logger.debug(s"Traffic before adv time: $trafficBefore")
 
       // Re-fill the base rate to give some credit to the mediator, still won't be enough for the submission request though
-      clock.advance(trafficControlParameters.maxBaseTrafficAccumulationDuration.asJava)
-      participant2.health.ping(participant2)
+      refillBaseTraffic()
+      participant2.health.ping(participant1)
       val trafficAfter = participant2.traffic_control.traffic_state(daId)
       logger.debug(s"Traffic after adv time: $trafficAfter")
 
+      refillBaseTraffic()
       participant2.ledger_api.packages.upload_dar(CantonTestsPath, synchronizerId = daId)
 
       logger.debug("Uploaded DAR to participant2")
-      clock.advance(trafficControlParameters.maxBaseTrafficAccumulationDuration.asJava)
+      refillBaseTraffic()
 
       val claire = participant2.parties.enable("Claire")
 

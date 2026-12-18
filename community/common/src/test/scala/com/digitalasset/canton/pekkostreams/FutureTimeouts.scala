@@ -28,7 +28,7 @@ trait FutureTimeouts { self: AsyncWordSpec & BaseTest =>
     val cancellable = system.scheduler.scheduleOnce(
       duration,
       runnable,
-    )(system.dispatcher)
+    )(executionContext)
 
     f.onComplete((_: Try[Any]) => cancellable.cancel())(directExecutionContext)
 

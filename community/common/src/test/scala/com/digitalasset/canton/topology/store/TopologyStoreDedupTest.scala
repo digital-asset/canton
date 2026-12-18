@@ -263,6 +263,10 @@ private[canton] class DummyCopyTopologyStore(
       materializer: Materializer,
       traceContext: TraceContext,
   ): FutureUnlessShutdown[Hash] = ???
+  override def findEssentialStateHashAtSequencedTimeV2(
+      asOfInclusive: SequencedTime
+  )(implicit materializer: Materializer, traceContext: TraceContext): FutureUnlessShutdown[Hash] =
+    ???
   override def filterProvidesAdditionalSignatures(
       transactions: Seq[GenericSignedTopologyTransaction]
   )(implicit

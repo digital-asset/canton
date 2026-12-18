@@ -12,7 +12,7 @@ import com.digitalasset.canton.integration.tests.security.kms.aws.AwsKmsCryptoIn
   * own keys (i.e. auto-init == true)
   */
 @RequiresExternalKms
-class AwsKmsCryptoNoPreDefinedKeysReferenceIntegrationTest
+class AwsKmsCryptoNoPreDefinedKeysIntegrationTest
     extends CryptoIntegrationTest(
       AwsKmsCryptoIntegrationTestBase.defaultAwsKmsCryptoConfig
     )

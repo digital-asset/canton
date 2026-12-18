@@ -7,8 +7,8 @@ import cats.syntax.either.*
 import com.digitalasset.canton.concurrent.FutureSupervisor
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
-import com.digitalasset.canton.crypto.*
 import com.digitalasset.canton.crypto.provider.symbolic.SymbolicCrypto
+import com.digitalasset.canton.crypto.{TestSignatures, *}
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
@@ -139,6 +139,7 @@ class SequencedEventTestFixture(
       useNewAggregator,
       postAggregationHandler = postAggregationHandler,
       cryptoPureApi = subscriberCryptoApi.pureCrypto,
+      protocolVersion = testedProtocolVersion,
       eventInboxSize = PositiveInt.tryCreate(2),
       pastEventsCacheSize = pastEventCacheSize,
       loggerFactory = loggerFactory,
@@ -180,7 +181,7 @@ class SequencedEventTestFixture(
     import cats.syntax.option.*
     val message = {
       val fullInformeeTree = factory.MultipleRootsAndViewNestings.fullInformeeTree
-      InformeeMessage(fullInformeeTree, Signature.noSignature, testedProtocolVersion)
+      InformeeMessage(fullInformeeTree, TestSignatures.noSignature, testedProtocolVersion)
     }
     val envelope = ClosedUncompressedEnvelope.create(
       serializedOverride.getOrElse(

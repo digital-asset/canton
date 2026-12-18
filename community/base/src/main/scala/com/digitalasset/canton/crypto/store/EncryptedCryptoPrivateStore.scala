@@ -160,7 +160,7 @@ class EncryptedCryptoPrivateStore(
   private[crypto] def rotateWrapperKey(newWrapperKeyId: KmsKeyId)(implicit
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, CryptoPrivateStoreError, Unit] =
-    if (newWrapperKeyId == wrapperKeyId)
+    if (newWrapperKeyId === wrapperKeyId)
       EitherT
         .leftT[FutureUnlessShutdown, Unit](
           WrapperKeyAlreadyInUse("wrapper key id for rotation is already in use")

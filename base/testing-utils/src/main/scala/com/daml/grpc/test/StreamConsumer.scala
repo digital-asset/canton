@@ -43,6 +43,9 @@ final class StreamConsumer[A](attach: StreamObserver[A] => Unit) {
     observer.result
   }
 
+  @SuppressWarnings(
+    Array("org.wartremover.warts.IterableOps")
+  ) // fails the future if the stream ends without a match
   def find(predicate: A => Boolean)(implicit ec: ExecutionContext): Future[A] =
     filterTake(predicate)(sizeCap = 1).map(_.head)
 
@@ -52,30 +55,6 @@ final class StreamConsumer[A](attach: StreamObserver[A] => Unit) {
   def within(duration: FiniteDuration): Future[Vector[A]] = {
     val observer = new FiniteStreamObserver[A]
     attachWithCancelContext(new TimeBoundObserver(duration, observer, _))
-    observer.result
-  }
-
-  def firstWithin(duration: FiniteDuration): Future[Vector[A]] = {
-    val observer = new FiniteStreamObserver[A]
-    attachWithCancelContext(context =>
-      new TimeBoundObserver(
-        duration,
-        new SizeBoundObserver(sizeCap = 1, observer, context),
-        context,
-      )
-    )
-    observer.result
-  }
-
-  def firstNWithin(duration: FiniteDuration, n: Int): Future[Vector[A]] = {
-    val observer = new FiniteStreamObserver[A]
-    attachWithCancelContext(context =>
-      new TimeBoundObserver(
-        duration,
-        new SizeBoundObserver(sizeCap = n, observer, context),
-        context,
-      )
-    )
     observer.result
   }
 

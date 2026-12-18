@@ -22,6 +22,7 @@ import com.digitalasset.daml.lf.transaction.{
 }
 import com.digitalasset.daml.lf.value.Value
 
+import scala.annotation.nowarn
 import scala.collection.immutable.ArraySeq
 
 /** Shared Daml-LF package definition and common constants used by both [[EvaluationOrderTest]] and
@@ -70,6 +71,7 @@ object TestPkg {
   }
 }
 
+@nowarn("msg=match may not be exhaustive")
 class TestPkg(
     withKey: Boolean,
     languageVersion: LanguageVersion,
@@ -279,6 +281,7 @@ trait CmdFlowRunner {
 }
 
 // Trait providing UpdateMachine implementation
+@nowarn("msg=match may not be exhaustive")
 trait CmdFlowRunnerWithUpdateMachine extends CmdFlowRunner {
 
   import TestPkg.*
@@ -364,6 +367,7 @@ trait CmdFlowRunnerWithUpdateMachine extends CmdFlowRunner {
 }
 
 // Trait providing TransactionConductor implementation
+@nowarn("msg=match may not be exhaustive")
 trait CmdFlowRunnerWithTransactionConductor extends CmdFlowRunner {
 
   import TestPkg.*

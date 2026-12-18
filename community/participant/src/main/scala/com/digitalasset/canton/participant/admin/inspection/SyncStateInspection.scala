@@ -6,6 +6,7 @@ package com.digitalasset.canton.participant.admin.inspection
 import cats.Eval
 import cats.data.{EitherT, OptionT}
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.functorFilter.*
 import cats.syntax.traverse.*
 import com.daml.nameof.NameOf.functionFullName
@@ -545,7 +546,7 @@ final class SyncStateInspection(
                 .peekThrough(dp.toInclusive) // peekThrough takes an upper bound parameter
                 .map(iter =>
                   iter.filter(cmt =>
-                    cmt.period.fromExclusive >= dp.fromExclusive && cmt.synchronizerId == dp.indexedSynchronizer.synchronizerId && (counterParticipantsFilter
+                    cmt.period.fromExclusive >= dp.fromExclusive && cmt.synchronizerId === dp.indexedSynchronizer.synchronizerId && (counterParticipantsFilter
                       .fold(true)(_.contains(cmt.sender)))
                   )
                 )
@@ -776,7 +777,7 @@ final class SyncStateInspection(
       allParticipantIds = filteredKnownParticipants.values.flatten.toSet
 
       matchedFilteredByYoungest = outstanding
-        .filter { case (_, _, state) => state == Matched }
+        .filter { case (_, _, state) => state === Matched }
         .groupBy { case (_, participantId, _) => participantId }
         .view
         .mapValues(_.maxByOption { case (period, _, _) => period.fromExclusive })
@@ -809,7 +810,7 @@ final class SyncStateInspection(
       )
 
       oldestOutstandingTimeOption = outstanding
-        .filter { case (_, _, state) => state != CommitmentPeriodState.Matched }
+        .filter { case (_, _, state) => state =!= CommitmentPeriodState.Matched }
         .minByOption { case (period, _, _) => period.toInclusive }
 
       allCoveredTimePeriods <-
@@ -840,12 +841,12 @@ final class SyncStateInspection(
       val participantsWithoutMatches = allParticipantIds
         .filter(participantId =>
           !matchedFilteredByYoungest.exists { case (_, outstandingParticipant, _) =>
-            outstandingParticipant == participantId
+            outstandingParticipant === participantId
           }
         )
         .map { participantId =>
           val isUpToDate =
-            upToDate.exists(signMessage => signMessage.message.sender == participantId)
+            upToDate.exists(signMessage => signMessage.message.sender === participantId)
           CounterParticipantIntervalsBehind(
             synchronizerId,
             participantId,

@@ -6,6 +6,7 @@ package com.digitalasset.canton.http.json.v2
 import com.daml.ledger.api.v2
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.daml.lf.data.Ref
+import io.circe.Json
 
 import scala.concurrent.Future
 
@@ -13,7 +14,7 @@ trait SchemaProcessors {
 
   def contractArgFromJsonToProto(
       template: v2.value.Identifier,
-      jsonArgsValue: ujson.Value,
+      jsonArgsValue: PreparedJson,
   )(implicit
       traceContext: TraceContext
   ): Future[v2.value.Value]
@@ -23,12 +24,12 @@ trait SchemaProcessors {
       protoArgs: v2.value.Record,
   )(implicit
       traceContext: TraceContext
-  ): Future[ujson.Value]
+  ): Future[Json]
 
   def choiceArgsFromJsonToProto(
       template: v2.value.Identifier,
       choiceName: Ref.IdString.Name,
-      jsonArgsValue: ujson.Value,
+      jsonArgsValue: PreparedJson,
   )(implicit
       traceContext: TraceContext
   ): Future[v2.value.Value]
@@ -39,18 +40,18 @@ trait SchemaProcessors {
       protoArgs: v2.value.Value,
   )(implicit
       traceContext: TraceContext
-  ): Future[ujson.Value]
+  ): Future[Json]
 
   def keyArgFromProtoToJson(
       template: v2.value.Identifier,
       protoArgs: v2.value.Value,
   )(implicit
       traceContext: TraceContext
-  ): Future[ujson.Value]
+  ): Future[Json]
 
   def keyArgFromJsonToProto(
       template: v2.value.Identifier,
-      jsonArgsValue: ujson.Value,
+      jsonArgsValue: PreparedJson,
   )(implicit
       traceContext: TraceContext
   ): Future[v2.value.Value]
@@ -61,12 +62,12 @@ trait SchemaProcessors {
       v: v2.value.Value,
   )(implicit
       traceContext: TraceContext
-  ): Future[ujson.Value]
+  ): Future[Json]
 
   def exerciseResultFromJsonToProto(
       template: v2.value.Identifier,
       choiceName: Ref.IdString.Name,
-      jvalue: ujson.Value,
+      jvalue: PreparedJson,
   )(implicit
       traceContext: TraceContext
   ): Future[scala.Option[v2.value.Value]]

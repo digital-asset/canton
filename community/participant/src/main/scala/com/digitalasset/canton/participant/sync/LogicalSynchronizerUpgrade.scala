@@ -6,6 +6,7 @@ package com.digitalasset.canton.participant.sync
 import cats.data.EitherT
 import cats.syntax.bifunctor.*
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.functor.*
 import com.digitalasset.canton.data.{
   CantonTimestamp,
@@ -21,7 +22,13 @@ import com.digitalasset.canton.participant.admin.data.ManualLsuRequest as AdminM
 import com.digitalasset.canton.participant.config.{AcsCommitmentConfig, LsuConfig}
 import com.digitalasset.canton.participant.ledger.api.LedgerApiIndexer
 import com.digitalasset.canton.participant.metrics.ParticipantMetrics
-import com.digitalasset.canton.participant.store.SynchronizerConnectionConfigStore.UnknownPsid
+import com.digitalasset.canton.participant.store.SynchronizerConnectionConfigStore.{
+  Active,
+  LsuSource,
+  LsuTarget,
+  StatusTransition,
+  UnknownPsid,
+}
 import com.digitalasset.canton.participant.store.{
   StoredSynchronizerConnectionConfig,
   SyncPersistentState,
@@ -61,7 +68,7 @@ import com.digitalasset.canton.topology.{
 }
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.retry.Backoff
-import com.digitalasset.canton.util.{EitherTUtil, SimpleExecutionQueue}
+import com.digitalasset.canton.util.{EitherTUtil, SimpleExecutionQueueWithHandle}
 import com.digitalasset.canton.{SequencerAlias, SynchronizerAlias}
 import com.digitalasset.nonempty.NonEmpty
 
@@ -91,7 +98,7 @@ sealed trait LogicalSynchronizerUpgrade[Req <: LsuRequest] extends NamedLogging 
     *   - Since upgrades should be quick, not allowing reconnects to other synchronizers is
     *     reasonable as well.
     */
-  def executionQueue: SimpleExecutionQueue
+  def executionQueue: SimpleExecutionQueueWithHandle
 
   def connectedSynchronizersLookup: ConnectedSynchronizersLookup
   def synchronizerConnectionConfigStore: SynchronizerConnectionConfigStore
@@ -99,6 +106,8 @@ sealed trait LogicalSynchronizerUpgrade[Req <: LsuRequest] extends NamedLogging 
   implicit def closeContext: CloseContext
   implicit def executionContext: ExecutionContext
   implicit def traceContext: TraceContext
+
+  def pendingLsuOperationsStore: PendingLsuOperation.Store
 
   /** Function to disconnect to a synchronizer. Needs to be synchronized using the `executionQueue`.
     */
@@ -169,6 +178,38 @@ sealed trait LogicalSynchronizerUpgrade[Req <: LsuRequest] extends NamedLogging 
     */
   protected def performUpgradeInternal(): EitherT[FutureUnlessShutdown, LsuError, Unit]
 
+  /** Atomically transitions `currentPsid` to `LsuSource` and `successorPsid` to `Active` so a
+    * rejected successor activation (e.g., cancelled or superseded to `Inactive`) cannot strand
+    * `currentPsid` in `LsuSource`.
+    */
+  protected def swapConnectionStatuses(): EitherT[FutureUnlessShutdown, LsuError, Unit] = {
+    logger.info(
+      s"Transitioning synchronizer connection $currentPsid to LsuSource and $successorPsid to Active"
+    )
+    val transitions = NonEmpty(
+      Seq,
+      StatusTransition(
+        configuredPsid = KnownPhysicalSynchronizerId(currentPsid),
+        expectedStatuses = NonEmpty(Set, Active, LsuSource),
+        newStatus = LsuSource,
+      ),
+      StatusTransition(
+        configuredPsid = KnownPhysicalSynchronizerId(successorPsid),
+        expectedStatuses = NonEmpty(Set, LsuTarget, Active),
+        newStatus = Active,
+      ),
+    )
+    // Atomically deactivate currentPsid and activate successorPsid so a rejected activation
+    // (e.g., cancelled or superseded to Inactive) cannot strand currentPsid in LsuSource.
+    synchronizerConnectionConfigStore
+      .setStatuses(alias, transitions)
+      .leftMap(err =>
+        LsuError.Internal.Error(
+          s"Unable to transition synchronizer from $currentPsid to $successorPsid: $err"
+        ): LsuError
+      )
+  }
+
   /** Run `operation` only if connectivity to `lsid` matches `shouldBeConnected`.
     */
   protected def enqueueOperation[T](
@@ -177,11 +218,11 @@ sealed trait LogicalSynchronizerUpgrade[Req <: LsuRequest] extends NamedLogging 
       shouldBeConnected: Boolean,
   )(implicit traceContext: TraceContext): FutureUnlessShutdown[Either[NegativeResult, T]] =
     executionQueue.executeUS(
-      {
+      _ => {
         val isConnected = connectedSynchronizersLookup.isConnected(lsid)
         val text = if (isConnected) "" else "not "
 
-        if (isConnected == shouldBeConnected) {
+        if (isConnected === shouldBeConnected) {
           logger.info(s"Scheduling $description")
           operation
         } else {
@@ -207,8 +248,16 @@ sealed trait LogicalSynchronizerUpgrade[Req <: LsuRequest] extends NamedLogging 
       case Right(
             StoredSynchronizerConnectionConfig(_, SynchronizerConnectionConfigStore.Active, _, _)
           ) =>
-        logger.info(s"Not running $operation as the successor is already marked as active")
-        EitherT.pure(())
+        logger.info(
+          s"Not running $operation as the successor is already marked as active; ensuring pending LSU operation is cleared"
+        )
+        EitherT.right[E](
+          pendingLsuOperationsStore.delete(
+            currentPsid,
+            PendingLsuOperation.operationKey,
+            PendingLsuOperation.operationName,
+          )
+        )
       case _ =>
         logger.info(s"Running $operation")
         f
@@ -288,7 +337,7 @@ sealed trait LogicalSynchronizerUpgrade[Req <: LsuRequest] extends NamedLogging 
   ): EitherT[FutureUnlessShutdown, NegativeResult, UpgradabilityCheckResult] = {
     val nothingToBeDone = synchronizerConnectionConfigStore
       .get(successorPsid)
-      .exists(_.status != SynchronizerConnectionConfigStore.LsuTarget)
+      .exists(_.status =!= SynchronizerConnectionConfigStore.LsuTarget)
     if (nothingToBeDone) EitherT.pure(UpgradabilityCheckResult.UpgradeDone)
     else f()
   }
@@ -309,6 +358,7 @@ trait CheckedLogicalSynchronizerUpgrade[Req <: LsuRequest] extends LogicalSynchr
     SyncServiceError,
     Option[PhysicalSynchronizerId],
   ]
+
   def pendingLsuOperationsStore: PendingLsuOperation.Store
 
   def metrics: ParticipantMetrics
@@ -334,7 +384,23 @@ trait CheckedLogicalSynchronizerUpgrade[Req <: LsuRequest] extends LogicalSynchr
 
           case UpgradabilityCheckResult.UpgradeDone =>
             logger.info(s"Upgrade from $currentPsid to $successorPsid already done.")
-            EitherTUtil.unitUS
+            // If successorPsid transitioned to Active concurrently after performIfNotUpgradedYet
+            // entered (causing upgradabilityCheck to return UpgradeDone and skip performUpgrade),
+            // clear any leftover pending LSU operation from a prior failed delete.
+            // Gated on Active so a concurrently cancelled (Inactive) target is not treated as completed.
+            if (
+              synchronizerConnectionConfigStore
+                .get(successorPsid)
+                .exists(_.status === SynchronizerConnectionConfigStore.Active)
+            )
+              EitherT.right[LsuError](
+                pendingLsuOperationsStore.delete(
+                  currentPsid,
+                  PendingLsuOperation.operationKey,
+                  PendingLsuOperation.operationName,
+                )
+              )
+            else EitherTUtil.unitUS
         }
 
         _ <- connectSynchronizer(traceContext)
@@ -475,7 +541,7 @@ trait CheckedLogicalSynchronizerUpgrade[Req <: LsuRequest] extends LogicalSynchr
     */
   protected def checkPsids(): EitherT[FutureUnlessShutdown, NegativeResult, Unit] = for {
     _ <- EitherTUtil.condUnitET[FutureUnlessShutdown](
-      currentPsid.logical == request.lsid,
+      currentPsid.logical === request.lsid,
       NegativeResult.nonRetryable(
         LsuError.WrongPsid.Error(
           s"Current psid ($currentPsid) and request lsid (${request.lsid}) are incompatible "
@@ -503,27 +569,13 @@ trait CheckedLogicalSynchronizerUpgrade[Req <: LsuRequest] extends LogicalSynchr
     *   - `canBeUpgradedTo` returns Right(`ReadyToUpgrade`)
     *   - Node is disconnected from the synchronizer
     */
-  override protected def performUpgradeInternal(): EitherT[FutureUnlessShutdown, LsuError, Unit] = {
-
-    logger.info(s"Marking synchronizer connection $currentPsid as inactive")
-
+  override protected def performUpgradeInternal(): EitherT[FutureUnlessShutdown, LsuError, Unit] =
     for {
-      _ <- synchronizerConnectionConfigStore
-        .setStatus(
-          alias,
-          KnownPhysicalSynchronizerId(currentPsid),
-          SynchronizerConnectionConfigStore.LsuSource,
-        )
-        .leftMap(err =>
-          LsuError.Internal.Error(
-            s"Unable to mark current synchronizer $currentPsid as inactive (Status: LsuSource): $err"
-          ): LsuError
-        )
+      _ <- swapConnectionStatuses()
 
-      /*
-      Handshake and topology copy are useless now: the node is doing the LSU regardless of the outcome.
-       Potential issues will be flagged upon connection attempt to the synchronizer.
-       */
+      // Now that the successor is active, handshake and topology copy are no longer needed
+      // (any issues will be surfaced when connecting to the successor).
+      // Kept after `setStatuses` so a rejected handover leaves the pending operation intact.
       _ <- EitherT.right[LsuError](
         pendingLsuOperationsStore.delete(
           currentPsid,
@@ -532,26 +584,11 @@ trait CheckedLogicalSynchronizerUpgrade[Req <: LsuRequest] extends LogicalSynchr
         )
       )
 
-      // Comes last to indicate that the node is ready to connect to the successor
-      _ = logger.info(s"Marking synchronizer connection ${request.successorPsid} as active")
-      _ <- synchronizerConnectionConfigStore
-        .setStatus(
-          alias,
-          KnownPhysicalSynchronizerId(request.successorPsid),
-          SynchronizerConnectionConfigStore.Active,
-        )
-        .leftMap(err =>
-          LsuError.Internal.Error(
-            s"Unable to mark successor synchronizer ${request.successorPsid} as active: $err"
-          ): LsuError
-        )
-
       _ = metrics.setLsuStatus(
         ParticipantMetrics.LsuStatus.LsuDone,
         request.successorPsid.opaque,
       )
     } yield logger.info(s"${kind.capitalize} upgrade was successful")
-  }
 }
 
 protected object CheckedLogicalSynchronizerUpgrade {
@@ -573,7 +610,7 @@ class AutomaticLogicalSynchronizerUpgrade(
     override val synchronizerConnectionConfigStore: SynchronizerConnectionConfigStore,
     override val ledgerApiIndexer: LifeCycleContainer[LedgerApiIndexer],
     syncPersistentStateManager: SyncPersistentStateManager,
-    override val executionQueue: SimpleExecutionQueue,
+    override val executionQueue: SimpleExecutionQueueWithHandle,
     override val connectedSynchronizersLookup: ConnectedSynchronizersLookup,
     override val connectSynchronizer: TraceContext => EitherT[
       FutureUnlessShutdown,
@@ -645,7 +682,7 @@ class AutomaticLogicalSynchronizerUpgrade(
           )
         case Seq(head) =>
           EitherT.cond[FutureUnlessShutdown](
-            head.successor == synchronizerSuccessor,
+            head.successor === synchronizerSuccessor,
             (),
             LsuError.Internal.Error(
               s"Expected synchronizer successor to be $synchronizerSuccessor but found ${head.successor} in topology state"
@@ -690,7 +727,7 @@ class AutomaticLogicalSynchronizerUpgrade(
           watermark =>
             val runningCommitmentWatermark = watermark.timestamp
             Either.cond(
-              runningCommitmentWatermark == upgradeTime,
+              runningCommitmentWatermark === upgradeTime,
               (),
               if (runningCommitmentWatermark < upgradeTime)
                 NegativeResult.retryable(
@@ -758,7 +795,7 @@ class AutomaticLogicalSynchronizerUpgrade(
 class FinishAutomaticLogicalSynchronizerUpgrade(
     override val synchronizerConnectionConfigStore: SynchronizerConnectionConfigStore,
     override val ledgerApiIndexer: LifeCycleContainer[LedgerApiIndexer],
-    override val executionQueue: SimpleExecutionQueue,
+    override val executionQueue: SimpleExecutionQueueWithHandle,
     override val connectedSynchronizersLookup: ConnectedSynchronizersLookup,
     override val connectSynchronizer: TraceContext => EitherT[
       FutureUnlessShutdown,
@@ -867,7 +904,7 @@ object ManualLogicalSynchronizerUpgrade {
   def upgrade(
       synchronizerConnectionConfigStore: SynchronizerConnectionConfigStore,
       ledgerApiIndexer: LifeCycleContainer[LedgerApiIndexer],
-      executionQueue: SimpleExecutionQueue,
+      executionQueue: SimpleExecutionQueueWithHandle,
       connectedSynchronizersLookup: ConnectedSynchronizersLookup,
       connectSynchronizer: TraceContext => EitherT[FutureUnlessShutdown, SyncServiceError, Option[
         PhysicalSynchronizerId
@@ -937,7 +974,7 @@ object ManualLogicalSynchronizerUpgrade {
 class OnlineManualLogicalSynchronizerUpgrade(
     override val synchronizerConnectionConfigStore: SynchronizerConnectionConfigStore,
     override val ledgerApiIndexer: LifeCycleContainer[LedgerApiIndexer],
-    override val executionQueue: SimpleExecutionQueue,
+    override val executionQueue: SimpleExecutionQueueWithHandle,
     override val connectedSynchronizersLookup: ConnectedSynchronizersLookup,
     override val connectSynchronizer: TraceContext => EitherT[
       FutureUnlessShutdown,
@@ -1006,7 +1043,7 @@ class OnlineManualLogicalSynchronizerUpgrade(
 class OfflineManualLogicalSynchronizerUpgrade(
     override val synchronizerConnectionConfigStore: SynchronizerConnectionConfigStore,
     override val ledgerApiIndexer: LifeCycleContainer[LedgerApiIndexer],
-    override val executionQueue: SimpleExecutionQueue,
+    override val executionQueue: SimpleExecutionQueueWithHandle,
     override val connectedSynchronizersLookup: ConnectedSynchronizersLookup,
     override val connectSynchronizer: TraceContext => EitherT[
       FutureUnlessShutdown,
@@ -1054,7 +1091,12 @@ class OfflineManualLogicalSynchronizerUpgrade(
           .setStatus(
             request.alias,
             KnownPhysicalSynchronizerId(currentPsid),
-            SynchronizerConnectionConfigStore.LsuSource,
+            expectedStatuses = NonEmpty(
+              Set,
+              SynchronizerConnectionConfigStore.Active,
+              SynchronizerConnectionConfigStore.LsuSource,
+            ),
+            newStatus = SynchronizerConnectionConfigStore.LsuSource,
           )
           .leftMap(err =>
             NegativeResult.nonRetryable(
@@ -1092,7 +1134,7 @@ class OfflineManualLogicalSynchronizerUpgrade(
   */
 class UncheckedLateLogicalSynchronizerUpgrade(
     override val synchronizerConnectionConfigStore: SynchronizerConnectionConfigStore,
-    override val executionQueue: SimpleExecutionQueue,
+    override val executionQueue: SimpleExecutionQueueWithHandle,
     override val connectedSynchronizersLookup: ConnectedSynchronizersLookup,
     override val disconnectSynchronizer: TraceContext => EitherT[
       FutureUnlessShutdown,
@@ -1100,7 +1142,7 @@ class UncheckedLateLogicalSynchronizerUpgrade(
       Unit,
     ],
     metrics: ParticipantMetrics,
-    pendingLsuOperationsStore: PendingLsuOperation.Store,
+    override val pendingLsuOperationsStore: PendingLsuOperation.Store,
     override val lsuConfig: LsuConfig,
     override val loggerFactory: NamedLoggerFactory,
 )(override val request: LateLsuRequest)(implicit
@@ -1115,19 +1157,64 @@ class UncheckedLateLogicalSynchronizerUpgrade(
     EitherT(runWithRetries(performUpgrade().value))
 
   override protected def performUpgradeInternal(): EitherT[FutureUnlessShutdown, LsuError, Unit] = {
-    logger.info(s"Marking synchronizer connection $currentPsid as inactive")
+    val successorAlias = request.successorConfig.synchronizerAlias
+
+    val handover: EitherT[FutureUnlessShutdown, LsuError, Unit] =
+      synchronizerConnectionConfigStore.get(successorPsid) match {
+        case Right(_) =>
+          swapConnectionStatuses()
+
+        case Left(_: UnknownPsid) =>
+          logger.info(s"Marking synchronizer connection $currentPsid as inactive")
+          for {
+            // Allow LsuSource alongside Active for retries or recovery after a failed automatic LSU.
+            _ <- synchronizerConnectionConfigStore
+              .setStatus(
+                successorAlias,
+                KnownPhysicalSynchronizerId(currentPsid),
+                expectedStatuses = NonEmpty(
+                  Set,
+                  SynchronizerConnectionConfigStore.Active,
+                  SynchronizerConnectionConfigStore.LsuSource,
+                ),
+                newStatus = SynchronizerConnectionConfigStore.LsuSource,
+              )
+              .leftMap(err => LsuError.Internal.Error(err.message): LsuError)
+
+            _ = logger.info(s"Storing synchronizer connection config for $successorPsid")
+            predecessorDisableAuthorizedStoreDispatching = synchronizerConnectionConfigStore
+              .get(currentPsid)
+              .exists(_.config.disableAuthorizedStoreDispatching)
+            _ <- synchronizerConnectionConfigStore
+              .put(
+                request.successorConfig.copy(disableAuthorizedStoreDispatching =
+                  request.successorConfig.disableAuthorizedStoreDispatching ||
+                    predecessorDisableAuthorizedStoreDispatching
+                ),
+                SynchronizerConnectionConfigStore.Active,
+                KnownPhysicalSynchronizerId(successorPsid),
+                Some(
+                  SynchronizerPredecessor(
+                    currentPsid,
+                    request.upgradeTime,
+                    isLateUpgrade = true,
+                  )
+                ),
+              )
+              .leftMap(err =>
+                LsuError.Internal
+                  .Error(s"Unable to store connection config for $successorPsid: $err"): LsuError
+              )
+          } yield ()
+      }
 
     for {
-      _ <- synchronizerConnectionConfigStore
-        .setStatus(
-          request.successorConfig.synchronizerAlias,
-          KnownPhysicalSynchronizerId(currentPsid),
-          SynchronizerConnectionConfigStore.LsuSource,
-        )
-        .leftMap(err => LsuError.Internal.Error(err.message): LsuError)
+      _ <- handover
 
-      /* Handshake and topology copy are useless now: the node is doing the LSU regardless of the
-       * outcome. Potential issues will be flagged upon connection attempt to the synchronizer.
+      /*
+       * Now that the successor is active, handshake and topology copy are no longer needed
+       * (any issues will be surfaced when connecting to the successor).
+       * Kept after `handover` so a failed upgrade leaves the pending operation intact.
        */
       _ <- EitherT.right[LsuError](
         pendingLsuOperationsStore.delete(
@@ -1136,48 +1223,6 @@ class UncheckedLateLogicalSynchronizerUpgrade(
           PendingLsuOperation.operationName,
         )
       )
-
-      _ <- synchronizerConnectionConfigStore.get(successorPsid) match {
-        case Left(_: UnknownPsid) =>
-          logger.info(s"Storing synchronizer connection config for $successorPsid")
-          val predecessorDisableAuthorizedStoreDispatching = synchronizerConnectionConfigStore
-            .get(currentPsid)
-            .exists(_.config.disableAuthorizedStoreDispatching)
-          synchronizerConnectionConfigStore
-            .put(
-              request.successorConfig.copy(disableAuthorizedStoreDispatching =
-                request.successorConfig.disableAuthorizedStoreDispatching ||
-                  predecessorDisableAuthorizedStoreDispatching
-              ),
-              SynchronizerConnectionConfigStore.Active,
-              KnownPhysicalSynchronizerId(successorPsid),
-              Some(
-                SynchronizerPredecessor(
-                  currentPsid,
-                  request.upgradeTime,
-                  isLateUpgrade = true,
-                )
-              ),
-            )
-            .leftMap(err =>
-              LsuError.Internal
-                .Error(s"Unable to store connection config for $successorPsid: $err"): LsuError
-            )
-
-        case Right(foundConfig) =>
-          logger.info(s"Marking synchronizer connection $successorPsid as active")
-          synchronizerConnectionConfigStore
-            .setStatus(
-              request.successorConfig.synchronizerAlias,
-              foundConfig.configuredPsid,
-              SynchronizerConnectionConfigStore.Active,
-            )
-            .leftMap(err =>
-              LsuError.Internal.Error(
-                s"Unable to mark successor synchronizer $successorPsid as active: $err"
-              ): LsuError
-            )
-      }
 
       _ = metrics.setLsuStatus(
         ParticipantMetrics.LsuStatus.LsuDone,
@@ -1258,7 +1303,7 @@ object LogicalSynchronizerUpgrade {
         elc: ErrorLoggingContext
     ): Either[LsuError, Unit] =
       Either.cond(
-        config.synchronizerAlias == alias,
+        config.synchronizerAlias === alias,
         (),
         LsuError.MalformedRequest.Error(
           s"synchronizer alias $alias is not compatible with the alias in the configuration (${config.synchronizerAlias})"

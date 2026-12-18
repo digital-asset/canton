@@ -25,60 +25,90 @@ import com.digitalasset.canton.metrics.*
 import com.digitalasset.canton.networking.grpc.GrpcError
 import com.digitalasset.canton.platform.apiserver.client.RichTrafficServiceClient
 import com.digitalasset.canton.platform.apiserver.services.metrics.TrafficEnforcementMetrics
-import com.digitalasset.canton.platform.config.TrafficEnforcementServerConfig
+import com.digitalasset.canton.platform.config.{TopUpConfig, TrafficEnforcementServerConfig}
 import com.digitalasset.canton.tea.TrafficEnforcementErrors
+import com.digitalasset.canton.tea.v1.CheckEstimatedCostRequest.CoveredBy.AvailableBalance
 import com.digitalasset.canton.tea.v1.RegisterSubmissionRequest.ChargedAccount
+import com.digitalasset.canton.tea.v1.RegisterSubmissionRequest.ChargedAccount.CoveredBy
 import com.digitalasset.canton.tea.v1.{
-  GetAccountRequest,
+  AvailableBalanceCheck,
+  CheckEstimatedCostRequest,
+  CreateRoutingBudgetRequest,
+  FromRoutingBudget,
   RegisterSubmissionRequest,
+  ReleaseRoutingBudgetRequest,
   ReleaseSubmissionRequest,
+  TransactionExercise,
 }
 import com.digitalasset.canton.tracing.Spanning.SpanWrapper
 import com.digitalasset.canton.tracing.{Spanning, TraceContext}
 import com.digitalasset.canton.util.ShowUtil.*
 import com.digitalasset.daml.lf.data.Ref
+import com.digitalasset.nonempty.NonEmpty
 import io.opentelemetry.api.trace.Tracer
 
+import java.util.UUID
 import scala.concurrent.ExecutionContext
 import scala.util.control.NonFatal
 
 trait TrafficEnforcementBackend {
 
-  /** Stores the account to charge and checks if its balance covers `trafficCost` when enforced and
-    * `checkBalance` is set. Called just before sending the confirmation request. TEA errors return
-    * as `Left`, not failed futures.
+  /** Stores the account to charge and reserves `trafficCost` until `maxSequencingTime` plus a
+    * margin. When enforcement is enabled, TEA checks that the available balance covers the cost. If
+    * the submission has a routing budget, TEA moves the cost out of that budget instead. Called
+    * just before sending the confirmation request. TEA errors return as `Left`, not failed futures.
     *
-    * Returns once TEA has stored the correlation, so the caller can release it. Returns `None` if
-    * we let the submission through after a TEA failure, or if the response has no valid
-    * `registered_at`. In either case, we have no correlation to release.
+    * Returns the registration id once TEA has stored the correlation, so the caller can release it.
+    * Also returns it if we let the submission through after a failure where TEA might have stored
+    * it. Returns `None` if we let the submission through after TEA refused the registration.
     */
   def registerSubmission(
       info: SubmissionAccountingInfo,
       trafficCost: Long,
+      maxSequencingTime: CantonTimestamp,
+      exercisesO: Option[SubmittedExercises],
   )(implicit
       traceContext: TraceContext
-  ): EitherT[FutureUnlessShutdown, RpcError, Option[CantonTimestamp]]
+  ): EitherT[FutureUnlessShutdown, RpcError, Option[UUID]]
 
-  /** Deletes the correlation stored at `registeredAt`. We only log a warning on failure. */
+  /** Deletes the correlation with this registration id. We only log a warning on failure. */
   def releaseSubmission(
       changeId: ChangeId,
       submissionId: Ref.SubmissionId,
-      registeredAt: CantonTimestamp,
+      registrationId: UUID,
   )(implicit traceContext: TraceContext): FutureUnlessShutdown[Unit]
 
-  /** Checks if the selected account's balance covers the total estimated cost, scaled using
-    * [[scaleEstimate]], without storing anything. Used during interactive preparation and before
-    * routing transactions that need reassignments. TEA errors return as `Left`, not failed futures.
+  /** Checks if the selected account's available balance covers the request cost estimate, scaled
+    * using [[scaleEstimate]], without storing anything. Used during interactive preparation. TEA
+    * errors return as `Left`, not failed futures.
     */
   def checkEstimatedCost(
       accounting: SubmissionAccounting,
       estimate: CostEstimateWithReassignments,
+      exercisesO: Option[SubmittedExercises],
   )(implicit
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, RpcError, Unit]
 
-  /** Whether we need to check the balance in [[checkEstimatedCost]]. If not, callers can skip
-    * estimation.
+  /** Checks that the selected account's available balance covers the scaled request cost estimate
+    * and reserves that amount for the transaction and its reassignments. Returns the routing budget
+    * id so the caller can release any unused amount.
+    */
+  def reserveRoutingBudget(
+      accounting: SubmissionAccounting,
+      estimate: CostEstimateWithReassignments,
+      exercisesO: Option[SubmittedExercises],
+  )(implicit
+      traceContext: TraceContext
+  ): EitherT[FutureUnlessShutdown, RpcError, UUID]
+
+  /** Deletes what's left of the routing budget. We only log a warning on failure. */
+  def releaseRoutingBudget(budgetId: UUID)(implicit
+      traceContext: TraceContext
+  ): FutureUnlessShutdown[Unit]
+
+  /** Whether we need to check the balance in [[checkEstimatedCost]] and [[reserveRoutingBudget]].
+    * If not, callers can skip estimation.
     */
   def checksBalance(accounting: SubmissionAccounting): Boolean =
     enforceCostOnSubmissions && (accounting.selection match {
@@ -100,9 +130,9 @@ trait TrafficEnforcementBackend {
   * submission requests in the Phase 1 of the Canton protocol.
   *
   * @param enforceCostOnSubmissions
-  *   Whether to check the account balance when registering a submission. When disabled, or when the
-  *   submission's `checkBalance` is false, the submission is still registered, just without a
-  *   balance check.
+  *   Whether to enforce traffic limits when registering a submission. When enabled, TEA checks the
+  *   available balance or uses the submission's routing budget. When disabled, we still register
+  *   the submission without either check.
   * @param rejectMultiPartySubmissions
   *   Whether to reject submissions without an account whose actAs has more than one party (or
   *   none), instead of registering them with a no-account marker.
@@ -112,6 +142,10 @@ trait TrafficEnforcementBackend {
   *   No-account marker writes are always best effort.
   * @param estimateMultiplier
   *   Scales estimated costs before they're checked or returned to clients.
+  * @param selfFundedPurchases
+  *   Whether a transaction can pay for itself with the traffic it credits to the account. If TEA
+  *   rejects a request for insufficient balance, we retry it with the transaction's exercises so
+  *   TEA can take those credits into account.
   * @param trafficServiceClient
   *   The traffic service client used to communicate with the traffic enforcement server.
   */
@@ -120,6 +154,7 @@ class TrafficEnforcementBackendImpl(
     rejectMultiPartySubmissions: Boolean,
     allowSubmissionsOnDegradation: Boolean,
     estimateMultiplier: PositiveDouble,
+    selfFundedPurchases: Boolean,
     override val trafficServiceClient: RichTrafficServiceClient,
     override val adminParty: LfPartyId,
     metrics: TrafficEnforcementMetrics,
@@ -134,21 +169,21 @@ class TrafficEnforcementBackendImpl(
   override def registerSubmission(
       info: SubmissionAccountingInfo,
       trafficCost: Long,
+      maxSequencingTime: CantonTimestamp,
+      exercisesO: Option[SubmittedExercises],
   )(implicit
       traceContext: TraceContext
-  ): EitherT[FutureUnlessShutdown, RpcError, Option[CantonTimestamp]] = {
+  ): EitherT[FutureUnlessShutdown, RpcError, Option[UUID]] = {
     implicit val errorLoggingContext: ErrorLoggingContext =
       ErrorLoggingContext.fromTracedLogger(logger)
     metrics.enforcementCheckDuration.timeEitherFUSWithLabels(
       withSpan(TrafficEnforcementBackend.RegisterSubmissionSpanName) { spanTraceContext => span =>
-        register(info, trafficCost, span)(spanTraceContext, errorLoggingContext)
+        register(info, trafficCost, maxSequencingTime, exercisesO, span)(
+          spanTraceContext,
+          errorLoggingContext,
+        )
       },
-      labelMapping = {
-        // Redacted statuses decode without an error id, so we label all internal failures the same.
-        case Left(e) if e.code.category.redactDetails => TrafficEnforcementOutcome.Failed
-        case Left(e) => e.code.id
-        case Right(_) => "success"
-      },
+      labelMapping = TrafficEnforcementBackend.labelMapping,
       failedStatus = TrafficEnforcementOutcome.Failed,
     )
   }
@@ -156,26 +191,40 @@ class TrafficEnforcementBackendImpl(
   private def register(
       info: SubmissionAccountingInfo,
       trafficCost: Long,
+      maxSequencingTime: CantonTimestamp,
+      exercisesO: Option[SubmittedExercises],
       span: SpanWrapper,
   )(implicit
       traceContext: TraceContext,
       errorLoggingContext: ErrorLoggingContext,
-  ): EitherT[FutureUnlessShutdown, RpcError, Option[CantonTimestamp]] = {
+  ): EitherT[FutureUnlessShutdown, RpcError, Option[UUID]] = {
+    val registrationId = UUID.randomUUID()
     logger.debug(
-      s"Registering submission ${info.submissionId} with ${info.accounting.selection}, checkBalance: ${info.accounting.checkBalance}, trafficCost: $trafficCost"
+      s"Registering submission ${info.submissionId} (registration $registrationId) with ${info.accounting.selection}, routingBudget: ${info.accounting.routingBudget}, trafficCost: $trafficCost, maxSequencingTime: $maxSequencingTime"
     )
     def send(
         accountId: Option[String],
-        requiredBalance: Option[Long],
+        coveredBy: CoveredBy,
         outcome: String,
         reason: Option[String],
-    ): EitherT[FutureUnlessShutdown, RpcError, Option[CantonTimestamp]] =
+    ): EitherT[FutureUnlessShutdown, RpcError, Option[UUID]] =
       sendRegistration(
+        info,
+        registrationId,
         RegisterSubmissionRequest(
           changeIdHash = info.changeId.hash.toHexString,
           submissionId = info.submissionId,
-          account = accountId.map(ChargedAccount(_, requiredBalance)),
+          account = accountId.map(
+            ChargedAccount(
+              _,
+              trafficCost,
+              maxSequencingTime = Some(maxSequencingTime.toProtoTimestamp),
+              coveredBy = coveredBy,
+            )
+          ),
+          registrationId = registrationId.toString,
         ),
+        exercisesO,
         span,
         outcome,
         reason,
@@ -183,18 +232,20 @@ class TrafficEnforcementBackendImpl(
 
     def forAccount(
         accountId: String
-    ): EitherT[FutureUnlessShutdown, RpcError, Option[CantonTimestamp]] =
+    ): EitherT[FutureUnlessShutdown, RpcError, Option[UUID]] =
       if (enforceCostOnSubmissions)
         send(
           Some(accountId),
-          Option.when(info.accounting.checkBalance)(trafficCost),
+          info.accounting.routingBudget
+            .map(budgetId => CoveredBy.CheckRoutingBudget(FromRoutingBudget(budgetId.toString)))
+            .getOrElse(CoveredBy.CheckAvailable(AvailableBalanceCheck(Seq.empty))),
           TrafficEnforcementOutcome.Accepted,
           None,
         )
       else
         send(
           Some(accountId),
-          None,
+          CoveredBy.Empty,
           TrafficEnforcementOutcome.Skipped,
           Some(TrafficEnforcementOutcome.EnforcementDisabled),
         )
@@ -208,12 +259,12 @@ class TrafficEnforcementBackendImpl(
         )
         send(
           Some(admin),
-          None,
+          CoveredBy.Empty,
           TrafficEnforcementOutcome.Skipped,
           Some(TrafficEnforcementOutcome.AdminParty),
         )
       case TrafficAccountSelection.NoAccount if rejectMultiPartySubmissions =>
-        EitherT.leftT[FutureUnlessShutdown, Option[CantonTimestamp]](
+        EitherT.leftT[FutureUnlessShutdown, Option[UUID]](
           rejectNoAccount(
             span,
             show"Traffic enforcement rejected submission with non-singleton actAs parties: ${info.changeId.actAs.toSeq}",
@@ -225,7 +276,7 @@ class TrafficEnforcementBackendImpl(
         )
         send(
           None,
-          None,
+          CoveredBy.Empty,
           TrafficEnforcementOutcome.Skipped,
           Some(TrafficEnforcementOutcome.NonSingletonActAs),
         )
@@ -233,35 +284,64 @@ class TrafficEnforcementBackendImpl(
   }
 
   private def sendRegistration(
+      info: SubmissionAccountingInfo,
+      registrationId: UUID,
       request: RegisterSubmissionRequest,
+      exercisesO: Option[SubmittedExercises],
       span: SpanWrapper,
       successOutcome: String,
       successReason: Option[String],
   )(implicit
       traceContext: TraceContext,
       errorLoggingContext: ErrorLoggingContext,
-  ): EitherT[FutureUnlessShutdown, RpcError, Option[CantonTimestamp]] =
-    EitherT(trafficServiceClient.registerSubmission(request).value.map {
-      case Right(response) =>
+  ): EitherT[FutureUnlessShutdown, RpcError, Option[UUID]] =
+    EitherT(trafficServiceClient.registerSubmission(request).value.flatMap {
+      case Right(_) =>
         recordOutcome(span, successOutcome, successReason)
-        // Without a valid time we still succeed, but can't release the correlation later.
-        Right(response.registeredAt.flatMap(CantonTimestamp.fromProtoTimestamp(_).toOption))
-      case Left(grpcError) => registrationFailure(request, grpcError, span)
+        FutureUnlessShutdown.pure(Right(Some(registrationId)))
+      case Left(grpcError) =>
+        registrationFailure(info, registrationId, request, exercisesO, grpcError, span)
     })
 
+  private def creditExercises(
+      exercisesO: Option[SubmittedExercises]
+  )(implicit traceContext: TraceContext): Option[NonEmpty[Seq[TransactionExercise]]] =
+    exercisesO.flatMap { exercises =>
+      exercises.toProto match {
+        case Left(error) =>
+          logger.warn(
+            s"Skipping self-funded purchase retry because exercise serialization failed: $error"
+          )
+          None
+        case Right(proto) => NonEmpty.from(proto)
+      }
+    }
+
   private def registrationFailure(
+      info: SubmissionAccountingInfo,
+      registrationId: UUID,
       request: RegisterSubmissionRequest,
+      exercisesO: Option[SubmittedExercises],
       grpcError: GrpcError,
       span: SpanWrapper,
   )(implicit
       traceContext: TraceContext,
       errorLoggingContext: ErrorLoggingContext,
-  ): Either[RpcError, Option[CantonTimestamp]] = {
+  ): FutureUnlessShutdown[Either[RpcError, Option[UUID]]] = {
     val teaErrorId = grpcError.decodedCantonError.map(_.code.id)
+    val mightBeStored = TrafficEnforcementBackend.outcomeUnknown(grpcError)
+    val degradedRegistration = Option.when(mightBeStored)(registrationId)
 
-    def reject(outcome: String, reason: String): Either[RpcError, Option[CantonTimestamp]] = {
+    def reject(
+        outcome: String,
+        reason: String,
+    ): FutureUnlessShutdown[Either[RpcError, Option[UUID]]] = {
       recordOutcome(span, outcome, Some(reason))
-      Left(RichTrafficServiceClient.normalizeTeaErrorToRpcError(grpcError))
+      val release =
+        if (mightBeStored)
+          releaseSubmission(info.changeId, info.submissionId, registrationId)
+        else FutureUnlessShutdown.unit
+      release.map(_ => Left(RichTrafficServiceClient.normalizeTeaErrorToRpcError(grpcError)))
     }
 
     request.account.map(_.accountId) match {
@@ -276,9 +356,34 @@ class TrafficEnforcementBackendImpl(
           s"Failed to store the no-account marker for submission ${request.submissionId};" +
             " allowing the submission to proceed without it.",
         )
-        Right(None)
+        FutureUnlessShutdown.pure(Right(degradedRegistration))
       case Some(_) if teaErrorId.contains(TrafficEnforcementErrors.InsufficientBalance.id) =>
-        reject(TrafficEnforcementOutcome.Rejected, TrafficEnforcementOutcome.InsufficientBalance)
+        // Resubmit the request with its exercises if self-funded purchases are allowed.
+        Option
+          .when(selfFundedPurchases)(creditExercises(exercisesO))
+          .flatten
+          .fold(
+            reject(
+              TrafficEnforcementOutcome.Rejected,
+              TrafficEnforcementOutcome.InsufficientBalance,
+            )
+          ) { exercises =>
+            logger.debug(
+              s"Registering submission ${request.submissionId} again with its exercises, " +
+                s"since the available balance doesn't cover its cost"
+            )
+            sendRegistration(
+              info = info,
+              registrationId = registrationId,
+              request = request.update(_.account.checkAvailable.exercises := exercises),
+              exercisesO = None,
+              span = span,
+              successOutcome = TrafficEnforcementOutcome.Accepted,
+              successReason = Some(TrafficEnforcementOutcome.SelfFundedPurchase),
+            ).value
+          }
+      case Some(_) if teaErrorId.contains(TrafficEnforcementErrors.OverdraftLimitExceeded.id) =>
+        reject(TrafficEnforcementOutcome.Rejected, TrafficEnforcementOutcome.OverdraftLimitExceeded)
       case Some(accountId)
           if TrafficEnforcementBackend.allowsSubmissionOnLookupFailure(
             allowSubmissionsOnDegradation,
@@ -291,7 +396,7 @@ class TrafficEnforcementBackendImpl(
           s"Traffic enforcement submission registration failed for account $accountId;" +
             " degrading and allowing the submission to proceed without a balance check.",
         )
-        Right(None)
+        FutureUnlessShutdown.pure(Right(degradedRegistration))
       case Some(_) =>
         span.recordException(grpcError.asRuntimeException)
         reject(TrafficEnforcementOutcome.Failed, TrafficEnforcementOutcome.LookupFailed)
@@ -301,29 +406,41 @@ class TrafficEnforcementBackendImpl(
   override def releaseSubmission(
       changeId: ChangeId,
       submissionId: Ref.SubmissionId,
-      registeredAt: CantonTimestamp,
-  )(implicit traceContext: TraceContext): FutureUnlessShutdown[Unit] = {
-    val failureMessage =
-      s"Failed to release the traffic correlation of submission $submissionId; it stays until pruned."
-    trafficServiceClient
-      .releaseSubmission(
+      registrationId: UUID,
+  )(implicit traceContext: TraceContext): FutureUnlessShutdown[Unit] =
+    warnOnReleaseFailure(
+      s"Failed to release the traffic correlation of submission $submissionId (registration $registrationId); it stays until pruned."
+    )(
+      trafficServiceClient.releaseSubmission(
         ReleaseSubmissionRequest(
           changeIdHash = changeId.hash.toHexString,
           submissionId = submissionId,
-          registeredAt = Some(registeredAt.toProtoTimestamp),
+          registrationId = registrationId.toString,
         )
       )
-      .value
-      .map {
-        case Right(_) => ()
-        case Left(grpcError) => logger.warn(s"$failureMessage\n$grpcError")
-      }
-      // We catch release failures so the caller still gets the original send error.
+    )
+
+  override def releaseRoutingBudget(budgetId: UUID)(implicit
+      traceContext: TraceContext
+  ): FutureUnlessShutdown[Unit] =
+    warnOnReleaseFailure(
+      s"Failed to release routing budget $budgetId; it stops counting when it expires."
+    )(trafficServiceClient.releaseRoutingBudget(ReleaseRoutingBudgetRequest(budgetId.toString)))
+
+  /** A failed or aborted release must not hide the original submission result. */
+  private def warnOnReleaseFailure[A](failureMessage: String)(
+      release: EitherT[FutureUnlessShutdown, GrpcError, A]
+  )(implicit traceContext: TraceContext): FutureUnlessShutdown[Unit] =
+    release
+      .fold(
+        grpcError => logger.warn(s"$failureMessage\n$grpcError"),
+        _ => (),
+      )
       .recover { case NonFatal(e) =>
         logger.warn(failureMessage, e)
         UnlessShutdown.unit
       }
-  }
+      .transformOnShutdown(())
 
   private def degrade(
       span: SpanWrapper,
@@ -339,23 +456,39 @@ class TrafficEnforcementBackendImpl(
   override def checkEstimatedCost(
       accounting: SubmissionAccounting,
       estimate: CostEstimateWithReassignments,
+      exercisesO: Option[SubmittedExercises],
   )(implicit
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, RpcError, Unit] = {
     implicit val errorLoggingContext: ErrorLoggingContext =
       ErrorLoggingContext.fromTracedLogger(logger)
+    val trafficCost = scaleEstimate(estimate.requestTotal.value)
     metrics.enforcementCheckDuration.timeEitherFUSWithLabels(
-      withSpan(TrafficEnforcementBackend.CheckEstimatedCostSpanName) { spanTraceContext => span =>
-        decide(accounting, scaleEstimate(estimate.total.value), span)(
-          spanTraceContext,
-          errorLoggingContext,
-        )
+      withSpan(TrafficEnforcementBackend.CheckEstimatedCostSpanName) {
+        implicit traceContext => span =>
+          runBalanceCheck(accounting, exercisesO, span, new CheckEstimate(trafficCost))
       },
-      labelMapping = {
-        case Left(e) if e.code.category.redactDetails => TrafficEnforcementOutcome.Failed
-        case Left(e) => e.code.id
-        case Right(_) => "success"
+      labelMapping = TrafficEnforcementBackend.labelMapping,
+      failedStatus = TrafficEnforcementOutcome.Failed,
+    )
+  }
+
+  override def reserveRoutingBudget(
+      accounting: SubmissionAccounting,
+      estimate: CostEstimateWithReassignments,
+      exercisesO: Option[SubmittedExercises],
+  )(implicit
+      traceContext: TraceContext
+  ): EitherT[FutureUnlessShutdown, RpcError, UUID] = {
+    implicit val errorLoggingContext: ErrorLoggingContext =
+      ErrorLoggingContext.fromTracedLogger(logger)
+    val operation = new ReserveBudget(scaleEstimate(estimate.requestTotal.value))
+    metrics.enforcementCheckDuration.timeEitherFUSWithLabels(
+      withSpan(TrafficEnforcementBackend.ReserveRoutingBudgetSpanName) {
+        implicit traceContext => span =>
+          runBalanceCheck(accounting, exercisesO, span, operation).map(_ => operation.budgetId)
       },
+      labelMapping = TrafficEnforcementBackend.labelMapping,
       failedStatus = TrafficEnforcementOutcome.Failed,
     )
   }
@@ -367,17 +500,85 @@ class TrafficEnforcementBackendImpl(
       .min(BigDecimal(Long.MaxValue))
       .toLong
 
-  private def decide(
+  private sealed trait BalanceCheck {
+    def amount: Long
+    def description: String
+
+    def send(accountId: String, check: AvailableBalanceCheck)(implicit
+        traceContext: TraceContext
+    ): EitherT[FutureUnlessShutdown, GrpcError, Unit]
+
+    def beforeReject(error: GrpcError)(implicit
+        traceContext: TraceContext
+    ): FutureUnlessShutdown[Unit]
+  }
+
+  private final class CheckEstimate(override val amount: Long) extends BalanceCheck {
+    override val description: String = "check of the estimated cost"
+
+    override def send(accountId: String, check: AvailableBalanceCheck)(implicit
+        traceContext: TraceContext
+    ): EitherT[FutureUnlessShutdown, GrpcError, Unit] =
+      trafficServiceClient
+        .checkEstimatedCost(CheckEstimatedCostRequest(accountId, amount, AvailableBalance(check)))
+        .map(_ => ())
+
+    override def beforeReject(error: GrpcError)(implicit
+        traceContext: TraceContext
+    ): FutureUnlessShutdown[Unit] = FutureUnlessShutdown.unit
+  }
+
+  private final class ReserveBudget(override val amount: Long) extends BalanceCheck {
+    val budgetId: UUID = UUID.randomUUID()
+
+    override val description: String = s"creation of routing budget $budgetId"
+
+    override def send(accountId: String, check: AvailableBalanceCheck)(implicit
+        traceContext: TraceContext
+    ): EitherT[FutureUnlessShutdown, GrpcError, Unit] =
+      trafficServiceClient
+        .createRoutingBudget(
+          CreateRoutingBudgetRequest(
+            budgetId = budgetId.toString,
+            accountId = accountId,
+            amount = amount,
+            coveredBy = CreateRoutingBudgetRequest.CoveredBy.AvailableBalance(check),
+          )
+        )
+        .map(_ => ())
+
+    /** We release the budget if TEA might have created it before the request failed. */
+    override def beforeReject(error: GrpcError)(implicit
+        traceContext: TraceContext
+    ): FutureUnlessShutdown[Unit] =
+      if (TrafficEnforcementBackend.outcomeUnknown(error)) releaseRoutingBudget(budgetId)
+      else FutureUnlessShutdown.unit
+  }
+
+  private def runBalanceCheck(
       accounting: SubmissionAccounting,
-      trafficCost: Long,
+      exercisesO: Option[SubmittedExercises],
       span: SpanWrapper,
+      operation: BalanceCheck,
   )(implicit
       traceContext: TraceContext,
       errorLoggingContext: ErrorLoggingContext,
   ): EitherT[FutureUnlessShutdown, RpcError, Unit] = {
     logger.debug(
-      s"Validating traffic enforcement for ${accounting.selection}, trafficCost: $trafficCost"
+      s"Validating traffic enforcement for ${accounting.selection}, trafficCost: ${operation.amount}"
     )
+    def validateBalance(accountId: String): EitherT[FutureUnlessShutdown, RpcError, Unit] =
+      if (enforceCostOnSubmissions)
+        EitherT(checkBalanceWithRetry(accountId, exercisesO, span, operation))
+      else
+        EitherT.pure(
+          recordOutcome(
+            span,
+            TrafficEnforcementOutcome.Skipped,
+            Some(TrafficEnforcementOutcome.EnforcementDisabled),
+          )
+        )
+
     accounting.selection match {
       case TrafficAccountSelection.AdminFallback(admin) =>
         logger.debug(
@@ -389,10 +590,8 @@ class TrafficEnforcementBackendImpl(
           Some(TrafficEnforcementOutcome.AdminParty),
         )
         EitherT.pure(())
-      case TrafficAccountSelection.Explicit(accountId) =>
-        validateBalance(accountId.unwrap, trafficCost, span)
-      case TrafficAccountSelection.FallbackParty(party) =>
-        validateBalance(party, trafficCost, span)
+      case TrafficAccountSelection.Explicit(accountId) => validateBalance(accountId.unwrap)
+      case TrafficAccountSelection.FallbackParty(party) => validateBalance(party)
       case TrafficAccountSelection.NoAccount if rejectMultiPartySubmissions =>
         EitherT.leftT[FutureUnlessShutdown, Unit](
           rejectNoAccount(
@@ -424,71 +623,99 @@ class TrafficEnforcementBackendImpl(
     TrafficEnforcementErrors.MultiPartySubmissionRejected.Reject(cause)
   }
 
-  private def validateBalance(
+  private def checkBalanceWithRetry(
       accountId: String,
-      trafficCost: Long,
+      exercisesO: Option[SubmittedExercises],
       span: SpanWrapper,
+      operation: BalanceCheck,
   )(implicit
       traceContext: TraceContext,
       errorLoggingContext: ErrorLoggingContext,
-  ): EitherT[FutureUnlessShutdown, RpcError, Unit] =
-    if (!enforceCostOnSubmissions) {
-      recordOutcome(
-        span,
-        TrafficEnforcementOutcome.Skipped,
-        Some(TrafficEnforcementOutcome.EnforcementDisabled),
-      )
-      EitherT.pure(())
-    } else
-      EitherT(
-        trafficServiceClient
-          .getAccount(GetAccountRequest(accountId))
-          .value
-          .map[Either[RpcError, Unit]] {
-            case Right(account) if account.balance >= trafficCost =>
-              recordOutcome(span, TrafficEnforcementOutcome.Accepted)
-              Right(())
-            case Right(account) =>
-              recordOutcome(
-                span,
-                TrafficEnforcementOutcome.Rejected,
-                Some(TrafficEnforcementOutcome.InsufficientBalance),
-              )
-              Left(
-                TrafficEnforcementErrors.InsufficientBalance.EstimateReject(
-                  accountId = accountId,
-                  balance = account.balance,
-                  estimatedCost = trafficCost,
-                )
-              )
-            case Left(grpcError)
-                if TrafficEnforcementBackend.allowsSubmissionOnLookupFailure(
-                  allowSubmissionsOnDegradation,
-                  grpcError,
-                ) =>
-              degrade(
-                span,
-                grpcError,
-                TrafficEnforcementOutcome.LookupUnavailable,
-                s"Traffic enforcement account lookup failed for account $accountId; degrading" +
-                  " and allowing the submission to proceed without a balance check.",
-              )
-              Right(())
-            case Left(grpcError) =>
-              span.recordException(grpcError.asRuntimeException)
-              recordOutcome(
-                span,
-                TrafficEnforcementOutcome.Failed,
-                Some(TrafficEnforcementOutcome.LookupFailed),
-              )
-              Left(RichTrafficServiceClient.normalizeTeaErrorToRpcError(grpcError))
-          }
-      )
+  ): FutureUnlessShutdown[Either[RpcError, Unit]] = {
+    def retryWithCreditsIfApplicable(grpcError: GrpcError) = {
+      val shouldRetryWithCredit = selfFundedPurchases &&
+        grpcError.decodedCantonError.exists(
+          _.code.id == TrafficEnforcementErrors.InsufficientBalance.id
+        )
+
+      Option
+        .when(shouldRetryWithCredit)(creditExercises(exercisesO))
+        .flatten
+        .fold(
+          EitherT.leftT[FutureUnlessShutdown, Option[String]](grpcError)
+        ) { exercises =>
+          logger.debug(
+            s"Retrying the ${operation.description} for account $accountId with the transaction's exercises, since the available balance doesn't cover it"
+          )
+          operation
+            .send(accountId, AvailableBalanceCheck(exercises))
+            .map[Option[String]](_ => Some(TrafficEnforcementOutcome.SelfFundedEstimate))
+        }
+    }
+
+    operation
+      .send(accountId, AvailableBalanceCheck(Seq.empty))
+      .map[Option[String]](_ => None)
+      .leftFlatMap(retryWithCreditsIfApplicable)
+      .value
+      .flatMap {
+        case Right(reason) =>
+          recordOutcome(span, TrafficEnforcementOutcome.Accepted, reason)
+          FutureUnlessShutdown.pure(Right(()))
+        case Left(grpcError) =>
+          handleBalanceCheckFailure(accountId, grpcError, span, operation)
+      }
+  }
+
+  private def handleBalanceCheckFailure(
+      accountId: String,
+      grpcError: GrpcError,
+      span: SpanWrapper,
+      operation: BalanceCheck,
+  )(implicit
+      traceContext: TraceContext,
+      errorLoggingContext: ErrorLoggingContext,
+  ): FutureUnlessShutdown[Either[RpcError, Unit]] = {
+    val teaErrorId = grpcError.decodedCantonError.map(_.code.id)
+
+    def reject(outcome: String, reason: String): FutureUnlessShutdown[Either[RpcError, Unit]] = {
+      recordOutcome(span, outcome, Some(reason))
+      operation
+        .beforeReject(grpcError)
+        .map(_ => Left(RichTrafficServiceClient.normalizeTeaErrorToRpcError(grpcError)))
+    }
+
+    teaErrorId match {
+      case Some(TrafficEnforcementErrors.InsufficientBalance.id) =>
+        reject(
+          TrafficEnforcementOutcome.Rejected,
+          TrafficEnforcementOutcome.InsufficientBalance,
+        )
+      case Some(TrafficEnforcementErrors.OverdraftLimitExceeded.id) =>
+        reject(TrafficEnforcementOutcome.Rejected, TrafficEnforcementOutcome.OverdraftLimitExceeded)
+      case _
+          if TrafficEnforcementBackend.allowsSubmissionOnLookupFailure(
+            allowSubmissionsOnDegradation,
+            grpcError,
+          ) =>
+        degrade(
+          span,
+          grpcError,
+          TrafficEnforcementOutcome.LookupUnavailable,
+          s"Traffic enforcement ${operation.description} failed for account $accountId;" +
+            " degrading and allowing the submission to proceed without a balance check.",
+        )
+        FutureUnlessShutdown.pure(Right(()))
+      case _ =>
+        span.recordException(grpcError.asRuntimeException)
+        reject(TrafficEnforcementOutcome.Failed, TrafficEnforcementOutcome.LookupFailed)
+    }
+  }
 
   private def recordOutcome(
       span: SpanWrapper,
       outcome: String,
-      reason: Option[String] = None,
+      reason: Option[String],
   ): Unit = {
     span.setAttribute(TrafficEnforcementOutcome.OutcomeAttribute, outcome)
     reason.foreach(span.setAttribute(TrafficEnforcementOutcome.ReasonAttribute, _))
@@ -505,6 +732,8 @@ object TrafficEnforcementBackend {
     "TrafficEnforcementBackend.registerSubmission"
   private[command] val CheckEstimatedCostSpanName: String =
     "TrafficEnforcementBackend.checkEstimatedCost"
+  private[command] val ReserveRoutingBudgetSpanName: String =
+    "TrafficEnforcementBackend.reserveRoutingBudget"
 
   /** Let the submission through only when the lookup could not produce an answer, never when the
     * traffic service produced one: a refusal is a deterministic answer, and a client cancellation
@@ -514,21 +743,34 @@ object TrafficEnforcementBackend {
       allowSubmissionsOnDegradation: Boolean,
       error: GrpcError,
   ): Boolean =
-    allowSubmissionsOnDegradation && (error match {
-      case _: GrpcError.GrpcServiceUnavailable => true
-      case _: GrpcError.GrpcServerError => true
+    allowSubmissionsOnDegradation && outcomeUnknown(error) && (error match {
       case gaveUp: GrpcError.GrpcClientGaveUp => !gaveUp.isClientCancellation
-      case _: GrpcError.GrpcClientError => false
-      case _: GrpcError.GrpcRequestRefusedByServer => false
-      case _: GrpcError.GrpcRequestRefusedAlreadyExists => false
+      case _ => true
     })
+
+  /** Whether TEA might have stored the registration or routing budget despite the error. */
+  private[command] def outcomeUnknown(error: GrpcError): Boolean = error match {
+    case _: GrpcError.GrpcServiceUnavailable => true
+    case _: GrpcError.GrpcServerError => true
+    case _: GrpcError.GrpcClientGaveUp => true
+    case _: GrpcError.GrpcClientError => false
+    case _: GrpcError.GrpcRequestRefusedByServer => false
+    case _: GrpcError.GrpcRequestRefusedAlreadyExists => false
+  }
 
   /** A submission correlation stored by TEA that the caller can release. */
   final case class TrafficRegistration(
       changeId: ChangeId,
       submissionId: Ref.SubmissionId,
-      registeredAt: CantonTimestamp,
+      registrationId: UUID,
   )
+
+  def labelMapping[A](result: Either[RpcError, A]): String = result match {
+    // Redacted statuses decode without an error id, so we label all internal failures the same.
+    case Left(e) if e.code.category.redactDetails => TrafficEnforcementOutcome.Failed
+    case Left(e) => e.code.id
+    case Right(_) => "success"
+  }
 
   def registerIfEnabled(
       backendO: Option[TrafficEnforcementBackend],
@@ -536,6 +778,8 @@ object TrafficEnforcementBackend {
       submissionId: Option[Ref.SubmissionId],
       accounting: SubmissionAccounting,
       trafficCost: Long,
+      maxSequencingTime: CantonTimestamp,
+      exercisesO: Option[SubmittedExercises],
   )(implicit
       errorLoggingContext: ErrorLoggingContext,
       ec: ExecutionContext,
@@ -547,10 +791,15 @@ object TrafficEnforcementBackend {
         info <- EitherT.fromEither[FutureUnlessShutdown](
           SubmissionAccountingInfo.create(changeId, submissionId, accounting).leftWiden[RpcError]
         )
-        registeredAt <- backend.registerSubmission(info, trafficCost)(
+        registrationId <- backend.registerSubmission(
+          info,
+          trafficCost,
+          maxSequencingTime,
+          exercisesO,
+        )(
           errorLoggingContext.traceContext
         )
-      } yield registeredAt.map(TrafficRegistration(info.changeId, info.submissionId, _))
+      } yield registrationId.map(TrafficRegistration(info.changeId, info.submissionId, _))
     }
 
   def apply(
@@ -579,11 +828,20 @@ object TrafficEnforcementBackend {
         )
     }
 
+    val selfFundedPurchases = trafficEnforcementServerConfig match {
+      case internal: TrafficEnforcementServerConfig.Internal =>
+        internal.topUp match {
+          case credit: TopUpConfig.DamlCredit => credit.selfFundedPurchases.enabled
+          case TopUpConfig.Disabled => false
+        }
+    }
+
     new TrafficEnforcementBackendImpl(
       enforceCostOnSubmissions,
       rejectMultiPartySubmissions,
       allowSubmissionsOnDegradation,
       estimateMultiplier,
+      selfFundedPurchases,
       trafficServiceClient,
       adminParty,
       metrics,

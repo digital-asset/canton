@@ -1,0 +1,89 @@
+# Runs ordinary tests in 12 buckets and RequiresExternalKms tests in 2 separate
+# buckets, each repeated six times, on non-main refs.
+#
+# How to trigger:
+#   gh workflow run manual_stability_test.yml -R <repository> --ref <branch> -f protocol_version=<pv>
+name: Manual Stability Test
+run-name: ${{ github.workflow }} ${{ inputs.protocol_version }}
+on:
+  workflow_dispatch:
+    inputs:
+      protocol_version:
+        description: Stable protocol version or dev
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  pick_runner:
+    name: Pick runner
+    if: ${{ contains(fromJSON('["DACH-NY/canton", "digital-asset/canton"]'), github.repository) }}
+    runs-on: ubuntu-latest
+    outputs:
+      runner: ${{ steps.pick_runner.outputs.runner }}
+    steps:
+      - name: Reject main branch
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          echo "::error::This workflow cannot run on main. Select a different branch."
+          exit 1
+
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/
+            /scripts/ci/validate_protocol_version.py
+            /community/base/src/main/scala/com/digitalasset/canton/version/ProtocolVersion.scala
+
+      - name: Validate protocol version
+        uses: ./.github/actions/utils/validate_protocol_version
+        with:
+          protocol_version: ${{ inputs.protocol_version }}
+
+      - id: pick_runner
+        uses: ./.github/actions/utils/pick_runner
+
+  compile:
+    name: Compile
+    needs: pick_runner
+    uses: ./.github/workflows/_compile.yml
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+      reset_classes_if_requested: true
+
+  stability_test:
+    name: Manual Stability Test ${{ inputs.protocol_version }}
+    needs: [pick_runner, compile]
+    uses: ./.github/workflows/_stability_test.yml
+    permissions:
+      actions: write
+      contents: read
+      id-token: write
+      issues: write
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+      protocol_version: ${{ inputs.protocol_version }}
+      job_name: manual_stability_test_${{ inputs.protocol_version }}
+
+  stability_test_requires_external_kms:
+    name: Manual Stability Test Requires External KMS ${{ inputs.protocol_version }}
+    needs: [pick_runner, compile]
+    uses: ./.github/workflows/_stability_test.yml
+    permissions:
+      actions: write
+      contents: read
+      id-token: write
+      issues: write
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+      protocol_version: ${{ inputs.protocol_version }}
+      job_name: manual_stability_test_requires_external_kms_${{ inputs.protocol_version }}
+      include_only_requires_external_kms_tests: true

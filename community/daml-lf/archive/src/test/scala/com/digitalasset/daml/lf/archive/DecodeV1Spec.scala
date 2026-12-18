@@ -14,9 +14,11 @@ import org.scalatest.{Inside, OptionValues}
 import org.scalatestplus.scalacheck.ScalaCheckPropertyChecks
 
 import java.nio.file.Paths
+import scala.annotation.nowarn
 import scala.jdk.CollectionConverters.*
 import scala.util.{Failure, Success, Try}
 
+@nowarn("msg=match may not be exhaustive")
 class DecodeV1Spec
     extends AnyWordSpec
     with Matchers
@@ -571,7 +573,7 @@ class DecodeV1Spec
   "decodeModuleRef" should {
     "take a dar with interned IDs" in {
       lazy val ArchivePayload.Lf1(pkgId, dalfProto, minorVersion) =
-        DarReader
+        TestReaders.DarReader
           .assertReadArchiveFromFile(
             Paths.get(getClass.getClassLoader.getResource("DarReaderTest-v115.dar").toURI).toFile
           )

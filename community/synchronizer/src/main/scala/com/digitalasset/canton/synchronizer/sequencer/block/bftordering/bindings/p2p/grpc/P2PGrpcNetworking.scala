@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.bindings.p2p.grpc
 
+import cats.Eq
 import cats.syntax.traverse.*
 import com.daml.tls.TlsClientConfig
 import com.digitalasset.canton.config.RequireTypes.Port
@@ -76,6 +77,7 @@ object P2PGrpcNetworking {
     }
 
     object Id extends PrettyPrintingCompanion[Id] {
+      implicit val eqId: Eq[Id] = Eq.fromUniversalEquals
 
       override protected val pretty: Pretty[Id] =
         prettyOfClassWithName("P2PUrl")(unnamedParam(_.url.doubleQuoted))

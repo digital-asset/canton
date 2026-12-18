@@ -5,6 +5,7 @@ package com.digitalasset.canton.participant.store.db
 
 import cats.data.{EitherT, NonEmptyChain}
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.foldable.*
 import cats.syntax.functor.*
 import cats.syntax.functorFilter.*
@@ -692,7 +693,7 @@ class DbActiveContractStore(
       .groupBy { case (_, cid, _) => cid }
       .flatMap { case (cid, changes) =>
         val sortedChangesByToc = changes.collect {
-          case (toc, _, change) if change.name != ActivenessChangeDetail.unassignment =>
+          case (toc, _, change) if change.name =!= ActivenessChangeDetail.unassignment =>
             ((toc, cid), change)
         }.toList
 
@@ -787,7 +788,7 @@ class DbActiveContractStore(
       retrievedChangesBetween <- retrievedChangesBetweenTmp match {
         case changes @ (_ :+ changeBeforeLast :+ lastChange)
             if changes.sizeIs > maxResultSize.value =>
-          if (lastChange._1 == changeBeforeLast._1) {
+          if (lastChange._1 === changeBeforeLast._1) {
             val sequenceToc = lastChange._1
             val (sequenceTs, sequenceRc) = sequenceToc.toDbPrimitive
             // we will filter for cids higher or equal to this one, so that we ensure we get all changes (activations, deactivations) for this cid
@@ -818,7 +819,7 @@ class DbActiveContractStore(
               ): IndexedSeq[(TimeOfChange, LfContractId, ActivenessChangeDetail)] =
                 changes.take(
                   changes.lastIndexWhere(change =>
-                    change._1 < toc || (change._1 == toc && change._2 < lastCidInSequence)
+                    change._1 < toc || (change._1 === toc && change._2 < lastCidInSequence)
                   ) + 1
                 )
               dropTrailingTime(retrievedChangesBetweenTmp, sequenceToc) ++ changesAtSameToc
@@ -1140,14 +1141,14 @@ class DbActiveContractStore(
           cidsInClause ++ sql" and " ++ tocsClause ++ sql" and change = CAST($change as change_type)")
           .as[(LfContractId, ActivenessChangeDetail, TimeOfChange)]
 
-      val isActivation = change == ChangeType.Activation
+      val isActivation = change === ChangeType.Activation
 
       val warningsF = storage
         .query(query, functionFullName)
         .map(_.toList.mapFilter { case (cid, previousOperationType, toc) =>
           val newOperationType = contractChanges.getOrElse((cid, toc), previousOperationType)
 
-          if (newOperationType == previousOperationType)
+          if (newOperationType === previousOperationType)
             None
           else {
             if (isActivation)

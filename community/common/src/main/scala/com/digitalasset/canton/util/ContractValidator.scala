@@ -5,12 +5,14 @@ package com.digitalasset.canton.util
 
 import cats.data.EitherT
 import cats.implicits.toBifunctorOps
+import cats.syntax.eq.*
 import com.digitalasset.canton.LfPackageId
 import com.digitalasset.canton.crypto.{HashOps, HmacOps}
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.protocol.*
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.EqInstances.*
 import com.digitalasset.canton.util.PackageConsumer.PackageResolver
 import com.digitalasset.canton.version.ProtocolVersionValidation
 import com.digitalasset.daml.lf.data.Ref
@@ -134,7 +136,7 @@ object ContractValidator {
         )
         recomputedSuffix = recomputedUnicum.toContractIdSuffix(contractIdVersion)
         _ <- Either.cond(
-          recomputedSuffix == cantonContractSuffix,
+          recomputedSuffix === cantonContractSuffix,
           (),
           s"Mismatching contract id suffixes. Expected: $recomputedSuffix vs actual: $cantonContractSuffix",
         )

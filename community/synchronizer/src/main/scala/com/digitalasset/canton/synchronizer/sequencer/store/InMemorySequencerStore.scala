@@ -331,8 +331,8 @@ class InMemorySequencerStore(
         deliver.members.contains(
           member
         ) // only if they're a recipient (sender should already be a recipient)
-      case receipt: ReceiptStoreEvent => receipt.sender == member // only if we're the sender
-      case error: DeliverErrorStoreEvent => error.sender == member // only if we're the sender
+      case receipt: ReceiptStoreEvent => receipt.sender === member // only if we're the sender
+      case error: DeliverErrorStoreEvent => error.sender === member // only if we're the sender
     }
 
   /** No implementation as only required for crash recovery */
@@ -399,7 +399,7 @@ class InMemorySequencerStore(
     newValueO match {
       case Some(updatedValue) =>
         EitherT.cond[FutureUnlessShutdown](
-          updatedValue == (ts, latestTopologyClientTimestamp),
+          updatedValue === (ts, latestTopologyClientTimestamp),
           (),
           SaveLowerBoundError.BoundLowerThanExisting(
             updatedValue,
@@ -450,6 +450,23 @@ class InMemorySequencerStore(
   )(implicit traceContext: TraceContext): FutureUnlessShutdown[SequencerPruningStatus] =
     FutureUnlessShutdown.pure(internalStatus(now))
 
+  override def statusOfMembers(now: CantonTimestamp, members: Set[Member])(implicit
+      traceContext: TraceContext
+  ): FutureUnlessShutdown[SequencerPruningStatus] =
+    FutureUnlessShutdown.pure {
+      SequencerPruningStatus(
+        lowerBound = CantonTimestamp.Epoch,
+        now = now,
+        members = memberMap.collect {
+          case (member, registeredMember)
+              if members.contains(member) &&
+                (registeredMember.registeredFrom.exists(_ <= now) ||
+                  memberOnboardedAt.get(member).exists(_ <= now)) =>
+            memberStatusAt(member, registeredMember, now, lastAcknowledged = None)
+        }.toSet,
+      )
+    }
+
   private def internalStatus(
       now: CantonTimestamp
   ): SequencerPruningStatus =
@@ -476,7 +493,7 @@ class InMemorySequencerStore(
   private def lookupExpectedMember(memberId: SequencerMemberId): Member =
     memberMap
       .collectFirst {
-        case (member, registeredMember) if registeredMember.memberId == memberId =>
+        case (member, registeredMember) if registeredMember.memberId === memberId =>
           member
       }
       .getOrElse(sys.error(s"Member id [$memberId] is not registered"))

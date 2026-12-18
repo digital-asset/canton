@@ -31,7 +31,7 @@ final case class ReassignmentDataHelpers(
     // mediatorCryptoClient and sequencerCryptoClient need to be defined for computation of the DeliveredUnassignmentResult
     mediatorCryptoClient: Option[SynchronizerCryptoClient] = None,
     sequencerCryptoClient: Option[SynchronizerCryptoClient] = None,
-    targetTimestamp: Target[CantonTimestamp] = Target(CantonTimestamp.Epoch),
+    submitterTargetTimestamp: Target[CantonTimestamp] = Target(CantonTimestamp.Epoch),
     sourceValidationPackageId: Option[LfPackageId] = None,
     targetValidationPackageId: Option[LfPackageId] = None,
     uuid: UUID = UUID.randomUUID(),
@@ -93,7 +93,7 @@ final case class ReassignmentDataHelpers(
       sourceSynchronizer = sourceSynchronizer,
       sourceMediator = sourceMediator,
       targetSynchronizer = targetSynchronizer,
-      targetTimestamp = targetTimestamp,
+      submitterTargetTimestamp = submitterTargetTimestamp,
     )
 
   def unassignmentData(
@@ -172,7 +172,7 @@ object ReassignmentDataHelpers {
             sourceSynchronizer.unwrap,
           )
       ),
-      targetTimestamp = targetTimestamp,
+      submitterTargetTimestamp = targetTimestamp,
       sourceValidationPackageId = sourceValidationPackageId,
       targetValidationPackageId = targetValidationPackageId,
     )

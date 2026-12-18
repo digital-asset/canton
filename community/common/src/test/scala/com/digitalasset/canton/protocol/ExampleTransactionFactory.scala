@@ -546,7 +546,7 @@ class ExampleTransactionFactory(
     val submittingAdminPartyO =
       Option.when(isRoot)(submitterMetadata.submittingParticipant.adminParty.toLf)
     TransactionViewDecompositionFactory
-      .informeesParticipantsAndThreshold(rootNode, topologySnapshot, submittingAdminPartyO)
+      .nodeInformeesParticipantsAndThreshold(rootNode, topologySnapshot, submittingAdminPartyO)
       .map { case (viewInformeesWithParticipantData, viewThreshold) =>
         val viewInformees = viewInformeesWithParticipantData.fmap(_._2)
         NewView(
@@ -855,7 +855,7 @@ class ExampleTransactionFactory(
     val (rawInformeesWithParticipantData, rawThreshold) =
       Await.result(
         TransactionViewDecompositionFactory
-          .informeesParticipantsAndThreshold(node, topologySnapshot, submittingAdminPartyO)
+          .nodeInformeesParticipantsAndThreshold(node, topologySnapshot, submittingAdminPartyO)
           .failOnShutdownTo(new Exception("Aborted due to shutdown")),
         10.seconds,
       )
@@ -894,7 +894,7 @@ class ExampleTransactionFactory(
       val (rawInformeesWithParticipantData, rawThreshold) =
         Await.result(
           TransactionViewDecompositionFactory
-            .informeesParticipantsAndThreshold(
+            .nodeInformeesParticipantsAndThreshold(
               nodeToMerge,
               topologySnapshot,
               Option.when(isRoot && nodeToMerge == node)(

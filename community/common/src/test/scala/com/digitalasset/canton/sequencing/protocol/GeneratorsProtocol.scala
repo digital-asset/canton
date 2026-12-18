@@ -3,13 +3,12 @@
 
 package com.digitalasset.canton.sequencing.protocol
 
-import com.digitalasset.canton.Generators
-import com.digitalasset.canton.config.CantonRequireTypes.String73
-import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, NonNegativeLong}
-import com.digitalasset.canton.crypto.{AsymmetricEncrypted, Signature}
+import cats.syntax.either.*
+import com.digitalasset.canton.config.CantonRequireTypes.{String68, String73}
+import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, NonNegativeLong, PositiveInt}
+import com.digitalasset.canton.crypto.{AsymmetricEncrypted, Hash, Signature, SymmetricKey}
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.discard.Implicits.DiscardOps
-import com.digitalasset.canton.protocol.ProtocolSymmetricKey
 import com.digitalasset.canton.protocol.messages.{GeneratorsMessages, ProtocolMessage}
 import com.digitalasset.canton.sequencing.channel.{
   ConnectToSequencerChannelRequest,
@@ -21,6 +20,7 @@ import com.digitalasset.canton.sequencing.protocol.channel.{
   SequencerChannelMetadata,
   SequencerChannelSessionKey,
   SequencerChannelSessionKeyAck,
+  SequencerChannelSessionKeyContent,
 }
 import com.digitalasset.canton.sequencing.traffic.TrafficReceipt
 import com.digitalasset.canton.serialization.{
@@ -30,7 +30,8 @@ import com.digitalasset.canton.serialization.{
 import com.digitalasset.canton.topology.MediatorGroup.MediatorGroupIndex
 import com.digitalasset.canton.topology.{GeneratorsTopology, Member, PhysicalSynchronizerId}
 import com.digitalasset.canton.tracing.TraceContext
-import com.digitalasset.canton.version.ProtocolVersion
+import com.digitalasset.canton.version.{ProtocolVersion, ProtocolVersionValidation}
+import com.digitalasset.canton.{Generators, LfLedgerString}
 import com.digitalasset.nonempty.NonEmptyUtil
 import com.google.protobuf.ByteString
 import magnolify.scalacheck.auto.*
@@ -112,7 +113,19 @@ final class GeneratorsProtocol(
       bytes <- Arbitrary.arbitrary[ByteString]
       signatures <- boundedListGen[Signature]
       recipients <- recipientsArb.arbitrary
-    } yield ClosedUncompressedEnvelope.create(bytes, recipients, signatures, protocolVersion)
+      decompressedSize <-
+        if (protocolVersion >= ProtocolVersion.declaredViewDecompressedSize)
+          Arbitrary.arbitrary[NonNegativeInt]
+        else Gen.const(NonNegativeInt.zero)
+    } yield ClosedUncompressedEnvelope
+      .create(
+        bytes,
+        recipients,
+        signatures,
+        decompressedSize,
+        ProtocolVersionValidation.PV(protocolVersion),
+      )
+      .valueOr(err => throw new IllegalStateException(err))
   )
 
   val closedCompressedEnvelopeArb: Arbitrary[ClosedCompressedEnvelope] = Arbitrary(
@@ -160,7 +173,7 @@ final class GeneratorsProtocol(
         closedCompressedEnvelopes <- Generators.nonEmptyListGen[ClosedCompressedEnvelope](
           closedCompressedEnvelopeArb
         )
-        batch = Batch(closedCompressedEnvelopes, protocolVersion),
+        batch = Batch(closedCompressedEnvelopes, protocolVersion)
       } yield SubmissionRequest.tryCreate(
         sender,
         messageId,
@@ -168,15 +181,9 @@ final class GeneratorsProtocol(
         maxSequencingTime,
         aggregationRule,
         submissionCost,
-        SubmissionRequest.protocolVersionRepresentativeFor(protocolVersion).representative,
+        protocolVersion,
       )
     )
-
-  implicit val topologyStateForInitRequestArb: Arbitrary[TopologyStateForInitRequest] = Arbitrary(
-    for {
-      member <- Arbitrary.arbitrary[Member]
-    } yield TopologyStateForInitRequest(member, protocolVersion)
-  )
 
   implicit val subscriptionRequestV2Arb: Arbitrary[SubscriptionRequest] = Arbitrary(
     for {
@@ -186,7 +193,11 @@ final class GeneratorsProtocol(
   )
 
   implicit val sequencerChannelId: Arbitrary[SequencerChannelId] = Arbitrary(
-    Gen.alphaNumStr.filter(_.nonEmpty).map(SequencerChannelId.apply)
+    Arbitrary
+      .arbitrary[LfLedgerString]
+      .filter(_.nonEmpty)
+      .map(String68.tryCreate(_))
+      .map(SequencerChannelId.tryCreate)
   )
 
   implicit val sequencerChannelMetadataArb: Arbitrary[SequencerChannelMetadata] =
@@ -206,15 +217,22 @@ final class GeneratorsProtocol(
   implicit val sequencerChannelConnectedToAllEndpointsArb
       : Arbitrary[SequencerChannelConnectedToAllEndpoints] =
     Arbitrary(
-      SequencerChannelConnectedToAllEndpoints.apply(
-        protocolVersion
-      )
+      Arbitrary
+        .arbitrary[PositiveInt]
+        .map(size => SequencerChannelConnectedToAllEndpoints(size.toNonNegative, protocolVersion))
     )
 
   implicit val sequencerChannelSessionKeyArb: Arbitrary[SequencerChannelSessionKey] =
     Arbitrary(for {
-      encrypted <- Arbitrary.arbitrary[AsymmetricEncrypted[ProtocolSymmetricKey]]
-    } yield SequencerChannelSessionKey.apply(encrypted, protocolVersion))
+      encrypted <- Arbitrary.arbitrary[AsymmetricEncrypted[SequencerChannelSessionKeyContent]]
+      signature <- Arbitrary.arbitrary[Signature]
+    } yield SequencerChannelSessionKey.apply(encrypted, signature, protocolVersion))
+
+  implicit val sequencerChannelSessionKeyContentArb: Arbitrary[SequencerChannelSessionKeyContent] =
+    Arbitrary(for {
+      sessionKey <- Arbitrary.arbitrary[SymmetricKey]
+      contextHash <- Arbitrary.arbitrary[Hash]
+    } yield SequencerChannelSessionKeyContent.apply(sessionKey, contextHash, protocolVersion))
 
   implicit val sequencerChannelSessionKeyAckArb: Arbitrary[SequencerChannelSessionKeyAck] =
     Arbitrary(SequencerChannelSessionKeyAck.apply(protocolVersion))
@@ -242,8 +260,10 @@ final class GeneratorsProtocol(
           byteStringArb.arbitrary.map(
             ConnectToSequencerChannelResponse.Payload(_): ConnectToSequencerChannelResponse.Response
           ),
-          sequencerChannelConnectedToAllEndpointsArb.arbitrary.map(_ =>
-            ConnectToSequencerChannelResponse.Connected
+          sequencerChannelConnectedToAllEndpointsArb.arbitrary.map(
+            ConnectToSequencerChannelResponse.Connected(
+              _
+            ): ConnectToSequencerChannelResponse.Response
           ),
         )
       } yield ConnectToSequencerChannelResponse.apply(

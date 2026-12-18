@@ -260,7 +260,7 @@ final class SemanticTests(testDars: TestDars) extends LedgerTestSuite {
                 ),
                 filtersForAnyParty = None,
                 verbose = false,
-                filtersByContractId = Seq.empty,
+                filtersByContractId = None,
               )
             ),
             transactionShape = TRANSACTION_SHAPE_ACS_DELTA,
@@ -433,7 +433,7 @@ final class SemanticTests(testDars: TestDars) extends LedgerTestSuite {
                 ),
                 filtersForAnyParty = None,
                 verbose = false,
-                filtersByContractId = Seq.empty,
+                filtersByContractId = None,
               )
             ),
             transactionShape = TRANSACTION_SHAPE_ACS_DELTA,

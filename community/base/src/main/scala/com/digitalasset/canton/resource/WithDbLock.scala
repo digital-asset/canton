@@ -9,40 +9,70 @@ import com.digitalasset.canton.concurrent.FutureSupervisor
 import com.digitalasset.canton.config.{DbConfig, DbLockedConnectionConfig, ProcessingTimeout}
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.lifecycle.{CloseContext, FutureUnlessShutdown}
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.logging.{ErrorLoggingContext, NamedLoggerFactory, TracedLogger}
 import com.digitalasset.canton.resource.DbStorage.{DbLockSupport, Profile}
 import com.digitalasset.canton.time.Clock
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.Thereafter.syntax.*
 import com.digitalasset.canton.util.retry
+import pprint.Tree
 import slick.util.AsyncExecutorWithMetrics
 
 import scala.concurrent.ExecutionContext
 
 object WithDbLock {
-  sealed trait WithDbLockError extends Product with Serializable with PrettyPrinting
+  sealed trait WithDbLockError extends Product with Serializable with PrettyPrintingFromCompanion
 
   object WithDbLockError {
     final case class DatabaseConfigurationError(error: String) extends WithDbLockError {
-      override protected def pretty: Pretty[DatabaseConfigurationError] = prettyOfClass(
+      override def prettyCompanion: PrettyPrintingCompanion[DatabaseConfigurationError] =
+        DatabaseConfigurationError
+    }
+
+    object DatabaseConfigurationError extends PrettyPrintingCompanion[DatabaseConfigurationError] {
+      override protected val pretty: Pretty[DatabaseConfigurationError] = prettyOfClass(
         unnamedParam(_.error.unquoted)
       )
     }
 
     final case class ConnectionError(error: DbLockedConnectionError) extends WithDbLockError {
-      override protected def pretty: Pretty[ConnectionError] = prettyOfClass(unnamedParam(_.error))
+      override def prettyCompanion: PrettyPrintingCompanion[ConnectionError] = ConnectionError
+    }
+
+    object ConnectionError extends PrettyPrintingCompanion[ConnectionError] {
+      override protected val pretty: Pretty[ConnectionError] =
+        prettyOfClass(unnamedParam(_.error))
     }
 
     final case class LockAcquisitionError(error: DbLockError) extends WithDbLockError {
-      override protected def pretty: Pretty[LockAcquisitionError] = prettyOfClass(
+      override def prettyCompanion: PrettyPrintingCompanion[LockAcquisitionError] =
+        LockAcquisitionError
+    }
+
+    object LockAcquisitionError extends PrettyPrintingCompanion[LockAcquisitionError] {
+      override protected val pretty: Pretty[LockAcquisitionError] = prettyOfClass(
         unnamedParam(_.error)
       )
     }
 
-    final case class OperationError[A: Pretty](error: A) extends WithDbLockError {
-      override protected def pretty: Pretty[OperationError[A]] = prettyOfClass(
-        unnamedParam(_.error)
+    /** The evidence is kept in a second parameter list (so it is not part of equality) and the
+      * error is rendered through it, so that the companion does not need to know `A`.
+      */
+    final case class OperationError[A](error: A)(implicit prettyA: Pretty[A])
+        extends WithDbLockError {
+      private[WithDbLockError] def errorTree: Tree = prettyA.treeOf(error)
+
+      override def prettyCompanion: PrettyPrintingCompanion[OperationError[?]] = OperationError
+    }
+
+    object OperationError extends PrettyPrintingCompanion[OperationError[?]] {
+      override protected val pretty: Pretty[OperationError[?]] = prettyOfClass(
+        unnamedParam(_.errorTree)
       )
     }
   }

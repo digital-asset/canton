@@ -4,6 +4,7 @@
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.validation
 
 import cats.data.Validated
+import cats.syntax.eq.*
 import cats.syntax.foldable.*
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.BftOrderingIdentifiers.ViewNumber
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.SignedMessage
@@ -66,7 +67,7 @@ class ConsensusCertificateValidator(strongQuorum: Int) {
             )
           else {
             val messagesEpochNumber = byEpochNumber.head1._1
-            if (messagesEpochNumber != epochNumber) {
+            if (messagesEpochNumber =!= epochNumber) {
               invalid(
                 s"${messageName}s have epoch number $messagesEpochNumber but it should be $epochNumber"
               )
@@ -104,7 +105,7 @@ class ConsensusCertificateValidator(strongQuorum: Int) {
 
         val wrongBlockNumbersValidation = {
           val wrongBlockNumbers =
-            messages.map(_.message.blockMetadata.blockNumber).filter(_ != blockNumber).toSet
+            messages.map(_.message.blockMetadata.blockNumber).filter(_ =!= blockNumber).toSet
           if (wrongBlockNumbers.isEmpty) valid
           else
             invalid(
@@ -124,7 +125,7 @@ class ConsensusCertificateValidator(strongQuorum: Int) {
         val hashesValidation = {
           val hash = prePrepare.message.hash
           messages
-            .find(_.message.hash != hash)
+            .find(_.message.hash =!= hash)
             .fold(valid) { msgWithWrongHash =>
               val from = msgWithWrongHash.from
               invalid(

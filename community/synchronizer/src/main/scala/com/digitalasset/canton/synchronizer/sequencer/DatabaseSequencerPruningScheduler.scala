@@ -4,6 +4,7 @@
 package com.digitalasset.canton.synchronizer.sequencer
 
 import cats.data.EitherT
+import cats.syntax.eq.*
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
@@ -100,7 +101,7 @@ private[sequencer] class DatabaseSequencerPruningScheduler(
         // return to the scheduler with an Error logged at info in order to trigger backoff, so we don't
         // hammer the sequencer with back-to-back prune calls. (#15702)
         result <- oldestEventTimestampBeforePruning match {
-          case _ if minTimestamp == retentionTimestamp =>
+          case _ if minTimestamp === retentionTimestamp =>
             EitherT.rightT[FutureUnlessShutdown, Error](Done: ScheduledRunResult)
           case Some(oldestTsBefore) =>
             locateTsAt(

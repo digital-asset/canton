@@ -66,6 +66,7 @@ class DriverKms(
   private def monitor[A](
       operation: String,
       errFn: (String, Boolean) => KmsError,
+      invalidCiphertextErrFn: Option[String => KmsError] = None,
   )(
       driverMethod: => Context => Future[A]
   )(implicit
@@ -76,6 +77,10 @@ class DriverKms(
     val mapErr: Throwable => KmsError = {
       case api.v1.KmsDriverException(cause, retryable) =>
         errFn(ThrowableUtil.messageWithStacktrace(cause), retryable)
+      case api.v1.KmsDriverInvalidCiphertextException(cause) if invalidCiphertextErrFn.nonEmpty =>
+        invalidCiphertextErrFn.fold[KmsError](throw cause)(
+          _(ThrowableUtil.messageWithStacktrace(cause))
+        )
       case ex =>
         throw ex
     }
@@ -288,7 +293,11 @@ class DriverKms(
       tc: TraceContext,
   ): EitherT[FutureUnlessShutdown, KmsError, ByteString190] =
     for {
-      decrypted <- monitor("decrypt-asymmetric", KmsError.KmsDecryptError(keyId, _, _)) {
+      decrypted <- monitor(
+        "decrypt-asymmetric",
+        KmsError.KmsDecryptError(keyId, _, _),
+        invalidCiphertextErrFn = Some(KmsError.KmsInvalidCiphertextError(keyId, _)),
+      ) {
         driver.decryptAsymmetric(
           data.unwrap.toByteArray,
           keyId.unwrap,
@@ -383,7 +392,7 @@ class DriverKms(
     val nextCheckTime = now.add(checkPeriod.unwrap)
     logger.debug(s"Scheduling the next health check at $nextCheckTime")
     FutureUnlessShutdownUtil.doNotAwaitUnlessShutdown(
-      clock.scheduleAtCancelledOnShutdown(
+      clock.scheduleAt(
         checkHealth,
         s"${getClass.getName}: scheduling health check",
         nextCheckTime,

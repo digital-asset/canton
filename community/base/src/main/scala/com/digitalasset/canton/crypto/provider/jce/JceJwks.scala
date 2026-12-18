@@ -4,11 +4,14 @@
 package com.digitalasset.canton.crypto
 
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.crypto.SigningKeySpec
 import com.digitalasset.canton.crypto.provider.jce
+import com.digitalasset.canton.util.EqInstances.eqMLDSAParameterSpec
 import io.circe.Json
 import io.circe.syntax.*
-import org.bouncycastle.jcajce.interfaces.EdDSAPublicKey
+import org.bouncycastle.jcajce.interfaces.{EdDSAPublicKey, MLDSAPublicKey}
+import org.bouncycastle.jcajce.spec.MLDSAParameterSpec
 import org.bouncycastle.util.BigIntegers
 
 import java.nio.charset.StandardCharsets.UTF_8
@@ -27,7 +30,7 @@ object JceJwks {
         .leftMap(err => JwksError.JceJavaKeyConversionError(err))
 
       additionalAttributes <- jwkFactory.additionalAttributes(javaPublicKey)
-      thumbprintAttributes = additionalAttributes + ("kty" -> Json.fromString(jwkFactory.kty.value))
+      thumbprintAttributes = additionalAttributes ++ jwkFactory.thumbprintAttributes
 
       jwk = Jwk(
         kid = thumbprint(thumbprintAttributes),
@@ -50,6 +53,11 @@ object JceJwks {
 
     /** Retrieve the required attributes to encode the public key. */
     def additionalAttributes(javaPublicKey: JavaPublicKey): Either[JwksError, Map[String, Json]]
+
+    /** The members that make up the RFC 7638 thumbprint. By default `kty` (plus the key
+      * parameters), AKP keys additionally require `alg`.
+      */
+    def thumbprintAttributes: Map[String, Json] = Map("kty" -> Json.fromString(kty.value))
   }
 
   private[crypto] object JwkFactory {
@@ -58,7 +66,7 @@ object JceJwks {
       case SigningKeySpec.EcP384 => Right(JwkFactory.EcP384)
       case SigningKeySpec.EcCurve25519 => Right(JwkFactory.EcCurve25519)
       case SigningKeySpec.EcSecp256k1 => Right(JwkFactory.EcSecp256k1)
-      case other => Left(JwksError.UnsupportedKeySpec(other))
+      case SigningKeySpec.MlDsa65 => Right(JwkFactory.MlDsa65)
     }
 
     case object EcP256 extends JwkFactory {
@@ -165,6 +173,34 @@ object JceJwks {
             JwksError.KeyParameterExtractionError("EcSecp256k1: Expecting ECPublicKey")
           )
       }
+    }
+
+    /** ML-DSA-65-based JWKs as defined in <https://datatracker.ietf.org/doc/html/rfc9964> */
+    case object MlDsa65 extends JwkFactory {
+      private val publicKeySize = 1952
+
+      override def kty = Jwk.Kty.AKP
+      override def alg = Jwk.Alg.MlDsa65
+
+      override def additionalAttributes(javaPublicKey: JavaPublicKey) = javaPublicKey match {
+        case mldsa: MLDSAPublicKey if mldsa.getParameterSpec === MLDSAParameterSpec.ml_dsa_65 =>
+          val raw = mldsa.getPublicData
+          Either.cond(
+            raw.length === publicKeySize,
+            Map("pub" -> Json.fromString(base64Url(raw))),
+            JwksError.KeyParameterExtractionError(
+              s"MlDsa65: Expecting a $publicKeySize byte public key but got ${raw.length}"
+            ),
+          )
+
+        case _ =>
+          Left(JwksError.KeyParameterExtractionError("MlDsa65: Expecting MLDSAPublicKey"))
+      }
+
+      override def thumbprintAttributes = Map(
+        "kty" -> Json.fromString(kty.value),
+        "alg" -> Json.fromString(alg.value),
+      )
     }
   }
 

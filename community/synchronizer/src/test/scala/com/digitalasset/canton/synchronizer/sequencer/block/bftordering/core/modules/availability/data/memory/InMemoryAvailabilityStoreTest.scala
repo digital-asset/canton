@@ -3,13 +3,16 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.availability.data.memory
 
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.bindings.pekko.PekkoModuleSystem
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.availability.data.{
-  AvailabilityStore,
-  AvailabilityStoreTest,
-}
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.availability.data.AvailabilityStoreTest
+import com.digitalasset.canton.version.ProtocolVersion
 
 class InMemoryAvailabilityStoreTest extends AvailabilityStoreTest {
-  override def createStore(): AvailabilityStore[PekkoModuleSystem.PekkoEnv] =
-    new InMemoryAvailabilityStore()
+  "InMemoryAvailabilityStore" should {
+    ProtocolVersion.supported.foreach { protocolVersion =>
+      behave like availabilityStore(
+        () => new InMemoryAvailabilityStore(),
+        protocolVersion = protocolVersion,
+      )
+    }
+  }
 }

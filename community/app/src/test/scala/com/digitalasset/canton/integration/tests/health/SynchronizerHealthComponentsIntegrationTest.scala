@@ -18,9 +18,11 @@ import com.digitalasset.canton.sequencing.client.SequencerClient
 /** Checks that the participant status report contains one health component entry per component type
   * and connected synchronizer (labeled with the physical synchronizer id).
   */
-sealed trait SynchronizerHealthComponentsIntegrationTest
+final class SynchronizerHealthComponentsIntegrationTestPostgres
     extends CommunityIntegrationTest
     with SharedEnvironment {
+
+  registerPlugin(new UsePostgres(loggerFactory))
 
   override lazy val environmentDefinition: EnvironmentDefinition =
     EnvironmentDefinition.P1_S1M1_S1M1
@@ -210,12 +212,4 @@ sealed trait SynchronizerHealthComponentsIntegrationTest
       labeledComponents(status) shouldBe empty
     }
   }
-}
-
-final class SynchronizerHealthComponentsIntegrationTestDefault
-    extends SynchronizerHealthComponentsIntegrationTest
-
-final class SynchronizerHealthComponentsIntegrationTestPostgres
-    extends SynchronizerHealthComponentsIntegrationTest {
-  registerPlugin(new UsePostgres(loggerFactory))
 }

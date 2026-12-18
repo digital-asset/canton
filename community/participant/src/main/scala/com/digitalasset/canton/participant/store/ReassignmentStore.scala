@@ -4,6 +4,7 @@
 package com.digitalasset.canton.participant.store
 
 import cats.data.EitherT
+import cats.syntax.eq.*
 import cats.syntax.functor.*
 import com.digitalasset.canton.LfPartyId
 import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
@@ -37,6 +38,7 @@ import com.digitalasset.canton.platform.indexer.parallel.ReassignmentOffsetPersi
 import com.digitalasset.canton.protocol.{LfContractId, ReassignmentId}
 import com.digitalasset.canton.topology.{ParticipantId, SynchronizerId}
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.EqInstances.eqLedgerParticipantId
 import com.digitalasset.canton.util.FutureInstances.*
 import com.digitalasset.canton.util.ReassignmentTag.{Source, Target}
 import com.digitalasset.canton.util.{CheckedT, EitherTUtil, MonadUtil}
@@ -202,7 +204,7 @@ object ReassignmentStore {
                   party,
                   participant,
                   AuthorizationEvent.Revoked,
-                ) if participant == participantId.toLf =>
+                ) if participant === participantId.toLf =>
               PartyOffboardingData(
                 offset,
                 topologyTransaction.effectiveTime,

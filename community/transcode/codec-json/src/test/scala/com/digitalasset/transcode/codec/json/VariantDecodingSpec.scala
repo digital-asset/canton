@@ -6,13 +6,11 @@ package com.digitalasset.transcode.codec.json
 import com.digitalasset.transcode.schema.*
 import com.digitalasset.transcode.utils.codecspec.CodecCommonSpec
 import com.digitalasset.transcode.{Codec, IncorrectVariantRepresentationException}
-import ujson.Value
-import ujson.Value.InvalidData
-import zio.*
-import zio.test.*
-import zio.test.Assertion.*
+import io.circe.{Json, JsonNumber}
 
-object VariantDecodingSpec extends CodecCommonSpec[Value]:
+import scala.language.implicitConversions
+
+class VariantDecodingSpec extends CodecCommonSpec[Json]:
   override val schemaProcessor = JsonCodec()
   val codec = schemaProcessor.constructor(
     Identifier.fromString("aa:aa:aa"),
@@ -25,106 +23,45 @@ object VariantDecodingSpec extends CodecCommonSpec[Value]:
     ),
   )
 
-  override def spec =
-    suite("Variant decoding in JsonCodec")(
-      test("correct example") {
-        val value = ujson.Obj("tag" -> "case1", "value" -> ujson.Str("value1"))
-        assert(
-          decode(
-            value,
-            codec,
-          )
-        )(equalTo(DynamicValue.Variant(0, DynamicValue.Text("value1"))))
-      },
-      test("incorrect tag field name in variant") {
-        val value = ujson.Obj("tagi" -> "case1", "value" -> ujson.Str("value1"))
-        assertZIO(
-          ZIO
-            .attempt(
-              decode(
-                value,
-                codec,
-              )
-            )
-            .exit
-        )(
-          fails(
-            isSubtype[IncorrectVariantRepresentationException](hasMessage(containsString("tag")))
-          )
-        )
-      },
-      test("missing tag field name in variant") {
-        val value = ujson.Obj("value" -> ujson.Str("value1"))
-        assertZIO(
-          ZIO
-            .attempt(
-              decode(
-                value,
-                codec,
-              )
-            )
-            .exit
-        )(
-          fails(
-            isSubtype[IncorrectVariantRepresentationException](hasMessage(containsString("value")))
-          )
-        )
-      },
-      test("wrong tag field value in variant") {
-        val value = ujson.Obj("tag" -> "casa", "value" -> ujson.Str("value1"))
-        assertZIO(
-          ZIO
-            .attempt(
-              decode(
-                value,
-                codec,
-              )
-            )
-            .exit
-        )(
-          fails(
-            isSubtype[IncorrectVariantRepresentationException](hasMessage(containsString("casa")))
-          )
-        )
-      },
-      test("missing value field in variant") {
-        val value = ujson.Obj("tag" -> "case1")
-        assertZIO(
-          ZIO
-            .attempt(
-              decode(
-                value,
-                codec,
-              )
-            )
-            .exit
-        )(
-          fails(
-            isSubtype[IncorrectVariantRepresentationException](hasMessage(containsString("value")))
-          )
-        )
-      },
-      // This case where which is not handled specifically by JsonCodec,
-      // It fails with ujson.InvalidData exception
-      test("incorrect value field name in variant") {
-        val value = ujson.Obj("tag" -> "case1", "value" -> ujson.Num(15.5))
-        assertZIO(
-          ZIO
-            .attempt(
-              decode(
-                value,
-                codec,
-              )
-            )
-            .exit
-        )(fails(isSubtype[InvalidData](anything)))
-      },
-    )
+  private def variant(fields: (String, Json)*): Json = Json.obj(fields*)
+  private def str(s: String): Json = Json.fromString(s)
+
+  "Variant decoding in JsonCodec" - {
+    "correct example" in {
+      val value = variant("tag" -> str("case1"), "value" -> str("value1"))
+      val expected = DynamicValue.Variant(0, DynamicValue.Text("value1"))
+      assertSameDynamicValue("decoding", decode(value, codec), expected)
+    }
+    "incorrect tag field name in variant" in {
+      val value = variant("tagi" -> str("case1"), "value" -> str("value1"))
+      val exception = intercept[IncorrectVariantRepresentationException](decode(value, codec))
+      exception.getMessage should include("tag")
+    }
+    "missing tag field name in variant" in {
+      val value = variant("value" -> str("value1"))
+      val exception = intercept[IncorrectVariantRepresentationException](decode(value, codec))
+      exception.getMessage should include("value")
+    }
+    "wrong tag field value in variant" in {
+      val value = variant("tag" -> str("casa"), "value" -> str("value1"))
+      val exception = intercept[IncorrectVariantRepresentationException](decode(value, codec))
+      exception.getMessage should include("casa")
+    }
+    "missing value field in variant" in {
+      val value = variant("tag" -> str("case1"))
+      val exception = intercept[IncorrectVariantRepresentationException](decode(value, codec))
+      exception.getMessage should include("value")
+    }
+    // JsonCodec does not check this case itself; the number is rejected by the text codec
+    "wrong value type in variant" in {
+      val number = Json.fromJsonNumber(JsonNumber.fromDecimalStringUnsafe("15.5"))
+      val value = variant("tag" -> str("case1"), "value" -> number)
+      assertThrows[JsonTypeMismatchException](decode(value, codec))
+    }
+  }
 
   def decode[T](
-      value: Value,
+      value: Json,
       codec0: T,
-  )(using conv: Conversion[T, Codec[Value]]): DynamicValue =
-    val codec = conv(codec0)
-    val decodedValue = codec.toDynamicValue(value)
-    decodedValue
+  )(using conv: Conversion[T, Codec[Json]]): DynamicValue =
+    conv(codec0).toDynamicValue(value)

@@ -52,7 +52,8 @@ object SubmissionTopologyHelper {
       ec: ExecutionContext,
   ): FutureUnlessShutdown[Option[SynchronizerSnapshotSyncCryptoApi]] = {
     val maxDelay = timeouts.topologyChangeWarnDelay.toInternal
-    val minTs = sequencingTimestamp - maxDelay
+    // A minimum before `MinValue` accepts every timestamp
+    val minTsO = sequencingTimestamp.safeSubtract(maxDelay).toOption
 
     // sanitize timestamp to guarantee that it is in the present/past
     val safeSubmissionTopologyTimestamp = if (submissionTopologyTimestamp > sequencingTimestamp) {
@@ -67,7 +68,7 @@ object SubmissionTopologyHelper {
       submissionTopologyTimestamp
     }
 
-    if (safeSubmissionTopologyTimestamp >= minTs)
+    if (minTsO.forall(safeSubmissionTopologyTimestamp >= _))
       crypto
         .awaitSnapshotUSSupervised(s"await crypto snapshot $submissionTopologyTimestamp")(
           safeSubmissionTopologyTimestamp
@@ -76,7 +77,7 @@ object SubmissionTopologyHelper {
     else {
       loggingContext.info(
         s"""Declared submission topology timestamp $submissionTopologyTimestamp is too far in the past (minimum
-           |accepted: $minTs). Ignoring.
+           |accepted: ${minTsO.getOrElse(CantonTimestamp.MinValue)}). Ignoring.
            |Note: this delay can be adjusted with the `topology-change-warn-delay` configuration parameter.""".stripMargin
           .replaceAll("\n", " ")
       )

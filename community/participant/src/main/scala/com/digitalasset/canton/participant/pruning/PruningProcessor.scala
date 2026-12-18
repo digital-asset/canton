@@ -5,6 +5,7 @@ package com.digitalasset.canton.participant.pruning
 
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.parallel.*
 import cats.syntax.traverse.*
 import cats.{Eval, Monad}
@@ -152,7 +153,7 @@ class PruningProcessor(
     def go(lastUpTo: Option[Offset]): FutureUnlessShutdown[Either[Option[Offset], Unit]] = {
       val pruneUpToNext = increaseByBatchSize(lastUpTo)
       val offset = pruneUpToNext.min(pruneUpToInclusive)
-      val done = offset == pruneUpToInclusive
+      val done = offset === pruneUpToInclusive
 
       pruneLedgerEventBatch(lastUpTo, offset).map(_ => Either.cond(done, (), Some(offset)))
     }
@@ -242,7 +243,7 @@ class PruningProcessor(
     _ <- EitherT.fromEither[FutureUnlessShutdown](
       NonEmpty
         .from(configs.collect {
-          case config if config.status != SynchronizerConnectionConfigStore.Inactive =>
+          case config if config.status =!= SynchronizerConnectionConfigStore.Inactive =>
             (config.configuredPsid, config.status)
         }.toSet)
         .toLeft(())
@@ -444,7 +445,8 @@ class PruningProcessor(
       .prune(globalOffset, publicationTime)
   }
 
-  override protected def onClosed(): Unit = LifeCycle.close(executionQueue)(logger)
+  override protected def onClosed(): Unit =
+    LifeCycle.close(firstUnsafeOffsetComputation, executionQueue)(logger)
 
   def acsSetNoWaitCommitmentsFrom(
       configs: Seq[ConfigForNoWaitCounterParticipants]
@@ -536,11 +538,14 @@ private[pruning] object PruningProcessor extends HasLoggerName {
 
       // Latest potential pruning point is the ACS commitment tick before or at the "clean replay" timestamp
       // and strictly before the earliest timestamp associated with an in-flight submission.
-      latestTickBeforeOrAt <- getTickBeforeOrAt(
-        cleanReplayTs.min(
-          inFlightSubmissionTs.fold(CantonTimestamp.MaxValue)(_.immediatePredecessor)
+      inFlightSubmissionBound <- inFlightSubmissionTs.fold(
+        FutureUnlessShutdown.pure(CantonTimestamp.MaxValue)
+      )(ts =>
+        ErrorUtil.invalidStateOnLeftAsyncShutdown(ts.safeImmediatePredecessor)(
+          s"Cannot determine the time before the in-flight submission at $ts"
         )
       )
+      latestTickBeforeOrAt <- getTickBeforeOrAt(cleanReplayTs.min(inFlightSubmissionBound))
 
       // Only acs commitment ticks whose ACS commitment fully matches all counter participant ACS commitments are safe,
       // so look for the most recent such tick before latestTickBeforeOrAt if any.

@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.output.leaders
 
+import cats.syntax.eq.*
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.config
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
@@ -106,7 +107,7 @@ class BlacklistLeaderSelectionInitializer[E <: Env[E]](
   )(implicit
       traceContext: TraceContext
   ): BlacklistLeaderSelectionPolicyState =
-    if (epochNumber == Bootstrap.BootstrapEpochNumber) {
+    if (epochNumber === Bootstrap.BootstrapEpochNumber) {
       val state = BlacklistLeaderSelectionPolicyState.FirstBlacklistLeaderSelectionPolicyState(
         protocolVersion
       )

@@ -5,6 +5,7 @@ package com.digitalasset.canton.protocol.messages
 
 import com.digitalasset.canton.ProtoDeserializationError
 import com.digitalasset.canton.ProtoDeserializationError.OtherError
+import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
 import com.digitalasset.canton.crypto.HashOps
 import com.digitalasset.canton.data.GenTransactionTreeDeserializationContext
 import com.digitalasset.canton.protocol.messages.ProtocolMessage.ProtocolMessageContentCast
@@ -26,6 +27,7 @@ final case class EnvelopeContent(message: UnsignedProtocolMessage)(
 final case class EnvelopeContentDeserializationContext(
     hashOps: HashOps,
     synchronizerLimits: SynchronizerLimits,
+    declaredDecompressedSize: NonNegativeInt,
 )
 
 object EnvelopeContent
@@ -55,7 +57,7 @@ object EnvelopeContent
       contentP: v32.EnvelopeContent,
   ): ParsingResult[EnvelopeContent] = {
     val (
-      EnvelopeContentDeserializationContext(hashOps, synchronizerLimits),
+      EnvelopeContentDeserializationContext(hashOps, synchronizerLimits, declaredDecompressedSize),
       expectedProtocolVersion,
     ) = context
     val acsContext = AcsCommitmentDeserializationContext(synchronizerLimits)
@@ -74,7 +76,7 @@ object EnvelopeContent
         case Content.EncryptedMultipleViewsMessage(messageP) =>
           EncryptedViewMessage.fromProtoV32(
             pvv,
-            synchronizerLimits.transactionProtocolLimits,
+            (synchronizerLimits.transactionProtocolLimits, declaredDecompressedSize),
             messageP,
           )
         case Content.UnassignmentMediatorMessage(messageP) =>
@@ -89,7 +91,7 @@ object EnvelopeContent
         case Content.TopologyTransactionsBroadcast(messageP) =>
           TopologyTransactionsBroadcast.fromProtoV30(
             pvv,
-            TopologyTransactionDeserializationContext(synchronizerLimits.topologyLimits),
+            TopologyTransactionDeserializationContext(synchronizerLimits.topologyLimitsView),
             messageP,
           )
         case Content.AcsCommitmentProtocolMessage(messageP) =>
@@ -111,19 +113,7 @@ object EnvelopeContent
 
   override def name: String = "EnvelopeContent"
 
-  def messageFromByteArray[M <: UnsignedProtocolMessage](
-      protocolVersion: ProtocolVersion,
-      hashOps: HashOps,
-      synchronizerLimits: SynchronizerLimits,
-  )(
-      bytes: Array[Byte]
-  )(implicit cast: ProtocolMessageContentCast[M]): ParsingResult[M] =
-    fromByteString(
-      EnvelopeContentDeserializationContext(hashOps, synchronizerLimits),
-      protocolVersion,
-    )(ByteString.copyFrom(bytes)).flatMap(castMessage[M])
-
-  /** [[messageFromByteArray]] without validation.
+  /** Deserializes a message of kind `M` from bytes without validation.
     *
     * NOTE: Only use this when the input comes from a trusted source, such as the node's own
     * database.
@@ -136,7 +126,14 @@ object EnvelopeContent
   )(implicit cast: ProtocolMessageContentCast[M]): ParsingResult[M] =
     fromTrustedByteString(
       // Without validation, the limits are not read
-      (EnvelopeContentDeserializationContext(hashOps, SynchronizerLimits.default), protocolVersion)
+      (
+        EnvelopeContentDeserializationContext(
+          hashOps,
+          SynchronizerLimits.default,
+          NonNegativeInt.zero,
+        ),
+        protocolVersion,
+      )
     )(ByteString.copyFrom(bytes)).flatMap(castMessage[M])
 
   private def castMessage[M <: UnsignedProtocolMessage](envelopeContent: EnvelopeContent)(implicit

@@ -6,69 +6,17 @@ package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core
 import com.daml.jwt.JwtTimestampLeeway
 import com.daml.tls.{TlsClientConfig, TlsServerConfig}
 import com.digitalasset.canton.config
+import com.digitalasset.canton.config.*
 import com.digitalasset.canton.config.RequireTypes.{
   NonNegativeInt,
   NonNegativeLong,
   Port,
   PositiveInt,
 }
-import com.digitalasset.canton.config.{
-  ActiveRequestLimitsConfig,
-  AdminTokenConfig,
-  AuthServiceConfig,
-  BasicKeepAliveServerConfig,
-  BatchAggregatorConfig,
-  ClientConfig,
-  JwksCacheConfig,
-  PemFileOrString,
-  PositiveFiniteDuration,
-  ServerConfig,
-  StorageConfig,
-}
 import com.digitalasset.canton.networking.grpc.{CantonServerBuilder, ClientChannelParams}
 import com.digitalasset.canton.sequencing.authentication.AuthenticationTokenManagerConfig
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.BftBlockOrdererConfig.*
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.BftBlockOrdererConfig.BftBlockOrderingP2PSendDelayConfig.DelayByRecipients
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.BftBlockOrdererConfig.{
-  BftBlockOrderingStandaloneNetworkConfig,
-  DefaultAvailabilityDisseminationPatience,
-  DefaultAvailabilityMaxNonOrderedBatchesPerNode,
-  DefaultAvailabilityMinProposalCreationDelay,
-  DefaultAvailabilityNumberOfAttemptsOfDownloadingOutputFetchBeforeWarning,
-  DefaultBlockingDbReadTimeout,
-  DefaultConsensusBlockCompletionTimeout,
-  DefaultConsensusEmptyBlockCreationTimeout,
-  DefaultConsensusExtraAllowedRetransmissionRequestsPerSecond,
-  DefaultConsensusFlushingMinBlocks,
-  DefaultConsensusNewEpochTopologyWarnTimeout,
-  DefaultConsensusQueueMaxSize,
-  DefaultConsensusQueuePerNodeQuota,
-  DefaultConsensusWindowSizeForRetransmissionOfCommitCertificates,
-  DefaultConsensusWindowSizeForStateTransferOfCommitCertificates,
-  DefaultDedicatedExecutionContextDivisor,
-  DefaultDelayedInitQueueMaxSize,
-  DefaultEpochStateTransferHowManyFutureEpochsToDownloadInParallel,
-  DefaultEpochStateTransferTimeout,
-  DefaultEpochStateTransferTimeoutForFutureEpoch,
-  DefaultInitQueryTimeout,
-  DefaultInitTimeout,
-  DefaultMaxBatchCreationInterval,
-  DefaultMaxMempoolQueueSize,
-  DefaultMinRequestsInBatch,
-  DefaultNetworkSendAttempts,
-  DefaultNetworkSendRetryMaximumDelay,
-  DefaultNetworkSendRetryMinimumDelay,
-  DefaultOutputEnqueueMaxRetries,
-  DefaultOutputEnqueueMaxRetryDelay,
-  DefaultOutputFetchHowManyRecipients,
-  DefaultOutputFetchMinimumDelay,
-  DefaultOutputFetchTimeout,
-  DefaultOutputFetchTimeoutCap,
-  DefaultOutputSizeOfChunkOfEpochsToLoadAtStart,
-  DefaultSendBlacklistTtl,
-  DefaultSequencerCoreSubscriptionConfig,
-  P2PNetworkConfig,
-  SequencerCoreSubscriptionConfig,
-}
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.BftOrderingIdentifiers.EpochLength
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.topology.BlacklistLeaderSelectionPolicyConfig
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.topology.SequencingParameters.{
@@ -85,7 +33,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.{
   FiniteDurationDistribution,
   Probability,
 }
-import com.digitalasset.canton.util.retry
+import com.digitalasset.canton.util.{BytesUnit, retry}
 import io.grpc.netty.shaded.io.netty.handler.ssl.SslContext
 
 import java.io.File
@@ -103,6 +51,10 @@ import scala.util.Random
   * @param maxMempoolQueueSize
   *   The maximum number of pending requests that will be held in the in-memory mempool. Once this
   *   queue size is reached, subsequent requests are rejected with a mempool overloaded error.
+  * @param maxMempoolQueueBytes
+  *   The maximum total payload size, in bytes, of the pending requests held in the in-memory
+  *   mempool. Requests that would exceed it are rejected with a mempool overloaded error. Should be
+  *   at least the synchronizer's maximum request size.
   * @param minRequestsInBatch
   *   When the mempool does not create and send a batch due to other factors (see
   *   [[maxBatchCreationInterval]]), this is the number of requests that the mempool will wait for
@@ -177,6 +129,9 @@ import scala.util.Random
   *   The maximum size of future epoch queue.
   * @param epochStateTransferFutureEpochQueuePerNodeQuota
   *   The maximum number of messages per node stored in future epoch queue
+  * @param epochStateTransferFutureEpochQueueMaxTotalItemSizePerNodeQuota
+  *   The maximum total size of messages per node stored in future epoch queue. This is used to
+  *   limit the memory usage of the future epoch queue.
   * @param epochStateTransferHowManyFutureEpochsToDownloadInParallel
   *   The amount of epochs to speculatively download in parallel during State Transfer. Can be 0 to
   *   turn off speculative downloading
@@ -269,6 +224,7 @@ import scala.util.Random
 final case class BftBlockOrdererConfig(
     viewChangeTimeoutOverride: Option[FiniteDuration] = None,
     maxMempoolQueueSize: Int = DefaultMaxMempoolQueueSize,
+    maxMempoolQueueBytes: PositiveInt = DefaultMaxMempoolQueueBytes,
     minRequestsInBatch: Short = DefaultMinRequestsInBatch,
     maxBatchCreationInterval: FiniteDuration = DefaultMaxBatchCreationInterval,
     availabilityNumberOfAttemptsOfDownloadingOutputFetchBeforeWarning: Int =
@@ -280,6 +236,8 @@ final case class BftBlockOrdererConfig(
       DefaultAvailabilityMinProposalCreationDelay,
     consensusQueueMaxSize: Int = DefaultConsensusQueueMaxSize,
     consensusQueuePerNodeQuota: Int = DefaultConsensusQueuePerNodeQuota,
+    consensusQueueMaxTotalItemSizePerNodeQuota: Option[PositiveInt] =
+      DefaultEpochStateTransferFutureEpochQueueMaxTotalItemSizePerNodeQuota,
     consensusBlockCompletionTimeout: FiniteDuration = DefaultConsensusBlockCompletionTimeout,
     consensusEmptyBlockCreationTimeout: FiniteDuration = DefaultConsensusEmptyBlockCreationTimeout,
     consensusNewEpochTopologyWarnTimeout: FiniteDuration =
@@ -296,6 +254,8 @@ final case class BftBlockOrdererConfig(
     delayedInitQueueMaxSize: Int = DefaultDelayedInitQueueMaxSize,
     epochStateTransferFutureEpochQueueMaxSize: Int = DefaultConsensusQueueMaxSize,
     epochStateTransferFutureEpochQueuePerNodeQuota: Int = DefaultConsensusQueuePerNodeQuota,
+    epochStateTransferFutureEpochQueueMaxTotalItemSizePerNodeQuota: Option[PositiveInt] =
+      DefaultEpochStateTransferFutureEpochQueueMaxTotalItemSizePerNodeQuota,
     epochStateTransferHowManyFutureEpochsToDownloadInParallel: NonNegativeLong =
       DefaultEpochStateTransferHowManyFutureEpochsToDownloadInParallel,
     epochStateTransferTimeoutForFutureEpoch: FiniteDuration =
@@ -338,6 +298,8 @@ object BftBlockOrdererConfig {
   val DefaultEpochLength: EpochLength = EpochLength(16)
 
   val DefaultMaxMempoolQueueSize: Int = 10 * 1_024
+  val DefaultMaxMempoolQueueBytes: PositiveInt =
+    PositiveInt.tryCreate(1_024 * 1_024 * 1_024) // 1 GiB
   val DefaultMinRequestsInBatch: Short = 3
   val DefaultMaxBatchCreationInterval: FiniteDuration = 300.milliseconds
   val DefaultAvailabilityNumberOfAttemptsOfDownloadingOutputFetchBeforeWarning: Int = 5
@@ -360,6 +322,11 @@ object BftBlockOrdererConfig {
   val DefaultConsensusNewEpochTopologyWarnTimeout: FiniteDuration = 2.seconds
   val DefaultEpochStateTransferHowManyFutureEpochsToDownloadInParallel: NonNegativeLong =
     NonNegativeLong.tryCreate(5L)
+  val DefaultEpochStateTransferFutureEpochQueueMaxTotalItemSizePerNodeQuota = Some(
+    PositiveInt.tryCreate(
+      BytesUnit.MB(512).bytes.toInt
+    )
+  )
   val DefaultEpochStateTransferTimeout: FiniteDuration = 4.seconds
   val DefaultEpochStateTransferTimeoutForFutureEpoch: FiniteDuration = 500.millis
   val DefaultOutputFetchTimeout: FiniteDuration = 200.millis
@@ -376,6 +343,15 @@ object BftBlockOrdererConfig {
 
   val DefaultAuthenticationTokenManagerConfig: AuthenticationTokenManagerConfig =
     AuthenticationTokenManagerConfig()
+
+  val DefaultP2PAuthenticationCallbackTimeout: config.PositiveFiniteDuration =
+    config.PositiveFiniteDuration.ofSeconds(5)
+  val DefaultP2PAuthenticationCallbackSchedulerThreads: PositiveInt = PositiveInt.one
+  val DefaultP2PAuthenticationCallbackCompletionThreads: PositiveInt = PositiveInt.tryCreate(2)
+  val DefaultP2PAuthenticationCallbackCompletionQueueSize: PositiveInt = PositiveInt.tryCreate(16)
+  val DefaultP2PAuthenticationCallbackMaxPendingCallbacks: PositiveInt = PositiveInt.tryCreate(16)
+  val DefaultP2PAuthenticationCallbackConfig: P2PAuthenticationCallbackConfig =
+    P2PAuthenticationCallbackConfig()
 
   val DefaultSequencerCoreSubscriptionConfig: SequencerCoreSubscriptionConfig =
     SequencerCoreSubscriptionConfig()
@@ -449,10 +425,34 @@ object BftBlockOrdererConfig {
     *   Whether authentication should be setup between peers. For security reasons, this should NOT
     *   be disabled in any real production deployments, unless a decision is explicitly made to
     *   exclusively rely on mTLS for peer-to-peer authentication.
+    * @param callback
+    *   Deadlines, concurrency limits, and executors for reverse authentication callbacks.
     */
   final case class P2PNetworkAuthenticationConfig(
       authToken: AuthenticationTokenManagerConfig = DefaultAuthenticationTokenManagerConfig,
       enabled: Boolean = true,
+      callback: P2PAuthenticationCallbackConfig = DefaultP2PAuthenticationCallbackConfig,
+  )
+
+  /** Configuration for reverse authentication of incoming P2P connections.
+    *
+    * @param timeout
+    *   Total callback deadline, also used as the maximum duration of each authentication RPC.
+    * @param schedulerThreads
+    *   Number of threads scheduling callback deadlines.
+    * @param completionThreads
+    *   Fixed number of threads creating callback channels and starting authenticated handlers.
+    * @param completionQueueSize
+    *   Maximum queued tasks on the callback executor. Excess work is rejected.
+    * @param maxPendingCallbacks
+    *   Global limit on pending callbacks. At most one callback per authenticated peer is allowed.
+    */
+  final case class P2PAuthenticationCallbackConfig(
+      timeout: config.PositiveFiniteDuration = DefaultP2PAuthenticationCallbackTimeout,
+      schedulerThreads: PositiveInt = DefaultP2PAuthenticationCallbackSchedulerThreads,
+      completionThreads: PositiveInt = DefaultP2PAuthenticationCallbackCompletionThreads,
+      completionQueueSize: PositiveInt = DefaultP2PAuthenticationCallbackCompletionQueueSize,
+      maxPendingCallbacks: PositiveInt = DefaultP2PAuthenticationCallbackMaxPendingCallbacks,
   )
 
   /** Configuration for peer-to-peer connections
@@ -487,6 +487,10 @@ object BftBlockOrdererConfig {
     *   so that the connection-direction-independent application-level round-trip time to the peer
     *   can be measured and reported as a metric. Each interval is jittered by +/-50% to avoid
     *   synchronized probe bursts across peers. Set to zero to disable RTT probing.
+    * @param rejectConflictingEndpointAssociations
+    *   Reject a node claiming an endpoint associated at runtime with a different node. Endpoint
+    *   identities are not pinned across restarts. When disabled, a conflicting claim overwrites the
+    *   association without rejection or an equivocation metric, as before the check was introduced.
     */
   final case class P2PConnectionManagementConfig(
       // The maximum number of connection attempts before we log a warning.
@@ -509,6 +513,7 @@ object BftBlockOrdererConfig {
       flowControlReadyAllowance: PositiveInt = PositiveInt.one,
       rttProbeInterval: config.NonNegativeFiniteDuration =
         config.NonNegativeFiniteDuration.ofMinutes(3),
+      rejectConflictingEndpointAssociations: Boolean = true,
   )
 
   /** Configuration for the peer-to-peer server that accepts incoming connections
@@ -536,8 +541,18 @@ object BftBlockOrdererConfig {
     *   production deployments.
     * @param maxInboundMessageSize
     *   maximum allowed size of incoming messages
+    * @param maxConcurrentCallsPerConnection
+    *   maximum number of concurrent gRPC calls allowed on one P2P connection. The low default
+    *   limits resource use from peers opening excessive streams; normal P2P traffic uses a single
+    *   long-lived bidirectional stream per peer connection.
     * @param limits
     *   Optionally, the number of open requests allowed for this server
+    *
+    * Authenticated incoming connections advertise their callback endpoint in the request header.
+    * Callback deadlines and resource bounds are configured through
+    * [[P2PNetworkAuthenticationConfig.callback]]. Callbacks have no retries and allow one pending
+    * callback per peer. TLS-enabled nodes reject plaintext callbacks. Callback destinations are not
+    * restricted, so deployments must account for the resulting SSRF risk.
     *
     * The [[externalAddress]], [[externalPort]] and [[externalTlsConfig]] must be configured
     * correctly for a peer (acting as a client) to correctly connect/authenticate with the local
@@ -559,8 +574,7 @@ object BftBlockOrdererConfig {
       override val flowControlWindow: Option[PositiveInt] = ServerConfig.defaultFlowControlWindow,
       override val initialFlowControlWindow: Option[PositiveInt] =
         ServerConfig.defaultInitialFlowControlWindow,
-      override val maxConcurrentCallsPerConnection: NonNegativeInt =
-        ServerConfig.defaultMaxConcurrentCallsPerConnection,
+      override val maxConcurrentCallsPerConnection: NonNegativeInt = NonNegativeInt.tryCreate(16),
       override val limits: Option[ActiveRequestLimitsConfig] = None,
       override val keepAliveServer: Option[BasicKeepAliveServerConfig] = Some(
         BasicKeepAliveServerConfig()

@@ -108,7 +108,7 @@ trait LedgerApiOtelITBase
               filtersByParty = Map(party -> Filters(Nil)),
               filtersForAnyParty = None,
               verbose = false,
-              filtersByContractId = Seq.empty,
+              filtersByContractId = None,
             )
           ),
           transactionShape = TRANSACTION_SHAPE_ACS_DELTA,
@@ -437,7 +437,7 @@ class LedgerApiOtelIT extends LedgerApiOtelITBase {
                 filtersByParty = Map(party -> Filters.defaultInstance),
                 filtersForAnyParty = None,
                 verbose = false,
-                filtersByContractId = Seq.empty,
+                filtersByContractId = None,
               )
             ),
             transactionShape = TRANSACTION_SHAPE_LEDGER_EFFECTS,

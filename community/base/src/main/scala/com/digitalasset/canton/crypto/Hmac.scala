@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.crypto
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.ProtoDeserializationError
 import com.digitalasset.canton.logging.pretty.{
   Pretty,
@@ -51,7 +52,7 @@ final case class Hmac private (private val hmac: ByteString, private val algorit
 
   require(!hmac.isEmpty, "HMAC must not be empty")
   require(
-    hmac.size() == algorithm.hashAlgorithm.length,
+    hmac.size().toLong === algorithm.hashAlgorithm.length,
     s"HMAC size ${hmac.size()} must match HMAC's hash algorithm length ${algorithm.hashAlgorithm.length}",
   )
 
@@ -74,7 +75,7 @@ object Hmac extends PrettyPrintingCompanion[Hmac] {
   ): Either[HmacError, Hmac] =
     for {
       _ <- EitherUtil.condUnit(
-        hmac.size() == algorithm.hashAlgorithm.length,
+        hmac.size().toLong === algorithm.hashAlgorithm.length,
         HmacError.InvalidHmacLength(hmac.size(), algorithm.hashAlgorithm.length.toInt),
       )
     } yield Hmac(hmac, algorithm)

@@ -74,15 +74,17 @@ private[time] class TimeProofRequestSubmitterImpl(
     }
   }
 
+  @SuppressWarnings(Array("org.wartremover.warts.Equals"))
   override def handleTimeProof(proof: TimeProof): Unit = {
     val token = currentRequestToken.getAndSet(NoCurrentRequest)
-    if (token != NoCurrentRequest) {
+    if (token ne NoCurrentRequest) {
       logger.debug(s"Received $proof")(proof.traceContext)
     }
   }
 
   private def sendRequestIfPending(token: Token)(implicit traceContext: TraceContext): Unit = {
-    def stillPending: Boolean = !isClosing && currentRequestToken.get() == token
+    @SuppressWarnings(Array("org.wartremover.warts.Equals"))
+    def stillPending: Boolean = !isClosing && (currentRequestToken.get() eq token)
 
     /* Make the request or short circuit if we're no longer waiting a time event */
     def mkRequest(): FutureUnlessShutdown[Either[SendAsyncClientError, Unit]] =
@@ -117,7 +119,7 @@ private[time] class TimeProofRequestSubmitterImpl(
                 // intentionally don't wait for future
                 FutureUtil.doNotAwait(
                   clock
-                    .scheduleAfterCancelledOnShutdown(
+                    .scheduleAfter(
                       _ => eventuallySendRequest(),
                       s"${getClass.getName}: retry send time request",
                       config.maxSequencingDelay.asJava,

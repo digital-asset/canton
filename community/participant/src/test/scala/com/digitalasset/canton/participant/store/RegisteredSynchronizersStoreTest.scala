@@ -118,5 +118,51 @@ trait RegisteredSynchronizersStoreTest extends FailOnShutdown {
       }
     }
 
+    "remove a mapping and keep the other physical synchronizers of the alias" in {
+      val sut = mk()
+      val psid0 = id("foo", serial = 0)
+      val psid1 = id("foo", serial = 1)
+      for {
+        _ <- valueOrFail(sut.addMapping(alias("alias"), psid0))("alias -> foo 0")
+        _ <- valueOrFail(sut.addMapping(alias("alias"), psid1))("alias -> foo 1")
+        _ <- valueOrFail(sut.addMapping(alias("other"), id("bar")))("other -> bar")
+        _ <- sut.removeMapping(psid0)
+        map <- sut.aliasToSynchronizerIdMap
+      } yield map shouldBe Map(
+        alias("alias") -> NonEmpty.mk(Set, psid1),
+        alias("other") -> NonEmpty.mk(Set, id("bar")),
+      )
+    }
+
+    "remove the alias when its last physical synchronizer is removed" in {
+      val sut = mk()
+      for {
+        _ <- valueOrFail(sut.addMapping(alias("alias"), id("foo")))("alias -> foo")
+        _ <- valueOrFail(sut.addMapping(alias("other"), id("bar")))("other -> bar")
+        _ <- sut.removeMapping(id("foo"))
+        map <- sut.aliasToSynchronizerIdMap
+      } yield map shouldBe Map(alias("other") -> NonEmpty.mk(Set, id("bar")))
+    }
+
+    "do nothing when removing an unknown physical synchronizer" in {
+      val sut = mk()
+      for {
+        _ <- valueOrFail(sut.addMapping(alias("alias"), id("foo")))("alias -> foo")
+        _ <- sut.removeMapping(id("unknown"))
+        _ <- sut.removeMapping(id("foo", serial = 1))
+        map <- sut.aliasToSynchronizerIdMap
+      } yield map shouldBe Map(alias("alias") -> NonEmpty.mk(Set, id("foo")))
+    }
+
+    "allow to register a removed physical synchronizer again under another alias" in {
+      val sut = mk()
+      for {
+        _ <- valueOrFail(sut.addMapping(alias("alias"), id("foo")))("alias -> foo")
+        _ <- sut.removeMapping(id("foo"))
+        _ <- valueOrFail(sut.addMapping(alias("other"), id("foo")))("other -> foo")
+        map <- sut.aliasToSynchronizerIdMap
+      } yield map shouldBe Map(alias("other") -> NonEmpty.mk(Set, id("foo")))
+    }
+
   }
 }

@@ -115,7 +115,7 @@ class TransactionConfirmationRequestFactoryV2Test
           .valueOrFail("no ciphertext ID")
       }
 
-      val encryptedViews = EncryptedMultipleViews
+      val (encryptedViews, decompressedSize) = EncryptedMultipleViews
         .compressAndEncryptViews(
           cryptoPureApi,
           sessionKey,
@@ -126,7 +126,23 @@ class TransactionConfirmationRequestFactoryV2Test
         )
         .valueOr(err => fail(s"fail to encrypt view tree: $err"))
 
-      val ciphertextId = encryptedViews.computeCiphertextId(cryptoPureApi.pureCrypto)
+      val randomnessMapNE = NonEmpty
+        .from(randomnessMap(sessionKeyRandomness, participants, cryptoPureApi).values.toSeq)
+        .valueOrFail("session key randomness map is empty")
+
+      val message = EncryptedViewMessage(
+        encryptedViews = encryptedViews,
+        viewHashes = NonEmptyUtil.fromUnsafe(trees.map(_._1.viewHash)),
+        viewEncryptionKeyRandomness = randomnessMapNE,
+        synchronizerId = transactionFactory.psid,
+        viewEncryptionScheme = SymmetricKeyScheme.Aes128Gcm,
+        submittingParticipantSignature = signature,
+        protocolVersion = testedProtocolVersion,
+        declaredDecompressedSize = decompressedSize,
+      )
+
+      val ciphertextId =
+        message.computeCiphertextId(cryptoPureApi.pureCrypto, testedProtocolVersion)
       lightTreesWithCtIds.zipWithIndex.foreach { case (lightTree, i) =>
         byCiphertextIdMap.put(
           lightTree.viewHash,
@@ -134,29 +150,12 @@ class TransactionConfirmationRequestFactoryV2Test
         )
       }
 
-      val randomnessMapNE = NonEmpty
-        .from(randomnessMap(sessionKeyRandomness, participants, cryptoPureApi).values.toSeq)
-        .valueOrFail("session key randomness map is empty")
-
-      val messages = Seq(
-        EncryptedViewMessage(
-          encryptedViews = encryptedViews,
-          viewHashes = NonEmptyUtil.fromUnsafe(trees.map(_._1.viewHash)),
-          viewEncryptionKeyRandomness = randomnessMapNE,
-          synchronizerId = transactionFactory.psid,
-          viewEncryptionScheme = SymmetricKeyScheme.Aes128Gcm,
-          submittingParticipantSignature = signature,
-          protocolVersion = testedProtocolVersion,
-        )
-      )
-
-      state ++ messages.map((_, recipients))
+      state :+ (message -> recipients)
     }
   }
 
-  "A ConfirmationRequestFactory version 2 (uses ciphertext IDs references)" must {
-    if (testedProtocolVersion >= ProtocolVersion.transparencyAndCiphertextId)
-      behave like transactionConfirmationRequestFactoryTest()
+  "A ConfirmationRequestFactory version 2 (uses ciphertext IDs references)" onlyRunWithOrGreaterThan ProtocolVersion.transparencyAndCiphertextId when {
+    behave like transactionConfirmationRequestFactoryTest()
   }
 
 }

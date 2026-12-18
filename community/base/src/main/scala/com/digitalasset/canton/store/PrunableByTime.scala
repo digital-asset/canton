@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.store
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.config.RequireTypes.{PositiveDouble, PositiveInt}
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
@@ -167,7 +168,7 @@ trait PrunableByTime {
                 updated
               } else current
             }
-            if (old != cur) {
+            if (old =!= cur) {
               errorLoggingContext.debug(
                 s"Updating pruning interval of $kind to $cur ms for average ${average.toInt} in ${res.length} buckets"
               )

@@ -7,12 +7,14 @@ import cats.Eval
 import cats.data.EitherT
 import cats.implicits.toBifunctorOps
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.foldable.*
 import com.daml.metrics.api.MetricHandle.Gauge
 import com.digitalasset.base.error.utils.DecodedCantonError
+import com.digitalasset.canton.config.RequireTypes.NonNegativeLong
 import com.digitalasset.canton.data.{CantonTimestamp, DeduplicationPeriod}
 import com.digitalasset.canton.discard.Implicits.DiscardOps
-import com.digitalasset.canton.ledger.participant.state.FloatingUpdate
+import com.digitalasset.canton.ledger.participant.state.{FloatingUpdate, Update}
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
@@ -83,7 +85,7 @@ class InFlightSubmissionTracker(
           case PublishSource.Sequencer(sequencerTimestamp) =>
             InFlightBySequencingInfo(
               synchronizerId = publication.submissionSynchronizerId,
-              sequenced = SequencedSubmission(sequencerTimestamp),
+              sequenced = SequencedSubmission(sequencerTimestamp, None),
             )
         }
       )
@@ -122,7 +124,7 @@ class InFlightSubmissionTracker(
         .pull(messageId)
         .map { entry =>
           implicit val traceContext: TraceContext = entry.traceContext
-          entry.trackingData.rejectionEvent(recordTime, entry.messageUuid)
+          entry.trackingData.unsequencedRejectionEvent(recordTime, entry.messageUuid)
         }
 
     for {
@@ -287,7 +289,7 @@ class InFlightSubmissionSynchronizerTracker(
   }
 
   /** @see com.digitalasset.canton.participant.store.InFlightSubmissionStore.observeSequencing */
-  def observeSequencing(sequenceds: Map[MessageId, SequencedSubmission])(implicit
+  def observeSequencing(sequenceds: Map[MessageId, CantonTimestamp])(implicit
       traceContext: TraceContext
   ): FutureUnlessShutdown[Unit] =
     store.value
@@ -303,13 +305,36 @@ class InFlightSubmissionSynchronizerTracker(
     */
   def observeSequencedRootHash(
       rootHash: RootHash,
-      submission: SequencedSubmission,
+      sequencingTime: CantonTimestamp,
   )(implicit
       traceContext: TraceContext
   ): FutureUnlessShutdown[Unit] =
     store.value
-      .observeSequencedRootHash(rootHash, submission)
+      .observeSequencedRootHash(rootHash, sequencingTime)
       .map(_ => unsequencedSubmissionMap.pullByHash(rootHash))
+
+  /** Produces the rejection event for the in-flight submission sequenced at the given time, if any
+    */
+  def sequencedRejectionEvent(
+      sequencingTime: CantonTimestamp,
+      reasonTemplate: Update.CommandRejected.FinalReason,
+      trafficCost: NonNegativeLong,
+  )(implicit
+      traceContext: TraceContext
+  ): FutureUnlessShutdown[Option[Update.SequencedCommandRejected]] =
+    store.value
+      .lookupSequencedTrackingData(synchronizerId, sequencingTime)
+      .map(_.map(_.sequencedRejectionEvent(sequencingTime, reasonTemplate, trafficCost)))
+
+  /** Returns the max sequencing time of the in-flight submission sequenced at the given time, if it
+    * can be rejected by [[sequencedRejectionEvent]]
+    */
+  def sequencedMaxSequencingTime(sequencingTime: CantonTimestamp)(implicit
+      traceContext: TraceContext
+  ): FutureUnlessShutdown[Option[CantonTimestamp]] =
+    store.value
+      .lookupSequencedTrackingData(synchronizerId, sequencingTime)
+      .map(_.flatMap(_.maxSequencingTimeO))
 
   /** @see com.digitalasset.canton.participant.store.InFlightSubmissionStore.updateUnsequenced */
   def observeSubmissionError(
@@ -390,7 +415,7 @@ class InFlightSubmissionSynchronizerTracker(
     // Ignore already sequenced errors here to deal with submission request amplification
     val isAlreadySequencedError = DecodedCantonError
       .fromGrpcStatus(deliverError.reason)
-      .exists(_.code.id == AggregateSubmissionAlreadySent.id)
+      .exists(_.code.id === AggregateSubmissionAlreadySent.id)
     if (isAlreadySequencedError) {
       logger.debug(
         s"Ignoring deliver error $deliverError for $synchronizerId and $messageId because the message was already sequenced."
@@ -436,7 +461,7 @@ class InFlightSubmissionSynchronizerTracker(
       .pull(messageId)
       .map { entry =>
         implicit val traceContext: TraceContext = entry.traceContext
-        entry.trackingData.rejectionEvent(recordTime, entry.messageUuid)
+        entry.trackingData.unsequencedRejectionEvent(recordTime, entry.messageUuid)
       }
 }
 

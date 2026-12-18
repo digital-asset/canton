@@ -6,7 +6,6 @@ package com.digitalasset.canton.integration.tests.multihostedparties.hypr
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.integration.{
   CommunityIntegrationTest,
-  ConfigTransforms,
   EnvironmentDefinition,
   SharedEnvironment,
 }
@@ -24,7 +23,7 @@ import com.digitalasset.canton.version.ProtocolVersion
   * commitments among the hosts match.
   *
   * Test setup: see [[PartyFreezeIntegrationTestSetup]], with ACS replication and sequencer channels
-  * enabled for the remote read, which runs only on the dev protocol version so far.
+  * enabled for the remote read, which runs only on the protocol version >= 38.
   */
 final class PartyFreezeRemoteReadIntegrationTest
     extends CommunityIntegrationTest
@@ -34,13 +33,10 @@ final class PartyFreezeRemoteReadIntegrationTest
   private val setup = new PartyFreezeIntegrationTestSetup(this)
   import setup.*
 
-  override def environmentDefinition: EnvironmentDefinition =
-    setup.environmentDefinition.addConfigTransforms(
-      ConfigTransforms.enableAlphaAcsReplicationSupport()*
-    )
+  override def environmentDefinition: EnvironmentDefinition = setup.environmentDefinition
 
   "End to end" should {
-    "E1: DA replicates the party with the remote read and the import, without manual steps after the import" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel in {
+    "E1: DA replicates the party with the remote read and the import, without manual steps after the import" onlyRunWithOrGreaterThan ProtocolVersion.v38 in {
       implicit env =>
         val scenario = newScenario("E1")
         scenario.nominate(Seq(da -> Confirmation), PositiveInt.one)

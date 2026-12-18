@@ -91,6 +91,9 @@ class LedgerApiIndexer(
     TraceContext.empty
   )
 
+  /** Caller MUST ensure that the node is not connected to any synchronizer while the
+    * repairOperation is running.
+    */
   def withRepairIndexer(
       repairOperation: FutureQueue[RepairUpdate] => EitherT[Future, String, Unit]
   )(implicit
@@ -184,7 +187,7 @@ object LedgerApiIndexer {
             loggerFactory,
           )(
             ledgerApiStore.ledgerEndCache,
-            ledgerApiStore.stringInterningView,
+            ledgerApiStore.stringInterning,
           )
           .afterReleased(initializationLogger.info("Ledger API Indexer stopped."))
       indexerCreateFunction <- new JdbcIndexer.Factory(

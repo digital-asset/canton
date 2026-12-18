@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.networking.grpc.ratelimiting
 
+import cats.syntax.eq.*
 import com.google.common.net.InetAddresses
 
 import java.net.InetAddress
@@ -39,10 +40,10 @@ final case class IpCidr(high: Long, low: Long, prefixLength: Int, addressBits: I
     * version, this network is not more specific than `other` and their common prefix matches.
     */
   def contains(other: IpCidr): Boolean =
-    addressBits == other.addressBits &&
+    addressBits === other.addressBits &&
       prefixLength <= other.prefixLength &&
-      (other.high & maskHigh) == high &&
-      (other.low & maskLow) == low
+      (other.high & maskHigh) === high &&
+      (other.low & maskLow) === low
 
   override def toString: String = {
     val bytes = Array.tabulate(addressBits / 8) { index =>

@@ -4,6 +4,7 @@
 package com.digitalasset.canton.metrics
 
 import cats.Eval
+import cats.syntax.eq.*
 import com.daml.metrics.api.*
 import com.daml.metrics.api.MetricHandle.Gauge.CloseableGauge
 import com.daml.metrics.api.MetricHandle.{Counter, Gauge, LabeledMetricsFactory}
@@ -116,11 +117,11 @@ class SequencerConnectionPoolMetrics(
     healthMetricsLock.exclusive(connectionHealthMetrics.view.mapValues(_.getValue).toMap)
 
   def removeMetricsForAllConnections(psidO: Option[String]): Unit =
-    removeConnectionInternal(_.labels.get("psid") == psidO)
+    removeConnectionInternal(_.labels.get("psid") === psidO)
 
   def removeMetricsForConnection(toRemove: Set[String], psidO: Option[String]): Unit =
     removeConnectionInternal(mc =>
-      mc.labels.get("psid") == psidO && mc.labels.get("connection").exists(toRemove(_))
+      mc.labels.get("psid") === psidO && mc.labels.get("connection").exists(toRemove(_))
     )
 
   private def removeConnectionInternal(filter: MetricsContext => Boolean): Unit =
@@ -193,11 +194,11 @@ class SequencerConnectionPoolMetrics(
   def removePenaltyMetricForSequencer(toRemove: Set[String], psidO: Option[String]): Unit =
     removeInternal(
       sequencerPenaltyMetrics,
-      mc => mc.labels.get("psid") == psidO && mc.labels.get("sequencer").exists(toRemove(_)),
+      mc => mc.labels.get("psid") === psidO && mc.labels.get("sequencer").exists(toRemove(_)),
     )
 
   def removeAllSequencerPenaltyMetrics(psidO: Option[String]): Unit =
-    removeInternal(sequencerPenaltyMetrics, _.labels.get("psid") == psidO)
+    removeInternal(sequencerPenaltyMetrics, _.labels.get("psid") === psidO)
 
   val connectionRequests: Counter = metricsFactory.counter(
     MetricInfo(

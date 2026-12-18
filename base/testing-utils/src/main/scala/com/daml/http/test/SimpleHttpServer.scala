@@ -9,6 +9,7 @@ import java.net.InetSocketAddress
 
 /** Helper to create a HTTP server that serves a constant response on the "/result" URL */
 object SimpleHttpServer {
+  @SuppressWarnings(Array("org.wartremover.warts.Null")) // null selects the default executor
   def start(response: String): HttpServer = {
     val server = HttpServer.create(new InetSocketAddress(0), 0)
     server.createContext("/result", new HttpResultHandler(response))

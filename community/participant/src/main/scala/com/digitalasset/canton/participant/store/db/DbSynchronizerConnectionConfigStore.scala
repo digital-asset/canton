@@ -6,15 +6,17 @@ package com.digitalasset.canton.participant.store.db
 import cats.data.EitherT
 import cats.syntax.bifunctor.*
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.foldable.*
 import cats.syntax.functorFilter.*
 import cats.syntax.option.*
 import com.daml.nameof.NameOf.functionFullName
+import com.digitalasset.canton.concurrent.FutureSupervisor
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.data.SynchronizerPredecessor
 import com.digitalasset.canton.discard.Implicits.DiscardOps
-import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
+import com.digitalasset.canton.lifecycle.{FutureUnlessShutdown, LifeCycle}
 import com.digitalasset.canton.logging.NamedLoggerFactory
 import com.digitalasset.canton.participant.store.SynchronizerConnectionConfigStore.{
   Active,
@@ -29,6 +31,8 @@ import com.digitalasset.canton.participant.store.SynchronizerConnectionConfigSto
   LsuSource,
   LsuTarget,
   MissingConfigForSynchronizer,
+  Status,
+  StatusTransition,
   SynchronizerIdAlreadyAdded,
   UnknownAlias,
   UnknownPsid,
@@ -52,7 +56,7 @@ import com.digitalasset.canton.topology.{
   UnknownPhysicalSynchronizerId,
 }
 import com.digitalasset.canton.tracing.TraceContext
-import com.digitalasset.canton.util.EitherTUtil
+import com.digitalasset.canton.util.{EitherTUtil, FailureMode, SimpleExecutionQueue}
 import com.digitalasset.canton.version.ReleaseProtocolVersion
 import com.digitalasset.canton.{SequencerAlias, SynchronizerAlias}
 import com.digitalasset.nonempty.NonEmpty
@@ -96,6 +100,24 @@ class DbSynchronizerConnectionConfigStore private[store] (
       : SetParameter[Option[SynchronizerPredecessor]] =
     SynchronizerPredecessor.getVersionedSetParameterO
 
+  // Serializes DB mutations together with their eager cache updates.
+  // Without this, two Serializable DB transactions can commit in order A -> B while their
+  // post-commit `.map` callbacks run out of order (B -> A) on `ec`, leaving stale state in
+  // `synchronizerConfigCache`.
+  private val executionQueue = new SimpleExecutionQueue(
+    name = "synchronizer-connection-config-store-queue",
+    futureSupervisor = FutureSupervisor.Noop,
+    timeouts = timeouts,
+    loggerFactory = loggerFactory,
+    logTaskTiming = false,
+    failureMode = FailureMode.ContinueAfterFailure,
+  )
+
+  override protected def onClosed(): Unit = {
+    LifeCycle.close(executionQueue)(logger)
+    super.onClosed()
+  }
+
   private def filter(id: ConfigIdentifier): SQLActionBuilder = id match {
     case ConfigIdentifier.WithPsid(psid) =>
       sql"physical_synchronizer_id=$psid"
@@ -105,7 +127,9 @@ class DbSynchronizerConnectionConfigStore private[store] (
       sql"synchronizer_alias=$alias and physical_synchronizer_id is null"
   }
 
-  // Load all configs from the DB into the cache
+  // Load all configs from the DB into the cache.
+  // Not queued on `executionQueue` because it is either called before the store is exposed
+  // (during `create`) or from inside `refreshCache`'s queued task.
   private[store] def initialize()(implicit
       traceContext: TraceContext
   ): FutureUnlessShutdown[SynchronizerConnectionConfigStore] =
@@ -131,7 +155,7 @@ class DbSynchronizerConnectionConfigStore private[store] (
       .as[
         (
             SynchronizerConnectionConfig,
-            SynchronizerConnectionConfigStore.Status,
+            Status,
             ConfiguredPhysicalSynchronizerId,
             Option[SynchronizerPredecessor],
         )
@@ -172,7 +196,7 @@ class DbSynchronizerConnectionConfigStore private[store] (
     val query = baseQuery.as[
       (
           SynchronizerConnectionConfig,
-          SynchronizerConnectionConfigStore.Status,
+          Status,
           ConfiguredPhysicalSynchronizerId,
           Option[SynchronizerPredecessor],
       )
@@ -193,7 +217,7 @@ class DbSynchronizerConnectionConfigStore private[store] (
         .as[
           (
               SynchronizerConnectionConfig,
-              SynchronizerConnectionConfigStore.Status,
+              Status,
               ConfiguredPhysicalSynchronizerId,
               Option[SynchronizerPredecessor],
           )
@@ -202,80 +226,91 @@ class DbSynchronizerConnectionConfigStore private[store] (
       functionFullName,
     )
 
-  override def refreshCache()(implicit traceContext: TraceContext): FutureUnlessShutdown[Unit] = {
-    synchronizerConfigCache.clear()
-    initialize().map(_ => ())
-  }
+  override def refreshCache()(implicit traceContext: TraceContext): FutureUnlessShutdown[Unit] =
+    executionQueue.executeUS(
+      {
+        synchronizerConfigCache.clear()
+        initialize().map(_ => ())
+      },
+      "refreshCache",
+    )
 
   override def clearCache()(implicit traceContext: TraceContext): Unit =
     synchronizerConfigCache.clear()
 
   override def put(
       config: SynchronizerConnectionConfig,
-      status: SynchronizerConnectionConfigStore.Status,
+      status: Status,
       configuredPsid: ConfiguredPhysicalSynchronizerId,
       synchronizerPredecessor: Option[SynchronizerPredecessor],
   )(implicit
       traceContext: TraceContext
-  ): EitherT[FutureUnlessShutdown, Error, Unit] = {
-    val synchronizerAlias = config.synchronizerAlias
+  ): EitherT[FutureUnlessShutdown, Error, Unit] = executionQueue.executeEUS(
+    {
+      val synchronizerAlias = config.synchronizerAlias
 
-    configuredPsid.toOption match {
-      case None =>
-        getAllFor(synchronizerAlias) match {
-          case Right(existingConfigs)
-              if existingConfigs.exists(c =>
-                c.config == config && c.configuredPsid.isDefined && c.predecessor == synchronizerPredecessor && c.status == status
-              ) =>
-            logger.info(
-              s"Not adding connection for ($synchronizerAlias, $configuredPsid) to the store because ($synchronizerAlias, ${existingConfigs
-                  .map(_.configuredPsid)}) already exists"
-            )
+      configuredPsid.toOption match {
+        case None =>
+          getAllFor(synchronizerAlias) match {
+            case Right(existingConfigs)
+                if existingConfigs.exists(c =>
+                  c.config === config && c.configuredPsid.isDefined && c.predecessor === synchronizerPredecessor && c.status === status
+                ) =>
+              logger.info(
+                s"Not adding connection for ($synchronizerAlias, $configuredPsid) to the store because ($synchronizerAlias, ${existingConfigs
+                    .map(_.configuredPsid)}) already exists"
+              )
 
-            // If the connection already exists for a defined synchronizer id, we want to avoid inserting the data again with None
-            EitherTUtil.unitUS
+              // If the connection already exists for a defined synchronizer id, we want to avoid inserting the data again with None
+              EitherTUtil.unitUS
 
-          case _ =>
-            putInternal(config, status, configuredPsid, synchronizerPredecessor)
-        }
+            case _ =>
+              putInternal(config, status, configuredPsid, synchronizerPredecessor)
+          }
 
-      case Some(_) => putInternal(config, status, configuredPsid, synchronizerPredecessor)
-    }
-  }
+        case Some(_) => putInternal(config, status, configuredPsid, synchronizerPredecessor)
+      }
+    },
+    s"put(${config.synchronizerAlias}, $configuredPsid)",
+  )
 
   override def delete(
       psid: PhysicalSynchronizerId
-  )(implicit traceContext: TraceContext): EitherT[FutureUnlessShutdown, UnknownPsid, Unit] = {
-    // return the deleted rows so that we can log exactly what was deleted,
-    // in case users want to reconstruct the config again.
-    val queryAndDelete = for {
-      existingConfig <- getInternalQuery(ConfigIdentifier.WithPsid(psid))
-      numRowsDeleted <-
-        sqlu"delete from par_synchronizer_connection_configs where physical_synchronizer_id=$psid"
-    } yield (numRowsDeleted, existingConfig)
+  )(implicit traceContext: TraceContext): EitherT[FutureUnlessShutdown, UnknownPsid, Unit] =
+    executionQueue.executeEUS(
+      {
+        // return the deleted rows so that we can log exactly what was deleted,
+        // in case users want to reconstruct the config again.
+        val queryAndDelete = for {
+          existingConfig <- getInternalQuery(ConfigIdentifier.WithPsid(psid))
+          numRowsDeleted <-
+            sqlu"delete from par_synchronizer_connection_configs where physical_synchronizer_id=$psid"
+        } yield (numRowsDeleted, existingConfig)
 
-    EitherT
-      .right[UnknownPsid](
-        storage
-          .queryAndUpdate(
-            queryAndDelete.transactionally,
-            functionFullName,
-          )(traceContext, closeContext)
-          .map { case (_, existingConfigO) => existingConfigO }
-      )
-      .flatMap {
-        case None =>
-          EitherT.leftT(UnknownPsid(psid))
-        case Some(storedConfig) =>
-          logger.info(s"Deleted the following synchronizer configuration: $storedConfig")
-          synchronizerConfigCache
-            .updateWith(storedConfig.config.synchronizerAlias)(
-              _.map(_.removed(KnownPhysicalSynchronizerId((psid))))
-            )
-            .discard
-          EitherTUtil.unitUS[UnknownPsid]
-      }
-  }
+        EitherT
+          .right[UnknownPsid](
+            storage
+              .queryAndUpdate(
+                queryAndDelete.transactionally,
+                functionFullName,
+              )(traceContext, closeContext)
+              .map { case (_, existingConfigO) => existingConfigO }
+          )
+          .flatMap {
+            case None =>
+              EitherT.leftT(UnknownPsid(psid))
+            case Some(storedConfig) =>
+              logger.info(s"Deleted the following synchronizer configuration: $storedConfig")
+              synchronizerConfigCache
+                .updateWith(storedConfig.config.synchronizerAlias)(
+                  _.map(_.removed(KnownPhysicalSynchronizerId((psid))))
+                )
+                .discard
+              EitherTUtil.unitUS[UnknownPsid]
+          }
+      },
+      s"delete($psid)",
+    )
 
   // Check that a new psid is consistent with stored IDs for that alias
   private def checkLogicalIdConsistent(
@@ -290,7 +325,7 @@ class DbSynchronizerConnectionConfigStore private[store] (
     _ <- EitherT.fromEither[DBIO](
       configuredPsidsForAlias
         .collectFirst {
-          case KnownPhysicalSynchronizerId(existingPsid) if existingPsid.logical != psid.logical =>
+          case KnownPhysicalSynchronizerId(existingPsid) if existingPsid.logical =!= psid.logical =>
             existingPsid
         }
         .map(existing =>
@@ -319,7 +354,7 @@ class DbSynchronizerConnectionConfigStore private[store] (
     _ <- EitherT.fromEither[DBIO](
       otherRows
         .collectFirst {
-          case (existingAlias, existingPsid) if existingPsid.logical == psid.logical =>
+          case (existingAlias, existingPsid) if existingPsid.logical === psid.logical =>
             LogicalSynchronizerIdAlreadyAdded(psid, alias, existingAlias)
         }
         .toLeft(())
@@ -355,7 +390,7 @@ class DbSynchronizerConnectionConfigStore private[store] (
             (
                 ConfiguredPhysicalSynchronizerId,
                 Option[SynchronizerPredecessor],
-                SynchronizerConnectionConfigStore.Status,
+                Status,
             )
           ]
       )
@@ -382,14 +417,14 @@ class DbSynchronizerConnectionConfigStore private[store] (
   private def checkStatusConsistent(
       psid: ConfiguredPhysicalSynchronizerId,
       alias: SynchronizerAlias,
-      status: SynchronizerConnectionConfigStore.Status,
+      status: Status,
   ): EitherT[dbio.DBIO, Error, Unit] =
     // if the status to be inserted isn't Active, there's no need for further checks
-    if (status != SynchronizerConnectionConfigStore.Active) EitherT.pure(())
+    if (status =!= Active) EitherT.pure(())
     else {
       for {
         existingPsid <- dbEitherT[Error](
-          sql"select physical_synchronizer_id from par_synchronizer_connection_configs where synchronizer_alias=$alias and status=${SynchronizerConnectionConfigStore.Active}"
+          sql"select physical_synchronizer_id from par_synchronizer_connection_configs where synchronizer_alias=$alias and status=$Active"
             .as[ConfiguredPhysicalSynchronizerId]
             .headOption
         )
@@ -406,7 +441,7 @@ class DbSynchronizerConnectionConfigStore private[store] (
 
   private def putInternalQuery(
       config: SynchronizerConnectionConfig,
-      status: SynchronizerConnectionConfigStore.Status,
+      status: Status,
       configuredPsid: ConfiguredPhysicalSynchronizerId,
       synchronizerPredecessor: Option[SynchronizerPredecessor],
   )(implicit
@@ -444,7 +479,7 @@ class DbSynchronizerConnectionConfigStore private[store] (
             case Some(existing) =>
               EitherT.fromEither[DBIO](
                 Either.cond(
-                  existing.config == config && existing.predecessor == synchronizerPredecessor,
+                  existing.config === config && existing.predecessor === synchronizerPredecessor,
                   (),
                   ConfigAlreadyExists(alias, configuredPsid): Error,
                 )
@@ -472,7 +507,7 @@ class DbSynchronizerConnectionConfigStore private[store] (
       It is most likely the result of an automation running in the background.
        */
       _ <-
-        if (status == Active) checkNoLsuOngoing(config.synchronizerAlias)
+        if (status === Active) checkNoLsuOngoing(config.synchronizerAlias)
         else EitherT.pure[DBIO, Error](())
 
       _ <- configuredPsid match {
@@ -494,9 +529,10 @@ class DbSynchronizerConnectionConfigStore private[store] (
     } yield nrRows
   }
 
+  // Must be called from inside executionQueue (via put)
   private def putInternal(
       config: SynchronizerConnectionConfig,
-      status: SynchronizerConnectionConfigStore.Status,
+      status: Status,
       configuredPsid: ConfiguredPhysicalSynchronizerId,
       synchronizerPredecessor: Option[SynchronizerPredecessor],
   )(implicit
@@ -533,183 +569,200 @@ class DbSynchronizerConnectionConfigStore private[store] (
       config: SynchronizerConnectionConfig,
   )(implicit
       traceContext: TraceContext
-  ): EitherT[FutureUnlessShutdown, MissingConfigForSynchronizer, Unit] = {
-    val synchronizerAlias = config.synchronizerAlias
+  ): EitherT[FutureUnlessShutdown, MissingConfigForSynchronizer, Unit] = executionQueue.executeEUS(
+    {
+      val synchronizerAlias = config.synchronizerAlias
 
-    logger.info(s"Replacing configuration for ($synchronizerAlias, $configuredPsid) with $config")
+      logger.info(s"Replacing configuration for ($synchronizerAlias, $configuredPsid) with $config")
 
-    val updateAction = configuredPsid.toOption match {
-      case Some(psid) =>
-        sqlu"""update par_synchronizer_connection_configs
+      val updateAction = configuredPsid.toOption match {
+        case Some(psid) =>
+          sqlu"""update par_synchronizer_connection_configs
                 set config=$config, physical_synchronizer_id=$configuredPsid
                 where synchronizer_alias=$synchronizerAlias and physical_synchronizer_id=$psid"""
-      case None =>
-        sqlu"""update par_synchronizer_connection_configs
+        case None =>
+          sqlu"""update par_synchronizer_connection_configs
                 set config=$config, physical_synchronizer_id=$configuredPsid
                 where synchronizer_alias=$synchronizerAlias and physical_synchronizer_id is null"""
-    }
+      }
 
-    val id = ConfigIdentifier.WithAlias(synchronizerAlias, configuredPsid)
+      val id = ConfigIdentifier.WithAlias(synchronizerAlias, configuredPsid)
 
-    for {
-      // Make sure an existing config exists for the alias
-      _ <- getInternal(id)
-      _ <- EitherT.right(storage.update_(updateAction, functionFullName))
-    } yield {
-      // Eagerly update cache
-      synchronizerConfigCache
-        .updateWith(synchronizerAlias)(
-          _.map(_.updatedWith(configuredPsid)(_.map(_.copy(config = config))))
-        )
-        .discard
-    }
-  }
+      for {
+        // Make sure an existing config exists for the alias
+        _ <- getInternal(id)
+        _ <- EitherT.right(storage.update_(updateAction, functionFullName))
+      } yield {
+        // Eagerly update cache
+        synchronizerConfigCache
+          .updateWith(synchronizerAlias)(
+            _.map(_.updatedWith(configuredPsid)(_.map(_.copy(config = config))))
+          )
+          .discard
+      }
+    },
+    s"replace(${config.synchronizerAlias}, $configuredPsid)",
+  )
 
   override def upsert(
       psid: PhysicalSynchronizerId,
       insert: (
           SynchronizerConnectionConfig,
-          SynchronizerConnectionConfigStore.Status,
+          Status,
           Option[SynchronizerPredecessor],
       ),
       overrideSequencerConnections: Option[SequencerConnections],
       overridePredecessor: Option[SynchronizerPredecessor],
   )(implicit
       traceContext: TraceContext
-  ): EitherT[FutureUnlessShutdown, Error, StoredSynchronizerConnectionConfig] = {
-    val configId = ConfigIdentifier.WithPsid(psid)
+  ): EitherT[FutureUnlessShutdown, Error, StoredSynchronizerConnectionConfig] =
+    executionQueue.executeEUS(
+      {
+        val configId = ConfigIdentifier.WithPsid(psid)
 
-    val data = Map(
-      "insert data" -> insert.toString,
-      "overridePredecessor" -> overridePredecessor.toString,
-      "overrideSequencerConnections" -> overrideSequencerConnections.toString,
-    )
-    logger.info(s"Upserting connection config for synchronizer $psid, with data $data")
+        val data = Map(
+          "insert data" -> insert.toString,
+          "overridePredecessor" -> overridePredecessor.toString,
+          "overrideSequencerConnections" -> overrideSequencerConnections.toString,
+        )
+        logger.info(s"Upserting connection config for synchronizer $psid, with data $data")
 
-    val queries = for {
-      storedConfigO <- dbEitherT(getInternalQuery(configId).map(_.asRight[Error]))
-      newStoredConfig <- storedConfigO match {
-        case Some(storedConfig) =>
-          val updatedStoredConfig = storedConfig
-            .focus(_.config.sequencerConnections)
-            .modify(value => overrideSequencerConnections.getOrElse(value))
-            .focus(_.predecessor)
-            .modify(value => overridePredecessor.fold(value)(Some(_)))
-            .focus(_.config.psid)
-            .replace(Some(psid))
+        val queries = for {
+          storedConfigO <- dbEitherT(getInternalQuery(configId).map(_.asRight[Error]))
+          newStoredConfig <- storedConfigO match {
+            case Some(storedConfig) =>
+              val updatedStoredConfig = storedConfig
+                .focus(_.config.sequencerConnections)
+                .modify(value => overrideSequencerConnections.getOrElse(value))
+                .focus(_.predecessor)
+                .modify(value => overridePredecessor.fold(value)(Some(_)))
+                .focus(_.config.psid)
+                .replace(Some(psid))
 
-          if (updatedStoredConfig != storedConfig)
-            dbEitherT[Error](sqlu"""update par_synchronizer_connection_configs
+              if (updatedStoredConfig =!= storedConfig)
+                dbEitherT[Error](sqlu"""update par_synchronizer_connection_configs
               set config=${updatedStoredConfig.config}, synchronizer_predecessor=${updatedStoredConfig.predecessor}
               where physical_synchronizer_id=$psid""").map(
-              (_, updatedStoredConfig)
-            )
-          else
-            dbEitherT[Error](DBIO.successful((0, storedConfig))) // No change
+                  (_, updatedStoredConfig)
+                )
+              else
+                dbEitherT[Error](DBIO.successful((0, storedConfig))) // No change
 
-        case None =>
-          val (config, status, predecessor) = insert
+            case None =>
+              val (config, status, predecessor) = insert
 
-          putInternalQuery(
-            config = config,
-            status = status,
-            configuredPsid = KnownPhysicalSynchronizerId(psid),
-            synchronizerPredecessor = predecessor,
-          ).map(inserted =>
-            (
-              inserted,
-              StoredSynchronizerConnectionConfig(
-                config,
-                status,
-                KnownPhysicalSynchronizerId(psid),
-                predecessor,
-              ),
-            )
-          )
+              putInternalQuery(
+                config = config,
+                status = status,
+                configuredPsid = KnownPhysicalSynchronizerId(psid),
+                synchronizerPredecessor = predecessor,
+              ).map(inserted =>
+                (
+                  inserted,
+                  StoredSynchronizerConnectionConfig(
+                    config,
+                    status,
+                    KnownPhysicalSynchronizerId(psid),
+                    predecessor,
+                  ),
+                )
+              )
 
-      }
-    } yield newStoredConfig
+          }
+        } yield newStoredConfig
 
-    val result: FutureUnlessShutdown[Either[Error, StoredSynchronizerConnectionConfig]] =
-      storage
-        .queryAndUpdate(
-          queries.value.transactionally.withTransactionIsolation(TransactionIsolation.Serializable),
-          functionFullName,
-        )(traceContext, closeContext)
-        .map(_.map { case (_, config) => config })
+        val result: FutureUnlessShutdown[Either[Error, StoredSynchronizerConnectionConfig]] =
+          storage
+            .queryAndUpdate(
+              queries.value.transactionally
+                .withTransactionIsolation(TransactionIsolation.Serializable),
+              functionFullName,
+            )(traceContext, closeContext)
+            .map(_.map { case (_, config) => config })
 
-    EitherT(result).map { newStoredConfig =>
-      synchronizerConfigCache
-        .updateWith(newStoredConfig.config.synchronizerAlias) {
-          case Some(existingEntriesForAlias) =>
-            (existingEntriesForAlias + (KnownPhysicalSynchronizerId(psid) -> newStoredConfig)).some
+        EitherT(result).map { newStoredConfig =>
+          synchronizerConfigCache
+            .updateWith(newStoredConfig.config.synchronizerAlias) {
+              case Some(existingEntriesForAlias) =>
+                (existingEntriesForAlias + (KnownPhysicalSynchronizerId(
+                  psid
+                ) -> newStoredConfig)).some
 
-          case None =>
-            Map[ConfiguredPhysicalSynchronizerId, StoredSynchronizerConnectionConfig](
-              KnownPhysicalSynchronizerId(psid) -> newStoredConfig
-            ).some
+              case None =>
+                Map[ConfiguredPhysicalSynchronizerId, StoredSynchronizerConnectionConfig](
+                  KnownPhysicalSynchronizerId(psid) -> newStoredConfig
+                ).some
+            }
+            .discard
+
+          newStoredConfig
         }
-        .discard
-
-      newStoredConfig
-    }
-  }
+      },
+      s"upsert($psid)",
+    )
 
   override def setSequencerIds(
       psid: PhysicalSynchronizerId,
       sequencerIds: Map[SequencerAlias, SequencerId],
-  )(implicit traceContext: TraceContext): EitherT[FutureUnlessShutdown, Error, Unit] = {
-    logger.info(s"Storing sequencer ids for synchronizer $psid and $sequencerIds")
-    val configId = ConfigIdentifier.WithPsid(psid)
+  )(implicit traceContext: TraceContext): EitherT[FutureUnlessShutdown, Error, Unit] =
+    executionQueue.executeEUS(
+      {
+        logger.info(s"Storing sequencer ids for synchronizer $psid and $sequencerIds")
+        val configId = ConfigIdentifier.WithPsid(psid)
 
-    val queries = for {
-      storedConfigE <- dbEitherT[Error](getInternalQuery(configId)).map { configs =>
-        configs.toRight(MissingConfigForSynchronizer(configId))
-      }
+        val queries = for {
+          storedConfigE <- dbEitherT[Error](getInternalQuery(configId)).map { configs =>
+            configs.toRight(MissingConfigForSynchronizer(configId))
+          }
 
-      storedConfig <- EitherT.fromEither[DBIO](storedConfigE).leftWiden[Error]
+          storedConfig <- EitherT.fromEither[DBIO](storedConfigE).leftWiden[Error]
 
-      updatedConnectionConfig = sequencerIds.foldLeft(storedConfig.config) {
-        case (config, (alias, id)) =>
-          config
-            .focus(_.sequencerConnections)
-            .modify(_.modify(alias, _.withSequencerId(id)))
-      }
+          updatedConnectionConfig = sequencerIds.foldLeft(storedConfig.config) {
+            case (config, (alias, id)) =>
+              config
+                .focus(_.sequencerConnections)
+                .modify(_.modify(alias, _.withSequencerId(id)))
+          }
 
-      mergedConnectionConfig <- EitherT.fromEither[DBIO](
-        storedConfig.config
-          .subsumeMerge(updatedConnectionConfig)
-          .leftMap[Error](
-            InconsistentSequencerIds(psid, sequencerIds, _)
+          mergedConnectionConfig <- EitherT.fromEither[DBIO](
+            storedConfig.config
+              .subsumeMerge(updatedConnectionConfig)
+              .leftMap[Error](
+                InconsistentSequencerIds(psid, sequencerIds, _)
+              )
           )
-      )
 
-      updated <-
-        if (mergedConnectionConfig != storedConfig.config)
-          dbEitherT[Error](sqlu"""update par_synchronizer_connection_configs
+          updated <-
+            if (mergedConnectionConfig =!= storedConfig.config)
+              dbEitherT[Error](sqlu"""update par_synchronizer_connection_configs
             set config=$mergedConnectionConfig
             where physical_synchronizer_id=$psid""")
-        else
-          dbEitherT[Error](DBIO.successful(0)) // No change
+            else
+              dbEitherT[Error](DBIO.successful(0)) // No change
 
-    } yield (updated, mergedConnectionConfig)
+        } yield (updated, mergedConnectionConfig)
 
-    val result: FutureUnlessShutdown[Either[Error, SynchronizerConnectionConfig]] =
-      storage
-        .queryAndUpdate(
-          queries.value.transactionally.withTransactionIsolation(TransactionIsolation.Serializable),
-          functionFullName,
-        )(traceContext, closeContext)
-        .map(_.map { case (_, config) => config })
+        val result: FutureUnlessShutdown[Either[Error, SynchronizerConnectionConfig]] =
+          storage
+            .queryAndUpdate(
+              queries.value.transactionally
+                .withTransactionIsolation(TransactionIsolation.Serializable),
+              functionFullName,
+            )(traceContext, closeContext)
+            .map(_.map { case (_, config) => config })
 
-    EitherT(result).map { newConfig =>
-      synchronizerConfigCache
-        .updateWith(newConfig.synchronizerAlias)(
-          _.map(_.updatedWith(KnownPhysicalSynchronizerId(psid))(_.map(_.copy(config = newConfig))))
-        )
-        .discard
-    }
-  }
+        EitherT(result).map { newConfig =>
+          synchronizerConfigCache
+            .updateWith(newConfig.synchronizerAlias)(
+              _.map(
+                _.updatedWith(KnownPhysicalSynchronizerId(psid))(_.map(_.copy(config = newConfig)))
+              )
+            )
+            .discard
+        }
+      },
+      s"setSequencerIds($psid)",
+    )
 
   override def get(
       alias: SynchronizerAlias,
@@ -748,94 +801,154 @@ class DbSynchronizerConnectionConfigStore private[store] (
       .flatMap(NonEmpty.from)
       .toRight(UnknownAlias(alias))
 
-  override def setStatus(
+  override protected def setStatusesInternal(
       alias: SynchronizerAlias,
-      configuredPsid: ConfiguredPhysicalSynchronizerId,
-      status: SynchronizerConnectionConfigStore.Status,
+      transitions: NonEmpty[Seq[StatusTransition]],
   )(implicit
       traceContext: TraceContext
-  ): EitherT[FutureUnlessShutdown, Error, Unit] = {
+  ): EitherT[FutureUnlessShutdown, Error, Unit] =
+    executionQueue.executeEUS(
+      {
 
-    logger.info(s"Setting status of ($alias, $configuredPsid) to $status")
+        val formattedTransitions = transitions.forgetNE
+          .map(t =>
+            s"${t.configuredPsid} -> ${t.newStatus} (expected: ${t.expectedStatuses.mkString(", ")})"
+          )
+          .mkString(", ")
+        logger.info(s"Applying status transitions for $alias: $formattedTransitions")
 
-    val updateAction = for {
-      _ <- checkStatusConsistent(configuredPsid, alias, status)
-      res <- dbEitherT[Error](configuredPsid.toOption match {
-        case Some(psid) =>
-          sqlu"""update par_synchronizer_connection_configs
-                set status=$status
-                where synchronizer_alias=$alias and physical_synchronizer_id=$psid"""
-        case None =>
-          sqlu"""update par_synchronizer_connection_configs
-                set status=$status
-                where synchronizer_alias=$alias and physical_synchronizer_id is null"""
-      })
-    } yield res
+        // All lookups, CAS checks, post-transition AtMostOnePhysicalActive checks, and UPDATEs
+        // run in one Serializable transaction. Validation runs completely before any UPDATE so
+        // a Left(Error) never leaves partial writes committed.
+        // Returns the (configuredPsid -> newStatus) pairs that actually changed in the DB.
+        val updateAction: EitherT[
+          DBIO,
+          Error,
+          Seq[(ConfiguredPhysicalSynchronizerId, Status)],
+        ] = for {
 
-    for {
-      // Make sure an existing config exists for the alias
-      _ <- getInternal(ConfigIdentifier.WithAlias(alias, configuredPsid))
+          rows <- dbEitherT[Error](
+            sql"select physical_synchronizer_id, status from par_synchronizer_connection_configs where synchronizer_alias=$alias"
+              .as[(ConfiguredPhysicalSynchronizerId, Status)]
+          )
 
-      _ <- EitherT(storage.queryAndUpdate(updateAction.value.transactionally, functionFullName))
-    } yield {
-      // Eagerly update cache
-      synchronizerConfigCache
-        .updateWith(alias)(
-          _.map(_.updatedWith(configuredPsid)(_.map(_.copy(status = status))))
-        )
-        .discard
-    }
-  }
+          orderedChanges <- EitherT.fromEither[DBIO](
+            validateStatusTransitions(alias, rows.toMap, transitions)
+          )
+
+          // Execute UPDATEs (deactivations before activations) guarded by observed status
+          _ <- orderedChanges.foldLeft(EitherT.pure[DBIO, Error](())) {
+            case (acc, (transition, storedStatus)) =>
+              acc
+                .flatMap {
+                  _ =>
+                    val updateQuery = transition.configuredPsid.toOption match {
+                      case Some(psid) =>
+                        sqlu"""update par_synchronizer_connection_configs
+                            set status=${transition.newStatus}
+                            where synchronizer_alias=$alias and physical_synchronizer_id=$psid and status=$storedStatus"""
+                      case None =>
+                        sqlu"""update par_synchronizer_connection_configs
+                            set status=${transition.newStatus}
+                            where synchronizer_alias=$alias and physical_synchronizer_id is null and status=$storedStatus"""
+                    }
+                    for {
+                      nrRows <- dbEitherT[Error](updateQuery)
+                      // Exactly 1 row must match: 0 means concurrent modification/deletion,
+                      // > 1 means duplicate rows. Failing the DBIO rolls back the transaction.
+                      _ <- nrRows match {
+                        case 1 => EitherT.pure[DBIO, Error](())
+                        case other =>
+                          EitherT.liftF[DBIO, Error, Unit](
+                            DBIOAction.failed(
+                              new IllegalStateException(
+                                s"Expected to update 1 row for ($alias, ${transition.configuredPsid}) from $storedStatus to ${transition.newStatus}, but updated $other"
+                              )
+                            )
+                          )
+                      }
+                    } yield ()
+                }
+          }
+        } yield orderedChanges.map { case (t, _) => t.configuredPsid -> t.newStatus }
+
+        EitherT(
+          storage.queryAndUpdate(
+            updateAction.value.transactionally
+              .withTransactionIsolation(TransactionIsolation.Serializable),
+            functionFullName,
+          )
+        ).map { appliedChanges =>
+          if (appliedChanges.nonEmpty) {
+            // Update all changed entries for `alias` in one atomic cache swap so concurrent
+            // readers never observe an intermediate state with 0 or 2 Active synchronizers.
+            synchronizerConfigCache
+              .updateWith(alias)(_.map { configs =>
+                appliedChanges.foldLeft(configs) { case (acc, (configuredPsid, newStatus)) =>
+                  acc.updatedWith(configuredPsid)(_.map(_.copy(status = newStatus)))
+                }
+              })
+              .discard
+          }
+        }
+      },
+      s"setStatuses($alias, ${transitions.forgetNE.map(t => s"${t.configuredPsid}->${t.newStatus}").mkString(", ")})",
+    )
 
   override def setPhysicalSynchronizerId(
       alias: SynchronizerAlias,
       psid: PhysicalSynchronizerId,
   )(implicit
       traceContext: TraceContext
-  ): EitherT[FutureUnlessShutdown, Error, Unit] = {
-    logger.info(s"Set physical synchronizer id for $alias to $psid")
+  ): EitherT[FutureUnlessShutdown, Error, Unit] = executionQueue.executeEUS(
+    {
+      logger.info(s"Set physical synchronizer id for $alias to $psid")
 
-    val queries: EitherT[dbio.DBIO, Error, Unit] = for {
-      storedConfigToUpdateO <- getRowToSetPsid(alias, psid)
+      val queries: EitherT[dbio.DBIO, Error, Option[StoredSynchronizerConnectionConfig]] = for {
+        storedConfigToUpdateO <- getRowToSetPsid(alias, psid)
 
-      _ <- EitherT.fromEither[DBIO](
-        predecessorCompatibilityCheck(
-          KnownPhysicalSynchronizerId(psid),
-          storedConfigToUpdateO.flatMap(_.predecessor),
+        _ <- EitherT.fromEither[DBIO](
+          predecessorCompatibilityCheck(
+            KnownPhysicalSynchronizerId(psid),
+            storedConfigToUpdateO.flatMap(_.predecessor),
+          )
         )
-      )
 
-      _ <- storedConfigToUpdateO match {
-        case Some(_) => setPsidInternal(alias, psid)
+        _ <- storedConfigToUpdateO match {
+          case Some(_) => setPsidInternal(alias, psid)
 
-        case None =>
-          logger.info(
-            s"Physical synchronizer id for $alias is already set to $psid"
-          )
-          EitherT.pure[DBIO, Error](())
-      }
-    } yield {
-      storedConfigToUpdateO.foreach { storedConfigToUpdate =>
-        val updatedConfig =
-          storedConfigToUpdate.copy(configuredPsid = KnownPhysicalSynchronizerId(psid))
-
-        synchronizerConfigCache
-          .updateWith(alias)(
-            _.map(configs =>
-              (configs - UnknownPhysicalSynchronizerId +
-                (KnownPhysicalSynchronizerId(psid) -> updatedConfig))
+          case None =>
+            logger.info(
+              s"Physical synchronizer id for $alias is already set to $psid"
             )
-          )
-      }
-    }
+            EitherT.pure[DBIO, Error](())
+        }
+      } yield storedConfigToUpdateO
 
-    EitherT(
-      storage.queryAndUpdate(
-        queries.value.transactionally.withTransactionIsolation(TransactionIsolation.Serializable),
-        functionFullName,
-      )
-    )
-  }
+      EitherT(
+        storage.queryAndUpdate(
+          queries.value.transactionally.withTransactionIsolation(TransactionIsolation.Serializable),
+          functionFullName,
+        )
+      ).map { storedConfigToUpdateO =>
+        // Update cache only after the DB transaction commits (not inside the DBIO yield)
+        storedConfigToUpdateO.foreach { storedConfigToUpdate =>
+          val updatedConfig =
+            storedConfigToUpdate.copy(configuredPsid = KnownPhysicalSynchronizerId(psid))
+
+          synchronizerConfigCache
+            .updateWith(alias)(
+              _.map(configs =>
+                (configs - UnknownPhysicalSynchronizerId +
+                  (KnownPhysicalSynchronizerId(psid) -> updatedConfig))
+              )
+            )
+            .discard
+        }
+      }
+    },
+    s"setPhysicalSynchronizerId($alias, $psid)",
+  )
 
   /** Performs the psid update in the DB
     */

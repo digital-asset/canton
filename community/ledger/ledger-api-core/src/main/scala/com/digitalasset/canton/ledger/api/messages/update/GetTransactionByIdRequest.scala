@@ -3,10 +3,10 @@
 
 package com.digitalasset.canton.ledger.api.messages.update
 
-import com.digitalasset.canton.ledger.api.TransactionFormat
+import com.digitalasset.canton.ledger.api.{TemplatePartyFilter, TransactionFormat}
 import com.digitalasset.canton.protocol.UpdateId
 
 final case class GetTransactionByIdRequest(
     updateId: UpdateId,
-    transactionFormat: TransactionFormat,
+    transactionFormat: TransactionFormat[TemplatePartyFilter],
 )

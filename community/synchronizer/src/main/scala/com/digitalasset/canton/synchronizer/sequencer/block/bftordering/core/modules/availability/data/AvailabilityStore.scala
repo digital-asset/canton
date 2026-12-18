@@ -16,6 +16,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.availability.BatchId
 import com.digitalasset.canton.synchronizer.sequencer.config.SequencerCachingConfigs
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.version.ProtocolVersion
 import com.google.common.annotations.VisibleForTesting
 
 import scala.concurrent.ExecutionContext
@@ -71,6 +72,7 @@ object AvailabilityStore {
       cachingConfigs: SequencerCachingConfigs,
       bftOrderingMetrics: BftOrderingMetrics,
       storage: Storage,
+      protocolVersion: ProtocolVersion,
       timeouts: ProcessingTimeout,
       loggerFactory: NamedLoggerFactory,
   )(implicit executionContext: ExecutionContext): AvailabilityStore[PekkoEnv] =
@@ -83,6 +85,7 @@ object AvailabilityStore {
           cachingConfigs,
           bftOrderingMetrics,
           dbStorage,
+          protocolVersion,
           timeouts,
           loggerFactory,
         )(

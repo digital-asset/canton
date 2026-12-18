@@ -1,0 +1,47 @@
+name: Manual Blackduck Scan
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pick_runner:
+    name: Pick runner
+    if: ${{ contains(fromJSON('["DACH-NY/canton", "digital-asset/canton"]'), github.repository) }}
+    runs-on: ubuntu-latest
+    outputs:
+      runner: ${{ steps.pick_runner.outputs.runner }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github
+      - id: pick_runner
+        uses: ./.github/actions/utils/pick_runner
+
+  compile:
+    name: Compile
+    uses: ./.github/workflows/_compile.yml
+    needs: [pick_runner]
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+
+  package_community:
+    name: Package Community
+    needs: [pick_runner, compile]
+    uses: ./.github/workflows/_package_community.yml
+    secrets: inherit
+    with:
+      is_nightly_workflow: false
+      is_manual: true
+      runner: ${{ needs.pick_runner.outputs.runner }}
+
+  blackduck:
+    name: BlackDuck
+    needs: [pick_runner, package_community]
+    uses: ./.github/workflows/_blackduck.yml
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}

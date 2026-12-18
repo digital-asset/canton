@@ -4,15 +4,17 @@
 package com.daml.testing.utils
 
 import com.daml.logging.LoggingContext
+import com.digitalasset.canton.concurrent.DirectExecutionContext.directExecutionContext
 import org.scalatest.*
 import org.scalatest.concurrent.{AsyncTimeLimitedTests, ScaledTimeSpans}
 import org.scalatest.exceptions.TestCanceledException
 import org.scalatest.time.Span
 
+import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.{Executors, ScheduledExecutorService, TimeUnit}
 import scala.collection.immutable.Iterable
 import scala.concurrent.duration.DurationInt
-import scala.concurrent.{ExecutionContext, Future, Promise, TimeoutException}
+import scala.concurrent.{Future, Promise, TimeoutException}
 import scala.util.control.{NoStackTrace, NonFatal}
 
 trait MultiFixtureBase[FixtureId, TestContext]
@@ -24,15 +26,15 @@ trait MultiFixtureBase[FixtureId, TestContext]
 
   protected implicit val loggingContext: LoggingContext = LoggingContext.ForTesting
 
-  private var es: ScheduledExecutorService = _
+  private val es: AtomicReference[ScheduledExecutorService] = new AtomicReference()
 
   override protected def beforeAll(): Unit = {
     super.beforeAll()
-    es = Executors.newScheduledThreadPool(1)
+    es.set(Executors.newScheduledThreadPool(1))
   }
 
   override protected def afterAll(): Unit = {
-    es.shutdownNow()
+    es.get().shutdownNow()
     super.afterAll()
   }
 
@@ -84,20 +86,21 @@ trait MultiFixtureBase[FixtureId, TestContext]
       }
 
     val timeoutPromise = Promise[Assertion]()
-    es.schedule(
-      () => timeoutPromise.failure(new TimeoutException(s"Timed out after $timeLimit")),
-      timeLimit.toMillis,
-      TimeUnit.MILLISECONDS,
-    )
+    es.get()
+      .schedule(
+        () => timeoutPromise.failure(new TimeoutException(s"Timed out after $timeLimit")),
+        timeLimit.toMillis,
+        TimeUnit.MILLISECONDS,
+      )
 
     try {
       Future
         .firstCompletedOf(List(runTest(testFixture), timeoutPromise.future))(
-          ExecutionContext.parasitic
+          directExecutionContext
         )
         .recover { case NonFatal(throwable) =>
           failOnFixture(throwable)
-        }(ExecutionContext.parasitic)
+        }(directExecutionContext)
     } catch {
       case NonFatal(throwable) => failOnFixture(throwable)
     }

@@ -3,16 +3,20 @@
 
 package com.digitalasset.canton.sequencing.protocol
 
-import cats.Applicative
 import cats.syntax.traverse.*
+import cats.{Applicative, Eq}
 import com.digitalasset.canton.*
 import com.digitalasset.canton.ProtoDeserializationError.OtherError
 import com.digitalasset.canton.config.RequireTypes.NonNegativeLong
 import com.digitalasset.canton.crypto.HashOps
 import com.digitalasset.canton.data.CantonTimestamp
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.protocol.messages.{DefaultOpenEnvelope, ProtocolMessage}
-import com.digitalasset.canton.protocol.{SynchronizerLimits, v32}
+import com.digitalasset.canton.protocol.{SynchronizerLimits, v32, v33}
 import com.digitalasset.canton.sequencing.traffic.TrafficReceipt
 import com.digitalasset.canton.sequencing.{EnvelopeBox, RawSignedContentEnvelopeBox}
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
@@ -33,8 +37,6 @@ import com.digitalasset.canton.version.{
 import com.google.common.annotations.VisibleForTesting
 import com.google.protobuf.ByteString
 import com.google.rpc.status.Status
-import pprint.Tree
-import pprint.Tree.{Apply, KeyValue, Literal}
 
 /** Deserialization context for sequenced events, carrying the decompression policy and synchronizer
   * limits.
@@ -51,12 +53,14 @@ sealed trait SequencedEvent[+B <: GenBatch[?]]
     extends Product
     with Serializable
     with ProtocolVersionedMemoizedEvidence
-    with PrettyPrinting
+    with PrettyPrintingFromCompanion
     with HasProtocolVersionedWrapper[SequencedEvent[GenBatch[?]]] {
 
   @transient override protected lazy val companionObj: SequencedEvent.type = SequencedEvent
 
   protected def toProtoV32: v32.SequencedEvent
+
+  protected def toProtoV33: v33.SequencedEvent
 
   def trafficReceipt: Option[TrafficReceipt]
 
@@ -93,13 +97,21 @@ object SequencedEvent
       SequencedEvent[Batch[ClosedEnvelope]],
       Unit,
     ] {
+  implicit def eqSequencedEvent[B <: GenBatch[?]]: Eq[SequencedEvent[B]] = Eq.fromUniversalEquals
+
   override def name: String = "SequencedEvent"
 
   override val versioningTable: VersioningTable = VersioningTable(
     ProtoVersion(32) -> VersionedProtoCodec(ProtocolVersion.minimum)(v32.SequencedEvent)(
       supportedProtoVersionMemoizedPVV(_)(fromProtoV32),
       _.toProtoV32,
-    )
+    ),
+    ProtoVersion(33) -> VersionedProtoCodec(ProtocolVersion.declaredViewDecompressedSize)(
+      v33.SequencedEvent
+    )(
+      supportedProtoVersionMemoizedPVV(_)(fromProtoV33),
+      _.toProtoV33,
+    ),
   )
 
   sealed private trait ProtoSequencedEvent {
@@ -108,6 +120,10 @@ object SequencedEvent
   private final case class ProtoSequencedEventV32(wrapped: v32.SequencedEvent)
       extends ProtoSequencedEvent {
     def batch: Option[ProtoBatchV32] = wrapped.batch.map(ProtoBatchV32.apply)
+  }
+  private final case class ProtoSequencedEventV33(wrapped: v33.SequencedEvent)
+      extends ProtoSequencedEvent {
+    def batch: Option[ProtoBatchV33] = wrapped.batch.map(ProtoBatchV33.apply)
   }
 
   private[sequencing] def fromProtoV32(
@@ -141,9 +157,43 @@ object SequencedEvent
       )(bytes)
     } yield parsed
 
-  // toProtoV32 is protected on the trait, so expose it for CompressedSequencedEvent.
+  private[sequencing] def fromProtoV33(
+      pvv: ProtocolVersionValidation,
+      context: SequencedEventDeserializationContext,
+      sequencedEventP: v33.SequencedEvent,
+  )(
+      bytes: ByteString
+  ): ParsingResult[DecompressedSequencedEvent[ClosedEnvelope]] =
+    for {
+      rpv <- SequencedEvent.protocolVersionRepresentativeFor(ProtoVersion(33))
+      parsed <- fromProtoGeneric(
+        pvv,
+        ProtoSequencedEventV33(sequencedEventP),
+        decompressBatch(pvv, context),
+        rpv,
+      )(bytes)
+    } yield parsed
+
+  private[sequencing] def fromProtoV33Compressed(
+      pvv: ProtocolVersionValidation,
+      sequencedEventP: v33.SequencedEvent,
+  )(bytes: ByteString): ParsingResult[SequencedEvent[CompressedBatch]] =
+    for {
+      rpv <- SequencedEvent.protocolVersionRepresentativeFor(ProtoVersion(33))
+      parsed <- fromProtoGeneric(
+        pvv,
+        ProtoSequencedEventV33(sequencedEventP),
+        pb => Right(CompressedBatch(pb)),
+        rpv,
+      )(bytes)
+    } yield parsed
+
+  // toProtoV32 and toProtoV33 are protected on the trait, so expose them for CompressedSequencedEvent.
   private[sequencing] def serializeV32(event: SequencedEvent[GenBatch[?]]): v32.SequencedEvent =
     event.toProtoV32
+
+  private[sequencing] def serializeV33(event: SequencedEvent[GenBatch[?]]): v33.SequencedEvent =
+    event.toProtoV33
 
   private def decompressBatch(
       pvv: ProtocolVersionValidation,
@@ -176,6 +226,16 @@ object SequencedEvent
       trafficConsumedP,
     ) = protoSequencedEvent match {
       case ProtoSequencedEventV32(wrapped) =>
+        (
+          wrapped.previousTimestamp,
+          wrapped.timestamp,
+          wrapped.physicalSynchronizerId,
+          wrapped.messageId,
+          wrapped.deliverErrorReason,
+          wrapped.topologyTimestamp,
+          wrapped.trafficReceipt,
+        )
+      case ProtoSequencedEventV33(wrapped) =>
         (
           wrapped.previousTimestamp,
           wrapped.timestamp,
@@ -371,7 +431,13 @@ object CompressedSequencedEvent
     ProtoVersion(32) -> VersionedProtoCodec(ProtocolVersion.minimum)(v32.SequencedEvent)(
       supportedProtoVersionMemoizedPVV(_)(SequencedEvent.fromProtoV32Compressed),
       SequencedEvent.serializeV32,
-    )
+    ),
+    ProtoVersion(33) -> VersionedProtoCodec(ProtocolVersion.declaredViewDecompressedSize)(
+      v33.SequencedEvent
+    )(
+      supportedProtoVersionMemoizedPVV(_)(SequencedEvent.fromProtoV33Compressed),
+      SequencedEvent.serializeV33,
+    ),
   )
 }
 
@@ -398,6 +464,17 @@ sealed abstract case class DeliverError private[sequencing] (
     trafficReceipt = trafficReceipt.map(_.toProtoV30),
   )
 
+  def toProtoV33: v33.SequencedEvent = v33.SequencedEvent(
+    previousTimestamp = previousTimestamp.map(_.toProtoPrimitive),
+    timestamp = timestamp.toProtoPrimitive,
+    physicalSynchronizerId = synchronizerId.toProtoPrimitive,
+    messageId = Some(messageId.toProtoPrimitive),
+    batch = None,
+    deliverErrorReason = Some(reason),
+    topologyTimestamp = None,
+    trafficReceipt = trafficReceipt.map(_.toProtoV30),
+  )
+
   def updateTrafficReceipt(trafficReceipt: Option[TrafficReceipt]): DeliverError = new DeliverError(
     previousTimestamp,
     timestamp,
@@ -407,7 +484,13 @@ sealed abstract case class DeliverError private[sequencing] (
     trafficReceipt,
   )(deserializedFrom)(representativeProtocolVersion) {}
 
-  override protected def pretty: Pretty[DeliverError] = prettyOfClass(
+  override def prettyCompanion: PrettyPrintingCompanion[DeliverError] = DeliverError
+
+  override def timestampOfSigningKey: CantonTimestamp = timestamp
+}
+
+object DeliverError extends PrettyPrintingCompanion[DeliverError] {
+  override protected val pretty: Pretty[DeliverError] = prettyOfClass(
     param("previous timestamp", _.previousTimestamp),
     param("timestamp", _.timestamp),
     param("id", _.synchronizerId),
@@ -415,22 +498,6 @@ sealed abstract case class DeliverError private[sequencing] (
     param("reason", _.reason),
     paramIfDefined("traffic receipt", _.trafficReceipt),
   )
-
-  override def timestampOfSigningKey: CantonTimestamp = timestamp
-}
-
-object DeliverError {
-
-  implicit val prettyStatus: Pretty[Status] = new Pretty[Status] {
-    override def treeOf(t: Status): Tree =
-      Apply(
-        "Status",
-        Seq(
-          KeyValue("Code", Literal(t.code.toString)),
-          KeyValue("Message", Literal(t.message)),
-        ).iterator,
-      )
-  }
 
   def create(
       previousTimestamp: Option[CantonTimestamp],
@@ -511,6 +578,17 @@ case class Deliver[+B <: GenBatch[?]] private[sequencing] (
     trafficReceipt = trafficReceipt.map(_.toProtoV30),
   )
 
+  protected def toProtoV33: v33.SequencedEvent = v33.SequencedEvent(
+    previousTimestamp = previousTimestamp.map(_.toProtoPrimitive),
+    timestamp = timestamp.toProtoPrimitive,
+    physicalSynchronizerId = synchronizerId.toProtoPrimitive,
+    messageId = messageIdO.map(_.toProtoPrimitive),
+    batch = Some(batch.toProtoV33),
+    deliverErrorReason = None,
+    topologyTimestamp = None,
+    trafficReceipt = trafficReceipt.map(_.toProtoV30),
+  )
+
   def traverse[F[_], Env <: Envelope[?], Env2 <: Envelope[?]](
       f: Env => F[Env2]
   )(implicit
@@ -550,15 +628,7 @@ case class Deliver[+B <: GenBatch[?]] private[sequencing] (
   def updateTrafficReceipt(trafficReceipt: Option[TrafficReceipt]): Deliver[B] =
     copy(batch = batch, trafficReceipt = trafficReceipt)
 
-  override protected def pretty: Pretty[this.type] =
-    prettyOfClass(
-      param("previous timestamp", _.previousTimestamp),
-      param("timestamp", _.timestamp),
-      paramIfNonEmpty("message id", _.messageIdO),
-      param("synchronizer id", _.synchronizerId),
-      unnamedParam(_.batch),
-      paramIfDefined("traffic receipt", _.trafficReceipt),
-    )
+  override def prettyCompanion: PrettyPrintingCompanion[Deliver[GenBatch[?]]] = Deliver
 
   def envelopes[Env <: Envelope[?]](implicit ev: B <:< Batch[Env]): Seq[Env] =
     ev(batch).envelopes
@@ -566,7 +636,17 @@ case class Deliver[+B <: GenBatch[?]] private[sequencing] (
   override def timestampOfSigningKey: CantonTimestamp = timestamp
 }
 
-object Deliver {
+object Deliver extends PrettyPrintingCompanion[Deliver[GenBatch[?]]] {
+  override protected val pretty: Pretty[Deliver[GenBatch[?]]] =
+    prettyOfClass(
+      param("previous timestamp", _.previousTimestamp),
+      param("timestamp", _.timestamp),
+      paramIfNonEmpty("message id", _.messageIdO),
+      param("synchronizer id", _.synchronizerId),
+      unnamedParam[Deliver[GenBatch[?]], GenBatch[?]](_.batch),
+      paramIfDefined("traffic receipt", _.trafficReceipt),
+    )
+
   def create[B <: GenBatch[?]](
       previousTimestamp: Option[CantonTimestamp],
       timestamp: CantonTimestamp,

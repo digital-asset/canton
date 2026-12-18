@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.util
 
+import cats.Eq
 import com.digitalasset.canton.RepairCounter
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.logging.pretty.{
@@ -32,6 +33,10 @@ final case class StateChange[+Status <: PrettyPrintingFromCompanion](
 }
 
 object StateChange extends PrettyPrintingCompanion[StateChange[PrettyPrintingFromCompanion]] {
+
+  implicit def eqStateChange[Status <: PrettyPrintingFromCompanion]: Eq[StateChange[Status]] =
+    Eq.fromUniversalEquals
+
   def apply[Status <: PrettyPrintingFromCompanion](
       status: Status,
       timestamp: CantonTimestamp,

@@ -3,7 +3,9 @@
 
 package com.digitalasset.canton.data
 
+import cats.Eq
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.daml.logging.entries.{LoggingValue, ToLoggingValue}
 import com.digitalasset.canton.data.Offset.{firstOffset, tryFromLong}
 import com.digitalasset.canton.logging.pretty.Pretty
@@ -36,7 +38,7 @@ class Offset private (val positive: Long)
   }
 
   def decrement: Option[Offset] =
-    Option.unless(this == firstOffset)(tryFromLong(positive - 1L))
+    Option.unless(this === firstOffset)(tryFromLong(positive - 1L))
 
   override def toString: String = s"Offset($positive)"
 
@@ -44,6 +46,9 @@ class Offset private (val positive: Long)
 }
 
 object Offset {
+
+  implicit val eqOffset: Eq[Offset] = Eq.fromUniversalEquals
+
   lazy val firstOffset: Offset = Offset.tryFromLong(1L)
   lazy val MaxValue: Offset = Offset.tryFromLong(Long.MaxValue)
 
@@ -58,7 +63,7 @@ object Offset {
     )
 
   def tryOffsetOrParticipantBegin(num: Long): Option[Offset] =
-    Option.unless(num == 0)(Offset.tryFromLong(num))
+    Option.unless(num === 0)(Offset.tryFromLong(num))
 
   implicit val `Offset to LoggingValue`: ToLoggingValue[Offset] = value =>
     LoggingValue.OfLong(value.unwrap)

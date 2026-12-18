@@ -184,6 +184,10 @@ object HouseRules extends AutoPlugin {
       Compile / compile / javacOptions += "-Werror", // only for compile task, but not for doc task
       scalacOptions ++= Seq("-encoding", "UTF-8", "-language:postfixOps"),
       scalacOptions ++= scalaOptionsForCompileScope.value ++ unusedSymbolsChecks.value,
+      // Reuse compiler plugin class loaders (semanticdb, kind-projector, wartremover) across compiler runs
+      scalacOptions ++= onScalaVersion(scala213 =
+        Seq("-Ycache-plugin-class-loader:last-modified")
+      ).value,
       Test / scalacOptions --= scalacOptionsToDisableForTests,
       libraryDependencies ++= onScalaVersion(
         scala213 = Seq(
@@ -198,17 +202,5 @@ object HouseRules extends AutoPlugin {
       //
       // allow sbt to pull scaladoc from managed dependencies if referenced in our ScalaDoc links
       autoAPIMappings := true,
-      //
-      // 'slowpoke'/notification message if tests run for more than 2mins, repeat at 30s intervals from there
-      Test / testOptions += Tests.Argument(TestFrameworks.ScalaTest, "-W", "120", "30"),
-      //
-      // CHP: Disable output for successful tests
-      // G: But after finishing tests for a module, output summary of failed tests for that module, with full stack traces
-      // F: Show full stack traces for exceptions in tests (at the time when they occur)
-      // K: Do not print TestCanceledException at the end (in reminder) - they are still printed once due to F flag above F
-      Test / testOptions += Tests.Argument("-oCHPGFK"),
-      //
-      // to allow notifications and alerts during test runs (like slowpokes^)
-      Test / logBuffered := false,
     ) ++ cantonRepoHeaderSettings
 }

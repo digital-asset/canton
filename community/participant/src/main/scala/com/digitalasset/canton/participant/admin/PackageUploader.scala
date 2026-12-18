@@ -5,6 +5,7 @@ package com.digitalasset.canton.participant.admin
 
 import cats.data.EitherT
 import cats.implicits.{catsSyntaxParallelTraverse1, toBifunctorOps, toTraverseOps}
+import cats.syntax.eq.*
 import com.digitalasset.base.error.RpcError
 import com.digitalasset.canton.config.CantonRequireTypes.String255
 import com.digitalasset.canton.config.ProcessingTimeout
@@ -24,6 +25,7 @@ import com.digitalasset.canton.participant.store.{DamlPackageStore, PackageInfo}
 import com.digitalasset.canton.store.packagemeta.PackageMetadata
 import com.digitalasset.canton.time.Clock
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.EqInstances.eqLfPackageId
 import com.digitalasset.canton.util.Thereafter.syntax.ThereafterOps
 import com.digitalasset.canton.{LedgerSubmissionId, LfPackageId}
 import com.digitalasset.daml.lf.archive.{DamlLf, DarParser, Decode, Dar as LfDar}
@@ -99,7 +101,7 @@ class PackageUploader(
         foundMainPackageId = mainPackage._2._1
         _ <- expectedMainPackageId.traverse(expected =>
           EitherT.cond[FutureUnlessShutdown](
-            foundMainPackageId == expected,
+            foundMainPackageId === expected,
             (),
             PackageServiceErrors.Reading.MainPackageInDarDoesNotMatchExpected
               .Reject(foundMainPackageId, expected),

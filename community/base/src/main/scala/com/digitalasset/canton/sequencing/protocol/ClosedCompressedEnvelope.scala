@@ -3,9 +3,9 @@
 
 package com.digitalasset.canton.sequencing.protocol
 
-import com.digitalasset.canton.config.RequireTypes.PositiveInt
+import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, PositiveInt}
 import com.digitalasset.canton.crypto.{HashOps, Signature}
-import com.digitalasset.canton.logging.pretty.Pretty
+import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrintingCompanion}
 import com.digitalasset.canton.protocol.messages.DefaultOpenEnvelope
 import com.digitalasset.canton.protocol.{SynchronizerLimits, v31}
 import com.digitalasset.canton.serialization.ProtoConverter
@@ -17,15 +17,16 @@ import com.google.common.annotations.VisibleForTesting
 import com.google.protobuf.ByteString
 import monocle.Lens
 
-final case class ClosedCompressedEnvelope(
+final case class ClosedCompressedEnvelope private[protocol] (
     override val bytes: ByteString,
     override val recipients: Recipients,
+    override val decompressedSize: NonNegativeInt,
 )(
     // Moved the deferred decompression to a separate argument group, so it doesn't affect "equals"
     deferredDecompression: DeferredDecompression,
     // The negotiated validation from the batch this envelope was parsed out of.
     pvv: ProtocolVersionValidation,
-    // Bound on the "signatures" field of the decompressed envelope for protocol >= newBoundsOnPV37
+    // Bound on the "signatures" field of the decompressed envelope for protocol >= v37
     maxSignaturesPerEnvelope: PositiveInt,
 ) extends ClosedEnvelope {
   // Internal cache in case we need to uncompress more than once.
@@ -57,14 +58,14 @@ final case class ClosedCompressedEnvelope(
         protoEnvelope.signatures,
         "signatures",
         pvv,
-        ValidationParam(ProtocolVersion.newBoundsOnPV37 -> maxSignaturesPerEnvelope),
+        ValidationParam(ProtocolVersion.v37 -> maxSignaturesPerEnvelope),
       )((element, _) => Signature.fromProtoV30(pvv, element))
-  } yield ClosedUncompressedEnvelope.create(
+  } yield ClosedUncompressedEnvelope(
     protoEnvelope.content,
     recipients,
     signatures,
-    pvv,
-  )
+    decompressedSize,
+  )(pvv)
 
   override def forRecipient(
       member: Member,
@@ -72,14 +73,13 @@ final case class ClosedCompressedEnvelope(
   ): Option[ClosedCompressedEnvelope] =
     recipients.forMember(member, groupAddresses).map(withRecipients)
 
-  override protected def pretty: Pretty[ClosedCompressedEnvelope] = prettyOfClass(
-    param("recipients", _.recipients)
-  )
+  override def prettyCompanion: PrettyPrintingCompanion[ClosedCompressedEnvelope] =
+    ClosedCompressedEnvelope
 
   @VisibleForTesting
   override def withRecipients(newRecipients: Recipients): ClosedCompressedEnvelope =
     // Share the deferred decompression, so that copies draw the budget at most once
-    ClosedCompressedEnvelope(bytes, newRecipients)(
+    ClosedCompressedEnvelope(bytes, newRecipients, decompressedSize)(
       deferredDecompression,
       pvv,
       maxSignaturesPerEnvelope,
@@ -88,30 +88,42 @@ final case class ClosedCompressedEnvelope(
   override private[protocol] def withDecompressionBudget(
       decompressionBudget: DecompressionBudget
   ): ClosedCompressedEnvelope =
-    ClosedCompressedEnvelope(bytes, recipients)(
+    ClosedCompressedEnvelope(bytes, recipients, decompressedSize)(
       DeferredDecompression(bytes, decompressionBudget),
       pvv,
       maxSignaturesPerEnvelope,
     )
 }
 
-object ClosedCompressedEnvelope {
+object ClosedCompressedEnvelope extends PrettyPrintingCompanion[ClosedCompressedEnvelope] {
+  override protected val pretty: Pretty[ClosedCompressedEnvelope] = prettyOfClass(
+    param("recipients", _.recipients)
+  )
+
   @VisibleForTesting
   val recipientsLens: Lens[ClosedCompressedEnvelope, Recipients] =
     Lens[ClosedCompressedEnvelope, Recipients](_.recipients)(newRecipients =>
       envelope => envelope.withRecipients(newRecipients)
     )
 
-  def create(bytes: ByteString, recipients: Recipients)(
+  def create(
+      bytes: ByteString,
+      recipients: Recipients,
+      decompressedSize: NonNegativeInt,
+  )(
       decompressionBudget: DecompressionBudget,
       pvv: ProtocolVersionValidation,
       maxSignaturesPerEnvelope: PositiveInt,
-  ): ClosedCompressedEnvelope =
-    ClosedCompressedEnvelope(bytes, recipients)(
-      DeferredDecompression(bytes, decompressionBudget),
-      pvv,
-      maxSignaturesPerEnvelope,
-    )
+  ): Either[String, ClosedCompressedEnvelope] =
+    ClosedEnvelope
+      .checkDecompressedSize(decompressedSize, pvv)
+      .map(_ =>
+        ClosedCompressedEnvelope(bytes, recipients, decompressedSize)(
+          DeferredDecompression(bytes, decompressionBudget),
+          pvv,
+          maxSignaturesPerEnvelope,
+        )
+      )
 }
 
 /** Deferred, memoized decompression of a [[ClosedCompressedEnvelope]] payload. Per-recipient copies

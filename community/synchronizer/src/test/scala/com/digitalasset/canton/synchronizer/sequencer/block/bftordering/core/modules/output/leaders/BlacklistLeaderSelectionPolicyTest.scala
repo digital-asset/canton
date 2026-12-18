@@ -19,7 +19,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   EpochNumber,
   ViewNumber,
 }
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.topology.OrderingTopology
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.topology.OrderingTopologyForTesting
 import com.digitalasset.canton.version.ProtocolVersion
 import org.scalatest.wordspec.AnyWordSpec
 
@@ -42,7 +42,7 @@ class BlacklistLeaderSelectionPolicyTest extends AnyWordSpec with BaseTest {
       val state = BlacklistLeaderSelectionPolicyState.FirstBlacklistLeaderSelectionPolicyState(
         testedProtocolVersion
       )
-      val orderingTopology = OrderingTopology.forTesting(nodes)
+      val orderingTopology = OrderingTopologyForTesting(nodes)
       val store = createStore()
       val leaderSelectionPolicy =
         BlacklistLeaderSelectionPolicy.create(
@@ -62,7 +62,7 @@ class BlacklistLeaderSelectionPolicyTest extends AnyWordSpec with BaseTest {
       val state = BlacklistLeaderSelectionPolicyState.FirstBlacklistLeaderSelectionPolicyState(
         testedProtocolVersion
       )
-      val orderingTopology = OrderingTopology.forTesting(nodes)
+      val orderingTopology = OrderingTopologyForTesting(nodes)
       val store = createStore()
       val leaderSelectionPolicy =
         BlacklistLeaderSelectionPolicy.create(

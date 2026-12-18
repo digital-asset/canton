@@ -90,6 +90,7 @@ class EngineTestExceptionsKeyCmdCidV2
     "org.wartremover.warts.Product",
   )
 )
+@nowarn("msg=match may not be exhaustive")
 abstract class EngineTest(contractIdVersion: ContractIdVersion, executionMode: ExecutionMode)
     extends AnyWordSpec
     with Matchers
@@ -2045,6 +2046,7 @@ abstract class EngineTest(contractIdVersion: ContractIdVersion, executionMode: E
     "org.wartremover.warts.Product",
   )
 )
+@nowarn("msg=match may not be exhaustive")
 abstract class EngineTestKey(
     contractIdVersion: ContractIdVersion,
     executionMode: interpretation.ExecutionMode,
@@ -2823,6 +2825,7 @@ class EngineTestExceptionsKey(contractIdVersion: ContractIdVersion, executionMod
     "org.wartremover.warts.Product",
   )
 )
+@nowarn("msg=match may not be exhaustive")
 class EngineTestExceptions(
     contractIdVersion: ContractIdVersion,
     executionMode: ExecutionMode,

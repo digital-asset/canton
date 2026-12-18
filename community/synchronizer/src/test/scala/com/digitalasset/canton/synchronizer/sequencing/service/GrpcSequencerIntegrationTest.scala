@@ -164,6 +164,12 @@ class Env(
     .thenReturn(mockTopologySnapshot)
   when(mockTopologySnapshot.timestamp).thenReturn(CantonTimestamp.Epoch)
   when(
+    mockTopologySnapshot.isParticipantActiveAndCanLoginAt(
+      any[ParticipantId],
+      any[CantonTimestamp],
+    )(any[TraceContext])
+  ).thenReturn(FutureUnlessShutdown.pure(true))
+  when(
     mockTopologySnapshot.trafficControlParameters(
       any[ProtocolVersion],
       anyBoolean,
@@ -229,6 +235,7 @@ class Env(
       logEventDetails = false,
       topologyStateForInitializationService,
       BaseTest.testedProtocolVersion,
+      futureSupervisor = futureSupervisor,
     ) {
       override def getTrafficStateForMember(
           request: v30.GetTrafficStateForMemberRequest
@@ -247,6 +254,7 @@ class Env(
     sequencerLimits = SequencerLimits(),
     sanitizePublicErrorMessages = false,
     disableReleaseVersionHandshakeCheck = false,
+    minimumClientBinaryVersion = Map.empty,
     synchronizerTopologyManager = mockSynchronizerTopologyManager,
     metrics = metrics,
     loggerFactory = loggerFactory,
@@ -558,6 +566,7 @@ class GrpcSequencerIntegrationTest
             logEventDetails = false,
             topologyStateForInitializationService,
             BaseTest.testedProtocolVersion,
+            futureSupervisor = futureSupervisor,
           ) {
             override def getTrafficStateForMember(
                 request: v30.GetTrafficStateForMemberRequest

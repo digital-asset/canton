@@ -58,6 +58,13 @@ trait LedgerApiBackwardsCompatibilityConformanceTest
     super.excludedTests(version, protocolType) ++ ledgerApiCompatiblityExcludedTests
 
   private val ledgerApiCompatiblityExcludedTests: Seq[String] = Seq(
+    // Contract-id filters extended the empty-filter error message. Released test tools
+    // require the old wording; current tests accept both messages.
+    "TransactionServiceValidationIT:TXRejectEmptyFilter",
+    "UpdateServiceQueryIT:TXUpdateByHashRejectEmptyFilter",
+    "ActiveContractsServiceIT:AcsRejectEmptyFilter",
+    "ActiveContractsServiceIT:AcsPageRejectEmptyFilter",
+
     // TODO (i31463) Recheck excluded tests
     // Added in 3.4 line
     "TransactionServiceCorrectnessIT:TXExposesPaidTrafficCost",
@@ -86,6 +93,15 @@ trait LedgerApiBackwardsCompatibilityConformanceTest
     // CountingEmptyValuedKeysToTheAnnotationsSizeLimitOnUpdate).
     "UserManagementServiceObjectMetaIT:NotCountingEmptyValuedKeysToTheAnnotationsSizeLimitOnUpdate",
     "PartyManagementServiceObjectMetaIT:NotCountingEmptyValuedKeysToTheAnnotationsSizeLimitOnUpdate",
+
+    // Tests which have been removed and taken out of the exceptions list in 3.9. They still exist
+    // in historic tools, where they need to still be excluded.
+    "ExceptionRaceConditionIT:RWRollbackCreateVsNonTransientCreate",
+    "ExceptionRaceConditionIT:RWArchiveVsRollbackFailedLookupByKey",
+    "RaceConditionIT:RWArchiveVsFailedLookupByKey",
+    "RaceConditionIT:WWArchiveVsNonTransientCreate",
+    "RaceConditionIT:WWDoubleNonTransientCreate",
+    "RaceConditionIT:RWTransientCreateVsNonTransientCreate",
   )
 }
 

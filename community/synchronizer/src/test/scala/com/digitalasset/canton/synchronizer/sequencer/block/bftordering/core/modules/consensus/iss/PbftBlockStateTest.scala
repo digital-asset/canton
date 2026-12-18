@@ -25,7 +25,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   CommitCertificate,
   PrepareCertificate,
 }
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.topology.Membership
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.topology.MembershipForTesting
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.ConsensusSegment.ConsensusMessage.{
   Commit,
   PbftNetworkMessage,
@@ -151,7 +151,7 @@ class PbftBlockStateTest extends AsyncWordSpec with BftSequencerBaseTest {
 
       assertNoLogs(blockState.processMessage(createCommit(myId))) shouldBe true
       blockState.advance() should contain theSameElementsInOrderAs List(
-        SendPbftMessage(createCommit(myId), Some(StorePrepares(Seq(prepare))), traceContext)
+        StorePreparesAndSendCommit(createCommit(myId), Seq(prepare), traceContext)
       )
 
       blockState.confirmPreparesStored()
@@ -166,7 +166,7 @@ class PbftBlockStateTest extends AsyncWordSpec with BftSequencerBaseTest {
         val nodes = (1 until n).map { index =>
           BftNodeId(s"node$index")
         }.toSet
-        val membership = Membership.forTesting(myId, nodes)
+        val membership = MembershipForTesting(myId, nodes)
         val blockState = createBlockState(nodes)
 
         // PrePrepare from leader (self)
@@ -205,7 +205,7 @@ class PbftBlockStateTest extends AsyncWordSpec with BftSequencerBaseTest {
 
         val prepareResult = blockState.advance()
         inside(prepareResult) {
-          case List(SendPbftMessage(commit, Some(StorePrepares(preparesToBeStored)), _)) =>
+          case List(StorePreparesAndSendCommit(commit, preparesToBeStored, _)) =>
             commit shouldBe createCommit(myId, ppHash)
             preparesToBeStored should contain theSameElementsAs (nodePrepares.take(
               membership.orderingTopology.strongQuorum - 1
@@ -244,7 +244,7 @@ class PbftBlockStateTest extends AsyncWordSpec with BftSequencerBaseTest {
           BftNodeId(s"node$index")
         }
         val leader = nodes.head
-        val membership = Membership.forTesting(myId, nodes.toSet)
+        val membership = MembershipForTesting(myId, nodes.toSet)
         val blockState = createBlockState(nodes.toSet, leader)
 
         // PrePrepare from leader (node1)
@@ -287,7 +287,7 @@ class PbftBlockStateTest extends AsyncWordSpec with BftSequencerBaseTest {
 
         assertNoLogs(blockState.processMessage(myCommit)) shouldBe true
         inside(blockState.advance()) {
-          case List(SendPbftMessage(commit, Some(StorePrepares(preparesToBeStored)), _)) =>
+          case List(StorePreparesAndSendCommit(commit, preparesToBeStored, _)) =>
             commit shouldBe myCommit
             val expectedPrepares =
               (myPrepare +: nodePrepares).take(membership.orderingTopology.strongQuorum)
@@ -351,7 +351,7 @@ class PbftBlockStateTest extends AsyncWordSpec with BftSequencerBaseTest {
 
       assertNoLogs(blockState.processMessage(createCommit(myId))) shouldBe true
       inside(blockState.advance()) {
-        case List(SendPbftMessage(commit, Some(StorePrepares(preparesToBeStored)), _)) =>
+        case List(StorePreparesAndSendCommit(commit, preparesToBeStored, _)) =>
           commit shouldBe createCommit(myId)
           preparesToBeStored should contain theSameElementsAs List(
             createPrepare(
@@ -450,7 +450,7 @@ class PbftBlockStateTest extends AsyncWordSpec with BftSequencerBaseTest {
 
       assertNoLogs(blockState.processMessage(myCommit)) shouldBe true
       inside(blockState.advance()) {
-        case List(SendPbftMessage(commit, Some(StorePrepares(preparesToStore)), _)) =>
+        case List(StorePreparesAndSendCommit(commit, preparesToStore, _)) =>
           commit shouldBe myCommit
           val expectedPreparesToStore = otherIds.take(2).map(createPrepare(_)) :+ myPrepare
           preparesToStore should contain theSameElementsAs expectedPreparesToStore
@@ -506,7 +506,7 @@ class PbftBlockStateTest extends AsyncWordSpec with BftSequencerBaseTest {
       )
       assertNoLogs(blockState.processMessage(myCommit)) shouldBe true
       inside(blockState.advance()) {
-        case List(SendPbftMessage(commit, Some(StorePrepares(preparesToStore)), _)) =>
+        case List(StorePreparesAndSendCommit(commit, preparesToStore, _)) =>
           commit shouldBe myCommit
           val expectedPreparesToStore =
             Seq(myPrepare, createPrepare(otherId2, hash), createPrepare(otherIds.head, hash))
@@ -757,7 +757,7 @@ class PbftBlockStateTest extends AsyncWordSpec with BftSequencerBaseTest {
       val nodes = (1 until numberOfNodes).map { index =>
         BftNodeId(s"node$index")
       }.toSet
-      val membership = Membership.forTesting(myId, nodes)
+      val membership = MembershipForTesting(myId, nodes)
       val blockState = createBlockState(nodes)
       val strongQuorum = membership.orderingTopology.strongQuorum
       val noProgressBlockStatus = ConsensusStatus.BlockStatus.InProgress(
@@ -867,7 +867,7 @@ class PbftBlockStateTest extends AsyncWordSpec with BftSequencerBaseTest {
       viewNumber: ViewNumber = ViewNumber.First,
   )(implicit synchronizerProtocolVersion: ProtocolVersion) =
     new PbftBlockState(
-      Membership.forTesting(myId, otherIds),
+      MembershipForTesting(myId, otherIds),
       clock,
       pbftMessageValidator,
       leader,

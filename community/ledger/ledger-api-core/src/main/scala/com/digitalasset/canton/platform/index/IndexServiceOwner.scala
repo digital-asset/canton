@@ -84,7 +84,7 @@ final class IndexServiceOwner(
       participantId = participantId,
       ledgerEndCache = inMemoryState.ledgerEndCache,
       achsStateCache = inMemoryState.achsStateCache,
-      stringInterning = inMemoryState.stringInterningView,
+      stringInterning = inMemoryState.stringInterning,
       contractLoader = contractLoader,
       lfValueTranslation = lfValueTranslation,
       queryExecutionContext = queryExecutionContext,
@@ -119,7 +119,7 @@ final class IndexServiceOwner(
           .readStorageBackend(
             participantId,
             inMemoryState.ledgerEndCache,
-            inMemoryState.stringInterningView,
+            inMemoryState.stringInterning,
           )
           .eventStorageBackend,
         metrics = metrics,
@@ -153,6 +153,7 @@ final class IndexServiceOwner(
         updateServiceConfig = updateServiceConfig,
         maxRejectedCompletionsByHash = config.maxRejectedCompletionsByHash,
         acsFilteringParallelism = config.acsFilteringParallelism,
+        lapiContractStore = participantContractStore,
       )
     } yield new TimedIndexService(indexService, metrics)
   }

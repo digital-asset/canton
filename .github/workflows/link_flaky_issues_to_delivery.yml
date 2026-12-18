@@ -23,7 +23,7 @@ concurrency:
 jobs:
   link-flaky-issues:
     name: Link flaky issues to the delivery tracking issue
-    runs-on: dach-ny-canton
+    runs-on: 0.14usd-02cpu-007gb
     # Internal-only: touches the private flaky-test and delivery issues. Skip on the OSS mirror.
     if: github.repository == 'DACH-NY/canton'
     timeout-minutes: 20

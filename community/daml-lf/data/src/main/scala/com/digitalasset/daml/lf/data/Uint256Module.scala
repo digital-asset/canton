@@ -16,6 +16,7 @@ import java.math.BigInteger
   *
   *   - '''Safe''' – operations that would overflow / underflow throw an `ArithmeticException`.
   */
+@SuppressWarnings(Array("org.wartremover.warts.Return"))
 abstract class Uint256Module {
 
   /** Opaque type wrapping a non-negative `BigInteger` in [0, 2^256 − 1]. */
@@ -96,7 +97,7 @@ abstract class Uint256Module {
     assertRight(fromString(s))
 
   /** Canonical decimal string representation. */
-  final def toString(x: Uint256): String = x.toString
+  final def toString(x: Uint256): String = "0x" + toHexString(x)
 
   /** Hex string (no `0x` prefix) representation. */
   final def toHexString(x: Uint256): String = x.toString(16)

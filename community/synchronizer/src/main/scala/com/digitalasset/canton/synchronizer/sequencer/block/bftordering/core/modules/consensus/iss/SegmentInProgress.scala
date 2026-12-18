@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss
 
+import cats.syntax.eq.*
 import cats.syntax.functor.*
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.data.EpochStore
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.BftOrderingIdentifiers.{
@@ -114,7 +115,7 @@ object SegmentInProgress {
             .fmap { allPreparesForBlock =>
               val viewNumberOfPrepareCertificate =
                 allPreparesForBlock.map(_.message.viewNumber).maxOption.getOrElse(ViewNumber.First)
-              allPreparesForBlock.filter(_.message.viewNumber == viewNumberOfPrepareCertificate)
+              allPreparesForBlock.filter(_.message.viewNumber === viewNumberOfPrepareCertificate)
             }
         // take all the highest quorums per blocks and let's group them by view number
         prepareQuorumPerBlock.values.flatten.toList.groupBy(_.message.viewNumber)
@@ -129,7 +130,7 @@ object SegmentInProgress {
         .groupBy(_.message.blockMetadata.blockNumber)
         .fmap { allPrePreparesForBlock =>
           allPrePreparesForBlock.collectFirst {
-            case s @ SignedMessage(pp: PrePrepare, _) if pp.viewNumber == ViewNumber.First =>
+            case s @ SignedMessage(pp: PrePrepare, _) if pp.viewNumber === ViewNumber.First =>
               s
           }
         }
@@ -169,7 +170,7 @@ object SegmentInProgress {
       RehydrationMessages(
         prepares = preparesPerView.values.flatten.toList,
         oldViewsMessages = messages.filter(_.message.viewNumber < highestView),
-        currentViewMessages = messages.filter(_.message.viewNumber == highestView),
+        currentViewMessages = messages.filter(_.message.viewNumber === highestView),
       )
     }
   }

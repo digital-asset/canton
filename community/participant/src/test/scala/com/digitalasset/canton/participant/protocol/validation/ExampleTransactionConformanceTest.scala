@@ -37,6 +37,7 @@ import com.digitalasset.canton.util.ContractValidator.ContractAuthenticatorFn
 import com.digitalasset.canton.util.FutureInstances.*
 import com.digitalasset.canton.util.PackageConsumer.PackageResolver
 import com.digitalasset.canton.util.{ContractValidator, TestContractHasher}
+import com.digitalasset.canton.version.ProtocolVersion
 import com.digitalasset.canton.{
   BaseTest,
   HasExecutionContext,
@@ -115,6 +116,7 @@ class ExampleTransactionConformanceTest
           expectFailure: Boolean,
           getEngineAbortStatus: GetEngineAbortStatus,
           externalCallReplayData: () => ExternalCallReplayData,
+          enrichKeyUsingCreatingPackage: Boolean,
       )(implicit traceContext: TraceContext): EitherT[
         FutureUnlessShutdown,
         DAMLe.ReinterpretationError,
@@ -163,6 +165,7 @@ class ExampleTransactionConformanceTest
           expectFailure: Boolean,
           getEngineAbortStatus: GetEngineAbortStatus,
           externalCallReplayData: () => ExternalCallReplayData,
+          enrichKeyUsingCreatingPackage: Boolean,
       )(implicit traceContext: TraceContext): EitherT[
         FutureUnlessShutdown,
         DAMLe.ReinterpretationError,
@@ -280,10 +283,9 @@ class ExampleTransactionConformanceTest
         submittingParticipant,
         ContractValidator.AllowAll,
         packageResolver,
-        mock[ContractLookup],
         PositiveInt.tryCreate(100),
         testedProtocolVersion,
-        validateLegacyContractsV11 = true,
+        LegacyContractV11StoreCheck.Enabled(mock[ContractLookup], PositiveInt.tryCreate(100)),
         pureCrypto,
         loggerFactory,
       )
@@ -531,6 +533,7 @@ class ExampleTransactionConformanceTest
                 expectFailure: Boolean,
                 getEngineAbortStatus: GetEngineAbortStatus,
                 externalCallReplayData: () => ExternalCallReplayData,
+                enrichKeyUsingCreatingPackage: Boolean,
             )(implicit traceContext: TraceContext): EitherT[
               FutureUnlessShutdown,
               DAMLe.ReinterpretationError,
@@ -551,6 +554,7 @@ class ExampleTransactionConformanceTest
                 expectFailure,
                 getEngineAbortStatus,
                 () => replayData,
+                ProtocolVersion.enrichKeyUsingCreatingPackage(testedProtocolVersion),
               )
             }
           }

@@ -211,7 +211,7 @@ class GrpcPruningService(
         participants.map(part => ConfigForNoWaitCounterParticipants(dom, part))
       )
       noWaitDistinct <- EitherT.fromEither[FutureUnlessShutdown](
-        if (noWaits.distinct.lengthIs == noWaits.length) Right(noWaits)
+        if (noWaits.distinct.length === noWaits.length) Right(noWaits)
         else
           Left(
             PruningServiceError.IllegalArgumentError.Error(
@@ -266,7 +266,9 @@ class GrpcPruningService(
       allParticipantsFiltered = allParticipants
         .map { case (synchronizerId, participants) =>
           val noWaitParticipants =
-            noWaitConfig.filter(_.synchronizerId == synchronizerId.logical).collect(_.participantId)
+            noWaitConfig
+              .filter(_.synchronizerId === synchronizerId.logical)
+              .collect(_.participantId)
           (synchronizerId, participants.filter(!noWaitParticipants.contains(_)))
         }
     } yield v30.GetNoWaitCommitmentsFromResponse(

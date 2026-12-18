@@ -5,6 +5,7 @@ package com.digitalasset.canton.participant.topology
 
 import cats.Monad
 import cats.data.{EitherT, OptionT}
+import cats.syntax.eq.*
 import cats.syntax.functor.*
 import com.digitalasset.canton.data.{
   CantonTimestamp,
@@ -42,7 +43,7 @@ import com.digitalasset.canton.topology.{
   PhysicalSynchronizerId,
 }
 import com.digitalasset.canton.tracing.TraceContext
-import com.digitalasset.canton.util.FutureUnlessShutdownUtil
+import com.digitalasset.canton.util.{ErrorUtil, FutureUnlessShutdownUtil}
 import com.digitalasset.canton.{SequencerCounter, SynchronizerAlias}
 import org.slf4j.event.Level
 
@@ -92,8 +93,14 @@ class SequencerConnectionSuccessorListener(
       transactions: Seq[GenericSignedTopologyTransaction],
   )(implicit traceContext: TraceContext): FutureUnlessShutdown[Unit] =
     Monad[FutureUnlessShutdown].whenA(
-      transactions.exists(_.mapping.code == Code.LsuSequencerConnectionSuccessor)
-    )(checkAndCreateSynchronizerConfig(effectiveTimestamp.value.immediateSuccessor))
+      transactions.exists(_.mapping.code === Code.LsuSequencerConnectionSuccessor)
+    )(effectiveTimestamp.value.safeImmediateSuccessor match {
+      case Left(err) =>
+        ErrorUtil.invalidStateAsyncShutdown(
+          s"Cannot determine the time after the effective time $effectiveTimestamp: $err"
+        )
+      case Right(ts) => checkAndCreateSynchronizerConfig(ts)
+    })
 
   private def checkAndCreateSynchronizerConfig(
       snapshotTs: CantonTimestamp
@@ -111,15 +118,17 @@ class SequencerConnectionSuccessorListener(
         .map(_.fmap(_.mapping))
 
       supportedSuccessorPsid <- OptionT.fromOption[FutureUnlessShutdown](
-        successorPsid.parseAsPhysical.fold(
-          { err =>
-            logger.warn(
-              OpaquePhysicalSynchronizerId.unparseablePSIdMessage(synchronizerSuccessor, err)
-            )
-            Option.empty[PhysicalSynchronizerId]
-          },
-          Option(_),
-        )
+        successorPsid
+          .parseAsPhysical()
+          .fold(
+            { err =>
+              logger.warn(
+                OpaquePhysicalSynchronizerId.unparseablePSIdMessage(synchronizerSuccessor, err)
+              )
+              Option.empty[PhysicalSynchronizerId]
+            },
+            Option(_),
+          )
       )
 
       successorConfig <- LogicalSynchronizerUpgrade

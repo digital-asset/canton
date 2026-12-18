@@ -4,25 +4,96 @@
 package com.digitalasset.canton.data
 
 import cats.data.{Chain, EitherT}
+import cats.implicits.catsSyntaxEq
 import cats.syntax.functor.*
 import cats.syntax.functorFilter.*
 import cats.syntax.traverse.*
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, PositiveInt}
 import com.digitalasset.canton.data.TransactionViewDecomposition.{NewView, SameView}
+import com.digitalasset.canton.data.TransactionViewDecompositionFactory.{
+  RollbackState,
+  TopologyInfo,
+  TransactionSubViewLimitExceeded,
+  TransactionViewLimitExceeded,
+  informeesParticipantsAndThreshold,
+}
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.metrics.TransactionViewMetrics
 import com.digitalasset.canton.protocol.*
 import com.digitalasset.canton.protocol.WellFormedTransaction.WithoutSuffixes
 import com.digitalasset.canton.topology.ParticipantId
+import com.digitalasset.canton.topology.client.PartyTopologySnapshotClient.PartyInfo
 import com.digitalasset.canton.topology.client.TopologySnapshot
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.EqInstances.eqLfNodeId
 import com.digitalasset.canton.util.LfTransactionUtil
 import com.digitalasset.canton.{LfPartyId, checked}
-import com.digitalasset.daml.lf.transaction.NodeId
 
 import scala.concurrent.ExecutionContext
+
+trait TransactionViewDecompositionFactory {
+
+  def unsafeFromTransaction(
+      topologySnapshot: TopologySnapshot,
+      transaction: WellFormedTransaction[WithoutSuffixes],
+      viewRbContext: RollbackScope,
+      submittingAdminPartyO: Option[LfPartyId],
+  )(implicit
+      ec: ExecutionContext,
+      tc: TraceContext,
+  ): FutureUnlessShutdown[Seq[NewView]]
+
+  def fromTransaction(
+      topologySnapshot: TopologySnapshot,
+      transaction: WellFormedTransaction[WithoutSuffixes],
+      viewRbContext: RollbackScope,
+      submittingAdminPartyO: Option[LfPartyId],
+      limits: Option[TransactionProtocolLimits],
+      metrics: TransactionViewMetrics,
+  )(implicit
+      ec: ExecutionContext,
+      tc: TraceContext,
+  ): EitherT[FutureUnlessShutdown, TransactionViewLimitExceeded, Seq[NewView]] =
+    EitherT(
+      unsafeFromTransaction(
+        topologySnapshot,
+        transaction,
+        viewRbContext,
+        submittingAdminPartyO,
+      )
+        .map(checkTransactionViewLimits(_, limits, metrics))
+    )
+
+  @SuppressWarnings(Array("org.wartremover.warts.SizeIs"))
+  private def checkTransactionViewLimits(
+      views: Seq[NewView],
+      optLimits: Option[TransactionProtocolLimits],
+      metrics: TransactionViewMetrics,
+  ): Either[TransactionViewLimitExceeded, Seq[NewView]] =
+    // TODO (#35479): Inline Transaction View Limit Checking
+    optLimits.fold[Either[TransactionViewLimitExceeded, Seq[NewView]]](Right(views)) { limits =>
+      implicit val mc: MetricsContext = MetricsContext.Empty
+
+      val maxSubViews = limits.maxTransactionSubViews.value
+      val largestSubView = views.map(_.viewCount).maxOption
+
+      def checkSubViewLimits(view: NewView): Either[TransactionViewLimitExceeded, NewView] =
+        if (view.viewCount > maxSubViews) {
+          Left(TransactionSubViewLimitExceeded(view.viewCount, maxSubViews))
+        } else {
+          Right(view)
+        }
+
+      largestSubView.foreach { viewCount =>
+        metrics.subViews.updateValue(viewCount)
+      }
+
+      views.traverse(checkSubViewLimits)
+    }
+
+}
 
 case object TransactionViewDecompositionFactory {
 
@@ -49,7 +120,6 @@ case object TransactionViewDecompositionFactory {
     def enterRollback: RollbackState = RollbackState(level + 1)
 
     def tryExitRollback: RollbackState =
-      // TODO(i26565): Make sure that transaction views limits cover rollback sibling width as well
       if (level > 0)
         RollbackState(level - 1)
       else
@@ -57,6 +127,70 @@ case object TransactionViewDecompositionFactory {
 
     def inRollback: Boolean = level > 0
   }
+
+  private[canton] def nodeInformeesParticipantsAndThreshold(
+      node: LfActionNode,
+      topologySnapshot: TopologySnapshot,
+      submittingAdminPartyO: Option[LfPartyId] = None,
+  )(implicit
+      ec: ExecutionContext,
+      traceContext: TraceContext,
+  ): FutureUnlessShutdown[
+    (Map[LfPartyId, (Set[ParticipantId], NonNegativeInt)], NonNegativeInt)
+  ] = {
+    val parties = node.informeesOfNode ++ submittingAdminPartyO
+    topologySnapshot.activeParticipantsOfPartiesWithInfo(parties.toSeq).map(TopologyInfo(_)).map {
+      topologyInfo =>
+        informeesParticipantsAndThreshold(node, topologyInfo, submittingAdminPartyO)
+    }
+  }
+
+  private[data] final case class TopologyInfo(partyInfo: Map[LfPartyId, PartyInfo]) {
+    def activeParticipantsOfPartiesWithInfo(parties: Set[LfPartyId]): Map[LfPartyId, PartyInfo] =
+      partyInfo.view.filterKeys(parties.contains).toMap
+  }
+
+  /** Returns informees, participants hosting those informees, and corresponding threshold for a
+    * given action node.
+    */
+  private[data] def informeesParticipantsAndThreshold(
+      node: LfActionNode,
+      topologyInfo: TopologyInfo,
+      submittingAdminPartyO: Option[LfPartyId],
+  ): (Map[LfPartyId, (Set[ParticipantId], NonNegativeInt)], NonNegativeInt) = {
+
+    val confirmingParties =
+      submittingAdminPartyO.fold[Set[LfPartyId]](Set.empty)(Set(_)) |
+        LfTransactionUtil.signatoriesOrMaintainers(node) | LfTransactionUtil.actingParties(node)
+    require(
+      confirmingParties.nonEmpty,
+      "There must be at least one confirming party, as every node must have at least one signatory.",
+    )
+
+    val plainInformees = node.informeesOfNode -- confirmingParties
+
+    val threshold = NonNegativeInt.tryCreate(confirmingParties.size)
+    val informees = plainInformees ++ confirmingParties
+
+    (
+      topologyInfo
+        .activeParticipantsOfPartiesWithInfo(informees)
+        .map { case (partyId, partyInfo) =>
+          // confirming party
+          if (confirmingParties.contains(partyId))
+            partyId -> (partyInfo.participants.keySet, NonNegativeInt.one)
+          // plain informee
+          else partyId -> (partyInfo.participants.keySet, NonNegativeInt.zero)
+        },
+      threshold,
+    )
+  }
+
+  def apply(): TransactionViewDecompositionFactory = TransactionViewDecompositionFactoryImpl
+
+}
+
+case object TransactionViewDecompositionFactoryImpl extends TransactionViewDecompositionFactory {
 
   /** Keeps track of the state of the transaction view tree.
     *
@@ -216,70 +350,46 @@ case object TransactionViewDecompositionFactory {
     }
   }
 
-  @SuppressWarnings(Array("org.wartremover.warts.SizeIs"))
-  private def checkTransactionViewLimits(
-      views: Seq[NewView],
-      optLimits: Option[TransactionProtocolLimits],
-      metrics: TransactionViewMetrics,
-  ): Either[TransactionViewLimitExceeded, Seq[NewView]] =
-    // TODO (#35479): Inline Transaction View Limit Checking
-    optLimits.fold[Either[TransactionViewLimitExceeded, Seq[NewView]]](Right(views)) { limits =>
-      implicit val mc: MetricsContext = MetricsContext.Empty
+  private def extractTopologyInfo(
+      snapshot: TopologySnapshot,
+      transaction: WellFormedTransaction[WithoutSuffixes],
+      submittingAdminPartyO: Option[LfPartyId],
+  )(implicit
+      ec: ExecutionContext,
+      traceContext: TraceContext,
+  ): FutureUnlessShutdown[TopologyInfo] = {
+    val parties = transaction.unwrap.nodes
+      .collect { case (_, node: LfActionNode) => node.informeesOfNode }
+      .flatten
+      .toSet ++ submittingAdminPartyO
+    snapshot.activeParticipantsOfPartiesWithInfo(parties.toSeq).map(TopologyInfo(_))
+  }
 
-      val maxSubViews = limits.maxTransactionSubViews.value
-      val largestSubView = views.map(_.viewCount).maxOption
-
-      def checkSubViewLimits(view: NewView): Either[TransactionViewLimitExceeded, NewView] =
-        if (view.viewCount > maxSubViews) {
-          Left(TransactionSubViewLimitExceeded(view.viewCount, maxSubViews))
-        } else {
-          Right(view)
-        }
-
-      largestSubView.foreach { viewCount =>
-        metrics.subViews.updateValue(viewCount)
-      }
-
-      views.traverse(checkSubViewLimits)
-    }
-
-  def fromTransaction(
+  override def unsafeFromTransaction(
       topologySnapshot: TopologySnapshot,
       transaction: WellFormedTransaction[WithoutSuffixes],
       viewRbContext: RollbackScope,
       submittingAdminPartyO: Option[LfPartyId],
-      limits: Option[TransactionProtocolLimits],
-      metrics: TransactionViewMetrics,
   )(implicit
       ec: ExecutionContext,
       tc: TraceContext,
-  ): EitherT[FutureUnlessShutdown, TransactionViewLimitExceeded, Seq[NewView]] =
-    EitherT(
-      unsafeFromTransaction(
-        topologySnapshot,
-        transaction,
-        viewRbContext,
-        submittingAdminPartyO,
-      )
-        .map(checkTransactionViewLimits(_, limits, metrics))
+  ): FutureUnlessShutdown[Seq[NewView]] =
+    extractTopologyInfo(topologySnapshot, transaction, submittingAdminPartyO).map(
+      safeFromTransaction(_, transaction, viewRbContext, submittingAdminPartyO)
     )
 
-  // This method is unsafe because it does not check the transaction view limits. Use `fromTransaction` instead.
-  private def unsafeFromTransaction(
-      topologySnapshot: TopologySnapshot,
+  private def safeFromTransaction(
+      topologyInfo: TopologyInfo,
       transaction: WellFormedTransaction[WithoutSuffixes],
       viewRbContext: RollbackScope,
       submittingAdminPartyO: Option[LfPartyId],
-  )(implicit
-      ec: ExecutionContext,
-      tc: TraceContext,
-  ): FutureUnlessShutdown[Seq[NewView]] = {
+  ): Seq[NewView] = {
 
     val tx: LfVersionedTransaction = transaction.unwrap
     val rootNodes = tx.roots.toSeq
     val rollbackState = toRollbackState(viewRbContext)
 
-    val policyMapF: Iterable[FutureUnlessShutdown[(NodeId, ActionNodeInfo)]] =
+    val policyMap: Map[LfNodeId, ActionNodeInfo] =
       tx.nodes.collect { case (nodeId, node: LfActionNode) =>
         val childNodeIds = node match {
           case e: LfNodeExercises => e.children.toSeq
@@ -291,8 +401,8 @@ case object TransactionViewDecompositionFactory {
          * Its subsequent quorum will include the submitting party.
          */
         createActionNodeInfo(
-          topologySnapshot,
-          if (rootNodes.contains(nodeId)) submittingAdminPartyO else None,
+          topologyInfo,
+          if (rootNodes.exists(_ === nodeId)) submittingAdminPartyO else None,
           node,
           nodeId,
           childNodeIds,
@@ -300,28 +410,24 @@ case object TransactionViewDecompositionFactory {
         )
       }
 
-    FutureUnlessShutdown.sequence(policyMapF).map(_.toMap).map { policyMap =>
-      Builder(tx.nodes, policyMap)
-        .builds(
-          rootNodes,
-          BuildState[NewView](rollbackState = rollbackState),
-        )
-        .views
-        .toList
-    }
+    Builder(tx.nodes, policyMap)
+      .builds(
+        rootNodes,
+        BuildState[NewView](rollbackState = rollbackState),
+      )
+      .views
+      .toList
+
   }
 
   private def createActionNodeInfo(
-      topologySnapshot: TopologySnapshot,
+      topologyInfo: TopologyInfo,
       submittingAdminPartyO: Option[LfPartyId],
       node: LfActionNode,
       nodeId: LfNodeId,
       childNodeIds: Seq[LfNodeId],
       transaction: WellFormedTransaction[WithoutSuffixes],
-  )(implicit
-      ec: ExecutionContext,
-      tc: TraceContext,
-  ): FutureUnlessShutdown[(LfNodeId, ActionNodeInfo)] = {
+  ): (LfNodeId, ActionNodeInfo) = {
     def createQuorum(
         informeesMap: Map[LfPartyId, (Set[ParticipantId], NonNegativeInt)],
         threshold: NonNegativeInt,
@@ -335,55 +441,13 @@ case object TransactionViewDecompositionFactory {
         threshold,
       )
 
-    val itF = informeesParticipantsAndThreshold(node, topologySnapshot, submittingAdminPartyO)
-    itF.map { case (i, t) =>
-      nodeId -> ActionNodeInfo(
-        informees = i.fmap { case (participants, _) => participants },
-        quorum = createQuorum(i, t),
-        children = childNodeIds,
-        seed = transaction.seedFor(nodeId),
-      )
-    }
-  }
-
-  /** Returns informees, participants hosting those informees, and corresponding threshold for a
-    * given action node.
-    */
-  def informeesParticipantsAndThreshold(
-      node: LfActionNode,
-      topologySnapshot: TopologySnapshot,
-      submittingAdminPartyO: Option[LfPartyId] = None,
-  )(implicit
-      ec: ExecutionContext,
-      traceContext: TraceContext,
-  ): FutureUnlessShutdown[
-    (Map[LfPartyId, (Set[ParticipantId], NonNegativeInt)], NonNegativeInt)
-  ] = {
-    val confirmingParties =
-      submittingAdminPartyO.fold[Set[LfPartyId]](Set.empty)(Set(_)) |
-        LfTransactionUtil.signatoriesOrMaintainers(node) | LfTransactionUtil.actingParties(node)
-    require(
-      confirmingParties.nonEmpty,
-      "There must be at least one confirming party, as every node must have at least one signatory.",
+    val (i, t) = informeesParticipantsAndThreshold(node, topologyInfo, submittingAdminPartyO)
+    nodeId -> ActionNodeInfo(
+      informees = i.fmap { case (participants, _) => participants },
+      quorum = createQuorum(i, t),
+      children = childNodeIds,
+      seed = transaction.seedFor(nodeId),
     )
-
-    val plainInformees = node.informeesOfNode -- confirmingParties
-
-    val threshold = NonNegativeInt.tryCreate(confirmingParties.size)
-    val informees = plainInformees ++ confirmingParties
-
-    topologySnapshot
-      .activeParticipantsOfPartiesWithInfo(informees.toSeq)
-      .map(informeesMap =>
-        informeesMap.map { case (partyId, partyInfo) =>
-          // confirming party
-          if (confirmingParties.contains(partyId))
-            partyId -> (partyInfo.participants.keySet, NonNegativeInt.one)
-          // plain informee
-          else partyId -> (partyInfo.participants.keySet, NonNegativeInt.zero)
-        }
-      )
-      .map(informeesMap => (informeesMap, threshold))
   }
 
   private def toRollbackState(context: RollbackScope): RollbackState =

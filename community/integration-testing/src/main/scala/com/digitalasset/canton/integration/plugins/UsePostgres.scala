@@ -33,7 +33,7 @@ import com.digitalasset.canton.{TempDirectory, TempFile}
 import com.typesafe.config.{Config, ConfigFactory}
 import monocle.macros.syntax.lens.*
 
-import scala.concurrent.duration.DurationInt
+import scala.concurrent.duration.{DurationInt, FiniteDuration}
 import scala.concurrent.{Await, ExecutionContext, Future}
 import scala.util.Random
 import scala.util.control.NonFatal
@@ -279,40 +279,55 @@ class UsePostgres(
     val nodeDatabases = config.nodeNamesInStartupOrder.map(name => name.unwrap)
     op(nodeDatabases)
   }
+
+  /** @param dockerCommandTimeout
+    *   bounds each `pg_dump` run inside a container: see `DockerPostgresDumpRestore`
+    */
   def dumpAllDatabases(
       config: CantonConfig,
       tempDirectory: TempDirectory,
       forceLocal: Boolean = false,
+      dockerCommandTimeout: Option[FiniteDuration] = None,
   ): Future[Unit] =
-    forAllDatabaseDumps(config)(dumpDatabases(_, tempDirectory, forceLocal))
+    forAllDatabaseDumps(config)(
+      dumpDatabases(_, tempDirectory, forceLocal, dockerCommandTimeout)
+    )
 
   private def dumpDatabases(
       names: Seq[String],
       tempDirectory: TempDirectory,
       forceLocal: Boolean,
+      dockerCommandTimeout: Option[FiniteDuration],
   ): Future[Unit] = {
     implicit val ec: ExecutionContext = dbSetupExecutionContext
-    val pgDumpRestore = PostgresDumpRestore(this, forceLocal)
+    val pgDumpRestore = PostgresDumpRestore(this, forceLocal, dockerCommandTimeout)
     names.parTraverse_(db => pgDumpRestore.saveDump(db, dumpTempFile(tempDirectory, db)))
   }
 
   private def dumpTempFile(tempDirectory: TempDirectory, dbName: String): TempFile =
     tempDirectory.toTempFile(s"pg-dump-$dbName.tar")
 
+  /** @param dockerCommandTimeout
+    *   bounds each `pg_restore` run inside a container: see `DockerPostgresDumpRestore`
+    */
   def restoreAllDatabases(
       config: CantonConfig,
       tempDirectory: TempDirectory,
       forceLocal: Boolean = false,
+      dockerCommandTimeout: Option[FiniteDuration] = None,
   )(implicit traceContext: TraceContext): Future[Unit] =
-    forAllDatabaseDumps(config)(restoreDatabases(_, tempDirectory, forceLocal))
+    forAllDatabaseDumps(config)(
+      restoreDatabases(_, tempDirectory, forceLocal, dockerCommandTimeout)
+    )
 
   private def restoreDatabases(
       names: Seq[String],
       tempDirectory: TempDirectory,
       forceLocal: Boolean,
+      dockerCommandTimeout: Option[FiniteDuration],
   )(implicit traceContext: TraceContext): Future[Unit] = {
     implicit val ec: ExecutionContext = dbSetupExecutionContext
-    val pgDumpRestore = PostgresDumpRestore(this, forceLocal)
+    val pgDumpRestore = PostgresDumpRestore(this, forceLocal, dockerCommandTimeout)
     names.parTraverse_(db => pgDumpRestore.restoreDump(db, dumpTempFile(tempDirectory, db).path))
   }
 }

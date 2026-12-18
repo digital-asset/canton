@@ -21,6 +21,11 @@ import scala.concurrent.duration.{Duration, FiniteDuration}
   *   maximum caffeine cache size of mutable state cache of contracts
   * @param maxContractKeyStateCacheSize
   *   maximum caffeine cache size of mutable state cache of contract keys
+  * @param invalidateContractStateCacheOnArchivalWriteBack
+  *   if true, archived contract entries are invalidated in the contract state cache when ledger
+  *   updates are written back, instead of being cached as archived. Archived contracts are still
+  *   cached on read-through. This optimizes workflows in which a large proportion of read contracts
+  *   are active
   * @param maxTransactionsInMemoryFanOutBufferSize
   *   maximum number of transactions to hold in the "in-memory fanout" (if enabled)
   * @param apiStreamShutdownTimeout
@@ -101,6 +106,8 @@ final case class IndexServiceConfig(
     maxRejectedCompletionsByHash: Int = IndexServiceConfig.DefaultMaxRejectedCompletionsByHash,
     acsFilteringParallelism: Int = IndexServiceConfig.DefaultAcsFilteringParallelism,
     disableMergeAndHashJoins: Boolean = IndexServiceConfig.DefaultDisableMergeAndHashJoins,
+    invalidateContractStateCacheOnArchivalWriteBack: Boolean =
+      IndexServiceConfig.DefaultInvalidateContractStateCacheOnArchivalWriteBack,
 )
 
 object IndexServiceConfig {
@@ -108,6 +115,7 @@ object IndexServiceConfig {
   val DefaultBufferedStreamsPageSize: Int = 100
   val DefaultMaxContractStateCacheSize: Long = 10000L
   val DefaultMaxContractKeyStateCacheSize: Long = 10000L
+  val DefaultInvalidateContractStateCacheOnArchivalWriteBack: Boolean = true
   val DefaultMaxTransactionsInMemoryFanOutBufferSize: Int = 1100
   val DefaultApiStreamShutdownTimeout: Duration = FiniteDuration(5, "seconds")
   val DefaultInMemoryStateUpdaterParallelism: Int = 2
@@ -220,13 +228,17 @@ final case class ActiveContractsServiceStreamsConfigOverrides(
   * @param maxParallelIdDeactivateQueries
   *   Number of parallel queries that fetch ids of consuming events. Per single stream.
   * @param maxParallelIdTopologyEventsQueries
-  *   Number of parallel queries that fetch payloads of topology events. Per single stream.
+  *   Number of parallel queries that fetch ids of topology events. Per single stream.
+  * @param maxParallelIdAcsCommitmentsQueries
+  *   Number of parallel queries that fetch ids of ACS commitments. Per single stream.
   * @param maxParallelPayloadActivateQueries
   *   Number of parallel queries that fetch payloads of create events. Per single stream.
   * @param maxParallelPayloadDeactivateQueries
   *   Number of parallel queries that fetch payloads of consuming events. Per single stream.
   * @param maxParallelPayloadTopologyEventsQueries
-  *   Number of parallel queries that fetch ids of topology events. Per single stream.
+  *   Number of parallel queries that fetch payloads of topology events. Per single stream.
+  * @param maxParallelPayloadAcsCommitmentsQueries
+  *   Number of parallel queries that fetch payloads of ACS commitments. Per single stream.
   * @param maxParallelPayloadQueries
   *   Upper bound on the number of parallel queries that fetch payloads. Per single stream.
   * @param transactionsProcessingParallelism
@@ -242,10 +254,12 @@ final case class UpdatesStreamsConfig(
     maxParallelIdDeactivateQueries: Int = 4,
     maxParallelIdVariousWitnessedQueries: Int = 4,
     maxParallelIdTopologyEventsQueries: Int = 4,
+    maxParallelIdAcsCommitmentsQueries: Int = 4,
     maxParallelPayloadActivateQueries: Int = 2,
     maxParallelPayloadDeactivateQueries: Int = 2,
     maxParallelPayloadVariousWitnessedQueries: Int = 2,
     maxParallelPayloadTopologyEventsQueries: Int = 2,
+    maxParallelPayloadAcsCommitmentsQueries: Int = 2,
     maxParallelPayloadQueries: Int = 2,
     transactionsProcessingParallelism: Int = 8,
     idFilterQueryParallelism: Int = 2,

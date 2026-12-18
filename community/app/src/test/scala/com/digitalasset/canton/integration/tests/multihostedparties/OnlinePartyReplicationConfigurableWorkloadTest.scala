@@ -12,7 +12,7 @@ import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.console.{LocalParticipantReference, ParticipantReference}
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.examples.java.iou.Iou
-import com.digitalasset.canton.integration.plugins.{UseBftSequencer, UseH2, UsePostgres}
+import com.digitalasset.canton.integration.plugins.{UseBftSequencer, UsePostgres}
 import com.digitalasset.canton.integration.tests.examples.IouSyntax
 import com.digitalasset.canton.integration.{
   CommunityIntegrationTest,
@@ -49,13 +49,14 @@ import scala.util.control.NonFatal
   *     latter of which imposes restrictions on the type of concurrent workload and ACS commitment
   *     checking (until online indexing is fully implemented).
   */
-trait OnlinePartyReplicationConfigurableWorkloadTest
+final class OnlinePartyReplicationWithOnlineIndexingAndArbitraryWorkloadTestPostgres
     extends CommunityIntegrationTest
     with OnlinePartyReplicationTestHelpers
     with HasTempDirectory
     with SharedEnvironment {
 
   registerPlugin(new UseBftSequencer(loggerFactory))
+  registerPlugin(new UsePostgres(loggerFactory))
 
   private var aliceE: ExternalParty = _
   private var bob: PartyId = _
@@ -311,14 +312,4 @@ trait OnlinePartyReplicationConfigurableWorkloadTest
     openChoiceExercises.head.transaction.events.head.event.exercised.value.consuming shouldBe false
     openChoiceExercises(1).transaction.events.head.event.exercised.value.consuming shouldBe true
   }
-}
-
-class OnlinePartyReplicationWithOnlineIndexingAndArbitraryWorkloadTestH2
-    extends OnlinePartyReplicationConfigurableWorkloadTest {
-  registerPlugin(new UseH2(loggerFactory))
-}
-
-class OnlinePartyReplicationWithOnlineIndexingAndArbitraryWorkloadTestPostgres
-    extends OnlinePartyReplicationConfigurableWorkloadTest {
-  registerPlugin(new UsePostgres(loggerFactory))
 }

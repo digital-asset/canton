@@ -121,7 +121,7 @@ class RecipientsTest
           .replace(PositiveInt.tryCreate(4)),
         proto,
       )
-      if (testedProtocolVersion >= ProtocolVersion.newBoundsOnPV37)
+      if (testedProtocolVersion >= ProtocolVersion.v37)
         res shouldBe Left(
           InvariantViolation(
             "recipients",

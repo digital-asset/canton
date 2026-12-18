@@ -35,11 +35,13 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.prop.TableDrivenPropertyChecks
 import org.scalatest.wordspec.AnyWordSpec
 
+import scala.annotation.nowarn
 import scala.language.implicitConversions
 
 class ReinterpretTestUpdateMachine extends ReinterpretTest(ExecutionMode.UpdateMachine)
 class ReinterpretTestConductor extends ReinterpretTest(ExecutionMode.Conductor)
 
+@nowarn("msg=match may not be exhaustive")
 abstract class ReinterpretTest(
     executionMode: ExecutionMode
 ) extends AnyWordSpec

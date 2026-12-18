@@ -5,6 +5,7 @@ package com.digitalasset.canton.participant.store.memory
 
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.SynchronizerAlias
 import com.digitalasset.canton.discard.Implicits.*
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
@@ -44,7 +45,7 @@ class InMemoryRegisteredSynchronizersStore(
       lock.exclusive {
         val inconsistentIdO = synchronizerAliasToIds
           .get(alias)
-          .flatMap(_.find(_.logical != psid.logical))
+          .flatMap(_.find(_.logical =!= psid.logical))
 
         val existingAliasO = synchronizerAliasToIds.collectFirst {
           case (existingAlias, psids) if psids.contains(psid) => existingAlias
@@ -52,7 +53,7 @@ class InMemoryRegisteredSynchronizersStore(
 
         val otherAliasForLsidO = synchronizerAliasToIds.collectFirst {
           case (existingAlias, psids)
-              if existingAlias != alias && psids.exists(_.logical == psid.logical) =>
+              if existingAlias =!= alias && psids.exists(_.logical === psid.logical) =>
             existingAlias
         }
 
@@ -63,7 +64,7 @@ class InMemoryRegisteredSynchronizersStore(
 
           _ <- existingAliasO.fold(().asRight[Error])(existingAlias =>
             Either.cond(
-              existingAlias == alias,
+              existingAlias === alias,
               (),
               SynchronizerIdAlreadyAdded(psid, existingAlias),
             )
@@ -83,6 +84,20 @@ class InMemoryRegisteredSynchronizersStore(
       }
 
     EitherT.fromEither[FutureUnlessShutdown](result)
+  }
+
+  override def removeMapping(psid: PhysicalSynchronizerId)(implicit
+      traceContext: TraceContext
+  ): FutureUnlessShutdown[Unit] = FutureUnlessShutdown.pure {
+    lock.exclusive {
+      synchronizerAliasToIds
+        .collectFirst { case (alias, psids) if psids.contains(psid) => alias }
+        .foreach(alias =>
+          synchronizerAliasToIds
+            .updateWith(alias)(_.flatMap(psids => NonEmpty.from(psids - psid)))
+            .discard
+        )
+    }
   }
 
   override def aliasToSynchronizerIdMap(implicit

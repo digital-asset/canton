@@ -1,0 +1,74 @@
+# Runs ordinary or KMS-only tests in external parties mode with a selected protocol version.
+#
+# How to trigger:
+#   gh workflow run manual_external_party_tests.yml -R <repository> --ref <branch> -f protocol_version=<pv>
+#   gh workflow run manual_external_party_tests.yml -R <repository> --ref <branch> -f protocol_version=<pv> -f include_only_requires_external_kms_tests=true
+name: Manual External Party Tests
+run-name: ${{ github.workflow }} ${{ inputs.protocol_version }}${{ inputs.include_only_requires_external_kms_tests && ' KMS' || '' }}
+on:
+  workflow_dispatch:
+    inputs:
+      protocol_version:
+        description: Stable protocol version or dev
+        required: true
+        type: string
+      include_only_requires_external_kms_tests:
+        description: Run only tests tagged RequiresExternalKms instead of ordinary tests.
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  pick_runner:
+    name: Pick runner
+    if: ${{ contains(fromJSON('["DACH-NY/canton", "digital-asset/canton"]'), github.repository) }}
+    runs-on: ubuntu-latest
+    outputs:
+      runner: ${{ steps.pick_runner.outputs.runner }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/
+            /scripts/ci/validate_protocol_version.py
+            /community/base/src/main/scala/com/digitalasset/canton/version/ProtocolVersion.scala
+      - name: Validate protocol version
+        uses: ./.github/actions/utils/validate_protocol_version
+        with:
+          protocol_version: ${{ inputs.protocol_version }}
+      - id: pick_runner
+        uses: ./.github/actions/utils/pick_runner
+
+  compile:
+    name: Compile
+    needs: [pick_runner]
+    uses: ./.github/workflows/_compile.yml
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+
+  manual_test_external_parties:
+    name: Manual Test External Parties
+    needs: [pick_runner, compile]
+    uses: ./.github/workflows/_external_parties_test.yml
+    permissions:
+      actions: write
+      contents: read
+      id-token: write
+      issues: write
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+      protocol_version: ${{ inputs.protocol_version }}
+      job_name: ${{ format(
+        'manual_test_external_parties_{0}{1}',
+        inputs.protocol_version,
+        inputs.include_only_requires_external_kms_tests && '_requires_external_kms' || ''
+        ) }}
+      failed_only_rerun: false
+      include_only_requires_external_kms_tests: ${{ inputs.include_only_requires_external_kms_tests }}

@@ -3,10 +3,12 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.ordering
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.BftOrderingIdentifiers.{
   BftNodeId,
   ViewNumber,
 }
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.availability.BatchId
 
 /** The class allows preserving some contextual information during the roundtrip from output to
   * local availability to retrieve the batches.
@@ -22,6 +24,10 @@ final case class OrderedBlockForOutput(
     originalLeader: BftNodeId,
     isLastInEpoch: Boolean,
     orderingMode: OrderingMode,
-)
+) {
+  def batchIds: Seq[BatchId] = orderedBlock.batchRefs.map(_.batchId)
+  def containsExactlyBatches(batches: Seq[BatchId]): Boolean =
+    orderedBlock.batchRefs.map(_.batchId) === batches
+}
 
 object OrderedBlockForOutput

@@ -17,6 +17,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.topology.{
   BlacklistLeaderSelectionPolicyConfig,
   OrderingTopology,
+  OrderingTopologyForTesting,
   SequencingParameters,
 }
 import com.digitalasset.canton.version.ProtocolVersion
@@ -32,7 +33,7 @@ class BlacklistLeaderSelectionPolicyStateTest extends AnyWordSpec with BaseTest 
   private val n2 = n(2)
   private val n3 = n(3)
   private val nodes = Set(n0, n1, n2, n3)
-  private val orderingTopology = OrderingTopology.forTesting(
+  private val orderingTopology = OrderingTopologyForTesting(
     nodes,
     epochLength = EpochLength(10),
   )
@@ -73,7 +74,7 @@ class BlacklistLeaderSelectionPolicyStateTest extends AnyWordSpec with BaseTest 
   )
 
   private def makeOrderingTopology(config: SequencingParameters): OrderingTopology =
-    OrderingTopology.forTesting(
+    OrderingTopologyForTesting(
       nodes,
       epochLength = EpochLength(10),
       sequencingParameters = Some(config),

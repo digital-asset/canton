@@ -3,6 +3,8 @@
 
 package com.digitalasset.canton.participant.admin.party.acsreplication
 
+import cats.Eq
+import cats.syntax.eq.*
 import cats.syntax.traverse.*
 import com.digitalasset.canton.config.RequireTypes.NonNegativeLong
 import com.digitalasset.canton.crypto.Hash
@@ -103,7 +105,7 @@ final case class AcsReplicationStatus(
       s"ACS replication ${params.requestId} already has an agreement $agreementStatus",
     )
     _ <- Either.cond(
-      paramsReceived == params,
+      paramsReceived === params,
       (),
       s"The ACS replication ${params.requestId} agreement parameters received $paramsReceived do not match the locally stored agreement parameters $params",
     )
@@ -134,7 +136,7 @@ final case class AcsReplicationStatus(
     *   whether ACS replication restart requires replication from beginning
     */
   def restartRequiresReplicationFromBeginning: Boolean =
-    !hasCompleted && agreementStatus != AgreementStatus.Archived &&
+    !hasCompleted && agreementStatus =!= AgreementStatus.Archived &&
       params.acsReplicationDestination.restartNeedsReplicationFromBeginning
 
   /** Resets the ACS replication progress, removes an existing error and sets a new output stream.
@@ -168,7 +170,7 @@ object AcsReplicationStatus
 
   override val versioningTable: VersioningTable = VersioningTable(
     ProtoVersion(-1) -> UnsupportedProtoCodec(),
-    ProtoVersion(30) -> VersionedProtoCodec(ProtocolVersion.sequencerChannel)(
+    ProtoVersion(30) -> VersionedProtoCodec(ProtocolVersion.v38)(
       v30.AcsReplicationStatus
     )(
       supportedProtoVersion(_)(fromProtoV30),
@@ -256,6 +258,9 @@ object AcsReplicationStatus
   }
 
   object AcsReplicationParameters extends PrettyPrintingCompanion[AcsReplicationParameters] {
+
+    implicit val eqAcsReplicationParameters: Eq[AcsReplicationParameters] = Eq.fromUniversalEquals
+
     def fromProtoV30(
         proto: v30.AcsReplicationStatus.AcsReplicationParameters
     ): ParsingResult[AcsReplicationParameters] = for {
@@ -340,6 +345,9 @@ object AcsReplicationStatus
 
     object AcsReplicationDestination {
 
+      implicit val eqAcsReplicationDestination: Eq[AcsReplicationDestination] =
+        Eq.fromUniversalEquals
+
       import v30.AcsReplicationStatus.AcsReplicationParameters.AcsReplicationDestination as ReplicationDestinationProto
 
       /** Replicated contracts are persisted to DB and the ACS replication can be resumed after TP
@@ -419,6 +427,9 @@ object AcsReplicationStatus
   }
 
   object AgreementStatus {
+
+    implicit val eqAgreementStatus: Eq[AgreementStatus] = Eq.fromUniversalEquals
+
     case object NotProposed extends AgreementStatus {
       override def toProtoV30: v30.AcsReplicationStatus.AgreementStatus.NotProposed =
         v30.AcsReplicationStatus.AgreementStatus.NotProposed(

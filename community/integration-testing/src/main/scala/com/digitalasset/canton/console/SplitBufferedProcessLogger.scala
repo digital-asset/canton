@@ -8,8 +8,13 @@ import com.typesafe.scalalogging.Logger
 import scala.collection.mutable
 import scala.sys.process.ProcessLogger
 
+/** @param logStderrAsError
+  *   Whether to log the process's stderr at ERROR (otherwise at INFO). Use false when the caller
+  *   handles a failure of the process itself, e.g. by retrying it.
+  */
 @SuppressWarnings(Array("com.digitalasset.canton.RequireBlocking"))
-class SplitBufferedProcessLogger(logger: Option[Logger]) extends ProcessLogger {
+class SplitBufferedProcessLogger(logger: Option[Logger], logStderrAsError: Boolean = true)
+    extends ProcessLogger {
   private val stdoutBuffer = mutable.Buffer[String]()
   private val stderrBuffer = mutable.Buffer[String]()
 
@@ -18,7 +23,7 @@ class SplitBufferedProcessLogger(logger: Option[Logger]) extends ProcessLogger {
     synchronized(stdoutBuffer.append(s))
   }
   override def err(s: => String): Unit = {
-    logger.foreach(_.error(s))
+    logger.foreach(l => if (logStderrAsError) l.error(s) else l.info(s))
     synchronized(stderrBuffer.append(s))
   }
   override def buffer[T](f: => T): T = f

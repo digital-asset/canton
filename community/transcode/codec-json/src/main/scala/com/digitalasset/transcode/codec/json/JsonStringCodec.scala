@@ -4,6 +4,7 @@
 package com.digitalasset.transcode.codec.json
 
 import com.digitalasset.transcode.schema.*
+import io.circe.{Json, parser}
 
 import scala.language.implicitConversions
 
@@ -17,6 +18,8 @@ class JsonStringCodec(
         encodeInt64AsString = encodeInt64AsString,
         removeTrailingNonesInRecords = removeTrailingNonesInRecords,
       )
-    )(
-      _.map(_.dimap(ujson.write(_), ujson.read(_)))
-    )
+    )(_.map(_.dimap(_.noSpaces, JsonStringCodec.parse)))
+
+object JsonStringCodec:
+  private def parse(text: String): Json =
+    parser.parse(text).fold(throw _, identity)

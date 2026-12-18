@@ -21,6 +21,9 @@ breaking:
     - RPC_SAME_CLIENT_STREAMING
     - RPC_SAME_SERVER_STREAMING
     - RPC_SAME_IDEMPOTENCY_LEVEL
+  ignore:
+    # TEA API is internal and doesn't need compatibility guarantees
+    - com/digitalasset/canton/tea/
   ignore_only:
     FIELD_NO_DELETE:
       - com/daml/ledger/api/v2/command_service.proto

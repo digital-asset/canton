@@ -197,21 +197,21 @@ abstract class LedgerApiDynamicTemplateFilterIntegrationTest
           ),
           filtersForAnyParty = None,
           verbose = true,
-          filtersByContractId = Seq.empty,
+          filtersByContractId = None,
         )
       ),
       transactionShape = TRANSACTION_SHAPE_ACS_DELTA,
     )
 }
 
-final class ReferenceLedgerApiDynamicTemplateFilterIntegrationTestPostgres
+final class LedgerApiDynamicTemplateFilterIntegrationTestPostgres
     extends LedgerApiDynamicTemplateFilterIntegrationTest {
   registerPlugin(new UsePostgres(loggerFactory))
   registerPlugin(new UseBftSequencer(loggerFactory))
 }
 
 //TODO(#16651): Remove this test once package-name test coverage is ensured by conformance tests
-final class ReferenceLedgerApiDynamicTemplateFilterIntegrationTestNoCaches
+final class LedgerApiDynamicTemplateFilterIntegrationTestNoCaches
     extends LedgerApiDynamicTemplateFilterIntegrationTest {
   registerPlugin(new UsePostgres(loggerFactory))
   registerPlugin(new UseBftSequencer(loggerFactory))

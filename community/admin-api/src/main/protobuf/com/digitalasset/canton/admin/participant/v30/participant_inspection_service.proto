@@ -37,6 +37,13 @@ service ParticipantInspectionService {
   // Get the number of intervals that counter-participants are behind in sending commitments.
   // Can be used to decide whether to ignore slow counter-participants w.r.t. pruning.
   rpc GetIntervalsBehindForCounterParticipants(GetIntervalsBehindForCounterParticipantsRequest) returns (GetIntervalsBehindForCounterParticipantsResponse);
+
+  // Look up the ACS commitment digest hashes that the participant has computed locally for its counterparticipants.
+  rpc LookupComputedAcsDigests(LookupComputedAcsDigestsRequest) returns (LookupComputedAcsDigestsResponse);
+
+  // Look up the matching state of ACS commitments.
+  rpc LookupAcsCommitmentStates(LookupAcsCommitmentStatesRequest) returns (LookupAcsCommitmentStatesResponse);
+
   // Count in-flight submissions and transactions for a synchronizer
   rpc CountInFlight(CountInFlightRequest) returns (CountInFlightResponse);
 }
@@ -353,6 +360,134 @@ message GetIntervalsBehindForCounterParticipantsRequest {
 
 message GetIntervalsBehindForCounterParticipantsResponse {
   repeated CounterParticipantInfo intervals_behind = 1;
+}
+
+message LookupComputedAcsDigestsRequest {
+  // The (logical) synchronizer ID for the computed digests
+  // Required
+  string synchronizer_id = 1;
+
+  // The time range for which to look up the computed digests.
+  // The range is truncated to the most recent tick (or intermediate checkpoint) before or at the end of the given time range.
+  // Returns all digests whose validity range overlaps with the specified time range.
+  //
+  // Required.
+  TimeRange time_range = 2;
+
+  // Find only digests computed for the given counterparticipant ID.
+  //
+  // Required.
+  string counterparticipant_id = 3;
+
+  // Whether to include digests with validity periods that do not end at a tick boundary.
+  // When such intermediate digests are produced and stored depends on the implementation
+  // and may change without notice. Clients should not rely on their presence or absence.
+  // Optional.
+  bool include_intermediate_digests = 4;
+}
+
+message LookupComputedAcsDigestsResponse {
+  // The (logical) synchronizer ID for the computed digests.
+  string synchronizer_id = 1;
+
+  repeated ComputedAcsDigest digests = 2;
+}
+
+// Information about one computed ACS digest for a given counterparticipant.
+message ComputedAcsDigest {
+  // The counterparticipant ID for which the digest was computed.
+  // Required.
+  string counterparticipant_id = 1;
+
+  // The time range for which the digest is expected to be valid.
+  // It is possible that the digest is valid for a larger period,
+  // but this may have not been persisted.
+  // Required.
+  TimeRange validity = 2;
+
+  // Whether this digests was computed for an intermediate checkpoint,
+  // i.e., a time range that does not end at a tick boundary.
+  bool is_intermediate_checkpoint = 3;
+
+  // The hash of the computed ACS digest.
+  bytes digest_hash = 4;
+}
+
+message LookupAcsCommitmentStatesRequest {
+  // The (logical) synchronizer ID that the commitments refer to.
+  // Required.
+  string synchronizer_id = 1;
+
+  // The time range for which to look up the computed digests.
+  // Returns all commitment states whose validity range overlaps with the specified time range.
+  // Required.
+  TimeRange time_range = 2;
+
+  // The counterparticipant ID for which the commitment states should be looked up.
+  // Required.
+  string counterparticipant_id = 3;
+
+  // Limit the number of states returned.
+  // Must be positive.
+  // Optional.
+  uint32 limit = 4;
+}
+
+message LookupAcsCommitmentStatesResponse {
+  // The (logical) synchronizer ID that the commitments refer to.
+  string synchronizer_id = 1;
+
+  repeated AcsCommitmentState acs_commitment_states = 2;
+}
+
+message AcsCommitmentState {
+  // The counterparticipant ID the commitment is shared with.
+  // Required.
+  string counterparticipant_id = 1;
+
+  // The validity of the commitment.
+  // The same digest and commitment may have different states at different time ranges.
+  // Required.
+  TimeRange validity = 2;
+
+  // The matching state of the commitment.
+  oneof state {
+    Outstanding outstanding = 3;
+    Mismatch mismatch = 4;
+    Match match = 5;
+    Unexpected unexpected = 6;
+  }
+
+  // The participant is expecting a commitment from the counterparticipant,
+  // but has not yet received or processed it.
+  // An outstanding state may evolve into Mismatch or Match states as the participant continues processing.
+  message Outstanding {
+    // The expected digest hash for the commitment
+    bytes expected_digest_hash = 1;
+  }
+
+  // The participant has received and processed a commitment from the counterparticipant for
+  // the given validity period, but the digest hashes do not match.
+  // A mismatch state may evolve into Match as the participant continues processing.
+  message Mismatch {
+    // The digest hash computed locally
+    bytes expected_digest_hash = 1;
+    // The digest hash received in the commitment.
+    bytes received_digest_hash = 2;
+  }
+
+  // The participant has received and processed a commitment from the counterparticipant
+  // where the digest hash matches the locally computed digest hash.
+  message Match {
+    bytes digest_hash = 1;
+  }
+
+  // The participant has received and processed a commitment from the counterparticipant
+  // from whom the participant did not expect to receive a commitment.
+  message Unexpected {
+    // The digest hash of the received commitment
+    bytes received_digest_hash = 1;
+  }
 }
 
 message CountInFlightRequest {

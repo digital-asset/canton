@@ -66,6 +66,7 @@ class LedgerApiStoreIntegrityChecker(
           ledgerApiDatabaseConnectionTimeout = LedgerApiServerConfig().databaseConnectionTimeout,
           ledgerApiPostgresDataSourceConfig = PostgresDataSourceConfig(),
           disableMergeAndHashJoins = LedgerApiServerConfig().indexService.disableMergeAndHashJoins,
+          stringInterningConfig = LedgerApiServerConfig().stringInterning,
           timeouts = environmentTimeouts,
           loggerFactory = loggerFactory,
           metrics = LedgerApiServerMetrics.ForTesting,

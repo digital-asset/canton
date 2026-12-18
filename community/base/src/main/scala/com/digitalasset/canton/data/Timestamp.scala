@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.data
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.LfTimestamp
 import com.digitalasset.canton.logging.pretty.{
   Pretty,
@@ -53,7 +54,7 @@ trait Timestamp extends PrettyPrintingFromCompanion {
 
   def microsOverSecond(): Long = {
     val nanos = underlying.toInstant.getNano
-    assert(nanos % 1000 == 0)
+    assert(nanos % 1000 === 0)
     nanos / 1000L
   }
 

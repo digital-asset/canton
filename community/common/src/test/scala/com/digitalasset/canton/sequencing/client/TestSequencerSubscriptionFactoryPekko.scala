@@ -4,7 +4,7 @@
 package com.digitalasset.canton.sequencing.client
 
 import com.digitalasset.canton.BaseTest
-import com.digitalasset.canton.crypto.Signature
+import com.digitalasset.canton.crypto.{Signature, TestSignatures}
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.health.HealthComponent
@@ -106,7 +106,7 @@ object TestSequencerSubscriptionFactoryPekko {
   case object Complete extends Element
   final case class Event(
       timestamp: CantonTimestamp,
-      signatures: NonEmpty[Seq[Signature]] = Signature.noSignatures,
+      signatures: NonEmpty[Seq[Signature]] = TestSignatures.noSignatures,
   ) extends Element {
     def asOrdinarySerializedEvent: SequencedSerializedEvent =
       mkOrdinarySerializedEvent(timestamp, signatures)
@@ -128,7 +128,7 @@ object TestSequencerSubscriptionFactoryPekko {
 
   def mkOrdinarySerializedEvent(
       timestamp: CantonTimestamp,
-      signatures: NonEmpty[Seq[Signature]] = Signature.noSignatures,
+      signatures: NonEmpty[Seq[Signature]] = TestSignatures.noSignatures,
   ): SequencedSerializedEvent = {
     val signedContent =
       AggregatedSignedContent(

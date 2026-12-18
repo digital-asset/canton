@@ -26,7 +26,7 @@ import com.digitalasset.canton.version.{ProtocolVersion, ProtocolVersionValidati
 import com.digitalasset.canton.{BaseTestWordSpec, HasExecutionContext}
 import com.google.protobuf.ByteString
 
-class LsuTestMsgDeletedPvTest extends BaseTestWordSpec with HasExecutionContext {
+final class LsuTestMsgDeletedPvTest extends BaseTestWordSpec with HasExecutionContext {
 
   private val sender = DefaultTestIdentities.participant1
 
@@ -80,7 +80,8 @@ class LsuTestMsgDeletedPvTest extends BaseTestWordSpec with HasExecutionContext 
         )(proto.toByteString)
         .value
 
-      value.representativeProtocolVersion.representative shouldBe (ProtocolVersion.v36)
+      value.representativeProtocolVersion shouldBe LsuSequencingTestMessageContent
+        .protocolVersionRepresentativeFor(ProtocolVersion.v36)
     }
 
     "not throw from fromProtoV30 for a PV 2 psid" in {
@@ -93,7 +94,8 @@ class LsuTestMsgDeletedPvTest extends BaseTestWordSpec with HasExecutionContext 
         )(proto.toByteString)
         .value
 
-      value.representativeProtocolVersion.representative shouldBe (ProtocolVersion.v36)
+      value.representativeProtocolVersion shouldBe LsuSequencingTestMessageContent
+        .protocolVersionRepresentativeFor(ProtocolVersion.v36)
     }
 
     "not throw from fromByteString for a PV 35 psid" in {
@@ -110,7 +112,8 @@ class LsuTestMsgDeletedPvTest extends BaseTestWordSpec with HasExecutionContext 
         )
         .value
 
-      value.representativeProtocolVersion.representative shouldBe (ProtocolVersion.v36)
+      value.representativeProtocolVersion shouldBe LsuSequencingTestMessageContent
+        .protocolVersionRepresentativeFor(ProtocolVersion.v36)
     }
   }
 
@@ -156,7 +159,8 @@ class LsuTestMsgDeletedPvTest extends BaseTestWordSpec with HasExecutionContext 
             SynchronizerLimits.default,
           )
         values.envelopes should not be empty
-        values.envelopes.headOption.value.protocolMessage.representativeProtocolVersion.representative shouldBe (ProtocolVersion.v36)
+        values.envelopes.headOption.value.protocolMessage.representativeProtocolVersion shouldBe LsuSequencingTestMessageContent
+          .protocolVersionRepresentativeFor(ProtocolVersion.v36)
         errors shouldBe empty
       }
     }

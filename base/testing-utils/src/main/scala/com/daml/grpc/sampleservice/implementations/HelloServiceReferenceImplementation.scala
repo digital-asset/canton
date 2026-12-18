@@ -6,10 +6,9 @@ package com.daml.grpc.sampleservice.implementations
 import com.daml.grpc.sampleservice.HelloServiceResponding
 import com.daml.platform.hello.HelloServiceGrpc.HelloService
 import com.daml.platform.hello.{HelloRequest, HelloResponse, HelloServiceGrpc}
+import com.digitalasset.canton.concurrent.DirectExecutionContext.directExecutionContext
 import io.grpc.stub.StreamObserver
 import io.grpc.{BindableService, ServerServiceDefinition, Status, StatusRuntimeException}
-
-import scala.concurrent.ExecutionContext
 
 class HelloServiceReferenceImplementation
     extends HelloService
@@ -19,9 +18,8 @@ class HelloServiceReferenceImplementation
 
   override def close(): Unit = ()
 
-  @SuppressWarnings(Array("org.wartremover.warts.GlobalExecutionContext"))
   override def bindService(): ServerServiceDefinition =
-    HelloServiceGrpc.bindService(this, ExecutionContext.global)
+    HelloServiceGrpc.bindService(this, directExecutionContext)
 
   override def serverStreaming(
       request: HelloRequest,

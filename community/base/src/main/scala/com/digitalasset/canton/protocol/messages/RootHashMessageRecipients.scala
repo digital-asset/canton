@@ -5,6 +5,7 @@ package com.digitalasset.canton.protocol.messages
 
 import cats.data.EitherT
 import cats.syntax.alternative.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.LfPartyId
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
@@ -57,12 +58,12 @@ object RootHashMessageRecipients extends HasLoggerName {
   def validateRecipientsOnParticipant(recipients: Recipients): Checked[Nothing, String, Unit] = {
     // group members must be of size 2, which must be participant and mediator, due to previous checks
     val validGroups = recipients.trees.collect {
-      case RecipientsTree(group, Seq()) if group.sizeCompare(2) == 0 => group
+      case RecipientsTree(group, Seq()) if group.sizeCompare(2) === 0 => group
     }
 
-    if (validGroups.sizeIs == recipients.trees.size) {
+    if (validGroups.sizeCompare(recipients.trees) === 0) {
       // Due to how rootHashRecipientsForInformees() computes recipients, there should be only one group
-      if (validGroups.sizeCompare(1) == 0) Checked.unit
+      if (validGroups.sizeCompare(1) === 0) Checked.unit
       else
         Checked.continue(
           s"The root hash message has more than one recipient group.\n$recipients"
@@ -93,7 +94,7 @@ object RootHashMessageRecipients extends HasLoggerName {
           }
 
           Either.cond(
-            group.sizeCompare(2) == 0 && hasMediator && hasParticipant,
+            group.sizeCompare(2) === 0 && hasMediator && hasParticipant,
             group,
             tree,
           )

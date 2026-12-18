@@ -14,7 +14,7 @@ import com.digitalasset.canton.store.db.*
 import com.digitalasset.canton.time.{PositiveFiniteDuration, SimClock}
 import com.digitalasset.canton.util.retry
 import com.digitalasset.canton.util.retry.AllExceptionRetryPolicy
-import com.digitalasset.canton.{BaseTest, HasExecutorService}
+import com.digitalasset.canton.{BaseTest, HasExecutorService, RequiresPostgresSuite}
 import com.typesafe.scalalogging.Logger
 import org.scalatest.FutureOutcome
 import org.scalatest.wordspec.FixtureAsyncWordSpec
@@ -275,7 +275,7 @@ trait DbLockTest extends FixtureAsyncWordSpec with BaseTest with HasExecutorServ
 
 }
 
-class DbLockTestPostgres extends DbLockTest {
+class DbLockTestPostgres extends DbLockTest with RequiresPostgresSuite {
 
   override protected lazy val setup: PostgresDbStorageSetup =
     DbStorageSetup.postgres(loggerFactory)(parallelExecutionContext)

@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.protocol.conflictdetection
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.logging.pretty.{
   Pretty,
   PrettyPrintingCompanion,
@@ -60,8 +61,8 @@ private[conflictdetection] object LockableState
   private final class ConflictDetectionCounterModuleImpl(kind: String)
       extends ConflictDetectionCounterModule[Int] {
     override def empty: Int = 0
-    override def isEmpty(counter: Int): Boolean = counter == 0
-    override def isSaturated(counter: Int): Boolean = counter == 0xffffffff
+    override def isEmpty(counter: Int): Boolean = counter === 0
+    override def isSaturated(counter: Int): Boolean = counter === 0xffffffff
 
     override def acquire(counter: Int): Int =
       if (isSaturated(counter))

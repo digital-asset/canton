@@ -3,7 +3,9 @@
 
 package com.digitalasset.canton.participant.synchronizer
 
+import cats.Eq
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.option.*
 import cats.syntax.traverse.*
 import com.digitalasset.canton.ProtoDeserializationError.InvariantViolation
@@ -184,9 +186,9 @@ final case class SynchronizerConnectionConfig(
   /** If both options are Some, then both need to contain the same value, otherwise return the value
     * that was Some or None, if neither option contains a value.
     */
-  private def mergeOrRequireEqual[A](a: Option[A], b: Option[A]): Either[String, Option[A]] =
+  private def mergeOrRequireEqual[A: Eq](a: Option[A], b: Option[A]): Either[String, Option[A]] =
     (a, b) match {
-      case (Some(aa), Some(bb)) => Either.cond(aa == bb, a, s"Mismatch ($a != $b)")
+      case (Some(aa), Some(bb)) => Either.cond(aa === bb, a, s"Mismatch ($a != $b)")
       case _ => Right(a.orElse(b))
     }
 
@@ -214,6 +216,10 @@ object SynchronizerConnectionConfig
     extends HasVersionedMessageCompanion[SynchronizerConnectionConfig]
     with HasVersionedMessageCompanionDbHelpers[SynchronizerConnectionConfig]
     with PrettyPrintingCompanion[SynchronizerConnectionConfig] {
+
+  implicit val eqSynchronizerConnectionConfig: Eq[SynchronizerConnectionConfig] =
+    Eq.fromUniversalEquals
+
   val supportedProtoVersions: SupportedProtoVersions = SupportedProtoVersions(
     ProtoVersion(30) -> ProtoCodec(
       ProtocolVersion.minimum,
@@ -280,7 +286,7 @@ object SynchronizerConnectionConfig
       paramIfDefined("physicalSynchronizerId", _.psid),
       param("sequencerConnections", _.sequencerConnections),
       param("manualConnect", _.manualConnect),
-      paramIfDefined("priority", x => Option.when(x.priority != 0)(x.priority)),
+      paramIfDefined("priority", x => Option.when(x.priority =!= 0)(x.priority)),
       paramIfDefined("initialRetryDelay", _.initialRetryDelay),
       paramIfDefined("maxRetryDelay", _.maxRetryDelay),
       paramIfNotDefault("timeTracker", _.timeTracker, SynchronizerTimeTrackerConfig()),

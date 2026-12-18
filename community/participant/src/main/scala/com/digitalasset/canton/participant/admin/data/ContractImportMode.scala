@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.admin.data
 
+import cats.Eq
 import com.digitalasset.canton.ProtoDeserializationError.{FieldNotSet, UnrecognizedEnum}
 import com.digitalasset.canton.admin.participant.v30
 import com.digitalasset.canton.logging.pretty.{
@@ -20,6 +21,8 @@ sealed trait ContractImportMode extends Product with Serializable with PrettyPri
 }
 
 object ContractImportMode {
+
+  implicit val eqContractImportMode: Eq[ContractImportMode] = Eq.fromUniversalEquals
 
   case object Accept extends ContractImportMode {
     override def toProtoV30: v30.ContractImportMode =

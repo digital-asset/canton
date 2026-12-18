@@ -24,7 +24,7 @@ import com.digitalasset.nonempty.NonEmpty
 import com.google.common.annotations.VisibleForTesting
 
 import scala.collection.concurrent.TrieMap
-import scala.concurrent.{ExecutionContext, Future}
+import scala.concurrent.ExecutionContext
 
 /** The in-memory store does not provide any persistence and keys during runtime are stored in the
   * generic caching layer.
@@ -108,7 +108,7 @@ class InMemoryCryptoPrivateStore(
         pk: A,
         cache: TrieMap[Fingerprint, B],
         buildKeyWithNameFunc: (A, Option[KeyName]) => B,
-    ): EitherT[Future, CryptoPrivateStoreError, Unit] =
+    ): EitherT[FutureUnlessShutdown, CryptoPrivateStoreError, Unit] =
       MapsUtil
         .insertIfAbsent(
           cache,
@@ -126,7 +126,7 @@ class InMemoryCryptoPrivateStore(
     val result = for {
       res <- storedKey match {
         case Left(parseErr) =>
-          EitherT.leftT[Future, Unit](
+          EitherT.leftT[FutureUnlessShutdown, Unit](
             CryptoPrivateStoreError.FailedToInsertKey(
               key.id,
               s"could not parse stored key (it can either be corrupted or encrypted): ${parseErr.toString}",
@@ -145,7 +145,7 @@ class InMemoryCryptoPrivateStore(
             (privateKey, name) => EncryptionPrivateKeyWithName(privateKey, name),
           )
         case _ =>
-          EitherT.leftT[Future, Unit](
+          EitherT.leftT[FutureUnlessShutdown, Unit](
             CryptoPrivateStoreError.FailedToInsertKey(
               key.id,
               s"key type does not match any of the known types",
@@ -154,7 +154,7 @@ class InMemoryCryptoPrivateStore(
       }
     } yield res
 
-    result.mapK(FutureUnlessShutdown.outcomeK)
+    result
   }
 
   @VisibleForTesting

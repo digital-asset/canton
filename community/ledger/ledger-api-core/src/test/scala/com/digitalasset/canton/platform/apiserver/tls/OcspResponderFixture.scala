@@ -5,15 +5,13 @@ package com.digitalasset.canton.platform.apiserver.tls
 
 import com.daml.ledger.resources.{Resource, ResourceContext, ResourceOwner}
 import com.daml.testing.utils.{OwnedResource, PekkoBeforeAndAfterAll}
-import com.digitalasset.canton.UniquePortGenerator
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.lifecycle.HasSynchronizeWithClosing
-import com.digitalasset.canton.logging.TracedLogger
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.retry.Success
 import com.digitalasset.canton.util.{ConcurrentBufferedLogger, JarResourceUtils, retry}
+import com.digitalasset.canton.{HasExecutorService, UniquePortGenerator}
 import org.scalatest.Suite
-import org.slf4j.LoggerFactory
 
 import java.io.File
 import java.nio.charset.StandardCharsets
@@ -29,9 +27,7 @@ import scala.sys.process.Process
   * the fixture re-issues them (same CSR, CA and serial number, so the responder's `index.txt` still
   * applies) into a temporary directory, with the URL of this fixture's responder.
   */
-trait OcspResponderFixture extends PekkoBeforeAndAfterAll { this: Suite =>
-
-  private val ec: ExecutionContext = system.dispatcher
+trait OcspResponderFixture extends PekkoBeforeAndAfterAll with HasExecutorService { this: Suite =>
 
   private val ResponderHost: String = "127.0.0.1"
   private val ResponderPort: Int = UniquePortGenerator.next.unwrap
@@ -40,8 +36,6 @@ trait OcspResponderFixture extends PekkoBeforeAndAfterAll { this: Suite =>
   private val opensslExecutable: String = "openssl"
 
   private val processLogger = new ConcurrentBufferedLogger
-
-  private val logger = LoggerFactory.getLogger(getClass)
 
   private def resource(name: String): File =
     JarResourceUtils.resourceFile("test-certificates/" + name)
@@ -111,12 +105,12 @@ trait OcspResponderFixture extends PekkoBeforeAndAfterAll { this: Suite =>
     } catch {
       case e: Throwable =>
         // certificate generation or at least one of the two ocsp processes failed
-        logger.error(processLogger.output())
+        noTracingLogger.error(processLogger.output())
         throw e
     }
   }
 
-  override protected def afterAll(): Unit = {
+  override def afterAll(): Unit = {
     responderResource.close()
     Option(certificateDir.listFiles()).foreach(_.foreach(_.delete().discard))
     certificateDir.delete().discard
@@ -124,7 +118,7 @@ trait OcspResponderFixture extends PekkoBeforeAndAfterAll { this: Suite =>
   }
 
   lazy val responderResource: OwnedResource[ResourceContext, Process] = {
-    implicit val resourceContext: ResourceContext = ResourceContext(ec)
+    implicit val resourceContext: ResourceContext = ResourceContext(executorService)
     new OwnedResource[ResourceContext, Process](
       owner = responderResourceOwner,
       acquisitionTimeout = 20.seconds,
@@ -155,12 +149,11 @@ trait OcspResponderFixture extends PekkoBeforeAndAfterAll { this: Suite =>
     Future(Process(ocspServerCommand).run(processLogger))
 
   private def verifyResponderReady()(implicit ec: ExecutionContext): Future[String] = {
-    val tracedLogger = TracedLogger(logger)
     implicit val success: Success[Any] = retry.Success.always
     implicit val traceContext: TraceContext = TraceContext.empty
     retry
       .Pause(
-        logger = tracedLogger,
+        logger = logger,
         operationName = "verifyResponderReady",
         maxRetries = 3,
         delay = 5.seconds,

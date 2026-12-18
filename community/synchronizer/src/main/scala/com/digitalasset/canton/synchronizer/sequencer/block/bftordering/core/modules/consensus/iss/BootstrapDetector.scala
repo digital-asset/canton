@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.data.Bootstrap.BootstrapEpochNumber
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.data.EpochStore
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.BftOrderingIdentifiers.EpochLength
@@ -34,7 +35,7 @@ object BootstrapDetector {
   )(abort: String => Nothing): BootstrapKind =
     snapshotAdditionalInfo match {
       case Some(additionalInfo)
-          if latestCompletedEpoch.info.number == BootstrapEpochNumber && membership.otherNodes.sizeIs > 0 =>
+          if latestCompletedEpoch.info.number === BootstrapEpochNumber && membership.otherNodes.sizeIs > 0 =>
         val activeAt = additionalInfo.nodeActiveAt
           .getOrElse(
             membership.myId,

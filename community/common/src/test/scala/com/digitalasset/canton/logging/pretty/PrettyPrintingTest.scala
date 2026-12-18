@@ -12,8 +12,13 @@ import org.scalatest.wordspec.AnyWordSpec
 
 class PrettyPrintingTest extends AnyWordSpec with BaseTest {
 
-  private case object ExampleSingleton extends PrettyPrinting {
-    override protected def pretty: Pretty[ExampleSingleton.type] =
+  private case object ExampleSingleton extends PrettyPrintingFromCompanion {
+    override def prettyCompanion: PrettyPrintingCompanion[ExampleSingleton.type] =
+      ExampleSingletonPrettyPrintingCompanion
+  }
+  private object ExampleSingletonPrettyPrintingCompanion
+      extends PrettyPrintingCompanion[ExampleSingleton.type] {
+    override protected val pretty: Pretty[ExampleSingleton.type] =
       prettyOfObject[ExampleSingleton.type]
   }
 
@@ -42,11 +47,14 @@ class PrettyPrintingTest extends AnyWordSpec with BaseTest {
   private val alienStr: String =
     """ExampleAlienClass(p1 = "p1Val", "p2Val", allParams: {'p1Val', 'p2Val'}, confidential = ...)"""
 
-  /** Example of a class that extends [[PrettyPrinting]].
+  /** Example of a class that extends [[PrettyPrintingFromCompanion]].
     */
   private case class ExampleCaseClass(alien: ExampleAlienClass, singleton: ExampleSingleton.type)
-      extends PrettyPrinting {
-    override protected def pretty: Pretty[ExampleCaseClass] =
+      extends PrettyPrintingFromCompanion {
+    override def prettyCompanion: PrettyPrintingCompanion[ExampleCaseClass] = ExampleCaseClass
+  }
+  private object ExampleCaseClass extends PrettyPrintingCompanion[ExampleCaseClass] {
+    override protected val pretty: Pretty[ExampleCaseClass] =
       prettyOfClass(param("alien", _.alien), param("singleton", _.singleton))
   }
 
@@ -54,31 +62,15 @@ class PrettyPrintingTest extends AnyWordSpec with BaseTest {
   private val caseClassStr: String =
     s"ExampleCaseClass(alien = $alienStr, singleton = $singletonStr)"
 
-  /** Example of class that extends [[PrettyPrintingFromCompanion]
-    */
-  private case class ExampleCaseClassViaCompanion(
-      alien: ExampleAlienClass,
-      singleton: ExampleSingleton.type,
-  ) extends PrettyPrintingFromCompanion {
-    override def prettyCompanion: PrettyPrintingCompanion[ExampleCaseClassViaCompanion] =
-      ExampleCaseClassViaCompanion
-  }
-  private object ExampleCaseClassViaCompanion
-      extends PrettyPrintingCompanion[ExampleCaseClassViaCompanion] {
-    override protected val pretty: Pretty[ExampleCaseClassViaCompanion] =
-      prettyOfClass(param("alien", _.alien), param("singleton", _.singleton))
-  }
-
-  private val caseClassViaCompanionInst: ExampleCaseClassViaCompanion =
-    ExampleCaseClassViaCompanion(alienInst, ExampleSingleton)
-  private val caseClassViaCompanionStr: String =
-    s"ExampleCaseClassViaCompanion(alien = $alienStr, singleton = $singletonStr)"
-
   /** Example of a class that uses ad hoc pretty printing.
     */
   private case class ExampleAdHocCaseClass(alien: ExampleAlienClass, caseClass: ExampleCaseClass)
-      extends PrettyPrinting {
-    override protected def pretty: Pretty[ExampleAdHocCaseClass] = adHocPrettyInstance
+      extends PrettyPrintingFromCompanion {
+    override def prettyCompanion: PrettyPrintingCompanion[ExampleAdHocCaseClass] =
+      ExampleAdHocCaseClass
+  }
+  private object ExampleAdHocCaseClass extends PrettyPrintingCompanion[ExampleAdHocCaseClass] {
+    override protected val pretty: Pretty[ExampleAdHocCaseClass] = adHocPrettyInstance
   }
 
   private val adHocCaseClassInst: ExampleAdHocCaseClass =
@@ -89,8 +81,13 @@ class PrettyPrintingTest extends AnyWordSpec with BaseTest {
        |  $caseClassStr
        |)""".stripMargin
 
-  private case object ExampleAdHocObject extends PrettyPrinting {
-    override protected def pretty: Pretty[this.type] = adHocPrettyInstance
+  private case object ExampleAdHocObject extends PrettyPrintingFromCompanion {
+    override def prettyCompanion: PrettyPrintingCompanion[ExampleAdHocObject.type] =
+      ExampleAdHocObjectPrettyPrintingCompanion
+  }
+  private object ExampleAdHocObjectPrettyPrintingCompanion
+      extends PrettyPrintingCompanion[ExampleAdHocObject.type] {
+    override protected val pretty: Pretty[ExampleAdHocObject.type] = adHocPrettyInstance
   }
 
   private val adHocObjectInst: ExampleAdHocObject.type = ExampleAdHocObject
@@ -99,16 +96,26 @@ class PrettyPrintingTest extends AnyWordSpec with BaseTest {
   /** Example of a class whose own name is not descriptive, so it is renamed when pretty printing.
     */
   private case class ExampleAdHocNamedCaseClass(alien: ExampleAlienClass, number: Int)
-      extends PrettyPrinting {
-    override protected def pretty: Pretty[ExampleAdHocNamedCaseClass] =
+      extends PrettyPrintingFromCompanion {
+    override def prettyCompanion: PrettyPrintingCompanion[ExampleAdHocNamedCaseClass] =
+      ExampleAdHocNamedCaseClass
+  }
+  private object ExampleAdHocNamedCaseClass
+      extends PrettyPrintingCompanion[ExampleAdHocNamedCaseClass] {
+    override protected val pretty: Pretty[ExampleAdHocNamedCaseClass] =
       adHocPrettyInstanceWithName(_ => "CUSTOM_NAME", showFieldNames = true)
   }
 
   private val adHocNamedCaseClassInst: ExampleAdHocNamedCaseClass =
     ExampleAdHocNamedCaseClass(alienInst, 42)
 
-  private case class ExampleAbstractCaseClass(content: Int) extends PrettyPrinting {
-    override protected def pretty: Pretty[ExampleAbstractCaseClass] = prettyOfClass(
+  private case class ExampleAbstractCaseClass(content: Int) extends PrettyPrintingFromCompanion {
+    override def prettyCompanion: PrettyPrintingCompanion[ExampleAbstractCaseClass] =
+      ExampleAbstractCaseClass
+  }
+  private object ExampleAbstractCaseClass
+      extends PrettyPrintingCompanion[ExampleAbstractCaseClass] {
+    override protected val pretty: Pretty[ExampleAbstractCaseClass] = prettyOfClass(
       param("content", _.content)
     )
   }
@@ -116,8 +123,11 @@ class PrettyPrintingTest extends AnyWordSpec with BaseTest {
   private val abstractCaseClass: ExampleAbstractCaseClass = ExampleAbstractCaseClass(42)
   private val abstractCaseClassStr: String = "ExampleAbstractCaseClass(content = 42)"
 
-  private case class ExampleInfix(first: Int, second: Boolean) extends PrettyPrinting {
-    override protected def pretty: Pretty[ExampleInfix] = prettyInfix(_.first, "~>", _.second)
+  private case class ExampleInfix(first: Int, second: Boolean) extends PrettyPrintingFromCompanion {
+    override def prettyCompanion: PrettyPrintingCompanion[ExampleInfix] = ExampleInfix
+  }
+  private object ExampleInfix extends PrettyPrintingCompanion[ExampleInfix] {
+    override protected val pretty: Pretty[ExampleInfix] = prettyInfix(_.first, "~>", _.second)
   }
   private val exampleInfix: ExampleInfix = ExampleInfix(1, second = true)
   private val exampleInfixStr: String = "1 ~> true"
@@ -126,7 +136,6 @@ class PrettyPrintingTest extends AnyWordSpec with BaseTest {
     singletonInst.show shouldBe singletonStr
     alienInst.show shouldBe alienStr
     caseClassInst.show shouldBe caseClassStr
-    caseClassViaCompanionInst.show shouldBe caseClassViaCompanionStr
     adHocCaseClassInst.show shouldBe adHocCaseClassStr
     adHocObjectInst.show shouldBe adHocObjectStr
     abstractCaseClass.show shouldBe abstractCaseClassStr
@@ -146,7 +155,6 @@ class PrettyPrintingTest extends AnyWordSpec with BaseTest {
     show"Showing $singletonInst" shouldBe s"Showing $singletonStr"
     show"Showing $alienInst" shouldBe s"Showing $alienStr"
     show"Showing $caseClassInst" shouldBe s"Showing $caseClassStr"
-    show"Showing $caseClassViaCompanionInst" shouldBe s"Showing $caseClassViaCompanionStr"
     show"Showing $adHocCaseClassInst" shouldBe s"Showing $adHocCaseClassStr"
     show"Showing $adHocObjectInst" shouldBe s"Showing $adHocObjectStr"
     show"Showing $abstractCaseClass" shouldBe s"Showing $abstractCaseClassStr"
@@ -156,7 +164,6 @@ class PrettyPrintingTest extends AnyWordSpec with BaseTest {
   "toString is pretty" in {
     singletonInst.toString shouldBe singletonStr
     caseClassInst.toString shouldBe caseClassStr
-    caseClassViaCompanionInst.toString shouldBe caseClassViaCompanionStr
     adHocCaseClassInst.toString shouldBe adHocCaseClassStr
     adHocObjectInst.toString shouldBe adHocObjectStr
     abstractCaseClass.toString shouldBe abstractCaseClassStr
@@ -167,29 +174,16 @@ class PrettyPrintingTest extends AnyWordSpec with BaseTest {
     alienInst.toString shouldBe "ExampleAlienClass(p1Val,p2Val)"
   }
 
-  "fail gracefully on a mock" when {
-    "directly" in {
-      val mockedInst = mock[ExampleCaseClass]
+  "fail gracefully on a mock" in {
+    val mockedInst = mock[ExampleCaseClass]
 
-      (the[SmartNullPointerException] thrownBy mockedInst.toString).getMessage should
-        endWith("exampleCaseClass.pretty();\n")
-      (the[SmartNullPointerException] thrownBy mockedInst.show).getMessage should
-        endWith("exampleCaseClass.pretty();\n")
-      import Pretty.PrettyOps
-      (the[SmartNullPointerException] thrownBy mockedInst.toPrettyString()).getMessage should
-        endWith("exampleCaseClass.pretty();\n")
-    }
-    "via companion" in {
-      val mockedInst = mock[ExampleCaseClassViaCompanion]
-
-      (the[SmartNullPointerException] thrownBy mockedInst.toString).getMessage should
-        endWith("exampleCaseClassViaCompanion.prettyCompanion();\n")
-      (the[SmartNullPointerException] thrownBy mockedInst.show).getMessage should
-        endWith("exampleCaseClassViaCompanion.prettyCompanion();\n")
-      import Pretty.PrettyOps
-      (the[SmartNullPointerException] thrownBy mockedInst.toPrettyString()).getMessage should
-        endWith("exampleCaseClassViaCompanion.prettyCompanion();\n")
-    }
+    (the[SmartNullPointerException] thrownBy mockedInst.toString).getMessage should
+      endWith("exampleCaseClass.prettyCompanion();\n")
+    (the[SmartNullPointerException] thrownBy mockedInst.show).getMessage should
+      endWith("exampleCaseClass.prettyCompanion();\n")
+    import Pretty.PrettyOps
+    (the[SmartNullPointerException] thrownBy mockedInst.toPrettyString()).getMessage should
+      endWith("exampleCaseClass.prettyCompanion();\n")
   }
 
   "print null values gracefully" in {
@@ -216,8 +210,11 @@ class PrettyPrintingTest extends AnyWordSpec with BaseTest {
   }
 
   "handle invalid control chars" in {
-    final case class Invalid(str: String) extends PrettyPrinting {
-      override protected def pretty: Pretty[Invalid] = prettyOfString(_.str)
+    final case class Invalid(str: String) extends PrettyPrintingFromCompanion {
+      override def prettyCompanion: PrettyPrintingCompanion[Invalid] = Invalid
+    }
+    object Invalid extends PrettyPrintingCompanion[Invalid] {
+      override protected val pretty: Pretty[Invalid] = prettyOfString(_.str)
     }
 
     final case class Invalid2(str: String)

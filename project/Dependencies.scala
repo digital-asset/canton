@@ -41,7 +41,7 @@ object Dependencies {
   lazy val ammonite_version = "3.0.9"
   lazy val apispec_version = "0.11.7"
   lazy val awaitility_version = "4.3.0"
-  lazy val aws_version = "2.55.2"
+  lazy val aws_version = "2.59.10"
   lazy val better_files_version = "3.9.2"
   lazy val cats_law_version = "2.9.0"
   lazy val cats_scalacheck_version = "0.3.2"
@@ -51,38 +51,77 @@ object Dependencies {
   lazy val circe_version = "0.14.17"
   private val circe_generic_extras_version = "0.14.4"
   lazy val circe_yaml_version = "1.15.0" // added to override snakeYaml vulnerability
-  lazy val dropwizard_version = "4.1.33"
+  lazy val dropwizard_version = "4.2.40"
   lazy val flyway_version = "12.0.2"
-  // From https://github.com/googleapis/google-cloud-java/releases/tag/libraries-bom/v26.93.0
-  // kms 2.105.0 and storage 2.78.0 are part of the same GCP Libraries BOM
+  // KMS follows GCP Libraries BOM 26.94.0; storage follows 26.93.0.
   // We should switch to using the BOM versioning system for these deps
   // https://docs.cloud.google.com/java/docs/bom
-  lazy val google_cloud_kms_version = "2.105.0"
+  lazy val google_cloud_kms_version = "2.106.0"
   lazy val google_cloud_storage_version = "2.78.0"
-  lazy val zstd_version = "1.5.7-26"
+  lazy val zstd_version = "1.6.0-1"
   lazy val gson_version = "2.15.0"
   lazy val gson_fire_version = "1.9.0"
   lazy val h2_version = "2.2.224"
   lazy val janino_version = "3.1.12"
   lazy val javax_annotations_version = "1.3.2"
-  lazy val jackson_databind_nullable_version = "0.2.10"
+  lazy val jackson_databind_nullable_version = "0.2.13"
   lazy val jakarta_annotation_api_version = "3.0.0"
-  lazy val kotlin_version = "2.4.20"
+  lazy val kotlin_version = "2.5.0"
   lazy val magnolia_version = "1.1.14"
   lazy val magnolifyScalacheck_version = "0.9.8"
   lazy val magnolifyShared_version = "0.6.2"
   lazy val mockito_scala_version = "1.16.3"
   lazy val monocle_version = "3.3.0"
   lazy val munit_version = "1.3.6"
+  private val netty_version = "4.1.142.Final"
+  private val netty_tcnative_version = "2.0.86.Final"
   private val opentelemetry_version = "1.67.0"
   private val opentelemetry_alpha_version = "1.67.0-alpha"
   private val otel_instrumentation_version = "2.33.1"
   private val otel_instrumentation_alpha_version = "2.33.0-alpha"
   lazy val grpc_version = io_grpc_grpc_api.revision
 
+  // AWS SDK 2.59.10 still brings in Netty 4.1.138.Final. Keep the unshaded
+  // Netty modules aligned, including native transports, until AWS upgrades it.
+  lazy val nettyOverrides: Seq[ModuleID] =
+    Seq(
+      "buffer",
+      "codec",
+      "codec-dns",
+      "codec-haproxy",
+      "codec-http",
+      "codec-http2",
+      "codec-memcache",
+      "codec-mqtt",
+      "codec-redis",
+      "codec-smtp",
+      "codec-socks",
+      "codec-stomp",
+      "codec-xml",
+      "common",
+      "handler",
+      "handler-proxy",
+      "handler-ssl-ocsp",
+      "resolver",
+      "resolver-dns",
+      "resolver-dns-classes-macos",
+      "resolver-dns-native-macos",
+      "transport",
+      "transport-classes-epoll",
+      "transport-classes-kqueue",
+      "transport-native-epoll",
+      "transport-native-kqueue",
+      "transport-native-unix-common",
+      "transport-rxtx",
+      "transport-sctp",
+      "transport-udt",
+    ).map(name => "io.netty" % s"netty-$name" % netty_version) ++
+      Seq("tcnative", "tcnative-classes", "tcnative-boringssl-static")
+        .map(name => "io.netty" % s"netty-$name" % netty_tcnative_version)
+
   lazy val pekko_http_backend_version = "3.11.0"
   lazy val protostuff_version = "3.1.40"
-  lazy val postgres_version = "42.7.11"
+  lazy val postgres_version = "42.7.15"
   lazy val pprint_version = "0.9.6"
   lazy val protoc_gen_doc_version = "1.5.1"
   lazy val pureconfig_version = "0.14.0"
@@ -96,15 +135,14 @@ object Dependencies {
   lazy val scalafx_all_version = "17-ea+8"
   lazy val scalatest_version = "3.2.19"
   lazy val scalaz_version = "7.2.33"
-  lazy val scopt_version = "4.1.0"
+  lazy val scopt_version = "4.2.0"
   lazy val shapeless_version = "2.3.13"
   lazy val slf4j_version = org_slf4j_jul_to_slf4j.revision
-  lazy val zio_version = "2.1.7"
 
   // if you update the slick version, please also update our forked code in community/lib/slick and community/base/slick/util
   lazy val slick_version = "3.5.2"
   lazy val sttp_version = "3.11.0"
-  lazy val swagger_parser_version = "2.1.43"
+  lazy val swagger_parser_version = "2.1.49"
   lazy val tapir_client_version = "1.9.11"
   lazy val tapir_version = "1.11.7"
   lazy val testcontainers_version = "2.0.2"
@@ -292,6 +330,9 @@ object Dependencies {
 
   // TODO(#10852) yet another json library
   lazy val circe_core = "io.circe" %% "circe-core" % circe_version
+  // Scala 3 compatible Circe core required by transcode
+  lazy val circe_core_for3 = ("io.circe" %% "circe-core" % circe_version)
+    .cross(CrossVersion.for3Use2_13)
   lazy val circe_generic =
     "io.circe" %% "circe-generic" % circe_version exclude ("com.chuusai", s"shapeless_$scala_version_short")
 
@@ -299,13 +340,18 @@ object Dependencies {
     "io.circe" %% "circe-generic-extras" % circe_generic_extras_version exclude ("com.chuusai", s"shapeless_$scala_version_short")
 
   lazy val circe_parser = "io.circe" %% "circe-parser" % circe_version
+  // Scala 3 compatible Circe parser required by transcode
+  lazy val circe_parser_for3 = ("io.circe" %% "circe-parser" % circe_version)
+    .cross(CrossVersion.for3Use2_13)
   lazy val circe_yaml = "io.circe" %% "circe-yaml" % circe_yaml_version
 
+  // Keep the shared protobuf runtime version at least as new as the version used by OpenTelemetry,
+  // otherwise its generated code can fail at runtime.
   // Update the protobuf version override in the `community-app` sbt project definition
   // to the same version used by OpenTelemetry, otherwise the protobuf version conflict could
   // break the performance runner (and possibly other stuff).
   lazy val opentelemetry_proto =
-    "io.opentelemetry.proto" % "opentelemetry-proto" % "1.11.0-alpha"
+    "io.opentelemetry.proto" % "opentelemetry-proto" % "1.11.1-alpha"
 
   lazy val dropwizard_metrics_core =
     "io.dropwizard.metrics" % "metrics-core" % dropwizard_version
@@ -403,13 +449,10 @@ object Dependencies {
   // Transcode dependencies
   lazy val boopickle = "io.suzaku" %% "boopickle" % "1.5.0"
   lazy val fastparse = "com.lihaoyi" %% "fastparse" % "3.1.1"
-  lazy val os_lib = "com.lihaoyi" %% "os-lib" % "0.11.8"
+  lazy val os_lib = "com.lihaoyi" %% "os-lib" % "0.11.10"
   lazy val semver = "org.semver4j" % "semver4j" % "6.0.0"
   lazy val sourcecode = "com.lihaoyi" %% "sourcecode" % "0.4.2"
-  lazy val ujson = "com.lihaoyi" %% "ujson" % upickle_version
   lazy val upickle = "com.lihaoyi" %% "upickle" % upickle_version
-  lazy val zioTest = "dev.zio" %% "zio-test" % zio_version
-  lazy val zioTestSbt = "dev.zio" %% "zio-test-sbt" % zio_version
 
   // Transcode is written in Scala 3 and it depends on Scala 3 libraries
   // For a 2.13 project to depend on transcode it needs to resolve the conflicting Scala 2.13/3 dependencies
@@ -417,13 +460,7 @@ object Dependencies {
     ExclusionRule("com.lihaoyi", "fastparse_3"),
     ExclusionRule("com.lihaoyi", "os-lib_3"),
     ExclusionRule("com.lihaoyi", "sourcecode_3"),
-    ExclusionRule("com.lihaoyi", "ujson_3"),
-    ExclusionRule("com.lihaoyi", "upickle-core_3"),
   )
-
-  // We have to exclude conflicting parser version
-  lazy val ujson_circe =
-    "com.lihaoyi" %% "ujson-circe" % upickle_version exclude ("io.circe", "circe-parser_2.13")
 
   // Force override to address issue with transitive unicode lib dependency
   lazy val icu4j_version = "com.ibm.icu" % "icu4j" % "63.1"

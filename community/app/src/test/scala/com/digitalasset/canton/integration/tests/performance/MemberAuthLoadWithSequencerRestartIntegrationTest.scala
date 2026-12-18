@@ -7,7 +7,12 @@ import com.daml.metrics.api.noop.NoOpMetricsFactory
 import com.digitalasset.canton.concurrent.Threading
 import com.digitalasset.canton.config
 import com.digitalasset.canton.config.NonNegativeDuration
+import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.discard.Implicits.DiscardOps
+import com.digitalasset.canton.integration.bootstrap.{
+  NetworkBootstrapper,
+  NetworkTopologyDescription,
+}
 import com.digitalasset.canton.integration.plugins.UsePostgres
 import com.digitalasset.canton.integration.{ConfigTransforms, EnvironmentDefinition}
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
@@ -34,12 +39,30 @@ abstract class MemberAuthLoadWithSequencerRestartIntegrationTest
   import BasePerformanceIntegrationTest.*
 
   override lazy val environmentDefinition: EnvironmentDefinition =
-    EnvironmentDefinition.P2_S2M1
+    EnvironmentDefinition
+      .buildBaseEnvironmentDefinition(
+        numParticipants = 2,
+        numSequencers = 4,
+        numMediators = 1,
+      )
+      .withNetworkBootstrap { implicit env =>
+        import env.*
+        new NetworkBootstrapper(
+          NetworkTopologyDescription(
+            daName,
+            synchronizerOwners = Seq(sequencer1, sequencer2),
+            synchronizerThreshold = PositiveInt.one,
+            sequencers = Seq(sequencer1, sequencer2, sequencer3, sequencer4),
+            mediators = Seq(mediator1),
+          )
+        )
+      }
       .addConfigTransforms(
         _.focus(_.parameters.timeouts.processing.shutdownProcessing)
           .replace(NonNegativeDuration.tryFromDuration(1.minute)),
         // Consistency checks are slow, so we should not use them in performance tests
         _.focus(_.parameters.enableAdditionalConsistencyChecks).replace(false),
+        ConfigTransforms.toggleCantonAcsConsistencyChecks(false),
         ConfigTransforms.updateAllSequencerConfigs_(
           _.focus(_.publicApi.maxTokenExpirationInterval)
             .replace(config.NonNegativeFiniteDuration.ofSeconds(2))
@@ -109,7 +132,9 @@ abstract class MemberAuthLoadWithSequencerRestartIntegrationTest
 
         // wait until everything is started
         logger.info(s"Waiting for perf runner to be active")
-        utils.retry_until_true {
+        // With 4 sequencers, the runners can take more than the default minute to reach the
+        // throughput phase on a loaded machine.
+        utils.retry_until_true(NonNegativeDuration.tryFromDuration(3.minutes)) {
           val stats = Seq(runnerP1, runnerP2).flatMap(_.status())
           stats.sizeIs >= 4 && stats.forall {
             case c: DriverStatus.TraderStatus =>
@@ -157,6 +182,12 @@ abstract class MemberAuthLoadWithSequencerRestartIntegrationTest
             // logs the following three warnings together.
             "flushing direct-sequencer-subscription",
             "Failed to close sequencer subscription",
+            // A stopped sequencer is blacklisted from leading epochs for a while and, meanwhile, its
+            // mempool rejects client requests, so that clients use the other sequencers instead.
+            "this node is currently blacklisted",
+            // A restarted BFT sequencer rejects its own acknowledgements until its P2P connections
+            // reach the dissemination quorum.
+            "periodic acknowledgement failed",
           ),
           additionalNonRetryable = Seq(),
         )

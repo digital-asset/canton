@@ -3,6 +3,10 @@ blackduck:
   steps:
     - checkout_and_restore_caches
     - run:
+        # The sbt detector requires the dependency tree plugin, which is not enabled in the build to reduce sbt load time
+        name: Enable sbt dependency tree plugin
+        command: echo 'addDependencyTreePlugin' > project/blackduck.sbt
+    - run:
         name: Run Blackduck Detect
         no_output_timeout: 30m
         command: |

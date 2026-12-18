@@ -7,7 +7,12 @@ import com.daml.ledger.api.v2.event_query_service
 import com.daml.ledger.api.v2.transaction_filter.CumulativeFilter.IdentifierFilter
 import com.daml.ledger.api.v2.transaction_filter.{Filters, WildcardFilter}
 import com.digitalasset.canton.ledger.api.messages.event
-import com.digitalasset.canton.ledger.api.{CumulativeFilter, EventFormat, TemplateWildcardFilter}
+import com.digitalasset.canton.ledger.api.{
+  CumulativeFilter,
+  EventFormat,
+  TemplatePartyFilter,
+  TemplateWildcardFilter,
+}
 import com.digitalasset.canton.logging.{ErrorLoggingContext, NoLogging}
 import io.grpc.Status.Code.*
 import org.mockito.MockitoSugar
@@ -34,7 +39,7 @@ class EventQueryServiceRequestValidatorTest
       ),
       filtersForAnyParty = None,
       verbose = false,
-      filtersByContractId = Seq.empty,
+      filtersByContractId = None,
     )
 
     "validating event by contract id requests" should {
@@ -42,16 +47,18 @@ class EventQueryServiceRequestValidatorTest
       val expected = event.GetEventsByContractIdRequest(
         contractId = contractId,
         eventFormat = EventFormat(
-          filtersByParty = Map(
-            party -> CumulativeFilter(
-              templateFilters = Set.empty,
-              interfaceFilters = Set.empty,
-              templateWildcardFilter = Some(TemplateWildcardFilter(includeCreatedEventBlob = true)),
-            )
+          filter = TemplatePartyFilter(
+            filtersByParty = Map(
+              party -> CumulativeFilter(
+                templateFilters = Set.empty,
+                interfaceFilters = Set.empty,
+                templateWildcardFilter =
+                  Some(TemplateWildcardFilter(includeCreatedEventBlob = true)),
+              )
+            ),
+            filtersForAnyParty = None,
           ),
-          filtersForAnyParty = None,
           verbose = false,
-          filtersByContractId = Seq.empty,
         ),
       )
 
@@ -100,68 +107,11 @@ class EventQueryServiceRequestValidatorTest
           EventQueryServiceRequestValidator.validateEventsByContractId(
             req.update(
               _.eventFormat.filtersByParty := Map.empty,
-              _.eventFormat.filtersByContractId := protoContractIdFilters,
+              _.eventFormat.optionalFiltersByContractId := protoContractIdFilter,
             )
           )
         )
       }
     }
-
-    // TODO(i16065): Re-enable getEventsByContractKey tests
-//    "validating event by contract key requests" should {
-//
-//      val txRequest = event.GetEventsByContractKeyRequest(
-//        contractKey = Lf.ValueText("contractKey"),
-//        templateId = refTemplateId,
-//        requestingParties = Set(party),
-//        endExclusiveSeqId = None,
-//      )
-//
-//      val apiRequest = event_query_service.GetEventsByContractKeyRequest(
-//        contractKey = Some(api.Value(Value.Sum.Text("contractKey"))),
-//        templateId = Some(
-//          com.daml.ledger.api.v2.value
-//            .Identifier(packageId, moduleName.toString, dottedName.toString)
-//        ),
-//        requestingParties = txRequest.requestingParties.toSeq,
-//      )
-//
-//      "pass on valid input" in  {
-//        validator.validateEventsByContractKey(apiRequest) shouldBe Right(txRequest)
-//      }
-//
-//
-//      "fail on empty contract_key" in {
-//        requestMustFailWith(
-//          request = validator.validateEventsByContractKey(apiRequest.clearContractKey),
-//          code = INVALID_ARGUMENT,
-//          description =
-//            "MISSING_FIELD(8,0): The submitted command is missing a mandatory field: contract_key",
-//          metadata = Map.empty,
-//        )
-//      }
-//
-//      "fail on empty template_id" in {
-//        requestMustFailWith(
-//          request = validator.validateEventsByContractKey(apiRequest.clearTemplateId),
-//          code = INVALID_ARGUMENT,
-//          description =
-//            "MISSING_FIELD(8,0): The submitted command is missing a mandatory field: template_id",
-//          metadata = Map.empty,
-//        )
-//      }
-//
-//      "fail on empty requesting_parties" in  {
-//        requestMustFailWith(
-//          request = validator.validateEventsByContractKey(apiRequest.withRequestingParties(Nil)),
-//          code = INVALID_ARGUMENT,
-//          description =
-//            "MISSING_FIELD(8,0): The submitted command is missing a mandatory field: requesting_parties",
-//          metadata = Map.empty,
-//        )
-//      }
-//
-//    }
-
   }
 }

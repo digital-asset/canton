@@ -5,6 +5,7 @@ package com.digitalasset.canton.participant.store
 
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.concurrent.FutureSupervisor
 import com.digitalasset.canton.config.CantonRequireTypes.NonEmptyString
 import com.digitalasset.canton.config.ProcessingTimeout
@@ -194,7 +195,7 @@ final class AcsReplicationStateManager(
       )
       updatedStatus = modify(previousStatus)
       _ <- EitherTUtil.condUnitET[FutureUnlessShutdown](
-        previousStatus.params == updatedStatus.params,
+        previousStatus.params === updatedStatus.params,
         s"ACS replication $requestId parameters ${previousStatus.params} not allowed to change ${updatedStatus.params}",
       )
       _ <- EitherTUtil.ifThenET(shouldStatusBePersisted(previousStatus))(
@@ -272,7 +273,7 @@ final class AcsReplicationStateManager(
   def findByAgreementContractId(agreementContractId: LfContractId): Option[AcsReplicationStatus] =
     acsReplications.values.find(_.agreementStatus match {
       case AcsReplicationStatus.AgreementStatus.Exists(contractId, _, _) =>
-        contractId.coid == agreementContractId.coid
+        contractId.coid === agreementContractId.coid
       case _ => false
     })
 
@@ -286,7 +287,7 @@ final class AcsReplicationStateManager(
   def findByProposalContractId(proposalContractId: LfContractId): Option[AcsReplicationStatus] =
     acsReplications.values.find(_.agreementStatus match {
       case AcsReplicationStatus.AgreementStatus.Proposed(contractId) =>
-        contractId.coid == proposalContractId.coid
+        contractId.coid === proposalContractId.coid
       case _ => false
     })
 
@@ -308,6 +309,7 @@ final class AcsReplicationStateManager(
     * If the update comes from a superseded ACS replication processor (in case of ACS replication
     * restart), it is rejected.
     */
+  @SuppressWarnings(Array("org.wartremover.warts.Equals"))
   override def updateAcsReplicationProgress(
       requestId: AcsReplicationRequestId,
       progress: AcsReplicationStatus.AcsReplicationProgress,
@@ -337,7 +339,7 @@ final class AcsReplicationStateManager(
   private def shouldStatusBePersisted(
       status: AcsReplicationStatus
   ): Boolean =
-    participantId == status.params.targetParticipantId && status.params.acsReplicationDestination == Persistence
+    participantId === status.params.targetParticipantId && status.params.acsReplicationDestination === Persistence
 
   override protected def onClosed(): Unit =
     LifeCycle.close(executionQueue)(logger)

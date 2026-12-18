@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.data
 
+import cats.Eq
 import com.digitalasset.canton.serialization.ProtoConverter
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.synchronizer.v30.SynchronizerPredecessor as SynchronizerPredecessorProto
@@ -61,6 +62,9 @@ final case class SynchronizerPredecessor private (
 object SynchronizerPredecessor
     extends VersioningCompanion[SynchronizerPredecessor]
     with ProtocolVersionedCompanionDbHelpers[SynchronizerPredecessor] {
+
+  implicit val eqSynchronizerPredecessor: Eq[SynchronizerPredecessor] = Eq.fromUniversalEquals
+
   override def name: String = "SynchronizerPredecessor"
 
   def apply(
@@ -94,11 +98,9 @@ object SynchronizerPredecessor
         "predecessor_physical_id",
         pvv,
       )(PhysicalSynchronizerId.fromProtoPrimitive)
-      upgradeTime <- ProtoConverter.parseRequired(
-        CantonTimestamp.fromProtoTimestamp,
-        "upgrade_time",
-        upgradeTimePO,
-      )
+      upgradeTime <- ProtoConverter
+        .required("upgrade_time", upgradeTimePO)
+        .flatMap(CantonTimestamp.fromProtoTimestamp(pvv, "upgrade_time", _))
       rpv <- protocolVersionRepresentativeFor(ProtoVersion(30))
     } yield new SynchronizerPredecessor(psid, upgradeTime, isLateUpgrade)(rpv)
   }
@@ -115,6 +117,10 @@ final case class SynchronizerSuccessor(
     psid: OpaquePhysicalSynchronizerId,
     upgradeTime: CantonTimestamp,
 )
+
+object SynchronizerSuccessor {
+  implicit val eqSynchronizerSuccessor: Eq[SynchronizerSuccessor] = Eq.fromUniversalEquals
+}
 
 object LogicalUpgradeTime {
 

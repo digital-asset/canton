@@ -6,6 +6,7 @@ package com.digitalasset.canton.synchronizer.mediator
 import cats.Show.Shown
 import cats.data.OptionT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.daml.metrics.api.MetricHandle.Meter
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.LfPartyId
@@ -109,7 +110,7 @@ final case class ResponseAggregation[VKEY](
   private def quorumsSatisfied(
       quorums: Seq[Quorum]
   ): Boolean =
-    quorums.forall(_.threshold.unwrap == 0)
+    quorums.forall(_.threshold.unwrap === 0)
 
   private def quorumsCanBeSatisfied(
       quorums: Seq[Quorum]
@@ -126,6 +127,7 @@ final case class ResponseAggregation[VKEY](
       sender: ParticipantId,
       topologySnapshot: TopologySnapshot,
       batchingConfig: BatchingConfig,
+      protocolVersion: ProtocolVersion,
   )(implicit
       loggingContext: NamedLoggingContext,
       ec: ExecutionContext,
@@ -159,7 +161,7 @@ final case class ResponseAggregation[VKEY](
       }.toOption)
     } yield {
       val updatedState = MonadUtil.foldLeftM(statesOfViews, viewPositionsAndParties)(
-        progressView(_, _, sender, localVerdict)
+        progressView(_, _, sender, localVerdict, protocolVersion)
       )
       copy(version = responseTimestamp, state = updatedState, responseReceived = true)
     }).value
@@ -170,6 +172,7 @@ final case class ResponseAggregation[VKEY](
       viewKeyAndParties: (VKEY, Set[LfPartyId]),
       sender: ParticipantId,
       localVerdict: LocalVerdict,
+      protocolVersion: ProtocolVersion,
   )(implicit
       loggingContext: NamedLoggingContext
   ): Either[MediatorVerdict, Map[VKEY, ViewState]] = {
@@ -257,7 +260,11 @@ final case class ResponseAggregation[VKEY](
 
         case nonPositiveVerdict: NonPositiveLocalVerdict =>
           val newRejectionsFullVotes =
-            authorizedParties.filter(party => consortiumVotingUpdated(party).isRejected)
+            // deduplicating the rejected parties is only available after PV38
+            if (protocolVersion <= ProtocolVersion.v38)
+              authorizedParties.filter(party => consortiumVotingUpdated(party).isRejected)
+            else
+              newlyResponded.filter(party => consortiumVotingUpdated(party).isRejected)
           val quorumUpdated = updateQuorumState(localVerdict, newRejectionsFullVotes, quorumsState)
 
           if (newRejectionsFullVotes.nonEmpty) {

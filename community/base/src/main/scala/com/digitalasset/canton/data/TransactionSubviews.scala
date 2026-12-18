@@ -3,7 +3,9 @@
 
 package com.digitalasset.canton.data
 
+import cats.Eval
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.crypto.HashOps
 import com.digitalasset.canton.data.MerkleTree.BlindingCommand
 import com.digitalasset.canton.data.ViewPosition.{MerklePathElement, MerkleSeqIndexFromRoot}
@@ -57,7 +59,7 @@ final case class TransactionSubviews private[data] (
     val subviewsSeq = subviewHashes.map(h => BlindedNode(h.toRootHash))
     val subviewsToCheck = MerkleSeq.fromSeq(hashOps, merkleSeqRepr, merkleSeqElemRepr)(subviewsSeq)
 
-    subviews.rootHashO == subviewsToCheck.rootHashO
+    subviews.rootHashO === subviewsToCheck.rootHashO
   }
 
   def tryBlindForTransactionViewTree(
@@ -79,6 +81,11 @@ final case class TransactionSubviews private[data] (
   /** Apply `f` to all the unblinded contained subviews */
   def mapUnblinded(f: TransactionView => TransactionView): TransactionSubviews =
     TransactionSubviews(subviews.mapM(f))
+
+  def evalUnblinded(f: TransactionView => Eval[TransactionView]): Eval[TransactionSubviews] =
+    Eval.defer {
+      subviews.evalM(f).map(TransactionSubviews(_))
+    }
 
   override def prettyCompanion: PrettyPrintingCompanion[TransactionSubviews] =
     TransactionSubviews

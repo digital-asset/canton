@@ -3,8 +3,10 @@ import BufPlugin.autoImport.bufLintCheck
 import DamlPlugin.autoImport.*
 import Dependencies.*
 import SharedDependencies.*
+import SqlFluffPlugin.autoImport.sqlLintDirectories
 import better.files.{File as BetterFile, *}
 import com.lightbend.sbt.JavaFormatterPlugin
+import com.typesafe.sbt.site.SitePlugin
 import sbtlicensereport.SbtLicenseReport.autoImportImpl.*
 import de.heikoseeberger.sbtheader.HeaderPlugin.autoImport.{
   headerCreate,
@@ -12,25 +14,27 @@ import de.heikoseeberger.sbtheader.HeaderPlugin.autoImport.{
   headerSources,
 }
 import org.latestbit.sbt.gcs.GcsPlugin.autoImport.*
+import org.openapitools.generator.sbt.plugin.OpenApiGeneratorPlugin
+import org.openapitools.generator.sbt.plugin.OpenApiGeneratorPlugin.autoImport.*
 import org.scalafmt.sbt.ScalafmtPlugin
 import pl.project13.scala.sbt.JmhPlugin
 import pl.project13.scala.sbt.JmhPlugin.JmhKeys.Jmh
 import sbt.Keys.{update, *}
 import sbt.Tests.{Group, SubProcess}
-import sbt.{File, *}
+import sbt.{File, project => _, *}
 import sbt.internal.util.ManagedLogger
 import sbt.io.NothingFilter
 import sbt.nio.Keys.*
+import sbtassembly.AssemblyPlugin
 import sbtassembly.AssemblyPlugin.autoImport.*
 import sbtassembly.{CustomMergeStrategy, MergeStrategy, PathList}
 import sbtbuildinfo.BuildInfoPlugin
 import sbtbuildinfo.BuildInfoPlugin.autoImport.{BuildInfoKey, *}
 import sbtide.Keys.{ideExcludedDirectories, ideOutputDirectory}
+import sbtprotoc.ProtocPlugin
 import sbtprotoc.ProtocPlugin.autoImport.{AsProtocPlugin, PB}
 import scalafix.sbt.ScalafixPlugin
-import scalafix.sbt.ScalafixPlugin.autoImport.scalafix
 import Scala3Migration.onScalaVersion
-import scoverage.ScoverageKeys.*
 import wartremover.WartRemover
 import wartremover.WartRemover.autoImport.*
 import DamlLfPlugin.autoImport.*
@@ -44,6 +48,23 @@ import scala.util.control.NonFatal
 import java.io.IOException
 
 object BuildCommon {
+
+  /** Same as sbt's `project` macro, but with ScalafixPlugin disabled. Scalafix is replaced by
+    * MiniScalafixPlugin, which significantly reduces the number of settings of the build. The
+    * `optInPlugins` are also disabled; use `projectWith` to enable them.
+    */
+  def project(implicit name: _root_.sourcecode.Name): Project = projectWith()
+
+  /** Auto-triggered plugins that are disabled by default and must be enabled with `projectWith`. */
+  private val optInPlugins: Seq[AutoPlugin] =
+    Seq(AssemblyPlugin, OpenApiGeneratorPlugin, ProtocPlugin, SitePlugin)
+
+  /** Same as `project`, but enables the given opt-in plugins. */
+  def projectWith(enabled: AutoPlugin*)(implicit name: _root_.sourcecode.Name): Project =
+    Project(name.value, file(name.value))
+      .disablePlugins(ScalafixPlugin +: optInPlugins.filterNot(enabled.contains): _*)
+      .enablePlugins(enabled: _*)
+
   lazy val sbtSettings: Seq[Setting[_]] = {
 
     def alsoTest(taskName: String) = s";$taskName; Test / $taskName"
@@ -53,28 +74,20 @@ object BuildCommon {
       addCommandAlias("createLicenseHeaders", alsoTest("headerCreate")),
       addCommandAlias(
         "lint",
-        "; scalafmtCantonCheck; bufFormatCheck ; bufLintCheck ; bufWrapperValueCheck ; scalafmtCheck ; Test / scalafmtCheck ; scalafmtSbtCheck; checkLicenseHeaders; javafmtCheck; checkSharedDependenciesUpToDate",
+        "; scalafmtCantonCheck; bufFormatCheck ; bufLintCheck ; bufWrapperValueCheck ; scalafmtCheck ; Test / scalafmtCheck ; scalafmtSbtCheck; checkLicenseHeaders; javafmtCheck; checkSharedDependenciesUpToDate; sqlLint",
       ),
       addCommandAlias("scalafixCheck", s"${alsoTest("scalafix --check")}"),
       addCommandAlias(
         "format",
         // `bufLintCheck` and `bufWrapperValueCheck` violations cannot be fixed automatically -- they're here to make sure violations are caught before pushing to CI
-        "; scalafmtCanton ; bufFormat ; bufLintCheck ; bufWrapperValueCheck ; scalafixAll ; scalafmtAll ; scalafmtSbt; createLicenseHeaders ; javafmtAll",
+        "; scalafmtCanton ; bufFormat ; bufLintCheck ; bufWrapperValueCheck ; scalafixAll ; scalafmtAll ; scalafmtSbt; createLicenseHeaders ; javafmtAll ; sqlFormat",
       ),
-      // To be used by CI:
-      // enable coverage and compile
-      addCommandAlias("compileWithCoverage", "; clean; coverage; Test/compile"),
-      // collect coverage information (once the tests have terminated)
-      addCommandAlias("collectCoverage", "; coverageReport; coverageAggregate"),
-      // To be used locally
-      // test coverage from just unit tests
-      addCommandAlias("unitTestCoverage", "; compileWithCoverage; unitTest; collectCoverage"),
       Global / commands += Release.publishToSonatype,
     )
 
     val publishSettings = inThisBuild(
       Seq(
-        organization := "com.digitalasset.canton",
+        organization := "com.daml",
         organizationName := "Digital Asset",
         organizationHomepage := Some(url("https://www.digitalasset.com")),
         homepage := Some(url("https://www.digitalasset.com")),
@@ -241,9 +254,6 @@ object BuildCommon {
 
   private def maxConcurrentSbtTestTasks: Option[Tags.Rule] =
     sys.env.get("MAX_CONCURRENT_SBT_TEST_TASKS").map(v => Tags.limit(Tags.Test, v.toInt))
-
-  private def formatCoverageExcludes(excludes: String): String =
-    excludes.stripMargin.trim.split(System.lineSeparator).mkString(";")
 
   private def packDamlSources(damlSource: File, target: String): Seq[(File, String)] =
     // take all files except hidden and items under the `.daml` build directory
@@ -536,7 +546,19 @@ object BuildCommon {
     Compile / compile / javacOptions += "-proc:full",
     // Make sure that shared dependencies with the Daml repo force their version
     dependencyOverrides ++= SharedDependencies.allModuleIds,
+    dependencyOverrides ++= nettyOverrides,
+    // KMS 2.106.0 still depends on commons-codec 1.18.0, affected by CVE-2026-119078.
+    dependencyOverrides += "commons-codec" % "commons-codec" % "1.23.0",
     publish / skip := true,
+    // Notify when a test runs for more than 2 minutes, then every 30 seconds
+    Test / testOptions += Tests.Argument(TestFrameworks.ScalaTest, "-W", "120", "30"),
+    // CHP: Disable output for successful tests
+    // G: After finishing the tests of a module, output a summary of its failed tests with full stack traces
+    // F: Show full stack traces for exceptions in tests when they occur
+    // K: Do not print TestCanceledException at the end (still printed once due to F)
+    Test / testOptions += Tests.Argument("-oCHPGFK"),
+    // Allow notifications and alerts during test runs (like the slow test notification)
+    Test / logBuffered := false,
   )
 
   // Base of daml and Canton community settings
@@ -551,8 +573,6 @@ object BuildCommon {
 
   // settings for libraries that we publish to GAR and Maven
   lazy val enablePublishLibrary = Def.settings(
-    // all published libraries must share the same org name
-    organization := "com.daml",
     publish / skip := false,
     // skip upload to GAR if already uploaded
     publish := {
@@ -616,28 +636,17 @@ object BuildCommon {
       Compile / compile / wartremoverErrors += Wart.custom(s"${prefix}ConcurrentMapSize"),
       wartremoverErrors += Wart.custom(s"${prefix}SynchronizedFuture"),
       wartremoverErrors += Wart.custom(s"${prefix}TryFailed"),
+      // In tests, we allow to lift representative protocol versions for convenience
+      Compile / compile / wartremoverErrors += Wart.custom(
+        s"${prefix}NoLiftedRepresentativeProtocolVersion"
+      ),
     ).flatMap(_.settings)
   }
 
-  // applies to all Canton-based sub-projects (descendants of util-external, excluding util-external itself)
-  lazy val sharedCantonSettingsExternal: Seq[Def.Setting[_]] = Def.settings(
+  // applies to all Canton-based sub-projects that depend on community-testing, which contains the LogReporter
+  lazy val sharedCantonSettings: Seq[Def.Setting[_]] = Def.settings(
     sharedSettings,
     cantonWarts,
-    // Ignore daml codegen generated files from code coverage
-    coverageExcludedFiles := formatCoverageExcludes(
-      """
-        |<empty>
-        |.*sbt-buildinfo.BuildInfo
-        |.*daml-codegen.*
-      """
-    ),
-  )
-
-  // applies to all Canton-based sub-projects (descendants of util-external)
-  // this is split from sharedCantonSettingsExternal because util-external does not depend on community-testing
-  // which contains the LogReporter
-  lazy val sharedCantonSettings: Seq[Def.Setting[_]] = Def.settings(
-    sharedCantonSettingsExternal,
     // Enable logging of begin and end of test cases, test suites, and test runs.
     Test / testOptions += Tests.Argument("-C", "com.digitalasset.canton.LogReporter"),
   )
@@ -645,9 +654,6 @@ object BuildCommon {
   lazy val sharedCantonCommunitySettings = Def.settings(
     baseCommunitySettings,
     sharedCantonSettings,
-    Compile / bufLintCheck := (Compile / bufLintCheck)
-      .dependsOn(DamlProjects.`google-common-protos-scala` / PB.unpackDependencies)
-      .value,
   )
 
   // On circle-ci, between machine executors and dockers, some plugins have different paths
@@ -697,9 +703,6 @@ object BuildCommon {
   object CommunityProjects {
 
     lazy val allProjects = Set(
-      `daml-grpc-utils`,
-      `util-external`,
-      `util-observability`,
       `community-admin-api`,
       `community-app`,
       `community-app-base`,
@@ -720,10 +723,6 @@ object BuildCommon {
       `wartremover-annotations`,
       `magnolify-addon`,
       `scalatest-addon`,
-      `base-errors`,
-      `base-validation`,
-      `daml-adjustable-clock`,
-      `daml-tls`,
       `kms-driver-api`,
       `kms-driver-testing`,
       `aws-kms-driver`,
@@ -755,91 +754,14 @@ object BuildCommon {
       `traffic-enforcement-component`,
     )
 
-    // Project for utilities that are also used outside of the Canton repo
-    lazy val `util-external` = project
-      .in(file("base/util-external"))
-      .dependsOn(
-        `wartremover-annotations`
-      )
-      .settings(
-        baseCommunitySettings,
-        sharedCantonSettingsExternal,
-        enablePublishLibrary,
-        libraryDependencies ++= Seq(
-          better_files,
-          cats,
-          jul_to_slf4j % Test,
-          mockito_scala % Test,
-          monocle_macro, // Include it here, even if unused, so that it can be used everywhere
-          pekko_actor,
-          pekko_stream,
-          pureconfig_core,
-          pureconfig_generic,
-          scala_collection_contrib,
-          scalatest % Test,
-          scalatestMockito % Test,
-          shapeless,
-          slick,
-        ),
-      )
-
-    lazy val `daml-grpc-utils` = project
-      .in(file("base/grpc-utils"))
-      .dependsOn(
-        DamlProjects.`google-common-protos-scala`
-      )
-      .settings(
-        sharedCommunitySettings,
-        enablePublishLibrary,
-        libraryDependencies ++= Seq(
-          grpc_api,
-          scalapb_runtime_grpc,
-          scalatest % Test,
-        ),
-      )
-
-    lazy val `util-observability` = project
-      .in(file("community/util-observability"))
-      .dependsOn(
-        `daml-grpc-utils`,
-        DamlProjects.executors,
-        DamlProjects.`nonempty`,
-        DamlProjects.`contextualized-logging`,
-        DamlProjects.`observability-metrics`,
-        DamlProjects.`observability-tracing`,
-        `base-errors`,
-        `util-external`,
-      )
-      .settings(
-        sharedCommunitySettings ++ cantonWarts,
-        enablePublishLibrary,
-        libraryDependencies ++= Seq(
-          better_files,
-          logback_classic,
-          logback_core,
-          scala_logging,
-          log4j_core,
-          log4j_api,
-          opentelemetry_api,
-          opentelemetry_exporter_common,
-          opentelemetry_exporter_otlp,
-          opentelemetry_exporter_prometheus,
-          opentelemetry_sdk,
-          scalatest % Test,
-          // bump transitive deps introduced by opentelemetry to address vulnerabilities
-          kotlin_stdlib,
-        ),
-        dependencyOverrides ++= Seq(log4j_core, log4j_api),
-        coverageEnabled := false,
-      )
-
-    lazy val `community-app` = project
+    lazy val `community-app` = projectWith(AssemblyPlugin, ProtocPlugin)
       .in(file("community/app"))
       .dependsOn(
         `community-app-base` % "compile->compile;test->test",
         `community-common` % "compile->compile;test->test",
         `community-synchronizer` % "compile->compile;test->test",
         `community-integration-testing` % Test,
+        DamlProjects.`base-security` % "test->test",
         `mock-kms-driver` % Test,
         `performance-driver` % Test,
         `ledger-common-dars` % Test,
@@ -1029,33 +951,35 @@ object BuildCommon {
     // The purpose of this module is to collect `compile`-scoped classes shared by `community-testing` (which
     // is in turn meant to be imported at `test` scope) as well as other projects which need it in `compile`
     // scope. This is to avoid cyclic dependencies. As such, this module should _not_ depend on anything internal,
-    // possibly with the exception of `util-external`.
-    // In principle this might be merged into `util-external` at a later time, but this is separate for the time
+    // possibly with the exception of the `base-*` libraries.
+    // In principle this might be merged into `base-observability` at a later time, but this is separate for the time
     // being to ensure a clean separation of modules.
-    lazy val `community-base` = project
+    lazy val `community-base` = projectWith(ProtocPlugin)
       .in(file("community/base"))
       .enablePlugins(BuildInfoPlugin)
       .dependsOn(
-        DamlProjects.`daml-jwt`,
+        DamlProjects.`base-observability`,
+        DamlProjects.`base-runtime`,
+        DamlProjects.`base-security`,
         DamlProjects.`daml-lf-transaction`,
         DamlProjects.`ledger-api-scala`,
-        DamlProjects.executors,
-        DamlProjects.`rs-grpc-bridge`,
-        DamlProjects.`rs-grpc-pekko`,
         DamlProjects.`testing-utils` % Test,
-        `daml-tls`,
-        `util-observability`,
         `community-admin-api`,
         `magnolify-addon` % "compile->compile",
         // No strictly internal dependencies on purpose so that this can be a foundational module and avoid circular dependencies
         `slick-fork`,
         `kms-driver-api`,
-        `base-validation`,
       )
       .settings(
         sharedCantonCommunitySettings,
+        Compile / compile / wartremoverErrors ++= HouseRules
+          .unlessWartsAreDisabledWithSystemProperty(Wart.Equals),
+        Compile / bufLintCheck := (Compile / bufLintCheck)
+          .dependsOn(DamlProjects.`google-common-protos-scala` / PB.unpackDependencies)
+          .value,
         enablePublishLibrary,
         libraryDependencies ++= Seq(
+          auth0_jwks,
           aws_kms,
           aws_sts,
           google_cloud_kms,
@@ -1098,18 +1022,11 @@ object BuildCommon {
           scalaVersion,
           sbtVersion,
           BuildInfoKey("damlLibrariesVersion" -> Dependencies.daml_libraries_version),
-          BuildInfoKey("stableProtocolVersions" -> List("36", "37")),
+          BuildInfoKey("stableProtocolVersions" -> List("36", "37", "38")),
           BuildInfoKey("betaProtocolVersions" -> List()),
         ),
         buildInfoPackage := "com.digitalasset.canton.buildinfo",
         buildInfoObject := "BuildInfo",
-        // excluded generated protobuf classes from code coverage
-        coverageExcludedPackages := formatCoverageExcludes(
-          """
-            |<empty>
-            |com\.digitalasset\.canton\.protocol\.v30\..*
-      """
-        ),
         addProtobufFilesToHeaderCheck(Compile),
         // Remove custom LogReporter, as it is missing from classpath
         // LogReport is defined in `community-testing` which depends on `community-base`
@@ -1118,13 +1035,8 @@ object BuildCommon {
 
     lazy val `daml-lf-upgrades-matrix-integration` = project
       .in(file("community/daml-lf/upgrades-matrix-integration"))
-      .disablePlugins(
-        WartRemover
-      )
       .settings(
         sharedCommunitySettings,
-        organization := "com.daml",
-        coverageEnabled := false,
         libraryDependencies ++= List(
           cats,
           google_protobuf_java,
@@ -1136,33 +1048,22 @@ object BuildCommon {
         excludeTranscodeConflictingDependencies,
         // TODO(#30144): replace with @nowarn once the bazel targets are deleted
         Test / scalacOptions ++= Seq("-Wconf:msg=match may not be exhaustive:s"),
-        Test / testOptions -= Tests.Argument("-oCHPGFK"),
-        Test / testOptions += Tests.Argument("-oDHPGFK"),
       )
       .dependsOn(
         DamlProjects.`daml-lf-archive`,
         DamlProjects.`daml-lf-data`,
         DamlProjects.`daml-lf-interpreter`,
         DamlProjects.`daml-lf-language`,
-        DamlProjects.`daml-lf-stable-packages`,
         DamlProjects.`daml-lf-transaction`,
-        DamlProjects.`daml-lf-validation`,
-        DamlProjects.`daml-lf-snapshot-proto`,
-        DamlProjects.`contextualized-logging`,
-        DamlProjects.nameof,
-        DamlProjects.`scala-utils`,
-        DamlProjects.`daml-lf-engine`,
+        DamlProjects.`base-util`,
+        DamlProjects.`base-observability`,
         DamlProjects.`test-evidence-scalatest`,
-        DamlProjects.`daml-lf-transaction-test-lib`,
-        DamlProjects.`daml-lf-parser`,
-        DamlProjects.`daml-lf-encoder`,
         DamlProjects.`daml-lf-tests`,
         DamlProjects.`daml-lf-upgrades-matrix`,
-        DamlProjects.`timer-utils`,
         `community-app` % "test->test;test->compile",
       )
 
-    lazy val `community-common` = project
+    lazy val `community-common` = projectWith(ProtocPlugin)
       .in(file("community/common"))
       .enablePlugins(DamlPlugin)
       .dependsOn(
@@ -1181,6 +1082,18 @@ object BuildCommon {
       )
       .settings(
         sharedCantonCommunitySettings,
+        Compile / bufLintCheck := (Compile / bufLintCheck)
+          .dependsOn(DamlProjects.`google-common-protos-scala` / PB.unpackDependencies)
+          .value,
+        Compile / compile / wartremoverErrors ++= HouseRules
+          .unlessWartsAreDisabledWithSystemProperty(Wart.Equals),
+        sqlLintDirectories := {
+          val migrations = (Compile / resourceDirectory).value / "db" / "migration" / "canton"
+          for {
+            database <- Seq("postgres", "h2")
+            subdirectory <- Seq("stable", "dev")
+          } yield migrations / database / subdirectory
+        },
         libraryDependencies ++= Seq(
           awaitility % Test,
           cats_scalacheck % Test,
@@ -1201,6 +1114,16 @@ object BuildCommon {
         ),
         Test / PB.targets := Seq(
           scalapb.gen(flatPackage = true) -> (Test / sourceManaged).value / "protobuf"
+        ),
+        /*
+        Exclude some files from the build: we cannot build them because we introduce
+        two versions of the same messages, which makes the compiler unhappy.
+         */
+        Test / PB.generate / excludeFilter := HiddenFileFilter || new SimpleFileFilter(
+          _.getCanonicalPath.contains(
+            Seq("protocontinuity", "breaking")
+              .mkString(File.separator, File.separator, File.separator)
+          )
         ),
         Test / bufLintCheck := {}, // disable linting for protobuf files in tests
         Compile / damlJavaCodegen := Seq(
@@ -1223,13 +1146,18 @@ object BuildCommon {
         ),
       )
 
-    lazy val `community-synchronizer` = project
+    lazy val `community-synchronizer` = projectWith(ProtocPlugin)
       .in(file("community/synchronizer"))
       .dependsOn(
         `community-common` % "compile->compile;test->test"
       )
       .settings(
         sharedCantonCommunitySettings,
+        Compile / bufLintCheck := (Compile / bufLintCheck)
+          .dependsOn(DamlProjects.`google-common-protos-scala` / PB.unpackDependencies)
+          .value,
+        Compile / compile / wartremoverErrors ++= HouseRules
+          .unlessWartsAreDisabledWithSystemProperty(Wart.Equals),
         libraryDependencies ++= Seq(
           pekko_actor_typed,
           scala_logging,
@@ -1247,22 +1175,14 @@ object BuildCommon {
         Compile / PB.targets := Seq(
           scalapb.gen(flatPackage = true) -> (Compile / sourceManaged).value / "protobuf"
         ),
-        // excluded generated protobuf classes from code coverage
-        coverageExcludedPackages := formatCoverageExcludes(
-          """
-            |<empty>
-            |com\.digitalasset\.canton\.admin\.mediator\.v30\..*
-            |com\.digitalasset\.canton\.admin\.sequencer\.v30\..*
-            |com\.digitalasset\.canton\.admin\.synchronizer\.v30\..*
-      """
-        ),
         addProtobufFilesToHeaderCheck(Compile),
       )
 
-    lazy val `community-participant` = project
+    lazy val `community-participant` = projectWith(ProtocPlugin)
       .in(file("community/participant"))
       .dependsOn(
-        DamlProjects.`daml-jwt`,
+        DamlProjects.`base-runtime`,
+        DamlProjects.`base-security` % "test->test",
         DamlProjects.`daml-lf-archive-encoder` % Test,
         DamlProjects.`daml-lf-encoder` % Test,
         DamlProjects.`daml-lf-parser` % Test,
@@ -1270,13 +1190,17 @@ object BuildCommon {
         DamlProjects.`test-evidence-generator` % "test->test",
         DamlProjects.`test-evidence-tag` % "test->test",
         `community-common` % "test->test",
-        `daml-tls` % "test->test",
         `ledger-json-api` % "compile->compile;test->test",
         `traffic-enforcement-component`,
       )
       .enablePlugins(DamlPlugin)
       .settings(
         sharedCantonCommunitySettings,
+        Compile / bufLintCheck := (Compile / bufLintCheck)
+          .dependsOn(DamlProjects.`google-common-protos-scala` / PB.unpackDependencies)
+          .value,
+        Compile / compile / wartremoverErrors ++= HouseRules
+          .unlessWartsAreDisabledWithSystemProperty(Wart.Equals),
         libraryDependencies ++= Seq(
           cats,
           chimney,
@@ -1290,6 +1214,7 @@ object BuildCommon {
           scalapb_runtime_protobuf, // not sufficient to include only through the `common` dependency - race conditions ensue
           scalatest % Test,
           scalatestScalacheck % Test,
+          upickle,
         ),
         excludeTranscodeConflictingDependencies,
         Compile / PB.targets := Seq(
@@ -1301,13 +1226,6 @@ object BuildCommon {
           Package.ManifestAttributes(
             "ScalaPB-Options-Proto" -> "com/digitalasset/canton/participant/scalapb/package.proto"
           )
-        ),
-        coverageExcludedPackages := formatCoverageExcludes(
-          """
-            |<empty>
-            |com\.digitalasset\.canton\.participant\.admin\.v0\..*
-            |com\.digitalasset\.canton\.participant\.protocol\.v0\..*
-      """
         ),
         Compile / damlJavaCodegen := Seq(
           (
@@ -1339,9 +1257,9 @@ object BuildCommon {
         addFilesToHeaderCheck("*.daml", "daml", Compile),
       )
 
-    lazy val `community-admin-api` = project
+    lazy val `community-admin-api` = projectWith(ProtocPlugin)
       .in(file("community/admin-api"))
-      .dependsOn(`util-external`, `base-errors` % "compile->compile;test->test")
+      .dependsOn(DamlProjects.`base-observability` % "compile->compile;test->test")
       .settings(
         sharedCantonCommunitySettings,
         enablePublishLibrary,
@@ -1364,12 +1282,11 @@ object BuildCommon {
     lazy val `community-testing` = project
       .in(file("community/testing"))
       .dependsOn(
-        DamlProjects.`observability-metrics`,
+        DamlProjects.`base-observability`,
         DamlProjects.`scalatest-utils`,
         DamlProjects.`testing-utils`,
         `community-base`,
         `magnolify-addon`,
-        `util-observability`,
       )
       .settings(
         sharedCommunitySettings,
@@ -1430,9 +1347,6 @@ object BuildCommon {
       .settings(
         sharedCantonCommunitySettings,
         excludeTranscodeConflictingDependencies,
-        // See #23185: Prevent large string allocation during JMH fat-jar generation (prevent potential OOM errors)
-        // by ensuring this task never runs in assembly plugin in debug mode.
-        assembly / logLevel := Level.Info,
         dependencyOverrides += "org.scala-lang.modules" %% "scala-xml" % "2.5.0",
         Compile / compile / wartremoverErrors ~= (_.filterNot(
           _.clazz == "com.digitalasset.canton.EnforceVisibleForTesting"
@@ -1533,7 +1447,7 @@ object BuildCommon {
         enablePublishLibrary,
       )
 
-    lazy val `aws-kms-driver` = project
+    lazy val `aws-kms-driver` = projectWith(AssemblyPlugin)
       .in(file("community/aws-kms-driver"))
       .dependsOn(
         `kms-driver-api`,
@@ -1566,7 +1480,7 @@ object BuildCommon {
 
     lazy val blake2b = project
       .in(file("community/lib/Blake2b"))
-      .disablePlugins(BufPlugin, ScalafmtPlugin, JavaFormatterPlugin, WartRemover)
+      .disablePlugins(ScalafmtPlugin, JavaFormatterPlugin, WartRemover)
       .settings(
         sharedSettings,
         libraryDependencies ++= Seq(
@@ -1575,7 +1489,6 @@ object BuildCommon {
         ),
         // Exclude to apply our license header to any Java files
         headerSources / excludeFilter := "*.java",
-        coverageEnabled := false,
         enablePublishLibrary,
         licenses := List(
           "MIT" -> url("https://opensource.org/license/MIT")
@@ -1584,13 +1497,12 @@ object BuildCommon {
 
     lazy val `slick-fork` = project
       .in(file("community/lib/slick"))
-      .disablePlugins(BufPlugin, ScalafmtPlugin, JavaFormatterPlugin, WartRemover)
+      .disablePlugins(ScalafmtPlugin, JavaFormatterPlugin, WartRemover)
       .settings(
         sharedSettings,
         libraryDependencies += slick,
         // Exclude to apply our license header to any Scala files
         headerSources / excludeFilter := "*.scala",
-        coverageEnabled := false,
         enablePublishLibrary,
         licenses := List(
           "BSD 2-Clause" -> url("https://opensource.org/license/bsd-2-clause")
@@ -1634,7 +1546,7 @@ object BuildCommon {
     lazy val `magnolify-addon` = project
       .in(file("community/lib/magnolify"))
       .dependsOn(
-        DamlProjects.`nonempty`
+        DamlProjects.`base-util`
       )
       .settings(
         sharedSettings,
@@ -1660,70 +1572,6 @@ object BuildCommon {
         headerSources / excludeFilter := "*.scala",
       )
 
-    lazy val `base-validation` = project
-      .in(file("base/validation"))
-      .dependsOn(`wartremover-annotations`)
-      .settings(
-        sharedCommunitySettings ++ cantonWarts,
-        libraryDependencies ++= Seq(
-          scalatest % Test
-        ),
-        enablePublishLibrary,
-      )
-
-    lazy val `base-errors` = project
-      .in(file("base/errors"))
-      .dependsOn(
-        DamlProjects.`google-common-protos-scala`,
-        `wartremover-annotations`,
-      )
-      .settings(
-        sharedCommunitySettings ++ cantonWarts,
-        enablePublishLibrary,
-        libraryDependencies ++= Seq(
-          cats,
-          slf4j_api,
-          grpc_api,
-          reflections,
-          scalatest % Test,
-          scalacheck % Test,
-          scalatestScalacheck % Test,
-        ),
-        coverageEnabled := false,
-      )
-
-    lazy val `daml-tls` = project
-      .in(file("base/daml-tls"))
-      .dependsOn(
-        `util-external`,
-        `wartremover-annotations`,
-      )
-      .settings(
-        baseCommunitySettings,
-        sharedCantonSettingsExternal,
-        enablePublishLibrary,
-        libraryDependencies ++= Seq(
-          commons_io,
-          grpc_netty_shaded,
-          logback_classic % Test,
-          logback_core % Test,
-          scalatest % Test,
-          scalacheck % Test,
-          scalatestScalacheck % Test,
-          scopt,
-          slf4j_api,
-        ),
-        coverageEnabled := false,
-      )
-
-    lazy val `daml-adjustable-clock` = project
-      .in(file("base/adjustable-clock"))
-      .dependsOn(`wartremover-annotations`)
-      .settings(
-        sharedCantonCommunitySettings,
-        coverageEnabled := false,
-      )
-
     lazy val `ledger-common-dars` =
       project
         .in(file("community/ledger/ledger-common-dars"))
@@ -1731,7 +1579,7 @@ object BuildCommon {
           DamlProjects.`bindings-java`,
           DamlProjects.`daml-lf-archive`,
           DamlProjects.`daml-lf-language`,
-          `util-external`,
+          DamlProjects.`base-observability`,
         )
         .enablePlugins(DamlPlugin)
         .settings(
@@ -1854,8 +1702,7 @@ object BuildCommon {
           boopickle,
           fastparse,
           semver,
-          zioTest % Test,
-          zioTestSbt % Test,
+          scalatest % Test,
         ),
       )
 
@@ -1872,7 +1719,7 @@ object BuildCommon {
         sharedCommunitySettings,
         enablePublishLibrary,
         scalaVersion := scala3_version,
-        libraryDependencies ++= Seq(zioTest % Test, zioTestSbt % Test),
+        libraryDependencies ++= Seq(scalatest % Test),
       )
 
     lazy val `transcode-codec-json` = project
@@ -1882,7 +1729,7 @@ object BuildCommon {
         sharedCommunitySettings,
         enablePublishLibrary,
         scalaVersion := scala3_version,
-        libraryDependencies ++= Seq(ujson, zioTest % Test, zioTestSbt % Test),
+        libraryDependencies ++= Seq(circe_core_for3, circe_parser_for3, scalatest % Test),
       )
 
     lazy val `transcode-codec-proto-java` = project
@@ -1896,7 +1743,7 @@ object BuildCommon {
         sharedCommunitySettings,
         enablePublishLibrary,
         scalaVersion := scala3_version,
-        libraryDependencies ++= Seq(zioTest % Test, zioTestSbt % Test),
+        libraryDependencies ++= Seq(scalatest % Test),
       )
 
     lazy val `transcode-codec-proto-scala` = project
@@ -1910,7 +1757,7 @@ object BuildCommon {
         sharedCommunitySettings,
         enablePublishLibrary,
         scalaVersion := scala3_version,
-        libraryDependencies ++= Seq(zioTest % Test, zioTestSbt % Test),
+        libraryDependencies ++= Seq(scalatest % Test),
       )
 
     lazy val `transcode-daml-examples` = project
@@ -1937,11 +1784,11 @@ object BuildCommon {
       .settings(
         sharedCommunitySettings,
         scalaVersion := scala3_version,
-        libraryDependencies ++= Seq(zioTest),
+        libraryDependencies ++= Seq(scalacheck, scalatest, scalatestScalacheck),
       )
 
     // Protoc plugin generating size-limit config classes from protos
-    lazy val `size-config-gen` = project
+    lazy val `size-config-gen` = projectWith(ProtocPlugin)
       .in(file("community/size-config-gen"))
       // HouseRules fails on Scala 2.12 (Scala3Migration.onScalaVersion) and its scalac flags are
       // 2.13-only.
@@ -1962,7 +1809,6 @@ object BuildCommon {
           "-Xsource:3",
           "-Ywarn-unused",
         ),
-        coverageEnabled := false,
         libraryDependencies ++= Seq(
           protoc_gen_sbt,
           google_protobuf_java,
@@ -1980,14 +1826,13 @@ object BuildCommon {
       )
 
     // Size-limit configuration classes for ledger api protos
-    lazy val `ledger-api-size-config` = project
+    lazy val `ledger-api-size-config` = projectWith(ProtocPlugin)
       .in(file("community/ledger-api-size-config"))
-      .dependsOn(`util-external`)
+      .dependsOn(DamlProjects.`base-observability`)
       .disablePlugins(BufPlugin)
       .settings(
         sharedCommunitySettings,
         enablePublishLibrary,
-        coverageEnabled := false,
         Compile / PB.protoSources := (DamlProjects.`ledger-api-proto` / Compile / PB.protoSources).value,
         // value.proto is imported, no config classes are generated for it: put it on the include path only
         Compile / PB.includePaths ++= (DamlProjects.`ledger-api-value-proto` / Compile / PB.protoSources).value,
@@ -2047,24 +1892,17 @@ object BuildCommon {
       )
 
     lazy val Perf = config("perf") extend Test
-    lazy val `ledger-api-core` = project
+    lazy val `ledger-api-core` = projectWith(ProtocPlugin)
       .in(file("community/ledger/ledger-api-core"))
       .dependsOn(
-        DamlProjects.`daml-jwt`,
-        DamlProjects.`daml-lf-parser`,
-        DamlProjects.`daml-lf-encoder`,
-        DamlProjects.`ledger-resources`,
-        DamlProjects.`observability-metrics` % Test,
-        DamlProjects.`observability-tracing` % "test->compile;test->test",
-        DamlProjects.ports,
-        DamlProjects.`rs-grpc-bridge` % "test->test",
+        DamlProjects.`base-observability` % "test->test",
+        DamlProjects.`base-runtime` % "compile->compile;test->test",
+        DamlProjects.`base-security` % "test->test",
+        DamlProjects.`daml-lf-parser` % Test,
+        DamlProjects.`daml-lf-encoder` % Test,
         DamlProjects.`test-evidence-generator` % "test->test",
-        DamlProjects.`timer-utils`,
         DamlProjects.`testing-utils` % Test,
-        `base-errors` % "test->test",
-        `daml-tls` % "test->test",
         `community-common` % "compile->compile;test->test",
-        `daml-adjustable-clock` % "test->test",
         `ledger-api-size-config`,
         `ledger-common-dars` % Test,
         `traffic-enforcement-api`,
@@ -2073,6 +1911,9 @@ object BuildCommon {
       .configs(Perf)
       .settings(
         sharedCantonCommunitySettings,
+        Compile / bufLintCheck := (Compile / bufLintCheck)
+          .dependsOn(DamlProjects.`google-common-protos-scala` / PB.unpackDependencies)
+          .value,
         Compile / PB.targets := Seq(
           scalapb.gen(flatPackage = false) -> (Compile / sourceManaged).value / "protobuf"
         ),
@@ -2085,6 +1926,7 @@ object BuildCommon {
           flyway_postgres,
           grpc_inprocess,
           anorm,
+          commons_io % Test,
           scalapb_json4s % Test,
         ),
         enablePublishLibrary,
@@ -2098,7 +1940,6 @@ object BuildCommon {
           .value,
         Test / damlSourceDirectory := (Test / sourceManaged).value / "damlForTests",
         Test / testGrouping := separateRevocationTest((Test / definedTests).value),
-        coverageEnabled := false,
         Compile / damlDarLfVersions := Seq("2.2"),
         inConfig(Perf)(Defaults.testSettings),
         inConfig(Perf)(Defaults.testTasks),
@@ -2118,10 +1959,9 @@ object BuildCommon {
       )
 
     lazy val `ledger-json-api` =
-      project
+      projectWith(ProtocPlugin)
         .in(file("community/ledger/ledger-json-api"))
         .dependsOn(
-          DamlProjects.`timer-utils`,
           `ledger-api-core` % "compile->compile;test->test",
           `community-testing` % "test->test",
           `transcode-daml-lf`,
@@ -2133,6 +1973,9 @@ object BuildCommon {
         .settings(
           scalacOptions += "-Ytasty-reader",
           sharedCantonCommunitySettings,
+          Compile / bufLintCheck := (Compile / bufLintCheck)
+            .dependsOn(DamlProjects.`google-common-protos-scala` / PB.unpackDependencies)
+            .value,
           // Prevent new GET endpoints with request bodies (bad HTTP practice)
           Compile / compile / wartremoverErrors += Wart.custom(
             "com.digitalasset.canton.GetEndpointWithBody"
@@ -2163,8 +2006,6 @@ object BuildCommon {
             tapir_json_circe,
             tapir_openapi_docs,
             tapir_pekko_http_server,
-            ujson_circe,
-            upickle,
           ),
           // replace transcode Scala 3 dependencies with Scala 2 versions
           // some downstream projects depend on those libs transitively
@@ -2174,7 +2015,6 @@ object BuildCommon {
             sourcecode % Runtime,
           ),
           excludeTranscodeConflictingDependencies,
-          coverageEnabled := false,
           Test / damlJavaCodegen := Seq(
             (
               (Test / sourceDirectory).value / "daml" / "v2_1",
@@ -2198,15 +2038,6 @@ object BuildCommon {
             ),
           ),
         )
-
-    import org.openapitools.generator.sbt.plugin.OpenApiGeneratorPlugin.autoImport.{
-      openApiInputSpec,
-      openApiConfigFile,
-      openApiOutputDir,
-      openApiGenerate,
-      openApiGenerateApiTests,
-      openApiGenerateModelTests,
-    }
 
     // This ensures that we generate java classes for openapi.yaml only when it is  changed
     lazy val cachedOpenApiGenerate = Def.taskDyn {
@@ -2238,7 +2069,7 @@ object BuildCommon {
       generateOrGet(Hash.toHex(Hash(inputFile)))
     }
 
-    lazy val `ledger-json-client` = project
+    lazy val `ledger-json-client` = projectWith(OpenApiGeneratorPlugin)
       .in(file("community/ledger/ledger-json-client"))
       // Java-only project. No need for wart-remover.
       .disablePlugins(WartRemover)
@@ -2284,11 +2115,11 @@ object BuildCommon {
       .dependsOn(
         `community-testing`,
         `ledger-api-core`,
-        DamlProjects.`daml-jwt`,
+        DamlProjects.`base-runtime`,
+        DamlProjects.`testing-utils`,
       )
       .settings(
-        sharedCantonCommunitySettings,
-        coverageEnabled := false,
+        sharedCantonCommunitySettings
       )
 
     lazy val `ledger-api-string-interning-benchmark` = project
@@ -2308,7 +2139,8 @@ object BuildCommon {
         `ledger-api-core`,
         `community-base`,
         `community-app` % "test->test",
-        `daml-adjustable-clock`,
+        DamlProjects.`base-runtime`,
+        DamlProjects.`testing-utils`,
       )
       .enablePlugins(DamlPlugin)
       .settings(
@@ -2320,8 +2152,6 @@ object BuildCommon {
         ),
         excludeTranscodeConflictingDependencies,
         sharedCantonCommunitySettings,
-        coverageEnabled := false,
-        HouseRules.damlRepoHeaderSettings,
         Compile / damlDarLfVersions := Seq("2.3"),
         Compile / damlJavaCodegen := Seq(
           (
@@ -2332,14 +2162,14 @@ object BuildCommon {
         ),
       )
 
-    lazy val `ledger-test-tool` = project
+    lazy val `ledger-test-tool` = projectWith(AssemblyPlugin)
       .in(file("community/ledger-test-tool"))
       .dependsOn(
         DamlProjects.`bindings-java`,
         `community-participant`,
         `community-testing`,
         `community-base`,
-        `base-errors`,
+        DamlProjects.`base-observability`,
         `ledger-api-core`,
         `ledger-common-dars`,
         `ledger-json-api`,
@@ -2624,7 +2454,7 @@ object BuildCommon {
     lazy val `model-based-testing-generators` = project
       .in(file("community/model-based-testing-generators"))
       .dependsOn(
-        DamlProjects.`scala-utils`
+        DamlProjects.`base-util`
       )
       .settings(
         sharedCommunitySettings,
@@ -2672,99 +2502,94 @@ object BuildCommon {
         ),
       )
 
-    lazy val `traffic-enforcement-api` =
-      Project(
-        "traffic-enforcement-api",
-        file("community/traffic-enforcement/api"),
+    lazy val `traffic-enforcement-api` = projectWith(ProtocPlugin)
+      .in(file("community/traffic-enforcement/api"))
+      .dependsOn(
+        DamlProjects.`base-observability`,
+        `community-base`,
+        DamlProjects.`ledger-api-value`,
       )
-        .dependsOn(`util-observability`, `community-base`)
-        .settings(
-          sharedCantonCommunitySettings,
-          enablePublishLibrary,
-          Compile / PB.protoSources := Seq(baseDirectory.value / "protobuf"),
-          Compile / PB.targets := Seq(
-            scalapb.gen(flatPackage = true) -> (Compile / sourceManaged).value / "protobuf"
-          ),
-          Compile / bufLintCheck := (Compile / bufLintCheck)
-            .dependsOn(
-              // these proto files are loaded by buf.work.yaml
-              DamlProjects.`google-common-protos-scala` / PB.unpackDependencies
-            )
-            .value,
-          libraryDependencies ++= Seq(
-            scalapb_runtime_protobuf,
-            scalapb_runtime_grpc,
-          ),
-          addProtobufFilesToHeaderCheck(Compile),
-        )
+      .settings(
+        sharedCantonCommunitySettings,
+        enablePublishLibrary,
+        Compile / PB.protoSources := Seq(baseDirectory.value / "protobuf"),
+        // The TEA protos use Ledger API value types, whose Scala classes come from ledger-api-value
+        Compile / PB.includePaths ++= (DamlProjects.`ledger-api-value-proto` / Compile / PB.protoSources).value,
+        Compile / PB.targets := Seq(
+          // Flat packages for the TEA protos are set in their package-scoped options: the
+          // generator option would also flatten the imported Ledger API types.
+          scalapb.gen(flatPackage = false) -> (Compile / sourceManaged).value / "protobuf"
+        ),
+        Compile / bufLintCheck := (Compile / bufLintCheck)
+          .dependsOn(
+            // these proto files are loaded by buf.work.yaml
+            DamlProjects.`google-common-protos-scala` / PB.unpackDependencies
+          )
+          .value,
+        libraryDependencies ++= Seq(
+          scalapb_runtime_protobuf,
+          scalapb_runtime_grpc,
+        ),
+        addProtobufFilesToHeaderCheck(Compile),
+      )
 
-    lazy val `traffic-enforcement-component` =
-      Project(
-        "traffic-enforcement-component",
-        file("community/traffic-enforcement/component"),
+    lazy val `traffic-enforcement-component` = project
+      .in(file("community/traffic-enforcement/component"))
+      .dependsOn(
+        `traffic-enforcement-api`,
+        DamlProjects.`bindings-java`,
+        DamlProjects.`ledger-api-scala`,
+        `ledger-api-core`,
+        DamlProjects.`ledger-api-proto`,
+        DamlProjects.`base-observability`,
+        CommunityProjects.`community-testing` % Test,
+        CommunityProjects.`community-common` % "compile->compile;test->test",
       )
-        .dependsOn(
-          `traffic-enforcement-api`,
-          DamlProjects.`bindings-java`,
-          DamlProjects.`ledger-api-scala`,
-          `ledger-api-core`,
-          DamlProjects.`ledger-api-proto`,
-          `util-observability`,
-          CommunityProjects.`community-testing` % Test,
-          CommunityProjects.`community-common` % "compile->compile;test->test",
-        )
-        .enablePlugins(DamlPlugin)
-        .settings(
-          sharedCantonCommunitySettings,
-          Compile / PB.targets := Seq(
-            scalapb.gen(flatPackage = false) -> (Compile / sourceManaged).value / "protobuf"
-          ),
-          Compile / bufLintCheck := (Compile / bufLintCheck)
-            .dependsOn(
-              // these proto files are loaded by buf.work.yaml
-              DamlProjects.`google-common-protos-scala` / PB.unpackDependencies
-            )
-            .value,
-          Compile / damlDarOutput := (Compile / target).value / "dar-output",
-          damlPinnedProjects := Seq(
-            (Compile / sourceDirectory).value / "daml" / "canton-api-traffic-credit-v1"
-          ),
-          Compile / useVersionedDarName := true,
-          Compile / damlJavaCodegen := Seq(
-            (
-              (Compile / sourceDirectory).value / "daml" / "canton-api-traffic-credit-v1",
-              (Compile / resourceDirectory).value / "dar" / "canton-api-traffic-credit-v1-1.0.0.dar",
-              "com.digitalasset.canton.tea.daml",
-            )
-          ),
-          addFilesToHeaderCheck("*.daml", "daml", Compile),
-          libraryDependencies ++= Seq(
-            commons_io,
-            pekko_actor_typed,
-            pekko_stream,
-            pekko_projection_core,
-            pekko_projection_jdbc,
-            pekko_projection_slick,
-            pekko_persistence,
-            pekko_persistence_query,
-            // Scope not only to test on purpose as we use the in-memory implementation
-            // in prod code as well
-            pekko_projection_testkit,
-            pekko_slf4j % "compile->compile;test->test",
-            pureconfig_core,
-            pureconfig_generic,
-            scalapb_runtime_protobuf,
-            scalapb_runtime_grpc,
-            logback_classic % Runtime,
-            scalatest % Test,
-          ),
-        )
+      .enablePlugins(DamlPlugin)
+      .settings(
+        sharedCantonCommunitySettings,
+        Compile / damlDarOutput := (Compile / target).value / "dar-output",
+        damlPinnedProjects := Seq(
+          (Compile / sourceDirectory).value / "daml" / "canton-api-traffic-credit-v1"
+        ),
+        Compile / useVersionedDarName := true,
+        Compile / damlJavaCodegen := Seq(
+          (
+            (Compile / sourceDirectory).value / "daml" / "canton-api-traffic-credit-v1",
+            (Compile / resourceDirectory).value / "dar" / "canton-api-traffic-credit-v1-1.0.0.dar",
+            "com.digitalasset.canton.tea.daml",
+          )
+        ),
+        addFilesToHeaderCheck("*.daml", "daml", Compile),
+        libraryDependencies ++= Seq(
+          commons_io,
+          pekko_actor_typed,
+          pekko_stream,
+          pekko_projection_core,
+          pekko_projection_jdbc,
+          pekko_projection_slick,
+          pekko_persistence,
+          pekko_persistence_query,
+          // Scope not only to test on purpose as we use the in-memory implementation
+          // in prod code as well
+          pekko_projection_testkit,
+          pekko_slf4j % "compile->compile;test->test",
+          pureconfig_core,
+          pureconfig_generic,
+          scalapb_runtime_grpc,
+          logback_classic % Runtime,
+          scalatest % Test,
+        ),
+      )
   }
 
   object DamlProjects {
 
     lazy val allProjects = Set(
-      `daml-jwt`,
+      `base-util`,
+      `base-observability`,
+      `base-runtime`,
+      `base-security`,
       `google-common-protos-scala`,
       `ledger-api-value-proto`,
       `ledger-api-value`,
@@ -2772,27 +2597,11 @@ object BuildCommon {
       `ledger-api-scala`,
       `bindings-java`,
       `scalatest-utils`,
-      `scala-utils`,
-      `nonempty`,
-      `rs-grpc-bridge`,
-      `rs-grpc-pekko`,
-      `logging-entries`,
-      `contextualized-logging`,
-      `daml-resources`,
-      `resources-pekko`,
-      `resources-grpc`,
-      `ledger-resources`,
-      `timer-utils`,
-      crypto,
-      nameof,
+      `logback-test`,
       `testing-utils`,
       `test-evidence-generator`,
       `test-evidence-scalatest`,
       `test-evidence-tag`,
-      `ports`,
-      `observability-metrics`,
-      `observability-tracing`,
-      `executors`,
       `daml-lf-data`,
       `daml-lf-data-scalacheck`,
       `daml-lf-data-tests`,
@@ -2811,7 +2620,6 @@ object BuildCommon {
       `daml-lf-snapshot`,
       `daml-lf-snapshot-proto`,
       `daml-lf-interpreter`,
-      `daml-lf-interpreter-bench`,
       `daml-lf-engine`,
       `daml-lf-upgrades-matrix`,
       `daml-lf-parser`,
@@ -2821,22 +2629,153 @@ object BuildCommon {
       `daml-lf-api-type-signature`,
     )
 
-    lazy val libsScalaSettings = Def.settings(
-      sharedCommunitySettings,
-      Compile / scalacOptions --= Seq("--release", "17"),
-      Compile / javacOptions --= Seq("--release", "17"),
-      Compile / scalacOptions ++= Seq("--release", "8"),
-      Compile / javacOptions ++= Seq("--release", "8"),
-      scalacOptions += "-Wconf:src=src_managed/.*:silent",
-      organization := "com.daml",
-      coverageEnabled := false,
-    )
+    lazy val `base-util` = project
+      .in(file("base/util"))
+      .dependsOn(
+        CommunityProjects.`wartremover-annotations`,
+        `scalatest-utils` % Test,
+      )
+      .settings(
+        sharedCommunitySettings,
+        cantonWarts,
+        enablePublishLibrary,
+        libraryDependencies ++= Seq(
+          cats,
+          scala_compiler % Provided,
+          scala_reflect,
+          slf4j_api,
+          logback_classic % Test,
+          scalacheck % Test,
+          scalatest % Test,
+          scalatestScalacheck % Test,
+          scalatest_flatspec % Test,
+          scalatest_shouldmatchers % Test,
+          scalatest_wordspec % Test,
+          shapeless % Test,
+        ),
+      )
+
+    lazy val `base-observability` = project
+      .in(file("base/observability"))
+      .dependsOn(
+        CommunityProjects.`wartremover-annotations`,
+        `base-util`,
+        `google-common-protos-scala`,
+        `logback-test` % Test,
+      )
+      .settings(
+        sharedCommunitySettings,
+        cantonWarts,
+        enablePublishLibrary,
+        libraryDependencies ++= Seq(
+          better_files,
+          cats,
+          fasterjackson_core,
+          google_findbugs,
+          google_protobuf_java,
+          grpc_api,
+          // bump transitive deps introduced by opentelemetry to address vulnerabilities
+          kotlin_stdlib,
+          log4j_api,
+          log4j_core,
+          logback_classic,
+          logback_core,
+          logstash,
+          monocle_macro, // Include it here, even if unused, so that it can be used everywhere
+          opentelemetry_api,
+          opentelemetry_context,
+          opentelemetry_exporter_common,
+          opentelemetry_exporter_otlp,
+          opentelemetry_exporter_prometheus,
+          opentelemetry_sdk,
+          opentelemetry_sdk_metrics,
+          pekko_actor,
+          pekko_stream,
+          pureconfig_core,
+          pureconfig_generic,
+          reflections,
+          scala_collection_contrib,
+          scala_logging,
+          scalapb_runtime_grpc,
+          shapeless,
+          slf4j_api,
+          slick,
+          circe_core % Test,
+          circe_generic % Test,
+          circe_parser % Test,
+          jul_to_slf4j % Test,
+          mockito_scala % Test,
+          opentelemetry_sdk_testing % Test,
+          scalacheck % Test,
+          scalatest % Test,
+          scalatestMockito % Test,
+          scalatestScalacheck % Test,
+        ),
+        dependencyOverrides ++= Seq(log4j_core, log4j_api),
+      )
+
+    lazy val `base-runtime` = project
+      .in(file("base/runtime"))
+      .dependsOn(
+        CommunityProjects.`wartremover-annotations`,
+        `base-observability`,
+        `logback-test` % Test,
+        `scalatest-utils` % Test,
+      )
+      .settings(
+        sharedCommunitySettings,
+        cantonWarts,
+        enablePublishLibrary,
+        libraryDependencies ++= Seq(
+          cats,
+          google_findbugs,
+          grpc_api,
+          grpc_netty_shaded,
+          grpc_stub,
+          pekko_actor,
+          pekko_stream,
+          reactivestreams,
+          slf4j_api,
+          reactivestreams_examples % Test,
+          reactivestreams_tck % Test,
+          scalacheck % Test,
+          scalatest % Test,
+          scalatestScalacheck % Test,
+          scalatestTestNG % Test,
+          scalatest_shouldmatchers % Test,
+          scalatest_wordspec % Test,
+        ),
+      )
+
+    lazy val `base-security` = project
+      .in(file("base/security"))
+      .dependsOn(
+        CommunityProjects.`wartremover-annotations`,
+        `base-observability`,
+        `logback-test` % Test,
+        `scalatest-utils` % Test,
+      )
+      .settings(
+        sharedCommunitySettings,
+        cantonWarts,
+        enablePublishLibrary,
+        libraryDependencies ++= Seq(
+          auth0_java,
+          circe_core,
+          circe_parser,
+          grpc_netty_shaded,
+          scopt,
+          slf4j_api,
+          scalatest % Test,
+        ),
+      )
 
     lazy val `scalatest-utils` = project
       .in(file("base/scalatest-utils"))
+      .dependsOn(CommunityProjects.`wartremover-annotations`)
       .settings(
-        libsScalaSettings,
-        scalacOptions += "-Wconf:msg=lambda-parens:s",
+        sharedCommunitySettings,
+        cantonWarts,
         libraryDependencies ++= Seq(
           cats,
           cats_law,
@@ -2848,211 +2787,32 @@ object BuildCommon {
         enablePublishLibrary,
       )
 
-    lazy val `rs-grpc-bridge` = project
-      .in(file("base/rs-grpc-bridge"))
-      .dependsOn(`scalatest-utils` % Test)
+    // Only holds the `logback-test.xml` used by tests. It includes `rewrite-appender.xml` and
+    // `RewritingAppender` from `base-observability`, which consumers must have on their classpath.
+    lazy val `logback-test` = project
+      .in(file("base/logback-test"))
       .settings(
-        libsScalaSettings,
-        Compile / javacOptions ++= Seq("--release", "17"),
-        libraryDependencies ++= Seq(
-          google_findbugs,
-          grpc_api,
-          grpc_stub,
-          reactivestreams,
-          slf4j_api,
-          reactivestreams_tck % Test,
-          reactivestreams_examples % Test,
-          scalatestTestNG % Test,
-          scalatest % Test,
-        ),
-        enablePublishLibrary,
+        sharedCommunitySettings
       )
 
-    lazy val `rs-grpc-pekko` = project
-      .in(file("base/rs-grpc-pekko"))
-      .disablePlugins(WartRemover)
-      .dependsOn(
-        `rs-grpc-bridge`
-      )
-      .settings(
-        libsScalaSettings,
-        libraryDependencies ++= Seq(
-          grpc_api,
-          grpc_stub,
-          pekko_actor,
-          pekko_stream,
-          reactivestreams,
-          scalatest % Test,
-          scalatest_wordspec % Test,
-          scalatest_shouldmatchers % Test,
-        ),
-        enablePublishLibrary,
-      )
-
-    lazy val `logging-entries` = project
-      .in(file("base/logging-entries"))
-      .settings(
-        libsScalaSettings,
-        enablePublishLibrary,
-        libraryDependencies ++= Seq(
-          scalatest_shouldmatchers % Test,
-          scalatest_wordspec % Test,
-        ),
-      )
-
-    lazy val `contextualized-logging` = project
-      .in(file("base/contextualized-logging"))
-      .dependsOn(
-        `logging-entries`
-      )
-      .settings(
-        libsScalaSettings,
-        libraryDependencies ++= Seq(
-          circe_core % Test,
-          circe_generic % Test,
-          circe_parser % Test,
-          fasterjackson_core,
-          logback_classic % Test,
-          logstash,
-          mockito_scala % Test,
-          pekko_actor,
-          pekko_stream,
-          scalatest % Test,
-          shapeless % Test,
-          slf4j_api,
-        ),
-        enablePublishLibrary,
-      )
-
-    lazy val `daml-resources` = project
-      .in(file("base/resources"))
-      .disablePlugins(WartRemover)
-      .dependsOn(
-        `contextualized-logging`,
-        `logging-entries`,
-        `scalatest-utils` % Test,
-        `timer-utils`,
-      )
-      .settings(
-        libsScalaSettings,
-        libraryDependencies ++= Seq(
-          scalatest % Test
-        ),
-        enablePublishLibrary,
-      )
-
-    lazy val `resources-pekko` = project
-      .in(file("base/resources-pekko"))
-      .dependsOn(
-        `daml-resources` % "compile->compile;test->test",
-        `scala-utils` % Test,
-      )
-      .settings(
-        libsScalaSettings,
-        libraryDependencies ++= Seq(
-          scalatest % Test
-        ),
-        enablePublishLibrary,
-      )
-
-    lazy val `resources-grpc` = project
-      .in(file("base/resources-grpc"))
-      .dependsOn(
-        `daml-resources`
-      )
-      .settings(
-        libsScalaSettings,
-        libraryDependencies ++= Seq(
-          google_protobuf_java % Test,
-          grpc_api,
-          grpc_inprocess % Test,
-          grpc_netty_shaded,
-          grpc_protobuf % Test,
-          grpc_services % Test,
-          grpc_stub % Test,
-          logback_classic % Runtime,
-          scalatest % Test,
-        ),
-        enablePublishLibrary,
-      )
-
-    lazy val `ledger-resources` = project
-      .in(file("base/ledger-resources"))
-      .dependsOn(
-        `daml-resources`,
-        `resources-grpc`,
-        `resources-pekko`,
-      )
-      .settings(
-        libsScalaSettings,
-        libraryDependencies ++= Seq(
-          grpc_api,
-          grpc_netty_shaded,
-        ),
-        enablePublishLibrary,
-      )
-
-    lazy val `timer-utils` = project
-      .in(file("base/timer-utils"))
-      .disablePlugins(WartRemover)
-      .settings(
-        libsScalaSettings,
-        scalacOptions += "-Wconf:msg=unused:silent",
-        libraryDependencies ++= Seq(
-          scalatest % Test
-        ),
-        enablePublishLibrary,
-      )
-
-    lazy val crypto = project
-      .in(file("base/crypto"))
-      .disablePlugins(WartRemover)
-      .dependsOn(`scala-utils`)
-      .settings(
-        libsScalaSettings,
-        enablePublishLibrary,
-        libraryDependencies ++= Seq(
-          bouncycastle_bcprov,
-          scalatest % Test,
-          slf4j_api,
-        ),
-      )
-
-    lazy val nameof = project
-      .in(file("base/nameof"))
-      .disablePlugins(WartRemover)
-      .settings(
-        libsScalaSettings,
-        enablePublishLibrary,
-        libraryDependencies ++= Seq(
-          scala_compiler % Provided,
-          scala_reflect,
-          scalatest % Test,
-          scalatest_flatspec % Test,
-        ),
-      )
-
-    lazy val `testing-utils` = project
+    lazy val `testing-utils` = projectWith(ProtocPlugin)
       .in(file("base/testing-utils"))
-      .disablePlugins(WartRemover)
       .dependsOn(
-        `contextualized-logging`,
-        `daml-resources`,
-        `ledger-resources`,
-        `observability-metrics`,
-        `resources-grpc`,
-        `resources-pekko`,
-        `rs-grpc-bridge`,
-        `rs-grpc-pekko`,
+        `base-observability`,
+        `base-runtime`,
+        `base-security`,
+        `logback-test`,
         `scalatest-utils` % Test,
-        CommunityProjects.`base-errors`,
-        CommunityProjects.`util-external`,
-        CommunityProjects.`util-observability`,
+        CommunityProjects.`wartremover-annotations`,
       )
       .settings(
         sharedCommunitySettings,
-        scalacOptions += "-Wconf:msg=unused:silent",
+        cantonWarts,
+        // `logback-test` is on the classpath of projects that depend on `testing-utils`, ensuring
+        // their tests use its config, but it is not published, so we keep it out of the POM
+        projectDependencies ~= (_.filterNot(_.name == "logback-test")),
         libraryDependencies ++= Seq(
+          bouncycastle_bcprov,
           grpc_api,
           grpc_inprocess,
           grpc_netty_shaded,
@@ -3075,10 +2835,6 @@ object BuildCommon {
         Compile / PB.targets := Seq(
           scalapb.gen(flatPackage = true) -> (Compile / sourceManaged).value / "protobuf"
         ),
-        // `logback-test.xml` lives in `Compile` resources so it's on the classpath of projects
-        // that depend on `testing-utils`, ensuring their tests use the config, but we exclude
-        // it from the published JAR so it doesn't conflict with downstream users' log configs
-        Compile / packageBin / mappings ~= (_.filterNot(_._2 == "logback-test.xml")),
         Compile / packageBin / packageOptions +=
           Package.ManifestAttributes(
             "ScalaPB-Options-Proto" -> "com/daml/platform/hello/package.proto"
@@ -3088,13 +2844,14 @@ object BuildCommon {
 
     lazy val `test-evidence-generator` = project
       .in(file("base/test-evidence/generator"))
+      .dependsOn(CommunityProjects.`wartremover-annotations`)
       .dependsOn(
         `test-evidence-scalatest`,
         `test-evidence-tag`,
       )
-      .disablePlugins(WartRemover)
       .settings(
-        libsScalaSettings,
+        sharedCommunitySettings,
+        cantonWarts,
         libraryDependencies ++= Seq(
           better_files,
           cats,
@@ -3110,12 +2867,13 @@ object BuildCommon {
 
     lazy val `test-evidence-scalatest` = project
       .in(file("base/test-evidence/scalatest"))
+      .dependsOn(CommunityProjects.`wartremover-annotations`)
       .dependsOn(
         `test-evidence-tag`
       )
-      .disablePlugins(WartRemover)
       .settings(
-        libsScalaSettings,
+        sharedCommunitySettings,
+        cantonWarts,
         libraryDependencies ++= Seq(
           better_files,
           cats,
@@ -3134,135 +2892,23 @@ object BuildCommon {
 
     lazy val `test-evidence-tag` = project
       .in(file("base/test-evidence/tag"))
-      .disablePlugins(WartRemover)
+      .dependsOn(CommunityProjects.`wartremover-annotations`)
       .settings(
-        libsScalaSettings,
+        sharedCommunitySettings,
+        cantonWarts,
         libraryDependencies ++= Seq(
           better_files,
           lihaoyi_sourcecode_2,
         ),
       )
 
-    lazy val `ports` = project
-      .in(file("base/ports"))
-      .disablePlugins(WartRemover)
-      .settings(
-        libsScalaSettings,
-        libraryDependencies ++= Seq(
-          cats,
-          scalatest % Test,
-        ),
-        enablePublishLibrary,
-      )
-
-    lazy val `executors` = project
-      .in(file("base/executors"))
-      .dependsOn(`scala-utils`)
-      .disablePlugins(WartRemover)
-      .settings(
-        libsScalaSettings,
-        libraryDependencies ++= Seq(
-          grpc_api,
-          scala_logging,
-          slf4j_api,
-        ),
-        enablePublishLibrary,
-      )
-
-    lazy val `observability-metrics` = project
-      .in(file("base/observability/metrics"))
-      .dependsOn(`scala-utils`)
-      .disablePlugins(WartRemover)
-      .settings(
-        libsScalaSettings,
-        Test / scalacOptions ++= Seq("--release", "17"),
-        libraryDependencies ++= Seq(
-          google_findbugs,
-          google_protobuf_java,
-          grpc_api,
-          opentelemetry_api,
-          opentelemetry_context,
-          opentelemetry_sdk_metrics,
-          pekko_stream,
-          scalapb_runtime_grpc,
-          scalatest % Test,
-          slf4j_api,
-        ),
-        enablePublishLibrary,
-      )
-
-    lazy val `observability-tracing` = project
-      .in(file("base/observability/tracing"))
-      .disablePlugins(WartRemover)
-      .settings(
-        libsScalaSettings,
-        libraryDependencies ++= Seq(
-          opentelemetry_api,
-          opentelemetry_context,
-          opentelemetry_sdk % Test,
-          opentelemetry_sdk_testing % Test,
-          scalatest % Test,
-        ),
-        enablePublishLibrary,
-      )
-
-    lazy val `scala-utils` = project
-      .in(file("base/scala-utils"))
-      .settings(
-        libsScalaSettings,
-        enablePublishLibrary,
-        Test / scalacOptions ++= Seq("--release", "17"),
-        libraryDependencies ++= Seq(
-          scalatest % Test
-        ),
-      )
-
-    lazy val `nonempty` = project
-      .in(file("base/nonempty"))
-      .dependsOn(
-        `scala-utils`,
-        `scalatest-utils` % Test,
-      )
-      .settings(
-        libsScalaSettings,
-        libraryDependencies ++= Seq(
-          cats,
-          scalacheck % Test,
-          scalatest % Test,
-          scalatestScalacheck % Test,
-          shapeless % Test,
-        ),
-        enablePublishLibrary,
-      )
-
-    lazy val `daml-jwt` = project
-      .in(file("base/daml-jwt"))
-      .dependsOn(CommunityProjects.`wartremover-annotations`)
-      .settings(
-        baseCommunitySettings,
-        sharedCantonSettingsExternal,
-        enablePublishLibrary,
-        libraryDependencies ++= Seq(
-          auth0_java,
-          auth0_jwks,
-          bouncycastle_bcprov,
-          scalatest % Test,
-          slf4j_api,
-          circe_core,
-          circe_generic,
-          circe_parser,
-        ),
-        coverageEnabled := false,
-      )
-
     // this project builds scala protobuf versions that include
     // java conversions of a few google standard items
     // the google protobuf files are extracted from the provided jar files
-    lazy val `google-common-protos-scala` = project
+    lazy val `google-common-protos-scala` = projectWith(ProtocPlugin)
       .in(file("community/lib/google-common-protos-scala"))
       .disablePlugins(
         BufPlugin,
-        ScalafixPlugin,
         ScalafmtPlugin,
         JavaFormatterPlugin,
         WartRemover,
@@ -3283,7 +2929,6 @@ object BuildCommon {
             flatPackage = false, // consistent with upstream daml
           ) -> (Compile / sourceManaged).value
         ),
-        coverageEnabled := false,
         // skip header check
         headerSources / excludeFilter := HiddenFileFilter || "*",
         headerResources / excludeFilter := HiddenFileFilter || "*",
@@ -3306,12 +2951,9 @@ object BuildCommon {
       )
 
     // Java-only version of `ledger-api-value`
-    lazy val `ledger-api-value-proto` = project
+    lazy val `ledger-api-value-proto` = projectWith(ProtocPlugin)
       .in(file("community/daml-lf/ledger-api-value-proto"))
-      .disablePlugins(
-        ScalafmtPlugin,
-        WartRemover,
-      )
+      .disablePlugins(ScalafmtPlugin, WartRemover)
       .settings(
         sharedCommunitySettings,
         javaOnlySettings,
@@ -3337,15 +2979,15 @@ object BuildCommon {
         ),
       )
 
-    lazy val `ledger-api-value` = project
+    lazy val `ledger-api-value` = projectWith(ProtocPlugin)
       .in(file("community/daml-lf/ledger-api-value"))
-      .disablePlugins(BufPlugin, WartRemover)
       .dependsOn(
         `google-common-protos-scala`,
         `ledger-api-value-proto`,
       )
+      .disablePlugins(BufPlugin, WartRemover)
       .settings(
-        libsScalaSettings,
+        sharedCommunitySettings,
         scalacOptions += "-Wconf:src=protobuf/.*:silent",
         javacOptions += "-Xlint:-options",
         enablePublishLibrary,
@@ -3401,89 +3043,78 @@ object BuildCommon {
       Wart.LeakingSealed,
       Wart.Option2Iterable,
       Wart.Return,
+      Wart.custom("com.digitalasset.canton.EnforceVisibleForTesting"),
+    )
+
+    // HouseRules sets wartremoverErrors in the `Compile / compile` and `Test / compile` scopes,
+    // which take precedence over the project-level wartremoverErrors. Override them explicitly.
+    lazy val damlWartSettings = Def.settings(
+      // Loads the custom canton warts (EnforceVisibleForTesting)
+      wartremover.WartRemover.dependsOnLocalProjectWarts(CommunityProjects.`wartremover-extension`),
+      // wartremover-extension needs to load the mirrors of those deps at compile-time.
+      libraryDependencies ++= Seq(
+        cats % Provided,
+        grpc_stub % Provided,
+        scalapb_runtime_grpc % Provided,
+      ),
+      wartremoverErrors := damlWarts,
+      Compile / compile / wartremoverErrors := damlWarts,
+      Test / compile / wartremoverErrors := Seq.empty,
+      // The daml-lf projects reset `scalacOptions := lf_scalaopts_stricter`, which wipes the
+      // `-P:wartremover:cp:` options added by the plugin. Without them, custom warts cannot be loaded
+      // ("object ... not found"). Re-add them in the `Compile / compile` scope, which is not reset.
+      Compile / compile / scalacOptions ++=
+        (Compile / compile / wartremoverClasspaths).value.distinct
+          .map(cp => s"-P:wartremover:cp:$cp"),
     )
 
     lazy val `daml-lf-data` = project
       .in(file("community/daml-lf/data"))
-      .disablePlugins(
-        WartRemover
-      )
       .settings(
         sharedCommunitySettings,
         scalacOptions := lf_scalaopts_stricter,
-        // javaOnlySettings,
-        wartremoverErrors := damlWarts,
+        damlWartSettings,
         enablePublishLibrary,
-        coverageEnabled := false,
         libraryDependencies ++= Seq(
+          bouncycastle_bcprov,
           cats,
           google_protobuf_java,
           guava,
         ),
-        addProtobufFilesToHeaderCheck(Compile),
       )
       .dependsOn(
-        nameof,
-        `scala-utils`,
-        crypto,
-        `logging-entries`,
+        `base-util`
       )
-      .settings()
 
     lazy val `daml-lf-data-bench` = project
       .in(file("community/daml-lf/data-bench"))
-      .disablePlugins(WartRemover)
       .enablePlugins(JmhPlugin)
       .dependsOn(`daml-lf-data`)
-      .settings(sharedCommunitySettings)
+      .settings(Def.settings(sharedCommunitySettings, damlWartSettings))
 
     lazy val `daml-lf-data-scalacheck` = project
       .in(file("community/daml-lf/data-scalacheck"))
-      .disablePlugins(
-        WartRemover
-      )
       .settings(
         sharedCommunitySettings,
         scalacOptions := lf_scalaopts_stricter,
-        // javaOnlySettings,
-        wartremoverErrors := damlWarts,
-        coverageEnabled := false,
+        damlWartSettings,
         libraryDependencies ++= Seq(
-          google_protobuf_java,
-          guava,
-          scalacheck,
-          scalatest,
-          scalatestScalacheck,
-        ),
-        addProtobufFilesToHeaderCheck(Compile),
-        // TODO(#30144): replace with @nowarn once the bazel targets are deleted
-        Test / scalacOptions ++= Seq(
-          "-Wconf:msg=match may not be exhaustive:s"
+          scalacheck
         ),
       )
       .dependsOn(
-        nameof,
-        `scala-utils`,
-        crypto,
-        `logging-entries`,
+        `base-util`,
         `daml-lf-data`,
       )
-      .settings()
 
     lazy val `daml-lf-data-tests` = project
       .in(file("community/daml-lf/data-tests"))
-      .disablePlugins(
-        WartRemover
-      )
       .settings(
         sharedCommunitySettings,
         scalacOptions := lf_scalaopts_stricter,
-        // javaOnlySettings,
-        wartremoverErrors := damlWarts,
-        coverageEnabled := false,
+        damlWartSettings,
         libraryDependencies ++= Seq(
-          google_protobuf_java,
-          guava,
+          google_protobuf_java % Test,
           cats % Test,
           cats_law % Test,
           scalacheck % Test,
@@ -3491,42 +3122,25 @@ object BuildCommon {
           scalatestScalacheck % Test,
           circe_parser % Test,
         ),
-        addProtobufFilesToHeaderCheck(Compile),
-        // TODO(#30144): replace with @nowarn once the bazel targets are deleted
-        Test / scalacOptions ++= Seq(
-          "-Wconf:msg=match may not be exhaustive:s",
-          "-Wconf:msg=lambda-parens:s",
-        ),
       )
       .dependsOn(
-        nameof % Test,
-        `scala-utils` % Test,
-        crypto % Test,
-        `logging-entries` % Test,
+        `base-util` % Test,
         `scalatest-utils` % Test,
         `daml-lf-data` % Test,
         `daml-lf-data-scalacheck` % Test,
       )
-      .settings()
 
     lazy val `daml-lf-repl` = project
       .in(file("community/daml-lf/repl"))
-      .disablePlugins(
-        WartRemover
-      )
       .settings(
         sharedCommunitySettings,
         scalacOptions := lf_scalaopts_stricter,
-        // javaOnlySettings,
-        wartremoverErrors := damlWarts,
+        damlWartSettings,
         enablePublishLibrary,
-        coverageEnabled := false,
         libraryDependencies ++= Seq(jline),
-        addProtobufFilesToHeaderCheck(Compile),
       )
       .dependsOn(
-        `contextualized-logging`,
-        // "//daml-lf/archive:daml_lf_archive_reader",
+        `base-observability`,
         `daml-lf-archive`,
         `daml-lf-data`,
         `daml-lf-interpreter`,
@@ -3535,29 +3149,22 @@ object BuildCommon {
         `daml-lf-transaction`,
         `daml-lf-validation`,
       )
-      .settings()
 
     lazy val `daml-lf-ide-ledger` = project
       .in(file("community/daml-lf/ide-ledger"))
-      .disablePlugins(
-        WartRemover
-      )
       .settings(
         sharedCommunitySettings,
         scalacOptions := lf_scalaopts_stricter,
-        // javaOnlySettings,
-        wartremoverErrors := damlWarts,
+        damlWartSettings,
         enablePublishLibrary,
-        coverageEnabled := false,
         libraryDependencies ++= Seq(
-          google_protobuf_java,
+          google_protobuf_java % Test,
           scalatest % Test,
         ),
-        addProtobufFilesToHeaderCheck(Compile),
       )
       .dependsOn(
-        `contextualized-logging`,
-        `scala-utils`,
+        `base-util`,
+        `base-observability`,
         `daml-lf-data`,
         `daml-lf-engine`,
         `daml-lf-interpreter`,
@@ -3566,13 +3173,9 @@ object BuildCommon {
         `daml-lf-transaction`,
         `daml-lf-parser` % Test,
       )
-      .settings()
 
     lazy val `daml-lf-language` = project
       .in(file("community/daml-lf/language"))
-      .disablePlugins(
-        WartRemover
-      )
       .settings(
         Compile / sourceGenerators += DamlLfVersion.generateVersionsScala.taskValue,
         Compile / sourceGenerators += DamlLfFeature.generateFeaturesScala.taskValue,
@@ -3582,151 +3185,94 @@ object BuildCommon {
         ),
         sharedCommunitySettings,
         scalacOptions := lf_scalaopts_stricter,
-        wartremoverErrors := damlWarts,
-        // javaOnlySettings,
+        damlWartSettings,
         enablePublishLibrary,
-        coverageEnabled := false,
         libraryDependencies ++= Seq(
-          google_protobuf_java,
-          scalatest % Test,
+          scalatest % Test
         ),
-        addProtobufFilesToHeaderCheck(Compile),
-        // TODO(#30144): replace with @nowarn once the bazel targets are deleted
-        Test / scalacOptions ++= Seq("-Wconf:msg=match may not be exhaustive:s"),
       )
       .dependsOn(
-        nameof,
+        `base-util`,
         `daml-lf-data`,
       )
 
-    lazy val `daml-lf-transaction` = project
+    lazy val `daml-lf-transaction` = projectWith(ProtocPlugin)
       .in(file("community/daml-lf/transaction"))
-      .disablePlugins(
-        WartRemover
-      )
       .settings(
         sharedCommunitySettings,
         scalacOptions := lf_scalaopts_stricter,
-        wartremoverErrors := damlWarts,
-        // javaOnlySettings,
+        damlWartSettings,
         enablePublishLibrary,
-        coverageEnabled := false,
         libraryDependencies ++= Seq(
           cats,
-          google_common_protos,
           google_common_protos % "protobuf",
           google_protobuf_java,
-          google_protobuf_java % Test,
           monocle_macro,
-          pureconfig_core,
-          pureconfig_generic,
-          scalacheck % Test,
-          scala_logging % Test,
-          scalatestScalacheck % Test,
-          scalatest % Test,
-          shapeless % Test,
         ),
         Compile / bufLintCheck := {},
         Compile / PB.targets := List(PB.gens.java -> (Compile / sourceManaged).value),
         addProtobufFilesToHeaderCheck(Compile),
       )
       .dependsOn(
-        `crypto`,
-        `daml-lf-archive` % Test,
+        `base-util`,
         `daml-lf-data`,
         `daml-lf-language`,
-        `daml-lf-parser` % Test,
-        `nonempty` % Test,
-        `scala-utils`,
       )
 
     lazy val `daml-lf-transaction-test-lib` = project
       .in(file("community/daml-lf/transaction-test-lib"))
-      .disablePlugins(
-        WartRemover
-      )
       .settings(
         sharedCommunitySettings,
         scalacOptions := lf_scalaopts_stricter,
-        wartremoverErrors := damlWarts,
-        // javaOnlySettings,
-        coverageEnabled := false,
+        damlWartSettings,
         libraryDependencies ++= Seq(
           cats,
-          google_common_protos,
-          google_common_protos % "protobuf",
           google_protobuf_java,
           scalacheck,
-          scala_logging,
-          scalatestScalacheck,
           scalatest,
           shapeless,
         ),
       )
       .dependsOn(
-        `crypto`,
-        `daml-lf-archive`,
-        `daml-lf-data` % "compile->test;compile->compile",
+        `base-util`,
+        `daml-lf-data`,
         `daml-lf-data-scalacheck`,
         `daml-lf-language`,
-        `daml-lf-parser`,
-        `nonempty`,
         `daml-lf-transaction`,
-        `scala-utils`,
       )
 
     lazy val `daml-lf-transaction-tests` = project
       .in(file("community/daml-lf/transaction-tests"))
-      .disablePlugins(
-        WartRemover
-      )
       .settings(
         sharedCommunitySettings,
         scalacOptions := lf_scalaopts_stricter,
-        wartremoverErrors := damlWarts,
-        // javaOnlySettings,
-        coverageEnabled := false,
+        damlWartSettings,
         libraryDependencies ++= Seq(
           google_protobuf_java % Test,
           scalacheck % Test,
-          scala_logging % Test,
           scalatestScalacheck % Test,
           scalatest % Test,
           shapeless % Test,
         ),
-        // TODO(#30144): replace with @nowarn once the bazel targets are deleted
-        Test / scalacOptions ++= Seq(
-          "-Wconf:msg=match may not be exhaustive:s",
-          "-Wconf:msg=dubious usage of method asInstanceOf with unit value:s",
-        ),
       )
       .dependsOn(
-        `daml-lf-archive` % Test,
         `daml-lf-data` % Test,
-        `daml-lf-language`,
-        `nonempty` % Test,
+        `base-util` % Test,
         `daml-lf-transaction` % Test,
         `daml-lf-transaction-test-lib` % Test,
         CommunityProjects.`model-based-testing-generators` % Test,
       )
 
-    lazy val `daml-lf-archive` = project
+    lazy val `daml-lf-archive` = projectWith(ProtocPlugin)
       .in(file("community/daml-lf/archive"))
-      .disablePlugins(
-        WartRemover
-      )
       .enablePlugins(DamlPlugin)
       .settings(
         sharedCommunitySettings,
         scalacOptions := lf_scalaopts_stricter,
-        wartremoverErrors := damlWarts,
-        // javaOnlySettings,
+        damlWartSettings,
         enablePublishLibrary,
-        coverageEnabled := false,
         libraryDependencies ++= List(
           cats,
-          google_common_protos % "protobuf",
-          google_common_protos,
           google_protobuf_java,
           scalatest % Test,
           scalatest_wordspec % Test,
@@ -3737,42 +3283,30 @@ object BuildCommon {
         Compile / bufLintCheck := {},
         Compile / PB.targets := List(PB.gens.java -> (Compile / sourceManaged).value),
         addProtobufFilesToHeaderCheck(Compile),
-        // TODO(#30144): replace with @nowarn once the bazel targets are deleted
-        Test / scalacOptions ++= Seq("-Wconf:msg=match may not be exhaustive:s"),
         Test / damlDarLfVersions := Seq("2.1"),
-        Test / damlExtractMainDalf := true,
         Test / resourceGenerators += DamlPlugin
           .testingDarsFromS3("DarReaderTest-v115", "d1675f71a8bc0c7822eea2d6626cd064d5acfbbc"),
       )
       .dependsOn(
         `daml-lf-data`,
         `daml-lf-language`,
-        crypto,
-        `scala-utils`,
+        `base-util`,
       )
 
     lazy val `daml-lf-stable-packages` = project
       .in(file("community/daml-lf/stable-packages"))
-      .disablePlugins(
-        WartRemover
-      )
       .enablePlugins(DamlPlugin)
       .settings(
         sharedCommunitySettings,
         Compile / resourceGenerators += DamlPlugin.damlStablePackagesManifest.taskValue,
         scalacOptions := lf_scalaopts_stricter,
-        wartremoverErrors := damlWarts,
-        // javaOnlySettings,
+        damlWartSettings,
         enablePublishLibrary,
-        coverageEnabled := false,
         libraryDependencies ++= List(
-          google_protobuf_java,
           scalatest % Test,
           scalatest_shouldmatchers % Test,
           scalatest_wordspec % Test,
         ),
-        Compile / PB.targets := List(PB.gens.java -> (Compile / sourceManaged).value),
-        addProtobufFilesToHeaderCheck(Compile),
       )
       .dependsOn(
         `daml-lf-archive`,
@@ -3782,55 +3316,37 @@ object BuildCommon {
 
     lazy val `daml-lf-validation` = project
       .in(file("community/daml-lf/validation"))
-      .disablePlugins(
-        WartRemover
-      )
       .settings(
         sharedCommunitySettings,
         scalacOptions := lf_scalaopts_stricter,
-        wartremoverErrors := damlWarts,
-        // javaOnlySettings,
+        damlWartSettings,
         enablePublishLibrary,
-        coverageEnabled := false,
         libraryDependencies ++= List(
-          google_protobuf_java,
-          scalatest % Test,
-        ),
-        Compile / PB.targets := List(PB.gens.java -> (Compile / sourceManaged).value),
-        addProtobufFilesToHeaderCheck(Compile),
-        // TODO(#30144): replace with @nowarn once the corresponding bazel targets are deleted
-        Test / scalacOptions ++= Seq(
-          "-Wconf:msg=match may not be exhaustive:s",
-          "-Wconf:msg=lambda-parens:s",
+          scalatest % Test
         ),
       )
       .dependsOn(
-        `daml-lf-archive`,
         `daml-lf-data`,
         `daml-lf-language`,
-        `daml-lf-parser`,
+        `daml-lf-parser` % Test,
         `daml-lf-stable-packages`,
       )
 
     lazy val `daml-lf-upgrade-check` = project
       .in(file("community/daml-lf/upgrade-check"))
-      .disablePlugins(WartRemover)
       .settings(
         sharedCommunitySettings,
         scalacOptions := lf_scalaopts_stricter,
-        wartremoverErrors := damlWarts,
+        damlWartSettings,
         enablePublishLibrary,
-        coverageEnabled := false,
         libraryDependencies ++= List(
-          google_protobuf_java,
           circe_core,
           circe_yaml,
-          slf4j_api,
         ),
       )
       .dependsOn(
         CommunityProjects.`ledger-api-core`,
-        `contextualized-logging`,
+        `base-observability`,
         CommunityProjects.`community-base`,
         `daml-lf-archive`,
       )
@@ -3844,14 +3360,12 @@ object BuildCommon {
     // run.
     lazy val `daml-lf-upgrade-check-test` = project
       .in(file("community/daml-lf/upgrade-check-test"))
-      .disablePlugins(WartRemover)
       .enablePlugins(DamlPlugin, BuildInfoPlugin)
       .settings(
         sharedCommunitySettings,
         scalacOptions := lf_scalaopts_stricter,
-        wartremoverErrors := damlWarts,
+        damlWartSettings,
         enablePublishLibrary,
-        coverageEnabled := false,
         libraryDependencies ++= List(
           scalatest % Test
         ),
@@ -3878,7 +3392,7 @@ object BuildCommon {
       )
       .dependsOn(
         CommunityProjects.`ledger-api-core`,
-        `contextualized-logging`,
+        `base-observability`,
         CommunityProjects.`community-base`,
         `daml-lf-archive`,
         `daml-lf-upgrade-check`,
@@ -3889,105 +3403,94 @@ object BuildCommon {
     // * `daml-lf-snapshot` depends on `daml-lf-engine`, `daml-lf-snapshot-proto`
     // * `daml-lf-engine` depends on `daml-lf-snapshot-proto`
     // If these were both under the same project, we'd have a recursive-lazy value error.
-    lazy val `daml-lf-snapshot-proto` = project
+    lazy val `daml-lf-snapshot-proto` = projectWith(ProtocPlugin)
       .in(file("community/daml-lf/snapshot-proto"))
-      .disablePlugins(
-        WartRemover
-      )
+      .dependsOn(`daml-lf-transaction` % "compile->compile;protobuf->protobuf")
       .settings(
         sharedCommunitySettings,
+        damlWartSettings,
         Compile / bufLintCheck := {},
         Compile / PB.targets := List(PB.gens.java -> (Compile / sourceManaged).value),
         addProtobufFilesToHeaderCheck(Compile),
-        libraryDependencies ++= Seq(
-          google_common_protos
-        ),
         enablePublishLibrary,
-      )
-      .dependsOn(
-        `daml-lf-transaction` % "compile->compile;protobuf->protobuf"
       )
 
-    lazy val `daml-lf-snapshot` = project
-      .in(file("community/daml-lf/snapshot"))
-      .disablePlugins(
-        WartRemover
+    lazy val `daml-lf-snapshot` = {
+      val wartExclusions = Set(
+        "com.digitalasset.canton.EnforceVisibleForTesting",
+        "org.wartremover.warts.LeakingSealed",
       )
-      .enablePlugins(DamlPlugin, JmhPlugin)
-      .dependsOn(
-        `bindings-java`,
-        `daml-lf-engine`,
-        `daml-lf-snapshot-proto`,
-        `daml-lf-data`,
-        `daml-lf-language`,
-        `daml-lf-stable-packages`,
-        `daml-lf-transaction`,
-        `daml-lf-validation`,
-        `contextualized-logging`,
-        crypto,
-        nameof,
-        `scala-utils`,
-        // TODO (#30325): consider migrating PartiesAllocator to community-integration-testing
-        CommunityProjects.`community-app` % "test->test",
-      )
-      .settings(
-        sharedCommunitySettings,
-        enablePublishLibrary,
-        target := baseDirectory.value / "target" / "scala",
-        Compile / scalacOptions ++= Seq(
-          "-Wconf:msg=match may not be exhaustive:s",
-          "-Wconf:msg=unused value of type scopt.OptionDef:s",
-        ), // TODO(#30144)
-        Test / scalacOptions ++= Seq("-Wconf:msg=match may not be exhaustive:s"), // TODO(#30144)
-        addProtobufFilesToHeaderCheck(Compile),
-        excludeTranscodeConflictingDependencies,
-        libraryDependencies ++= Seq(
-          google_protobuf_java,
-          google_protobuf_java_util,
-          scalatest % Test,
-          scopt,
-        ),
-        Test / damlJavaCodegen := Seq(
-          (
-            (Test / sourceDirectory).value / "daml",
-            (Test / damlDarOutput).value / "ReplayBenchmark.dar",
-            "com.daml.lf.testing.snapshot.java",
-          )
-        ),
-        Test / testOptions += Tests.Setup { () =>
-          // daml-lf-snapshot needs to receive a ConfigMap in its test suite constructors. Due to bugs in the implementation
-          // of org.scalatest.ConfigMapWrapperSuite, this is not currently possible, hence we explicitly set damlVersion and
-          // dpmRegistry using system properties.
-          // Ref:
-          // - https://github.com/scalatest/scalatest/issues/1704
-          // - https://github.com/scalatest/scalatest/pull/600
-          System.setProperty("damlVersion", Dependencies.daml_libraries_version)
-          System.setProperty("dpmRegistry", Dependencies.dpm_registry)
-        },
-        // corpus-tests is a multi-package project whose suites CantonTestsCorpus records
-        Test / parallelDamlBuildSourceInput := baseDirectory.value / "corpus-tests",
-        Test / testOptions += {
-          val dars = (Test / parallelDamlBuildDarsOutput).value.getAbsolutePath
-          Tests.Setup(() => System.setProperty("corpusTestsDars", dars))
-        },
-        Test / test := (Test / test).dependsOn(Test / parallelDamlBuild).value,
-        Test / testOnly := (Test / testOnly).dependsOn(Test / parallelDamlBuild).evaluated,
-      )
+      project
+        .in(file("community/daml-lf/snapshot"))
+        .enablePlugins(DamlPlugin, JmhPlugin)
+        .dependsOn(
+          `bindings-java`,
+          `daml-lf-engine`,
+          `daml-lf-snapshot-proto`,
+          `daml-lf-data`,
+          `daml-lf-language`,
+          `daml-lf-transaction`,
+          `base-util`,
+          `base-observability`,
+          // TODO (#30325): consider migrating PartiesAllocator to community-integration-testing
+          CommunityProjects.`community-app` % "test->test",
+        )
+        .settings(
+          sharedCommunitySettings,
+          damlWartSettings,
+          wartremoverErrors ~= (_.filterNot(wart => wartExclusions(wart.clazz))),
+          Compile / compile / wartremoverErrors ~= (_.filterNot(wart =>
+            wartExclusions(wart.clazz)
+          )),
+          Compile / compileIncremental / wartremoverErrors ~= (_.filterNot(wart =>
+            wartExclusions(wart.clazz)
+          )),
+          enablePublishLibrary,
+          target := baseDirectory.value / "target" / "scala",
+          excludeTranscodeConflictingDependencies,
+          libraryDependencies ++= Seq(
+            google_protobuf_java,
+            google_protobuf_java_util,
+            scalatest % Test,
+            scopt,
+          ),
+          Test / damlJavaCodegen := Seq(
+            (
+              (Test / sourceDirectory).value / "daml",
+              (Test / damlDarOutput).value / "ReplayBenchmark.dar",
+              "com.daml.lf.testing.snapshot.java",
+            )
+          ),
+          Test / testOptions += Tests.Setup { () =>
+            // daml-lf-snapshot needs to receive a ConfigMap in its test suite constructors. Due to bugs in the implementation
+            // of org.scalatest.ConfigMapWrapperSuite, this is not currently possible, hence we explicitly set damlVersion and
+            // dpmRegistry using system properties.
+            // Ref:
+            // - https://github.com/scalatest/scalatest/issues/1704
+            // - https://github.com/scalatest/scalatest/pull/600
+            System.setProperty("damlVersion", Dependencies.daml_libraries_version)
+            System.setProperty("dpmRegistry", Dependencies.dpm_registry)
+          },
+          // corpus-tests is a multi-package project whose suites CantonTestsCorpus records
+          Test / parallelDamlBuildSourceInput := baseDirectory.value / "corpus-tests",
+          Test / testOptions += {
+            val dars = (Test / parallelDamlBuildDarsOutput).value.getAbsolutePath
+            Tests.Setup(() => System.setProperty("corpusTestsDars", dars))
+          },
+          Test / test := (Test / test).dependsOn(Test / parallelDamlBuild).value,
+          Test / testOnly := (Test / testOnly).dependsOn(Test / parallelDamlBuild).evaluated,
+        )
+    }
 
     lazy val `daml-lf-interpreter` = project
       .in(file("community/daml-lf/interpreter"))
-      .disablePlugins(
-        WartRemover
-      )
       .settings(
         sharedCommunitySettings,
         scalacOptions := lf_scalaopts_stricter,
-        wartremoverErrors := damlWarts,
-        // javaOnlySettings,
+        damlWartSettings,
         enablePublishLibrary,
-        coverageEnabled := false,
         libraryDependencies ++= List(
-          google_protobuf_java,
+          google_protobuf_java % Test,
           org_apache_commons_commons_text,
           org_typelevel_paiges_core,
           spray_json,
@@ -3997,11 +3500,6 @@ object BuildCommon {
           scalatest_compatible % Test,
           scalatestScalacheck % Test,
           jol_core % Test,
-        ),
-        addProtobufFilesToHeaderCheck(Compile),
-        Test / scalacOptions ++= Seq(
-          "-Wconf:msg=dubious usage of method asInstanceOf with unit value:s",
-          "-Wconf:msg=match may not be exhaustive:s",
         ),
         // CostModelTest uses java.lang and java.math via reflection, so we need
         // to --add-opens to these tests.
@@ -4015,9 +3513,6 @@ object BuildCommon {
           "-Djol.skipHotspotSAAttach=true",
           "-Djol.skipDynamicAttach=true",
         ),
-        Test / scalacOptions ++= Seq(
-          "-Wconf:msg=lambda-parens:s"
-        ),
       )
       .dependsOn(
         `daml-lf-data`,
@@ -4026,68 +3521,53 @@ object BuildCommon {
         `daml-lf-transaction`,
         `daml-lf-validation`,
         `daml-lf-parser`,
-        `daml-lf-transaction` % "test->test;test->compile",
-        `contextualized-logging`,
-        crypto,
-        nameof,
-        `scala-utils`,
+        `daml-lf-data-tests` % "test->test",
+        `base-util`,
+        `base-observability`,
         `testing-utils` % Test,
-        CommunityProjects.`util-observability`,
-        `daml-lf-transaction-test-lib` % "test->test",
+        `daml-lf-transaction-test-lib` % Test,
       )
 
     lazy val `daml-lf-interpreter-bench` = project
-      .in(file("community/daml-lf/interpreter/bench"))
-      .disablePlugins(WartRemover)
+      .in(file("community/daml-lf/interpreter-bench"))
       .enablePlugins(JmhPlugin)
       .settings(
         sharedCommunitySettings,
+        damlWartSettings,
         Compile / unmanagedResourceDirectories += (CommunityProjects.`ledger-common-dars` / Compile / resourceManaged).value,
       )
       .dependsOn(
-        `contextualized-logging`,
+        `base-observability`,
         `daml-lf-data`,
         `daml-lf-engine`,
         `daml-lf-interpreter`,
         `daml-lf-language`,
         `daml-lf-parser`,
-        `daml-lf-validation`,
       )
 
     lazy val `daml-lf-tests` =
       project
         .in(file("community/daml-lf/tests"))
         .enablePlugins(DamlPlugin)
-        .settings(sharedCommunitySettings)
+        .settings(Def.settings(sharedCommunitySettings, damlWartSettings))
 
     lazy val `daml-lf-engine` = project
       .in(file("community/daml-lf/engine"))
-      .disablePlugins(
-        WartRemover
-      )
       .enablePlugins(DamlPlugin)
       .settings(
         sharedCommunitySettings,
         scalacOptions := lf_scalaopts_stricter,
-        wartremoverErrors := damlWarts,
-        // javaOnlySettings,
+        damlWartSettings,
         enablePublishLibrary,
-        coverageEnabled := false,
         libraryDependencies ++= List(
           cats,
           google_protobuf_java,
-          org_apache_commons_commons_text,
-          org_typelevel_paiges_core,
           scalactic % Test,
           scalameter % Test,
           scalatest % Test,
+          scalatestScalacheck % Test,
         ),
-        Compile / bufLintCheck := {},
-        Compile / PB.targets := List(PB.gens.java -> (Compile / sourceManaged).value),
-        addProtobufFilesToHeaderCheck(Compile),
         Test / managedResourceDirectories += (`daml-lf-tests` / Compile / resourceManaged).value,
-        // TODO(#30144): replace with @nowarn once the bazel targets are deleted
-        Test / scalacOptions ++= Seq("-Wconf:msg=match may not be exhaustive:s"),
       )
       .dependsOn(
         `daml-lf-archive`,
@@ -4098,39 +3578,27 @@ object BuildCommon {
         `daml-lf-transaction`,
         `daml-lf-validation`,
         `daml-lf-snapshot-proto`,
-        `contextualized-logging`,
-        nameof,
-        `scala-utils`,
+        `base-util`,
+        `base-observability`,
         `test-evidence-scalatest` % Test,
         `daml-lf-transaction-test-lib` % Test,
         `daml-lf-parser` % Test,
-        `daml-lf-encoder` % Test,
         `daml-lf-tests` % Test,
         `testing-utils` % Test,
       )
 
     lazy val `daml-lf-upgrades-matrix` = project
       .in(file("community/daml-lf/upgrades-matrix"))
-      .disablePlugins(
-        WartRemover
-      )
       .settings(
         sharedCommunitySettings,
         scalacOptions := lf_scalaopts_stricter,
-        wartremoverErrors := damlWarts,
-        // javaOnlySettings,
+        damlWartSettings,
         enablePublishLibrary,
-        coverageEnabled := false,
         libraryDependencies ++= List(
           cats,
-          google_protobuf_java,
-          org_apache_commons_commons_text,
-          org_typelevel_paiges_core,
           scalactic,
           scalatest,
         ),
-        // TODO(#30144): replace with @nowarn once the bazel targets are deleted
-        Test / scalacOptions ++= Seq("-Wconf:msg=match may not be exhaustive:s"),
       )
       .dependsOn(
         `daml-lf-archive`,
@@ -4139,11 +3607,8 @@ object BuildCommon {
         `daml-lf-language`,
         `daml-lf-stable-packages`,
         `daml-lf-transaction`,
-        `daml-lf-validation`,
-        `daml-lf-snapshot-proto`,
-        `contextualized-logging`,
-        nameof,
-        `scala-utils`,
+        `base-util`,
+        `base-observability`,
         `daml-lf-engine`,
         `test-evidence-scalatest`,
         `daml-lf-transaction-test-lib`,
@@ -4155,24 +3620,19 @@ object BuildCommon {
 
     lazy val `daml-lf-api-type-signature` = project
       .in(file("community/daml-lf/api-type-signature"))
-      .disablePlugins(
-        WartRemover
-      )
       .enablePlugins(DamlPlugin)
       .settings(
         sharedCommunitySettings,
         scalacOptions := lf_scalaopts_stricter,
-        wartremoverErrors := damlWarts,
-        // javaOnlySettings,
+        damlWartSettings,
         enablePublishLibrary,
-        coverageEnabled := false,
         libraryDependencies ++= List(
           google_protobuf_java,
-          shapeless,
-          scalacheck,
           scala_logging,
           scalaz_core,
-          scalaz_scalacheck_binding,
+          scalacheck % Test,
+          scalaz_scalacheck_binding % Test,
+          shapeless % Test,
           scalatest % Test,
         ),
         Test / resourceGenerators += DamlPlugin
@@ -4180,40 +3640,30 @@ object BuildCommon {
       )
       .dependsOn(
         `daml-lf-archive`,
-        `daml-lf-data` % "compile->compile;test->test",
+        `daml-lf-data`,
         `daml-lf-parser` % Test,
-        `nonempty`,
+        `base-util`,
         `scalatest-utils` % Test,
       )
 
     lazy val `daml-lf-parser` = project
       .in(file("community/daml-lf/parser"))
-      .disablePlugins(
-        WartRemover
-      )
       .settings(
         sharedCommunitySettings,
         scalacOptions := lf_scalaopts_stricter,
-        wartremoverErrors := damlWarts,
-        // javaOnlySettings,
+        damlWartSettings,
         enablePublishLibrary,
-        coverageEnabled := false,
         libraryDependencies ++= List(
-          google_protobuf_java,
-          shapeless,
-          scalacheck,
           scala_lang_modules_scala_parser_combinators,
           scalatest % Test,
           scalatestScalacheck % Test,
         ),
-        // TODO(#30144): replace with @nowarn once the bazel targets are deleted
-        Test / scalacOptions ++= Seq("-Wconf:msg=match may not be exhaustive:s"),
       )
       .dependsOn(
         `daml-lf-data`,
         `daml-lf-language`,
         `daml-lf-stable-packages`,
-        `scala-utils`,
+        `base-util`,
       )
 
     lazy val `daml-lf-encoder` = project
@@ -4221,23 +3671,15 @@ object BuildCommon {
       .enablePlugins(
         DamlLfPlugin
       )
-      .disablePlugins(
-        WartRemover
-      )
       .settings(
         sharedCommunitySettings,
         scalacOptions := lf_scalaopts_stricter,
-        wartremoverErrors := damlWarts,
-        // javaOnlySettings,
+        damlWartSettings,
         enablePublishLibrary,
-        coverageEnabled := false,
         libraryDependencies ++= List(
-          google_protobuf_java,
           logback_classic % Runtime,
           scalatest % Test,
         ),
-        // TODO(#30144): replace with @nowarn once the bazel targets are deleted
-        Test / scalacOptions ++= Seq("-Wconf:msg=match may not be exhaustive:s"),
         // Reduce DamlLfPlugin verbosity: prevents "running DamlLFEncoder <big list of files>" from flooding logs.
         Compile / logLevel := Level.Warn,
       )
@@ -4248,37 +3690,27 @@ object BuildCommon {
         `daml-lf-language`,
         `daml-lf-validation`,
         `daml-lf-parser`,
-        crypto,
+        `base-util`,
+        `testing-utils` % Test,
       )
 
     lazy val `daml-lf-archive-encoder` = project
-      .in(file("community/daml-lf/archive/encoder"))
-      .disablePlugins(
-        WartRemover
-      )
+      .in(file("community/daml-lf/archive-encoder"))
       .settings(
         sharedCommunitySettings,
         scalacOptions := lf_scalaopts_stricter,
-        wartremoverErrors := damlWarts,
-        // javaOnlySettings,
+        damlWartSettings,
         enablePublishLibrary,
-        coverageEnabled := false,
-        libraryDependencies ++= List(
-          google_protobuf_java
-        ),
       )
       .dependsOn(
         `daml-lf-archive`,
         `daml-lf-data`,
       )
 
-    lazy val `ledger-api-proto` = project
+    lazy val `ledger-api-proto` = projectWith(ProtocPlugin)
       .in(file("community/ledger-api-proto"))
       .dependsOn(`ledger-api-value-proto`)
-      .disablePlugins(
-        ScalafmtPlugin,
-        WartRemover,
-      )
+      .disablePlugins(ScalafmtPlugin)
       .settings(
         sharedCommunitySettings,
         javaOnlySettings,
@@ -4290,7 +3722,6 @@ object BuildCommon {
           )
           .value,
         Compile / PB.targets := Seq(
-          // build java codegen too
           PB.gens.java -> (Compile / sourceManaged).value,
           PB.gens.plugin("doc") -> (Compile / sourceManaged).value,
         ),
@@ -4298,7 +3729,6 @@ object BuildCommon {
           // the generated file can be found in src_managed, if another location is needed this can be specified via the --doc_out flag
           "--doc_opt=" + file("community/docs/rst_lapi.tmpl") + "," + "proto-docs.rst"
         ),
-        coverageEnabled := false,
         libraryDependencies ++= Seq(
           google_common_protos % "protobuf",
           google_common_protos,
@@ -4311,13 +3741,10 @@ object BuildCommon {
         addProtobufFilesToHeaderCheck(Compile),
       )
 
-    lazy val `ledger-api-scala` = project
+    lazy val `ledger-api-scala` = projectWith(ProtocPlugin)
       .in(file("community/ledger-api-scala"))
       .dependsOn(`google-common-protos-scala`, `ledger-api-proto`, `ledger-api-value`)
-      .disablePlugins(
-        BufPlugin,
-        WartRemover,
-      )
+      .disablePlugins(BufPlugin, WartRemover)
       .settings(
         sharedCommunitySettings,
         enablePublishLibrary,
@@ -4329,7 +3756,6 @@ object BuildCommon {
             flatPackage = false,
           ) -> (Compile / sourceManaged).value
         ),
-        coverageEnabled := false,
         libraryDependencies ++= Seq(
           scalapb_runtime_protobuf,
           scalapb_runtime_grpc,
@@ -4337,7 +3763,7 @@ object BuildCommon {
         headerResources / excludeFilter := "*.proto",
       )
 
-    lazy val `bindings-java` = project
+    lazy val `bindings-java` = projectWith(ProtocPlugin)
       .in(file("community/bindings-java"))
       .dependsOn(
         `ledger-api-proto`,
@@ -4349,7 +3775,6 @@ object BuildCommon {
         sharedCommunitySettings,
         enablePublishLibrary,
         compileOrder := CompileOrder.JavaThenScala,
-        Compile / javacOptions ++= Seq("--release", "17"),
         // The main artifact is Java only, even though some tests are written in Scala
         Compile / PB.protoSources ++= (`ledger-api-proto` / Compile / PB.protoSources).value,
         Compile / PB.targets := Seq(

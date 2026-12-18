@@ -3,6 +3,8 @@
 
 package com.digitalasset.canton.sequencing.protocol
 
+import cats.Eq
+import cats.syntax.eq.*
 import com.digitalasset.canton.topology.{MediatorId, Member, ParticipantId, SequencerId}
 
 sealed trait SubmissionRequestType {
@@ -10,6 +12,7 @@ sealed trait SubmissionRequestType {
 }
 
 object SubmissionRequestType {
+  implicit val eqSubmissionRequestType: Eq[SubmissionRequestType] = Eq.fromUniversalEquals
 
   val capAdmissible: Seq[SubmissionRequestType] =
     Seq[SubmissionRequestType](
@@ -20,7 +23,7 @@ object SubmissionRequestType {
       TimeProof,
     )
   def fromStringForCap(name: String): Option[SubmissionRequestType] =
-    capAdmissible.find(_.name == name)
+    capAdmissible.find(_.name === name)
 
   case object ConfirmationResponse extends SubmissionRequestType {
     override val name: String = "confirmation response"

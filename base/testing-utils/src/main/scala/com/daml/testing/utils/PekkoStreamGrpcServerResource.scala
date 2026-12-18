@@ -8,6 +8,7 @@ import org.apache.pekko.stream.Materializer
 
 import java.net.SocketAddress
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 class PekkoStreamGrpcServerResource(
     constructServices: Materializer => Iterable[BindableService],
@@ -15,15 +16,16 @@ class PekkoStreamGrpcServerResource(
     address: Option[SocketAddress],
 ) extends DerivedResource[Materializer, ServerWithChannelProvider](actorMaterializerResource) {
 
-  @volatile private var runningServices: Iterable[BindableService] = Nil
+  private val runningServices: AtomicReference[Iterable[BindableService]] = new AtomicReference(Nil)
 
-  def getRunningServices: Iterable[BindableService] = runningServices
+  def getRunningServices: Iterable[BindableService] = runningServices.get()
 
   override protected def construct(source: Materializer): ServerWithChannelProvider = {
 
-    runningServices = constructServices(actorMaterializerResource.value)
+    val services = constructServices(actorMaterializerResource.value)
+    runningServices.set(services)
     ServerWithChannelProvider.fromServices(
-      runningServices,
+      services,
       address,
       "serverPekkoStreamGrpcServerResource",
     )
@@ -35,11 +37,10 @@ class PekkoStreamGrpcServerResource(
 
     server.shutdownNow()
 
-    runningServices.foreach {
+    runningServices.getAndSet(Nil).foreach {
       case closeable: AutoCloseable => closeable.close()
       case _ => ()
     }
-    runningServices = Nil
 
     server.awaitTermination(10, TimeUnit.SECONDS)
     ()

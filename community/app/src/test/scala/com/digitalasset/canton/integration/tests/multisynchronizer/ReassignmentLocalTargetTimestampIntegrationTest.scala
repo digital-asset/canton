@@ -158,7 +158,7 @@ final class ReassignmentLocalTargetTimestampIntegrationTest
       sourceSynchronizer = Source(daId),
       targetSynchronizer = Target(acmeId),
       pureCrypto = pureCrypto,
-      targetTimestamp = targetTs,
+      submitterTargetTimestamp = targetTs,
     )
 
     val uuid = new UUID(42L, 0)

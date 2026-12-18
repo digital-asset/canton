@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.commitment
 
+import cats.syntax.eq.*
 import cats.syntax.functor.*
 import cats.syntax.traverse.*
 import com.daml.metrics.api.MetricHandle.Gauge
@@ -51,7 +52,7 @@ import com.digitalasset.canton.platform.config.ActiveContractsServiceStreamsConf
 import com.digitalasset.canton.protocol.{
   DynamicSynchronizerParameters,
   LfContractId,
-  TopologyLimits,
+  TopologyLimitsView,
 }
 import com.digitalasset.canton.time.RefinedDuration
 import com.digitalasset.canton.topology.client.{SynchronizerTopologyClient, TopologySnapshot}
@@ -63,6 +64,7 @@ import com.digitalasset.canton.topology.transaction.{
 }
 import com.digitalasset.canton.topology.{ParticipantId, SynchronizerId}
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.EqInstances.eqLedgerParticipantId
 import com.digitalasset.canton.util.PekkoUtil.syntax.*
 import com.digitalasset.canton.util.PekkoUtil.{CombinedKillSwitch, KillSwitchFlagCloseable}
 import com.digitalasset.canton.util.retry.{Backoff, Success}
@@ -364,7 +366,7 @@ class RunningDigestProcessorImpl(
             mostRecentCheckpoint.foreach { case (lastCheckpoint, lastCheckpointType) =>
               // tick checkpoints must not be overwritten
               ErrorUtil.requireState(
-                !(lastCheckpointType.isTickCheckpoint && lastCheckpoint.offset == currentEvent.offset),
+                !(lastCheckpointType.isTickCheckpoint && lastCheckpoint.offset === currentEvent.offset),
                 s"Previous checkpoint $lastCheckpointType at $lastCheckpoint must not be overwritten by $cpType at ${currentEvent.timepoint}.",
               )
               // both offset and record time must increase monotonically
@@ -415,7 +417,7 @@ class RunningDigestProcessorImpl(
                   )(
                     (changeTracker, classifiedTopoEvent) =>
                       // determine the digests that need to be changed for adding or removing a party from this participant.
-                      if (classifiedTopoEvent.participant == thisLfParticipant)
+                      if (classifiedTopoEvent.participant === thisLfParticipant)
                         classifiedTopoEvent match {
                           case hostingChange: PartyHostingChange =>
                             determineClassificationForLocalTopologyChange(
@@ -577,7 +579,7 @@ class RunningDigestProcessorImpl(
       traceContext: TraceContext
   ): (TopologyChangeTracker, Source[Classification, NotUsed]) = {
     ErrorUtil.requireArgument(
-      hostingChange.participant == thisLfParticipant,
+      hostingChange.participant === thisLfParticipant,
       s"Unexpected topology change for non-local participant at $offset: $hostingChange",
     )
     val isPartyBeingAdded = hostingChange match {
@@ -790,7 +792,7 @@ class RunningDigestProcessorImpl(
       .map { cp =>
         if (cp.checkpointType.isTickCheckpoint)
           tickSignaller.notify(Notification.All, cp.offsetInclusive)
-        else if (cp.checkpointType == CheckpointType.ReceivedCommitmentCheckpoint)
+        else if (cp.checkpointType === CheckpointType.ReceivedCommitmentCheckpoint)
           tickSignaller.notify(
             Notification
               .Keys(NonEmpty(Set, TickListener.TicksAndReceivedCommitmentCheckpointsListener)),
@@ -964,7 +966,7 @@ class RunningDigestProcessorImpl(
   )(implicit traceContext: TraceContext): Option[CheckpointType] =
     // Trusted bytes from the node's own topology store, so the limits in the context are never read.
     TopologyTransaction.fromTrustedByteString(
-      TopologyTransactionDeserializationContext(TopologyLimits.default)
+      TopologyTransactionDeserializationContext(TopologyLimitsView.default)
     )(event.payload) match {
       case Left(error) => ErrorUtil.invalidArgument(error.message)
       case Right(topoTx) =>
@@ -972,7 +974,7 @@ class RunningDigestProcessorImpl(
           case Some(syncParamState) =>
             // TODO(#33084): add check for affirmation interval, once it has been introduced
             Option.when(
-              currentSynchronizerParams.reconciliationInterval != syncParamState.mapping.parameters.reconciliationInterval
+              currentSynchronizerParams.reconciliationInterval =!= syncParamState.mapping.parameters.reconciliationInterval
             )(CheckpointType.ReconciliationIntervalBoundary)
           case None =>
             ErrorUtil.invalidArgument(

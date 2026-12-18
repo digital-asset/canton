@@ -11,7 +11,7 @@ import com.digitalasset.canton.admin.participant.v30 as participantV30
 import com.digitalasset.canton.admin.participant.v30.ConnectedSynchronizer.Health
 import com.digitalasset.canton.config.RequireTypes.Port
 import com.digitalasset.canton.health.admin.data.NodeStatus.multiline
-import com.digitalasset.canton.logging.pretty.Pretty
+import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrintingCompanion}
 import com.digitalasset.canton.serialization.ProtoConverter
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.topology.{ParticipantId, PhysicalSynchronizerId, UniqueIdentifier}
@@ -44,23 +44,25 @@ final case class ParticipantStatus(
       case (synchronizerId, submissionReady) if !submissionReady.unwrap => synchronizerId
     }
 
-  override protected def pretty: Pretty[ParticipantStatus] =
-    prettyOfString(_ =>
-      Seq(
-        s"Participant id: ${id.toProtoPrimitive}",
-        show"Uptime: $uptime",
-        s"Ports: ${portsString(ports)}",
-        s"Connected synchronizers: ${multiline(connectedHealthySynchronizers.map(_.toString))}",
-        s"Unhealthy synchronizers: ${multiline(connectedUnhealthySynchronizers.map(_.toString))}",
-        s"Active: $active",
-        s"Components: ${multiline(ComponentStatus.renderGrouped(components))}",
-        s"Version: $version",
-        s"Supported protocol version(s): ${supportedProtocolVersions.mkString(", ")}",
-      ).mkString(System.lineSeparator())
-    )
+  override def prettyCompanion: PrettyPrintingCompanion[ParticipantStatus] = ParticipantStatus
 }
 
-object ParticipantStatus {
+object ParticipantStatus extends PrettyPrintingCompanion[ParticipantStatus] {
+  override protected val pretty: Pretty[ParticipantStatus] =
+    prettyOfString(status =>
+      Seq(
+        s"Participant id: ${status.id.toProtoPrimitive}",
+        show"Uptime: ${status.uptime}",
+        s"Ports: ${portsString(status.ports)}",
+        s"Connected synchronizers: ${multiline(status.connectedHealthySynchronizers.map(_.toString))}",
+        s"Unhealthy synchronizers: ${multiline(status.connectedUnhealthySynchronizers.map(_.toString))}",
+        s"Active: ${status.active}",
+        s"Components: ${multiline(ComponentStatus.renderGrouped(status.components))}",
+        s"Version: ${status.version}",
+        s"Supported protocol version(s): ${status.supportedProtocolVersions.mkString(", ")}",
+      ).mkString(System.lineSeparator())
+    )
+
   final case class SubmissionReady(v: Boolean) {
     def unwrap: Boolean = v
   }

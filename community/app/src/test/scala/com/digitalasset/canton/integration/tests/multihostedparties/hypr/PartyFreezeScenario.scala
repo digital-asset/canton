@@ -85,7 +85,7 @@ import scala.jdk.CollectionConverters.*
   * no hosts on the synchronizer, so no request with the party as a stakeholder can be committed and
   * its contracts do not change.
   *
-  * The remote ACS read runs only on the dev protocol version so far. [[readRemoteAcs]] does it;
+  * The remote ACS read runs only on the protocol versions >= 38. [[readRemoteAcs]] does it;
   * [[readAcs]] stands in for it with the repair service, which needs database persistence.
   * [[importPartyAcs]] imports with the party ACS import, after which the target moves on its own;
   * [[importAcs]] imports with the repair service, for cases that move the target themselves.
@@ -544,7 +544,7 @@ final class PartyFreezeScenario private (
 
   /** The remote ACS read: `target` looks up the time as of which its freeze applies, and reads the
     * party's ACS from the source as of that time. Needs ACS replication and sequencer channels, and
-    * runs only on the dev protocol version so far.
+    * protocol version 38 or later.
     *
     * @param frozenAt
     *   t_F, the effective time of the target's freeze.
@@ -1176,6 +1176,20 @@ final class PartyFreezeScenario private (
               BaseTest.eventually() {
                 approversOfParty(responses.toMap) shouldBe respondingHosts.map(_.id).toSet
                 responses.keySet should contain(counterpartyParticipant.id)
+
+                // Wait until the send tracker store is empty so that we don't only know
+                // that the programmable sequencer has okay'ed sending the confirmation responses
+                // but that the sequencer tracker has observed their sequencing. This prevents
+                // timeouts on behalf of confirmation requests that we want to succeed by bumping
+                // the sim-clock only after successful confirmations.
+                respondingInTime.foreach(p =>
+                  p.testing.state_inspection.syncPersistentStateManager
+                    .get(synchronizerId)
+                    .value
+                    .sendTrackerStore
+                    .fetchPendingSends
+                    .map(p.id -> _) shouldBe Map.empty
+                )
               }
               // Their responses must be sequenced before the clock passes the deadline. While the
               // clock stands still, a participant counts the time it observed last as fresh, so

@@ -84,6 +84,6 @@ object TransactionValidator {
       limitConfig: LimitConfig,
   ): Set[Limit.Error] =
     defaultEnabledValidators.foldLeft(Set.empty[Limit.Error]) { case (results, validator) =>
-      validator(metadata, inputContracts, limitConfig).validate(transaction).toSet ++ results
+      validator(metadata, inputContracts, limitConfig).validate(transaction).toList.toSet ++ results
     }
 }

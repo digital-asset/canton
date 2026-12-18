@@ -4,6 +4,7 @@
 package com.digitalasset.canton.sequencing.client
 
 import cats.data.EitherT
+import cats.syntax.eq.*
 import com.digitalasset.canton.crypto.topology.TopologyStateHash
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
@@ -20,6 +21,7 @@ import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.PekkoUtil.syntax.*
 import com.digitalasset.canton.util.retry.NoExceptionRetryPolicy
 import com.digitalasset.canton.util.{ErrorUtil, retry}
+import com.digitalasset.canton.version.ProtocolVersion
 import org.apache.pekko.NotUsed
 import org.apache.pekko.stream.scaladsl.Source
 import org.slf4j.event.Level
@@ -55,6 +57,7 @@ class BftTopologyForInitDownloader(protected override val loggerFactory: NamedLo
       retryDelay: FiniteDuration,
       request: TopologyStateForInitRequest,
       acceptableSequencersO: Option[Set[SequencerId]],
+      protocolVersion: ProtocolVersion,
   )(implicit
       closeContext: CloseContext,
       ec: ExecutionContext,
@@ -88,11 +91,16 @@ class BftTopologyForInitDownloader(protected override val loggerFactory: NamedLo
       // the expected hash that was retrieved from the quorum of sequencers
       source.foldConcat(init = (TopologyStateHash.build(), 0 /* numTransactions */ ))(update = {
         case ((hashBuilder, numTransactions), transaction) =>
-          (hashBuilder.add(transaction), numTransactions + 1)
+          (
+            if (protocolVersion > ProtocolVersion.v38)
+              hashBuilder.addTransaction(transaction, protocolVersion)
+            else hashBuilder.addHash(transaction.hash),
+            numTransactions + 1,
+          )
       })(
         continue = { case (hashBuilder, numTransactions) =>
-          val computedHash = hashBuilder.finish().hash
-          if (computedHash == expectedBftHash.topologyStateHash) {
+          val computedHash = hashBuilder.finish()
+          if (computedHash === expectedBftHash.topologyStateHash) {
             logger.info(
               s"Successfully downloaded topology state of $numTransactions for init with hash matching expected $computedHash"
             )
@@ -135,6 +143,7 @@ object BftTopologyForInitDownloader {
         GenericStoredTopologyTransactions,
       ],
       acceptableSequencersO: Option[Set[SequencerId]],
+      protocolVersion: ProtocolVersion,
   )(implicit
       closeContext: CloseContext,
       ec: ExecutionContext,
@@ -177,10 +186,13 @@ object BftTopologyForInitDownloader {
                 downloadSnapshot(request, acceptableSequencersO).value.map {
                   case Right(topologyTransactions) =>
                     topologyTransactions.result.foreach { tx =>
-                      hashBuilder.add(tx).discard
+                      if (protocolVersion > ProtocolVersion.v38)
+                        hashBuilder.addTransaction(tx, protocolVersion).discard
+                      else
+                        hashBuilder.addHash(tx.hash).discard
                     }
-                    val computedHash = hashBuilder.finish().hash
-                    if (computedHash == expectedBftHash.topologyStateHash) {
+                    val computedHash = hashBuilder.finish()
+                    if (computedHash === expectedBftHash.topologyStateHash) {
                       logger.info(
                         s"Successfully downloaded topology state of ${topologyTransactions.result.size} for init with hash matching expected $computedHash"
                       )

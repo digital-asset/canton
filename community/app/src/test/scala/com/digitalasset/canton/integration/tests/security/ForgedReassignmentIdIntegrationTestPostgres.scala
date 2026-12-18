@@ -168,7 +168,7 @@ final class ForgedReassignmentIdIntegrationTestPostgres
       sourceSynchronizer = Source(daId),
       targetSynchronizer = Target(acmeId),
       pureCrypto = pureCrypto,
-      targetTimestamp = Target(environment.clock.now),
+      submitterTargetTimestamp = Target(environment.clock.now),
     )
 
     val tree = helpers.fullUnassignmentTree(

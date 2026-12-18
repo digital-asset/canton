@@ -13,12 +13,14 @@ import com.digitalasset.canton.logging.pretty.{
 }
 import com.digitalasset.canton.serialization.DeserializationError
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
+import com.digitalasset.canton.validation.ProtoValidation
 import com.digitalasset.canton.version.{
   HasVersionedMessageCompanion,
   HasVersionedMessageCompanionCommon,
   HasVersionedWrapper,
   ProtoVersion,
   ProtocolVersion,
+  ProtocolVersionValidation,
 }
 import com.google.protobuf.ByteString
 
@@ -59,6 +61,8 @@ object PasswordBasedEncrypted extends HasVersionedMessageCompanion[PasswordBased
   private def fromProtoV30(
       encryptedP: v30.PasswordBasedEncrypted
   ): ParsingResult[PasswordBasedEncrypted] =
+    // `AlwaysValidation` is used here because `PasswordBasedEncrypted` is only used for operator
+    // export/import (e.g., encrypted key files) and not in protocol messages gated by a synchronizer PV.
     for {
       symmetricKeyScheme <- SymmetricKeyScheme.fromProtoEnum(
         encryptedP.symmetricKeyScheme,
@@ -68,16 +72,28 @@ object PasswordBasedEncrypted extends HasVersionedMessageCompanion[PasswordBased
       // Validate that the salt has the expected length for the PBKDF scheme.
       // An empty or short salt defeats the purpose of password-based key derivation by
       // enabling precomputation attacks (rainbow tables) against the password.
+      saltBytes <- ProtoValidation.validateLength(
+        bytes = encryptedP.salt,
+        field = "salt",
+        pvv = ProtocolVersionValidation.AlwaysValidation,
+        maxLength = CryptoLimits.MaxSaltSizeBytes,
+      )
       salt <- SecureRandomness
-        .fromByteString(pbkdfScheme.defaultSaltLengthInBytes)(encryptedP.salt)
+        .fromByteString(pbkdfScheme.defaultSaltLengthInBytes)(saltBytes)
         .leftMap(err =>
           ProtoDeserializationError.InvariantViolation(
             None,
             s"Invalid salt for PBKDF scheme $pbkdfScheme: ${err.message}",
           )
         )
+      ciphertext <- ProtoValidation.validateLength(
+        bytes = encryptedP.ciphertext,
+        field = "ciphertext",
+        pvv = ProtocolVersionValidation.AlwaysValidation,
+        maxLength = CryptoLimits.MaxPasswordBasedCiphertextSizeBytes,
+      )
     } yield PasswordBasedEncrypted(
-      ciphertext = encryptedP.ciphertext,
+      ciphertext = ciphertext,
       symmetricKeyScheme = symmetricKeyScheme,
       pbkdfScheme = pbkdfScheme,
       salt = salt,
@@ -158,6 +174,7 @@ object PbkdfScheme {
     override def defaultSaltLengthInBytes: Int = 16
 
     override def experimental: Boolean = false
+    override def pqc: Boolean = false
 
     // Recommended parameters: https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#argon2id
     // NOTE: Do not change those parameters, instead add a new mode as a new PBKDF scheme

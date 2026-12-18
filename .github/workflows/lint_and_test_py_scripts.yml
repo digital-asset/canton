@@ -14,12 +14,18 @@ on:
       - 'release/*.py'
       # test_dispatch_nightly.py parses the real manifest.
       - 'release/supported-release-lines.txt'
+      # test_dispatch_nightly.py ties the full-nightly run title to the nightly workflow name.
+      - '.github/workflows/canton_nightly.yml'
       # The release/ tests assert against the real dependabot config, so a drift there
       # should re-run them.
       - '.github/dependabot.yml'
+      # test_group_test_reports.py runs the real report grouping step.
+      - '.github/actions/test/cleanup_test_job/action.yml'
       - '.github/workflows/lint_and_test_py_scripts.yml'
       # Re-run when the pinned toolchain changes, so a broken ruff/pytest env is caught here.
+      # The nixpkgs pin, and with it the ruff version, lives in nix/sources.json.
       - 'shell.nix'
+      - 'nix/sources.json'
 
 permissions:
   contents: read

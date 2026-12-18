@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.topology.client
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
@@ -259,7 +260,7 @@ class WriteThroughCacheTopologySnapshot(
       .result
       .view
       .collect {
-        case stored if stored.mapping.successorPsid == successorPsid =>
+        case stored if stored.mapping.successorPsid === successorPsid =>
           stored.mapping.sequencerId -> stored.transaction.transaction
       }
       .toMap
@@ -295,7 +296,7 @@ class WriteThroughCacheTopologySnapshot(
           .collect {
             case (owner, seq)
                 if owner.filterString.startsWith(filterOwner) &&
-                  filterOwnerType.forall(_ == owner.code) =>
+                  filterOwnerType.forall(_ === owner.code) =>
               val keys = KeyCollection(Seq(), Seq())
               val okm =
                 collectLatestMapping(

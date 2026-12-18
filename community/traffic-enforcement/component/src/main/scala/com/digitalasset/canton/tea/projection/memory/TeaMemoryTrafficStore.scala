@@ -12,37 +12,30 @@ import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.logging.{ErrorLoggingContext, NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.tea.TrafficEnforcementErrors.TrafficEnforcementError
+import com.digitalasset.canton.tea.projection.*
 import com.digitalasset.canton.tea.projection.memory.TeaMemoryTrafficStore.{
   BalanceKey,
   EventKey,
+  RoutingBudget,
   TrafficUpdateOutOfBoundException,
-}
-import com.digitalasset.canton.tea.projection.{
-  AccountState,
-  CompletionAccounting,
-  CompletionAccountingPolicy,
-  CompletionDecision,
-  CorrelationKey,
-  DeltaEvent,
-  EventId,
-  EventSource,
-  ProjectionEvent,
-  PruneCounts,
-  SubmissionCorrelation,
-  TeaTrafficStore,
-  TrafficDelta,
-  UnchargedCompletion,
 }
 import com.digitalasset.canton.tea.{AccountId, TrafficEnforcementErrors}
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.Mutex
 
+import java.util.UUID
 import scala.collection.immutable.VectorMap
 import scala.concurrent.{ExecutionContext, Future}
 
 object TeaMemoryTrafficStore {
   private final case class EventKey(eventSource: EventSource, eventId: EventId)
   private final case class BalanceKey(accountId: AccountId)
+  private final case class RoutingBudget(
+      accountId: AccountId,
+      remaining: Long,
+      createdAt: CantonTimestamp,
+      expiresAt: CantonTimestamp,
+  )
 
   /** Internal signal raised when applying a delta would drive a running total below zero. It is
     * caught and mapped to a
@@ -82,38 +75,159 @@ class TeaMemoryTrafficStore(override val loggerFactory: NamedLoggerFactory)(impl
   private val correlations =
     scala.collection.mutable.Map.empty[CorrelationKey, SubmissionCorrelation]
   private val uncharged = scala.collection.mutable.Map.empty[Long, UnchargedCompletion]
+  private val budgets = scala.collection.mutable.Map.empty[UUID, RoutingBudget]
   // A memory projection replays completions from the start after a restart.
   @SuppressWarnings(Array("org.wartremover.warts.Var"))
   private var lastAppliedCompletionOffset: Option[Long] = None
 
-  override def insertCorrelation(correlation: SubmissionCorrelation)(implicit
+  override def registerCorrelation(correlation: SubmissionCorrelation, check: ReservationCheck)(
+      implicit traceContext: TraceContext
+  ): EitherT[FutureUnlessShutdown, TrafficEnforcementError, Unit] =
+    EitherT.fromEither[FutureUnlessShutdown](lock.exclusive {
+      val stored = correlations.get(correlation.key)
+      if (stored.exists(_.registrationId == correlation.registrationId)) Right(())
+      else if (stored.isDefined) Left(correlation.key.conflictError)
+      else {
+        val refused = (check, correlation.account) match {
+          case (
+                checked: ReservationCheck.Checked,
+                CorrelationAccount.Account(accountId, reservation),
+              ) =>
+            val balance = balanceLocked(accountId)
+            val reserved = reservedLocked(accountId, correlation.insertedAt)
+            ReservationCheck
+              .refusal(
+                check = checked,
+                balance = balance,
+                reserved = reserved,
+                cost = reservation.cost,
+              )
+              .map(_.toError(accountId))
+          case _ => None
+        }
+        refused match {
+          case Some(error) => Left(error)
+          case None =>
+            correlations.update(correlation.key, correlation)
+            (check, correlation.account) match {
+              case (
+                    ReservationCheck.FromBudget(budgetId),
+                    CorrelationAccount.Account(accountId, reservation),
+                  ) =>
+                budgets
+                  .get(budgetId)
+                  .filter(budget =>
+                    budget.accountId == accountId && budget.expiresAt > correlation.insertedAt
+                  )
+                  .foreach { budget =>
+                    val moved = budget.remaining.min(reservation.cost.value)
+                    budgets.update(budgetId, budget.copy(remaining = budget.remaining - moved))
+                  }
+              case _ => ()
+            }
+            Right(())
+        }
+      }
+    })
+
+  private def balanceLocked(accountId: AccountId): Long =
+    balances.get(BalanceKey(accountId)).fold(0L)(_.balance)
+
+  override def createRoutingBudget(
+      budgetId: UUID,
+      accountId: AccountId,
+      amount: NonNegativeLong,
+      check: ReservationCheck.Checked,
+      createdAt: CantonTimestamp,
+      expiresAt: CantonTimestamp,
+  )(implicit
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, TrafficEnforcementError, Unit] =
     EitherT.fromEither[FutureUnlessShutdown](lock.exclusive {
-      if (correlations.contains(correlation.key)) Left(correlation.key.conflictError)
-      else {
-        correlations.update(correlation.key, correlation)
-        Right(())
-      }
+      if (budgets.get(budgetId).exists(_.accountId == accountId)) Right(())
+      else
+        ReservationCheck.refusal(
+          check,
+          balanceLocked(accountId),
+          reservedLocked(accountId, createdAt),
+          amount,
+        ) match {
+          case Some(refusal) => Left(refusal.toEstimateError(accountId))
+          case None =>
+            budgets
+              .getOrElseUpdate(
+                budgetId,
+                RoutingBudget(accountId, amount.value, createdAt, expiresAt),
+              )
+              .discard
+            Right(())
+        }
     })
+
+  override def deleteRoutingBudget(budgetId: UUID)(implicit
+      traceContext: TraceContext
+  ): EitherT[FutureUnlessShutdown, TrafficEnforcementError, Unit] =
+    EitherT.rightT(lock.exclusive(budgets.remove(budgetId).discard))
+
+  override def deleteAllRoutingBudgets()(implicit
+      traceContext: TraceContext
+  ): EitherT[FutureUnlessShutdown, TrafficEnforcementError, Int] =
+    EitherT.rightT(lock.exclusive {
+      val deleted = budgets.size
+      budgets.clear()
+      deleted
+    })
+
+  override def reservedAmounts(accounts: Set[AccountId], now: CantonTimestamp)(implicit
+      traceContext: TraceContext
+  ): EitherT[FutureUnlessShutdown, TrafficEnforcementError, Map[AccountId, NonNegativeLong]] =
+    EitherT.rightT(lock.exclusive {
+      accounts
+        .map(account => account -> NonNegativeLong.tryCreate(reservedLocked(account, now)))
+        .toMap
+    })
+
+  override def balanceAndReserved(accountId: AccountId, now: CantonTimestamp)(implicit
+      traceContext: TraceContext
+  ): EitherT[FutureUnlessShutdown, TrafficEnforcementError, (Long, NonNegativeLong)] =
+    EitherT.rightT(lock.exclusive {
+      (
+        balanceLocked(accountId),
+        NonNegativeLong.tryCreate(reservedLocked(accountId, now)),
+      )
+    })
+
+  private def reservedLocked(accountId: AccountId, now: CantonTimestamp): Long = {
+    val reservations = correlations.valuesIterator
+      .map(_.account)
+      .collect {
+        case CorrelationAccount.Account(`accountId`, reservation) if reservation.expiresAt > now =>
+          reservation.cost.value
+      }
+    val budgetAmounts = budgets.valuesIterator.collect {
+      case budget if budget.accountId == accountId && budget.expiresAt > now =>
+        budget.remaining
+    }
+    (reservations ++ budgetAmounts).sum
+  }
 
   override def lookupCorrelation(key: CorrelationKey)(implicit
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, TrafficEnforcementError, Option[SubmissionCorrelation]] =
     EitherT.rightT(lock.exclusive(correlations.get(key)))
 
-  override def deleteCorrelation(key: CorrelationKey, insertedAt: CantonTimestamp)(implicit
+  override def deleteCorrelation(key: CorrelationKey, registrationId: UUID)(implicit
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, TrafficEnforcementError, Unit] =
     EitherT.rightT(lock.exclusive {
-      if (correlations.get(key).exists(_.insertedAt == insertedAt))
+      if (correlations.get(key).exists(_.registrationId == registrationId))
         correlations.remove(key).discard
     })
 
   override def getBalance(accountId: AccountId)(implicit
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, TrafficEnforcementError, Option[AccountState]] =
-    EitherT.rightT(balances.get(BalanceKey(accountId)))
+    EitherT.rightT(lock.exclusive(balances.get(BalanceKey(accountId))))
 
   override def listBalances(
       accountIdPrefix: Option[String],
@@ -200,7 +314,9 @@ class TeaMemoryTrafficStore(override val loggerFactory: NamedLoggerFactory)(impl
             uncharged.getOrElseUpdate(completion.offset, completion).discard
           case CompletionDecision.NoEvent => ()
         }
-        correlation.foreach(c => correlations.remove(c.key).discard)
+        correlation
+          .filter(CompletionAccounting.removesCorrelation(event, _))
+          .foreach(c => correlations.remove(c.key).discard)
         lastAppliedCompletionOffset = Some(event.offset)
         Some(decision)
       }
@@ -282,10 +398,13 @@ class TeaMemoryTrafficStore(override val loggerFactory: NamedLoggerFactory)(impl
         uncharged.filterInPlace { case (_, completion) =>
           completion.timestamp > beforeInclusive
         }.discard
+        val budgetsBefore = budgets.size
+        budgets.filterInPlace { case (_, budget) => budget.createdAt > beforeInclusive }.discard
         PruneCounts(
           events = prunedEvents,
           correlations = correlationsBefore - correlations.size,
           unchargedCompletions = unchargedBefore - uncharged.size,
+          routingBudgets = budgetsBefore - budgets.size,
         )
       }
       FutureUnlessShutdown.pure[Either[TrafficEnforcementError, PruneCounts]](Right(prunedCounts))

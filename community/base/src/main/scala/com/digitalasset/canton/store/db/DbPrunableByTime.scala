@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.store.db
 
+import cats.syntax.eq.*
 import com.daml.nameof.NameOf.functionFullName
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
@@ -93,7 +94,7 @@ trait DbPrunableByTime[Idx] extends PrunableByTime {
     for {
       rowCount <- storage.update(query, "pruning status upsert")
       _ <-
-        if (logger.underlying.isDebugEnabled && rowCount != 1 && phase == PruningPhase.Started) {
+        if (logger.underlying.isDebugEnabled && rowCount =!= 1 && phase === PruningPhase.Started) {
           pruningStatus.map {
             case Some(previous) if previous.timestamp > timestamp =>
               logger.debug(

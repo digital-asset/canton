@@ -7,6 +7,8 @@ import com.digitalasset.daml.lf.data.Ref.*
 import com.digitalasset.daml.lf.data.{ImmArray, Struct}
 import com.digitalasset.daml.lf.language.Ast.*
 import com.digitalasset.daml.lf.language.{LanguageVersion, PackageInterface}
+import com.digitalasset.daml.lf.testing.parser.Implicits.SyntaxHelper
+import com.digitalasset.daml.lf.testing.parser.ParserParameters
 import org.scalatest.freespec.AnyFreeSpec
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.prop.TableDrivenPropertyChecks
@@ -63,6 +65,112 @@ class StackSafeTyping extends AnyFreeSpec with Matchers with TableDrivenProperty
           val tyA = TForall((a, KStar), makeAst(depth, TVar(a), recursionPoint))
           val tyB = TForall((b, KStar), makeAst(depth, TVar(b), recursionPoint))
           AlphaEquiv.alphaEquiv(tyA, tyB) shouldBe true
+        }
+      }
+    }
+  }
+
+  "type substitution (stack-safety)" - {
+
+    val a = Name.assertFromString("A")
+    val b = Name.assertFromString("B")
+    val c = Name.assertFromString("C")
+    val syn = Identifier.assertFromString("pkg:Mod:S")
+
+    val testCases =
+      Table[String, Type => Type](
+        ("name", "recursion-point"),
+        ("forall", forall),
+        ("arrowRight", arrowRight),
+        ("arrowLeft", arrowLeft),
+        ("struct1", struct1),
+        ("struct2", struct2),
+        ("synApp", x => TSynApp(syn, ImmArray(x))),
+      )
+
+    val depth = 10000
+    s"substitution into a type, (LARGE) depth = $depth" - {
+      forEvery(testCases) { (name: String, recursionPoint: Type => Type) =>
+        name in {
+          val typ = makeAst(depth, TVar(a), recursionPoint)
+          val expected = makeAst(depth, theType, recursionPoint)
+          AlphaEquiv.alphaEquiv(
+            TypeSubst.substitute(Map(a -> theType), typ),
+            expected,
+          ) shouldBe true
+        }
+      }
+    }
+
+    s"substitution of a type under a binder that needs renaming, (LARGE) depth = $depth" - {
+      forEvery(testCases) { (name: String, recursionPoint: Type => Type) =>
+        name in {
+          // the free B in the argument forces renaming the binder B
+          val arg = makeAst(depth, TVar(b), recursionPoint)
+          val result = TypeSubst.substitute(Map(a -> arg), TForall((b, KStar), TVar(a)))
+          AlphaEquiv.alphaEquiv(result, TForall((c, KStar), arg)) shouldBe true
+        }
+      }
+    }
+
+    s"renaming a binder over a body, (LARGE) depth = $depth" - {
+      forEvery(testCases) { (name: String, recursionPoint: Type => Type) =>
+        name in {
+          // the substituted B forces renaming the binder B, the fresh name avoids the body's vars
+          val body = makeAst(depth, TVar(a), recursionPoint)
+          val result = TypeSubst.substitute(Map(a -> TVar(b)), TForall((b, KStar), body))
+          val expected = TForall((c, KStar), makeAst(depth, TVar(b), recursionPoint))
+          AlphaEquiv.alphaEquiv(result, expected) shouldBe true
+        }
+      }
+    }
+  }
+
+  "synonym unfolding (stack-safety)" - {
+
+    implicit val parserParameters: ParserParameters[this.type] = ParserParameters.default
+
+    val pkgId = parserParameters.defaultPackageId
+    val pkg = p"""
+      metadata ( 'pkg' : '1.0.0' )
+      module Mod {
+        synonym D (a: *) = a -> a ;
+      }
+    """
+    val d = Identifier(pkgId, QualifiedName.assertFromString("Mod:D"))
+    // D (D ... (D Unit)), which fully expanded has 2^n leaves
+    def deepD(n: Int): Type = makeAst[Type](n, theType, x => TSynApp(d, ImmArray(x)))
+
+    def typecheck(expr: Expr): Option[ValidationError] = {
+      val env = Typing.Env(
+        languageVersion = LanguageVersion.defaultLfVersion,
+        pkgInterface = PackageInterface(Map(pkgId -> pkg)),
+        ctx = Context.None,
+      )
+      try {
+        val _: Type = env.typeOfTopExpr(expr)
+        None
+      } catch {
+        case e: ValidationError => Some(e)
+      }
+    }
+
+    val testCases = Table(
+      ("name", "depth"),
+      // shallow, but exponential when fully expanded
+      ("wide", 40),
+      ("deep", 10000),
+    )
+
+    "applying a function whose type is a synonym" - {
+      forEvery(testCases) { (name: String, depth: Int) =>
+        s"$name, depth = $depth" in {
+          val f = Name.assertFromString("f")
+          val y = Name.assertFromString("y")
+          // the type of y equals D^(depth - 1) only after unfolding one D
+          val yType = arrow(deepD(depth - 2), deepD(depth - 2))
+          val expr = EAbs((f, deepD(depth)), EAbs((y, yType), EApp(EVar(f), EVar(y))))
+          typecheck(expr) shouldBe None
         }
       }
     }

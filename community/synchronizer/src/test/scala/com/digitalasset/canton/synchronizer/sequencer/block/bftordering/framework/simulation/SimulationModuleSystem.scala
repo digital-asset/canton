@@ -8,6 +8,7 @@ import com.daml.metrics.api.MetricHandle.Timer
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging, TracedLogger}
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.bindings.p2p.grpc.P2PGrpcConnectionManager.PeerSender
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.bindings.p2p.grpc.P2PGrpcConnectionState
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.bindings.p2p.grpc.P2PGrpcNetworking.{
   P2PEndpoint,
@@ -33,6 +34,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   ModuleSystem,
   P2PAddress,
   P2PConnectionEventListener,
+  P2PConnectionSetupId,
   P2PNetworkManager,
   P2PNetworkRef,
   PureFun,
@@ -41,6 +43,7 @@ import com.digitalasset.canton.time.SimClock
 import com.digitalasset.canton.tracing.{HasTraceContext, TraceContext}
 import com.digitalasset.canton.util.HexString
 import com.digitalasset.nonempty.NonEmpty
+import org.mockito.Mockito.{mock, when}
 import org.scalatest.Assertions.fail
 
 import java.time.Instant
@@ -100,6 +103,55 @@ object SimulationModuleSystem {
             throw new IllegalArgumentException("Either BftNodeId or P2PEndpoint must be provided")
           )
       )
+      val simulationConnectionEventListener = new P2PConnectionEventListener {
+        override def getEndpointConfigurationGeneration(
+            p2pEndpointId: P2PEndpoint.Id
+        ): Option[java.util.UUID] =
+          p2pConnectionEventListener.getEndpointConfigurationGeneration(p2pEndpointId)
+
+        override def onSelfConnection(
+            p2pEndpointId: P2PEndpoint.Id,
+            generation: Option[java.util.UUID],
+        )(implicit traceContext: TraceContext): Unit =
+          p2pConnectionEventListener.onSelfConnection(p2pEndpointId, generation)
+
+        override def onConnect(
+            setupId: P2PConnectionSetupId,
+            maybeP2pEndpointId: Option[P2PEndpoint.Id],
+        )(implicit traceContext: TraceContext): Unit =
+          p2pConnectionEventListener.onConnect(setupId, maybeP2pEndpointId)
+
+        override def onDisconnect(
+            setupId: P2PConnectionSetupId,
+            p2pEndpointId: P2PEndpoint.Id,
+        )(implicit traceContext: TraceContext): Unit =
+          p2pConnectionEventListener.onDisconnect(setupId, p2pEndpointId)
+
+        override def onNodeDisconnect(setupId: P2PConnectionSetupId)(implicit
+            traceContext: TraceContext
+        ): Unit = p2pConnectionEventListener.onNodeDisconnect(setupId)
+
+        override def onNodeId(
+            bftNodeId: BftNodeId,
+            maybeP2PEndpoint: Option[P2PEndpoint],
+        )(implicit traceContext: TraceContext): Unit = {
+          p2PGrpcConnectionState.associateP2PEndpointIdToBftNodeId(
+            P2PAddress.NodeId(bftNodeId, maybeP2PEndpoint)
+          ) match {
+            case Right(()) => ()
+            case Left(error) =>
+              throw new IllegalStateException(s"Simulation connection association failed: $error")
+          }
+          // A simulated authentication callback represents a live transport sender.
+          if (!p2PGrpcConnectionState.hasSender(Right(bftNodeId))) {
+            val sender = mock(classOf[PeerSender])
+            when(sender.isOutgoingConnection).thenReturn(true)
+            p2PGrpcConnectionState.addSenderIfMissing(bftNodeId, sender)
+          }
+          p2pConnectionEventListener.onNodeId(bftNodeId, maybeP2PEndpoint)
+        }
+      }
+
       collector.addOpenConnection(
         node,
         maybeP2PEndpoint match {
@@ -111,13 +163,17 @@ object SimulationModuleSystem {
               s"Only plaintext endpoint are supported in simulation, found $other"
             )
         },
-        p2pConnectionEventListener,
+        simulationConnectionEventListener,
       )
       SimulationP2PNetworkRef[P2PMessageT](node, collector, timeouts, loggerFactory)
     }
 
     // We don't currently simulate explicit disconnections
-    override def shutdownOutgoingConnection(
+    override def shutdownConnection(
+        p2pEndpointId: P2PEndpoint.Id
+    )(implicit traceContext: TraceContext): Unit = ()
+
+    override def shutdownSelfConnection(
         p2pEndpointId: P2PEndpoint.Id
     )(implicit traceContext: TraceContext): Unit = ()
   }

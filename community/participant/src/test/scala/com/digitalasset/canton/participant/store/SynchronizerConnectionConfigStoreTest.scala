@@ -29,7 +29,10 @@ import com.digitalasset.canton.participant.store.SynchronizerConnectionConfigSto
   LsuTarget,
   MissingConfigForSynchronizer,
   NoActiveSynchronizer,
+  Status,
+  StatusTransition,
   SynchronizerIdAlreadyAdded,
+  UnexpectedSynchronizerStatus,
   UnknownAlias,
   UnknownPsid,
   allStatuses,
@@ -275,9 +278,15 @@ trait SynchronizerConnectionConfigStoreTest extends FailOnShutdown {
           assertions <- MonadUtil.sequentialTraverse(
             SynchronizerConnectionConfigStore.allStatuses
           ) { status =>
+            val currentStatus = sut.get(psid).value.status
             for {
               _ <- sut
-                .setStatus(daAlias, KnownPhysicalSynchronizerId(psid), status)
+                .setStatus(
+                  daAlias,
+                  KnownPhysicalSynchronizerId(psid),
+                  NonEmpty(Set, currentStatus),
+                  status,
+                )
                 .valueOrFail(s"set the status to $status")
 
               retrievedStatus = sut.get(psid).value.status
@@ -289,6 +298,351 @@ trait SynchronizerConnectionConfigStoreTest extends FailOnShutdown {
           _ <- sut
             .put(config, Active, KnownPhysicalSynchronizerId(psid), None)
             .valueOrFail("second store of config")
+        } yield succeed
+      }
+
+      "enforce expectedStatuses on setStatus (CAS)" in {
+        val psid1 = psid
+        val psid2 = psid.incrementSerial.value
+        val expectedSet = NonEmpty(Set, LsuTarget, Active)
+
+        for {
+          sut <- mk
+          _ <- sut
+            .put(config, LsuTarget, KnownPhysicalSynchronizerId(psid1), None)
+            .valueOrFail("put psid1 as LsuTarget")
+
+          // Mismatch: status is LsuTarget, caller expects Active -> rejected and unchanged
+          mismatch <- sut
+            .setStatus(
+              daAlias,
+              KnownPhysicalSynchronizerId(psid1),
+              NonEmpty(Set, Active: Status),
+              LsuSource,
+            )
+            .value
+          _ = mismatch shouldBe Left(
+            UnexpectedSynchronizerStatus(
+              daAlias,
+              KnownPhysicalSynchronizerId(psid1),
+              NonEmpty(Set, Active: Status),
+              LsuTarget,
+            )
+          )
+          _ = sut.get(psid1).value.status shouldBe LsuTarget
+
+          // Multi-status match: LsuTarget is in {LsuTarget, Active} -> succeeds
+          _ <- sut
+            .setStatus(
+              daAlias,
+              KnownPhysicalSynchronizerId(psid1),
+              expectedSet,
+              Active,
+            )
+            .valueOrFail("transition LsuTarget -> Active")
+          _ = sut.get(psid1).value.status shouldBe Active
+
+          // Idempotent no-op: already Active and Active is in {LsuTarget, Active} -> succeeds
+          _ <- sut
+            .setStatus(
+              daAlias,
+              KnownPhysicalSynchronizerId(psid1),
+              expectedSet,
+              Active,
+            )
+            .valueOrFail("idempotent Active -> Active")
+          _ = sut.get(psid1).value.status shouldBe Active
+
+          // Simulated TOCTOU race: after psid1 transitioned to Active, a stale caller expecting
+          // LsuTarget (e.g. a late upgrade cancellation) is rejected
+          staleTransition <- sut
+            .setStatus(
+              daAlias,
+              KnownPhysicalSynchronizerId(psid1),
+              NonEmpty(Set, LsuTarget: Status),
+              Inactive,
+            )
+            .value
+          _ = staleTransition shouldBe Left(
+            UnexpectedSynchronizerStatus(
+              daAlias,
+              KnownPhysicalSynchronizerId(psid1),
+              NonEmpty(Set, LsuTarget: Status),
+              Active,
+            )
+          )
+          _ = sut.get(psid1).value.status shouldBe Active
+
+          // Missing config still returns MissingConfigForSynchronizer
+          missing <- sut
+            .setStatus(
+              daAlias,
+              KnownPhysicalSynchronizerId(psid2),
+              NonEmpty(Set, LsuTarget: Status),
+              Active,
+            )
+            .value
+          _ = missing shouldBe Left(
+            MissingConfigForSynchronizer(
+              ConfigIdentifier.WithAlias(daAlias, KnownPhysicalSynchronizerId(psid2))
+            )
+          )
+
+          // AtMostOnePhysicalActive is still enforced when CAS check passes
+          _ <- sut
+            .put(getConfig(psid2), LsuTarget, KnownPhysicalSynchronizerId(psid2), None)
+            .valueOrFail("put psid2 as LsuTarget")
+          duplicateActive <- sut
+            .setStatus(
+              daAlias,
+              KnownPhysicalSynchronizerId(psid2),
+              NonEmpty(Set, LsuTarget: Status),
+              Active,
+            )
+            .value
+          _ = duplicateActive shouldBe Left(
+            AtMostOnePhysicalActive(
+              daAlias,
+              Set(KnownPhysicalSynchronizerId(psid1), KnownPhysicalSynchronizerId(psid2)),
+            )
+          )
+          _ = sut.get(psid2).value.status shouldBe LsuTarget
+        } yield succeed
+      }
+
+      "allow only one concurrent setStatus transition to win a CAS race" in {
+        val configuredPsid = KnownPhysicalSynchronizerId(psid)
+        val expectTarget = NonEmpty(Set, LsuTarget: Status)
+
+        for {
+          sut <- mk
+          _ <- sut
+            .put(config, LsuTarget, configuredPsid, None)
+            .valueOrFail("put psid as LsuTarget")
+
+          _ <- MonadUtil.sequentialTraverse(1 to 10) { i =>
+            val currentStatus = sut.get(psid).value.status
+            for {
+              // Reset to LsuTarget before each round
+              _ <- sut
+                .setStatus(daAlias, configuredPsid, NonEmpty(Set, currentStatus), LsuTarget)
+                .valueOrFail(s"reset to LsuTarget before round $i")
+
+              // Schedule both conflicting transitions concurrently on the ExecutionContext
+              // so even the synchronous InMemory store races across threads
+              activateF = FutureUnlessShutdown.unit.flatMap(_ =>
+                sut.setStatus(daAlias, configuredPsid, expectTarget, Active).value
+              )
+              deactivateF = FutureUnlessShutdown.unit.flatMap(_ =>
+                sut.setStatus(daAlias, configuredPsid, expectTarget, Inactive).value
+              )
+
+              activateRes <- activateF
+              deactivateRes <- deactivateF
+
+              // Verify in-memory cache and persisted DB state agree on the winner
+              cachedStatus = sut.get(psid).value.status
+              _ <- sut.refreshCache()
+              persistedStatus = sut.get(psid).value.status
+            } yield {
+              cachedStatus shouldBe persistedStatus
+              (activateRes, deactivateRes) match {
+                // Activation won: deactivation must fail and observe Active
+                case (Right(()), Left(err)) =>
+                  err shouldBe UnexpectedSynchronizerStatus(
+                    daAlias,
+                    configuredPsid,
+                    expectTarget,
+                    Active,
+                  )
+                  persistedStatus shouldBe Active
+                // Deactivation won: activation must fail and observe Inactive
+                case (Left(err), Right(())) =>
+                  err shouldBe UnexpectedSynchronizerStatus(
+                    daAlias,
+                    configuredPsid,
+                    expectTarget,
+                    Inactive,
+                  )
+                  persistedStatus shouldBe Inactive
+                case other =>
+                  fail(
+                    s"Expected exactly one transition to win the CAS race, got: $other (persistedStatus=$persistedStatus)"
+                  )
+              }
+            }
+          }
+        } yield succeed
+      }
+
+      "apply setStatuses atomically for paired LSU handovers" in {
+        val psid1 = psid
+        val psid2 = psid.incrementSerial.value
+        val psid3 = psid2.incrementSerial.value
+        val psid4 = psid3.incrementSerial.value
+        val cPsid1 = KnownPhysicalSynchronizerId(psid1)
+        val cPsid2 = KnownPhysicalSynchronizerId(psid2)
+        val cPsid3 = KnownPhysicalSynchronizerId(psid3)
+        val cPsid4 = KnownPhysicalSynchronizerId(psid4)
+
+        val expectSource = NonEmpty(Set, Active: Status, LsuSource)
+        val expectTarget = NonEmpty(Set, LsuTarget: Status, Active)
+
+        for {
+          sut <- mk
+          _ <- sut.put(config, Active, cPsid1, None).valueOrFail("put psid1 Active")
+          _ <- sut.put(getConfig(psid2), Inactive, cPsid2, None).valueOrFail("put psid2 Inactive")
+          _ <- sut.put(getConfig(psid3), LsuTarget, cPsid3, None).valueOrFail("put psid3 LsuTarget")
+
+          // 1. Atomic CAS rejection: psid2 is Inactive (cancelled/superseded), so the batch fails
+          // and psid1 MUST remain Active in both cache and DB.
+          casRejected <- sut
+            .setStatuses(
+              daAlias,
+              NonEmpty(
+                Seq,
+                StatusTransition(cPsid1, expectSource, LsuSource),
+                StatusTransition(cPsid2, expectTarget, Active),
+              ),
+            )
+            .value
+          _ = casRejected shouldBe Left(
+            UnexpectedSynchronizerStatus(daAlias, cPsid2, expectTarget, Inactive)
+          )
+          _ = sut.get(psid1).value.status shouldBe Active
+          _ = sut.get(psid2).value.status shouldBe Inactive
+          _ <- sut.refreshCache()
+          _ = sut.get(psid1).value.status shouldBe Active
+          _ = sut.get(psid2).value.status shouldBe Inactive
+
+          // 2. Atomic missing-config rejection: psid4 does not exist, so psid1 stays Active.
+          missingRejected <- sut
+            .setStatuses(
+              daAlias,
+              NonEmpty(
+                Seq,
+                StatusTransition(cPsid1, expectSource, LsuSource),
+                StatusTransition(cPsid4, expectTarget, Active),
+              ),
+            )
+            .value
+          _ = missingRejected shouldBe Left(
+            MissingConfigForSynchronizer(ConfigIdentifier.WithAlias(daAlias, cPsid4))
+          )
+          _ = sut.get(psid1).value.status shouldBe Active
+
+          // 3. Batch AtMostOnePhysicalActive: activating two configs without deactivating psid1
+          // is rejected without mutating any row.
+          doubleActive <- sut
+            .setStatuses(
+              daAlias,
+              NonEmpty(
+                Seq,
+                StatusTransition(cPsid2, NonEmpty(Set, Inactive: Status), Active),
+                StatusTransition(cPsid3, NonEmpty(Set, LsuTarget: Status), Active),
+              ),
+            )
+            .value
+          _ = doubleActive shouldBe Left(
+            AtMostOnePhysicalActive(daAlias, Set(cPsid1, cPsid2, cPsid3))
+          )
+          _ = sut.get(psid1).value.status shouldBe Active
+          _ = sut.get(psid2).value.status shouldBe Inactive
+          _ = sut.get(psid3).value.status shouldBe LsuTarget
+
+          // 4. Duplicate configuredPsid in a single batch is rejected immediately.
+          _ = an[IllegalArgumentException] should be thrownBy sut.setStatuses(
+            daAlias,
+            NonEmpty(
+              Seq,
+              StatusTransition(cPsid1, NonEmpty(Set, Active: Status), LsuSource),
+              StatusTransition(cPsid1, NonEmpty(Set, LsuSource: Status), Inactive),
+            ),
+          )
+
+          // 5. Happy-path atomic handover: psid1 Active -> LsuSource and psid3 LsuTarget -> Active.
+          _ <- sut
+            .setStatuses(
+              daAlias,
+              NonEmpty(
+                Seq,
+                StatusTransition(cPsid1, expectSource, LsuSource),
+                StatusTransition(cPsid3, expectTarget, Active),
+              ),
+            )
+            .valueOrFail("atomic LSU handover")
+          _ = sut.get(psid1).value.status shouldBe LsuSource
+          _ = sut.get(psid3).value.status shouldBe Active
+          _ = sut.getActive(daAlias).value.configuredPsid shouldBe cPsid3
+          _ <- sut.refreshCache()
+          _ = sut.get(psid1).value.status shouldBe LsuSource
+          _ = sut.get(psid3).value.status shouldBe Active
+
+          // 6. Idempotent retry: both configs are already in their target statuses -> no-op success.
+          _ <- sut
+            .setStatuses(
+              daAlias,
+              NonEmpty(
+                Seq,
+                StatusTransition(cPsid1, expectSource, LsuSource),
+                StatusTransition(cPsid3, expectTarget, Active),
+              ),
+            )
+            .valueOrFail("idempotent LSU handover retry")
+          _ = sut.get(psid1).value.status shouldBe LsuSource
+          _ = sut.get(psid3).value.status shouldBe Active
+        } yield succeed
+      }
+
+      "not let a concurrent no-op setStatus overwrite a newer status in the cache" in {
+        val configuredPsid = KnownPhysicalSynchronizerId(psid)
+        val expectTarget = NonEmpty(Set, LsuTarget: Status)
+
+        for {
+          sut <- mk
+          _ <- sut
+            .put(config, LsuTarget, configuredPsid, None)
+            .valueOrFail("put psid as LsuTarget")
+
+          _ <- MonadUtil.sequentialTraverse(1 to 10) { i =>
+            val currentStatus = sut.get(psid).value.status
+            for {
+              _ <- sut
+                .setStatus(daAlias, configuredPsid, NonEmpty(Set, currentStatus), LsuTarget)
+                .valueOrFail(s"reset to LsuTarget before round $i")
+
+              // Either noopF runs first (idempotent no-op) and activateF transitions to Active,
+              // or activateF wins first and noopF fails CAS. Either way, a stale no-op completion
+              // must never overwrite Active in the cache.
+              noopF = FutureUnlessShutdown.unit.flatMap(_ =>
+                sut.setStatus(daAlias, configuredPsid, expectTarget, LsuTarget).value
+              )
+              activateF = FutureUnlessShutdown.unit.flatMap(_ =>
+                sut.setStatus(daAlias, configuredPsid, expectTarget, Active).value
+              )
+
+              noopRes <- noopF
+              activateRes <- activateF
+
+              cachedStatus = sut.get(psid).value.status
+              _ <- sut.refreshCache()
+              persistedStatus = sut.get(psid).value.status
+            } yield {
+              activateRes shouldBe Right(())
+              noopRes match {
+                case Right(()) => succeed
+                case Left(err) =>
+                  err shouldBe UnexpectedSynchronizerStatus(
+                    daAlias,
+                    configuredPsid,
+                    expectTarget,
+                    Active,
+                  )
+              }
+              cachedStatus shouldBe Active
+              persistedStatus shouldBe Active
+            }
+          }
         } yield succeed
       }
 
@@ -1043,7 +1397,12 @@ trait SynchronizerConnectionConfigStoreTest extends FailOnShutdown {
             .value shouldBe NoActiveSynchronizer(daName)
 
           _ <- sut
-            .setStatus(daName, UnknownPhysicalSynchronizerId, Active)
+            .setStatus(
+              daName,
+              UnknownPhysicalSynchronizerId,
+              NonEmpty(Set, Inactive: Status),
+              Active,
+            )
             .valueOrFail("set active da Unknown")
           _ = sut
             .getActive(daName)
@@ -1055,7 +1414,12 @@ trait SynchronizerConnectionConfigStoreTest extends FailOnShutdown {
           )
 
           _ <- sut
-            .setStatus(daName, UnknownPhysicalSynchronizerId, Inactive)
+            .setStatus(
+              daName,
+              UnknownPhysicalSynchronizerId,
+              NonEmpty(Set, Active: Status),
+              Inactive,
+            )
             .valueOrFail("set inactive da Unknown")
 
           _ <- sut
@@ -1063,7 +1427,12 @@ trait SynchronizerConnectionConfigStoreTest extends FailOnShutdown {
             .valueOrFail("put daDev")
 
           setStatusError <- sut
-            .setStatus(daName, UnknownPhysicalSynchronizerId, Active)
+            .setStatus(
+              daName,
+              UnknownPhysicalSynchronizerId,
+              NonEmpty(Set, Inactive: Status),
+              Active,
+            )
             .swap
             .valueOrFail("set active da Unknown")
 
@@ -1116,7 +1485,12 @@ trait SynchronizerConnectionConfigStoreTest extends FailOnShutdown {
           daStableInactive = sut.getActiveAt(daId, CantonTimestamp.Epoch)
 
           _ <- sut
-            .setStatus(daName, KnownPhysicalSynchronizerId(daStable), Active)
+            .setStatus(
+              daName,
+              KnownPhysicalSynchronizerId(daStable),
+              NonEmpty(Set, Inactive: Status),
+              Active,
+            )
             .valueOrFail("set active da Unknown")
           daStableActive = sut
             .getActiveAt(daId, CantonTimestamp.Epoch)
@@ -1135,17 +1509,32 @@ trait SynchronizerConnectionConfigStoreTest extends FailOnShutdown {
           daAlphaNotActive2 = sut.getActiveAt(daId, predecessor1.upgradeTime.immediateSuccessor)
 
           _ <- sut
-            .setStatus(daName, KnownPhysicalSynchronizerId(daStable), LsuSource)
+            .setStatus(
+              daName,
+              KnownPhysicalSynchronizerId(daStable),
+              NonEmpty(Set, Active: Status),
+              LsuSource,
+            )
             .valueOrFail("set status stable source")
           daStableSource3 = sut.getActiveAt(daId, CantonTimestamp.Epoch).value
           daAlphaNotActive3 = sut.getActiveAt(daId, predecessor1.upgradeTime.immediateSuccessor)
 
           // Abort the LSU to daAlpha and try again with daAlpha1
           _ <- sut
-            .setStatus(daName, KnownPhysicalSynchronizerId(daAlpha), Inactive)
+            .setStatus(
+              daName,
+              KnownPhysicalSynchronizerId(daAlpha),
+              NonEmpty(Set, LsuTarget: Status),
+              Inactive,
+            )
             .valueOrFail("set status alpha inactive")
           _ <- sut
-            .setStatus(daName, KnownPhysicalSynchronizerId(daStable), Active)
+            .setStatus(
+              daName,
+              KnownPhysicalSynchronizerId(daStable),
+              NonEmpty(Set, LsuSource: Status),
+              Active,
+            )
             .valueOrFail("set status stable active again")
           daStableActive4 = sut.getActiveAt(daId, predecessor1.upgradeTime.plusSeconds(1)).value
           _ <- sut
@@ -1161,10 +1550,20 @@ trait SynchronizerConnectionConfigStoreTest extends FailOnShutdown {
           daAlpha1NotActive5 = sut.getActiveAt(daId, predecessor1a.upgradeTime.immediateSuccessor)
 
           _ <- sut
-            .setStatus(daName, KnownPhysicalSynchronizerId(daStable), LsuSource)
+            .setStatus(
+              daName,
+              KnownPhysicalSynchronizerId(daStable),
+              NonEmpty(Set, Active: Status),
+              LsuSource,
+            )
             .valueOrFail("set status stable source again")
           _ <- sut
-            .setStatus(daName, KnownPhysicalSynchronizerId(daAlpha1), Active)
+            .setStatus(
+              daName,
+              KnownPhysicalSynchronizerId(daAlpha1),
+              NonEmpty(Set, LsuTarget: Status),
+              Active,
+            )
             .valueOrFail("set status alpha1 active")
           daStableSource6 = sut.getActiveAt(daId, predecessor1a.upgradeTime).value
           daAlpha1Active6 = sut
@@ -1180,7 +1579,12 @@ trait SynchronizerConnectionConfigStoreTest extends FailOnShutdown {
             )
             .valueOrFail("put dev target")
           _ <- sut
-            .setStatus(daName, KnownPhysicalSynchronizerId(daAlpha1), LsuSource)
+            .setStatus(
+              daName,
+              KnownPhysicalSynchronizerId(daAlpha1),
+              NonEmpty(Set, Active: Status),
+              LsuSource,
+            )
             .valueOrFail("set status alpha1 source")
           daStableSource7 = sut.getActiveAt(daId, predecessor1a.upgradeTime).value
           daAlpha1Source7 = sut.getActiveAt(daId, predecessor2.upgradeTime).value
@@ -1199,7 +1603,12 @@ trait SynchronizerConnectionConfigStoreTest extends FailOnShutdown {
           daAlpha1Source8 = sut.getActiveAt(daId, predecessor2a.upgradeTime).value
           daDev1Target8 = sut.getActiveAt(daId, predecessor2a.upgradeTime.immediateSuccessor)
           _ <- sut
-            .setStatus(daName, KnownPhysicalSynchronizerId(daDev1), Active)
+            .setStatus(
+              daName,
+              KnownPhysicalSynchronizerId(daDev1),
+              NonEmpty(Set, LsuTarget: Status),
+              Active,
+            )
             .valueOrFail("set status dev1 active")
           daStableSource9 = sut.getActiveAt(daId, predecessor1a.upgradeTime).value
           daAlpha1Source9 = sut.getActiveAt(daId, predecessor2a.upgradeTime).value
@@ -1215,10 +1624,20 @@ trait SynchronizerConnectionConfigStoreTest extends FailOnShutdown {
             )
             .valueOrFail("put acme")
           _ <- sut
-            .setStatus(acmeName, KnownPhysicalSynchronizerId(acmeStable), Active)
+            .setStatus(
+              acmeName,
+              KnownPhysicalSynchronizerId(acmeStable),
+              NonEmpty(Set, HardMigratingTarget: Status),
+              Active,
+            )
             .valueOrFail("set status acme active")
           _ <- sut
-            .setStatus(daName, KnownPhysicalSynchronizerId(daDev1), HardMigratingSource)
+            .setStatus(
+              daName,
+              KnownPhysicalSynchronizerId(daDev1),
+              NonEmpty(Set, Active: Status),
+              HardMigratingSource,
+            )
             .valueOrFail("set status dev source")
           daStableSource10 = sut.getActiveAt(daId, predecessor1a.upgradeTime).value
           daAlpha1Source10 = sut.getActiveAt(daId, predecessor2a.upgradeTime).value
@@ -1226,7 +1645,12 @@ trait SynchronizerConnectionConfigStoreTest extends FailOnShutdown {
 
           // Once the hard domain migration is over, the migrated-off synchronizer is inactive
           _ <- sut
-            .setStatus(daName, KnownPhysicalSynchronizerId(daDev1), Inactive)
+            .setStatus(
+              daName,
+              KnownPhysicalSynchronizerId(daDev1),
+              NonEmpty(Set, HardMigratingSource: Status),
+              Inactive,
+            )
             .valueOrFail("set status dev inactive")
           daStableInactive11 = sut.getActiveAt(daId, predecessor1a.upgradeTime)
           daAlpha1Inactive11 = sut.getActiveAt(daId, predecessor2a.upgradeTime)

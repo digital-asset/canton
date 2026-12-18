@@ -3,7 +3,6 @@
 
 package com.digitalasset.canton.protocol.hash
 
-import com.daml.crypto.MessageDigestPrototype
 import com.digitalasset.canton.LfTimestamp
 import com.digitalasset.canton.crypto.HashAlgorithm.Sha256
 import com.digitalasset.canton.crypto.InteractiveSubmission.TransactionMetadataForHashing
@@ -14,6 +13,7 @@ import com.digitalasset.canton.protocol.hash.HashTracer.StringHashTracer
 import com.digitalasset.canton.topology.{SynchronizerId, UniqueIdentifier}
 import com.digitalasset.canton.version.HashingSchemeVersion
 import com.digitalasset.daml.lf.data.Ref.IdString
+import com.digitalasset.daml.lf.data.support.crypto.MessageDigestPrototype
 import com.digitalasset.daml.lf.data.{Bytes, Ref, Time}
 import com.digitalasset.daml.lf.transaction.{
   CreationTime,

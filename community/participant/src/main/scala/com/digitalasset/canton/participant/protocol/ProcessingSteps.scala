@@ -8,10 +8,11 @@ import cats.syntax.alternative.*
 import cats.syntax.either.*
 import com.digitalasset.canton.config.RequireTypes.NonNegativeLong
 import com.digitalasset.canton.crypto.{HashOps, Signature, SynchronizerSnapshotSyncCryptoApi}
+import com.digitalasset.canton.data.LightTransactionViewTree.ByCiphertextIdAndKey
 import com.digitalasset.canton.data.{
-  ByCiphertextId,
   CantonTimestamp,
   DeduplicationPeriod,
+  ViewPosition,
   ViewTree,
   ViewType,
 }
@@ -253,7 +254,7 @@ trait ProcessingSteps[
 
     /** The tracking data for the submission to be persisted. If the submission is not sequenced by
       * the max sequencing time, this data will be used to generate a timely rejection event via
-      * [[com.digitalasset.canton.participant.protocol.submission.SubmissionTrackingData.rejectionEvent]].
+      * [[com.digitalasset.canton.participant.protocol.submission.SubmissionTrackingData.unsequencedRejectionEvent]].
       */
     def submissionTimeoutTrackingData: SubmissionTrackingData
 
@@ -552,6 +553,7 @@ trait ProcessingSteps[
       engineController: EngineController,
       decisionTimeTickRequest: SynchronizerTimeTracker.TickRequest,
       publishUpdate: PublishUpdateViaRecordOrderPublisher[SequencedEventUpdate],
+      submissionTopologySnapshotO: Option[TopologySnapshot],
   )(implicit
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, RequestError, StorePendingDataAndSendResponseAndCreateTimeout]
@@ -597,10 +599,8 @@ trait ProcessingSteps[
 
   /** Phase 7, step 2:
     *
-    * @param event
-    *   The signed [[com.digitalasset.canton.sequencing.protocol.Deliver]] event containing the
-    *   confirmation result. It is ensured that the `event` contains exactly one
-    *   [[com.digitalasset.canton.protocol.messages.ConfirmationResultMessage]]
+    * @param resultTs
+    *   The timestamp of the Deliver event containing the confirmation result message
     * @param verdict
     *   The verdict that is contained in the `event`
     * @param pendingRequestData
@@ -613,7 +613,7 @@ trait ProcessingSteps[
     *   contracts from Phase 3 to be persisted to the contract store, and the event to be published
     */
   def getCommitSetAndContractsToBeStoredAndEventFactory(
-      event: WithOpeningErrors[AggregatedSignedContent[Deliver[Batch[DefaultOpenEnvelope]]]],
+      resultTs: CantonTimestamp,
       verdict: Verdict,
       pendingRequestData: requestType.PendingRequestData,
       pendingSubmissionDataO: Option[PendingSubmissionData],
@@ -662,13 +662,19 @@ trait ProcessingSteps[
 
 object ProcessingSteps {
 
-  /** Contains a decrypted view, its recipients, and any associated reference (i.e. ciphertext ID)
-    * and signature.
+  /** Contains a decrypted view, its recipients, and any associated reference (i.e. ciphertext ID
+    * and the key used to decrypt it) and signature.
+    *
+    * @param validOnlyBelowO
+    *   set by the recipients check (PV`transparency`+): if defined, the recipients of this copy are
+    *   wrong at this (strict ancestor) position, so the copy may only be used to rebuild views
+    *   strictly below it.
     */
   final case class DecryptedViewData[View <: ViewTree](
       view: WithRecipients[View],
-      ciphertextIdO: Option[ByCiphertextId],
+      referenceO: Option[ByCiphertextIdAndKey],
       signatureO: Option[Signature],
+      validOnlyBelow: ViewPosition = ViewPosition.root,
   )
 
   def getAssignmentExclusivity(

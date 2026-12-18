@@ -8,6 +8,7 @@ import com.daml.nameof.NameOf.functionFullName
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.discard.Implicits.DiscardOps
+import com.digitalasset.canton.error.FatalError
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.lifecycle.{FlagCloseable, FutureUnlessShutdown, HasCloseContext}
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
@@ -42,7 +43,7 @@ class SubscriptionPool[Subscription <: ManagedSubscription](
     maxSubscriptionsPerMember: PositiveInt,
     override protected val timeouts: ProcessingTimeout,
     protected val loggerFactory: NamedLoggerFactory,
-)(implicit executionContext: ExecutionContext)
+)(implicit executionContext: ExecutionContext, traceContext: TraceContext)
     extends FlagCloseable
     with HasCloseContext
     with NamedLogging {
@@ -54,6 +55,54 @@ class SubscriptionPool[Subscription <: ManagedSubscription](
   subscribersGauge.updateValue(0)
 
   def activeSubscriptions(): Seq[Subscription] = pool.values.flatten.toSeq
+
+  private val cleanupInterval = java.time.Duration.ofMinutes(1)
+  logger.info(s"Periodic subscription expiration cleanup interval set to $cleanupInterval")(
+    traceContext
+  )
+
+  // Kick off the background loop when the pool is created
+  startPeriodicCleanup()(traceContext)
+
+  private def startPeriodicCleanup()(implicit traceContext: TraceContext): Unit = {
+    def run(): Unit = synchronizeWithClosingSync(functionFullName) {
+      val now = clock.now
+
+      try {
+        // Sweep the pool for expired subscriptions
+        pool.foreach { case (member, subscriptions) =>
+          subscriptions.foreach { subscription =>
+            if (subscription.expireAt.exists(_ <= now)) {
+              removeSubscription(member, subscription).foreach { sub =>
+                logger.debug(s"Expiring subscription for $member")
+                FutureUtil.doNotAwait(
+                  shutdownSubscription(
+                    member,
+                    sub,
+                    transientReason = Some(ServerSubscriptionCloseReason.TokenExpired),
+                  ),
+                  s"expiring subscriptions for $member",
+                )
+              }
+            }
+          }
+        }
+        startPeriodicCleanup()(traceContext)
+      } catch {
+        case NonFatal(e) =>
+          val msg = s"Background subscription expiration sweep failed at $now. Error: $e"
+          FatalError.exitOnFatalError(msg, e, logger)
+      }
+    }.onShutdown(())
+
+    clock
+      .scheduleAfter(
+        _ => run(),
+        s"${getClass.getName}: periodic subscription expiration cleanup",
+        cleanupInterval,
+      )
+      .discard
+  }
 
   /** Create a subscription and register in the pool.
     * @param createSubscription
@@ -120,31 +169,7 @@ class SubscriptionPool[Subscription <: ManagedSubscription](
               )
             }
           }
-
           subscription.onClosed(() => removeSubscription(member, subscription).discard)
-
-          // schedule expiring the subscription
-          // this could potentially happen immediately if the expiration has already passed
-          subscription.expireAt.foreach(ts =>
-            clock.scheduleAtCancelledOnShutdown(
-              _ => {
-                // if the subscription still exists, it will be returned here
-                removeSubscription(member, subscription).foreach { subscription =>
-                  logger.debug(s"Expiring subscription for $member")
-                  FutureUtil.doNotAwait(
-                    shutdownSubscription(
-                      member,
-                      subscription,
-                      transientReason = Some(ServerSubscriptionCloseReason.TokenExpired),
-                    ),
-                    s"expiring subscriptions for $member",
-                  )
-                }
-              },
-              s"${getClass.getName}: creating subscription pool",
-              ts,
-            )
-          )
         }
         subscription
       })
@@ -222,7 +247,7 @@ class SubscriptionPool[Subscription <: ManagedSubscription](
     val isRemoved = lock.exclusive {
       pool.get(member) match {
         case Some(subscriptions) =>
-          val (removed, remaining) = subscriptions.partition(_ == subscription)
+          val (removed, remaining) = subscriptions.partition(_ eq subscription)
           if (remaining.isEmpty) {
             subscribersGauge.updateValue(_ - 1)
             pool.remove(member).discard

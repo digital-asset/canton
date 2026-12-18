@@ -3,18 +3,20 @@
 
 package com.digitalasset.canton.health
 
+import cats.syntax.eq.*
+
 import HealthChecks.*
 
 class HealthChecks(components: Components) {
   def this(components: Component*) = this(components.toMap)
 
   def hasComponent(componentName: ComponentName): Boolean =
-    components.exists(_._1 == componentName)
+    components.exists(_._1 === componentName)
 
   def isHealthy(componentName: Option[ComponentName]): Boolean =
     componentName match {
-      case None => components.values.forall(_.currentHealth() == Healthy)
-      case Some(name) => components(name).currentHealth() == Healthy
+      case None => components.values.forall(_.currentHealth() === Healthy)
+      case Some(name) => components(name).currentHealth() === Healthy
     }
 
   def +(component: Component) =

@@ -5,8 +5,8 @@ package com.digitalasset.canton.ledger.participant.state.index
 
 import com.daml.ledger.api.v2.state_service.GetActiveContractsResponse
 import com.digitalasset.canton.data.Offset
-import com.digitalasset.canton.ledger.api.EventFormat
 import com.digitalasset.canton.ledger.api.messages.state.AcsRangeInfo
+import com.digitalasset.canton.ledger.api.{EventFormat, TemplatePartyFilter}
 import com.digitalasset.canton.ledger.participant.state.InternalIndexService
 import com.digitalasset.canton.logging.LoggingContextWithTrace
 import com.digitalasset.canton.platform.config.ActiveContractsServiceStreamsConfigOverrides
@@ -22,7 +22,7 @@ import org.apache.pekko.stream.scaladsl.Source
 trait IndexActiveContractsService {
 
   def getActiveContracts(
-      eventFormat: EventFormat,
+      eventFormat: EventFormat[TemplatePartyFilter],
       activeAt: Option[Offset],
       rangeInfo: AcsRangeInfo,
       configOverrides: Option[ActiveContractsServiceStreamsConfigOverrides],

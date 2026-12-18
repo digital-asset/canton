@@ -14,7 +14,6 @@ import com.digitalasset.canton.health.{
 import com.digitalasset.canton.lifecycle.{FlagCloseable, HasRunOnClosing, OnShutdownRunner}
 import com.digitalasset.canton.logging.pretty.{
   Pretty,
-  PrettyPrinting,
   PrettyPrintingCompanion,
   PrettyPrintingFromCompanion,
 }
@@ -173,7 +172,7 @@ object InternalSequencerConnection {
       extends ToComponentHealthState
       with Product
       with Serializable
-      with PrettyPrinting {
+      with PrettyPrintingFromCompanion {
     final def isFatal: Boolean = this match {
       case SequencerConnectionState.Fatal(_) => true
       case _ => false
@@ -184,59 +183,92 @@ object InternalSequencerConnection {
 
     /** Initial state of the sequencer connection after creation. */
     case object Initial extends SequencerConnectionState {
-      override protected def pretty: Pretty[Initial.type] = prettyOfObject[Initial.type]
+      override def prettyCompanion: PrettyPrintingCompanion[Initial.type] =
+        InitialPrettyPrintingCompanion
       override def toComponentHealthState: ComponentHealthState =
         ComponentHealthState.failed("Not initialized")
     }
 
+    private object InitialPrettyPrintingCompanion extends PrettyPrintingCompanion[Initial.type] {
+      override protected val pretty: Pretty[Initial.type] = prettyOfObject[Initial.type]
+    }
+
     /** The sequencer connection is starting. */
     case object Starting extends SequencerConnectionState {
-      override protected def pretty: Pretty[Starting.type] = prettyOfObject[Starting.type]
+      override def prettyCompanion: PrettyPrintingCompanion[Starting.type] =
+        StartingPrettyPrintingCompanion
       override def toComponentHealthState: ComponentHealthState =
         ComponentHealthState.failed("Starting")
     }
 
+    private object StartingPrettyPrintingCompanion extends PrettyPrintingCompanion[Starting.type] {
+      override protected val pretty: Pretty[Starting.type] = prettyOfObject[Starting.type]
+    }
+
     /** The sequencer connection has started, but has not yet been validated. */
     case object Started extends SequencerConnectionState {
-      override protected def pretty: Pretty[Started.type] = prettyOfObject[Started.type]
+      override def prettyCompanion: PrettyPrintingCompanion[Started.type] =
+        StartedPrettyPrintingCompanion
       override def toComponentHealthState: ComponentHealthState =
         ComponentHealthState.failed("Validation in progress")
     }
 
+    private object StartedPrettyPrintingCompanion extends PrettyPrintingCompanion[Started.type] {
+      override protected val pretty: Pretty[Started.type] = prettyOfObject[Started.type]
+    }
+
     /** The sequencer connection has been validated. */
     case object Validated extends SequencerConnectionState {
-      override protected def pretty: Pretty[Validated.type] = prettyOfObject[Validated.type]
+      override def prettyCompanion: PrettyPrintingCompanion[Validated.type] =
+        ValidatedPrettyPrintingCompanion
       override def toComponentHealthState: ComponentHealthState = ComponentHealthState.Ok()
+    }
+
+    private object ValidatedPrettyPrintingCompanion
+        extends PrettyPrintingCompanion[Validated.type] {
+      override protected val pretty: Pretty[Validated.type] = prettyOfObject[Validated.type]
     }
 
     /** The sequencer connection is stopping. */
     final case class Stopping(descriptionO: Option[String] = None)
         extends SequencerConnectionState {
-      override protected def pretty: Pretty[Stopping] = prettyOfClass(
-        unnamedParamIfDefined(_.descriptionO.map(_.unquoted))
-      )
+      override def prettyCompanion: PrettyPrintingCompanion[Stopping] = Stopping
       override def toComponentHealthState: ComponentHealthState =
         ComponentHealthState.Failed(UnhealthyState(descriptionO))
+    }
+
+    object Stopping extends PrettyPrintingCompanion[Stopping] {
+      override protected val pretty: Pretty[Stopping] = prettyOfClass(
+        unnamedParamIfDefined(_.descriptionO.map(_.unquoted))
+      )
     }
 
     /** The sequencer connection has either not been started yet, or has stopped for a non-fatal
       * reason. (Re)starting it will possibly bring it back up.
       */
     final case class Stopped(descriptionO: Option[String] = None) extends SequencerConnectionState {
-      override protected def pretty: Pretty[Stopped] = prettyOfClass(
-        unnamedParamIfDefined(_.descriptionO.map(_.unquoted))
-      )
+      override def prettyCompanion: PrettyPrintingCompanion[Stopped] = Stopped
       override def toComponentHealthState: ComponentHealthState =
         ComponentHealthState.Failed(UnhealthyState(descriptionO))
     }
 
-    /** The sequencer connection has stopped for a fatal reason. It should not be restarted. */
-    final case class Fatal(descriptionO: Option[String] = None) extends SequencerConnectionState {
-      override protected def pretty: Pretty[Fatal] = prettyOfClass(
+    object Stopped extends PrettyPrintingCompanion[Stopped] {
+      override protected val pretty: Pretty[Stopped] = prettyOfClass(
         unnamedParamIfDefined(_.descriptionO.map(_.unquoted))
       )
+    }
+
+    /** The sequencer connection has stopped for a fatal reason. It should not be restarted. */
+    final case class Fatal(descriptionO: Option[String] = None) extends SequencerConnectionState {
+      override def prettyCompanion: PrettyPrintingCompanion[Fatal] = Fatal
       override def toComponentHealthState: ComponentHealthState =
         ComponentHealthState.Fatal(UnhealthyState(descriptionO))
+    }
+
+    object Fatal extends PrettyPrintingCompanion[Fatal] {
+      override protected val pretty: Pretty[Fatal] = prettyOfClass(
+        unnamedParamIfDefined(_.descriptionO.map(_.unquoted))
+      )
     }
   }
 

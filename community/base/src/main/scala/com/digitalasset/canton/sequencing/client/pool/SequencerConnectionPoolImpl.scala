@@ -3,8 +3,10 @@
 
 package com.digitalasset.canton.sequencing.client.pool
 
+import cats.Eq
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.functorFilter.*
 import com.daml.grpc.adapter.ExecutionSequencerFactory
 import com.daml.metrics.api.MetricsContext
@@ -32,7 +34,7 @@ import com.digitalasset.canton.sequencing.client.pool.SequencerConnectionPool.{
   SequencerConnectionPoolError,
   SequencerConnectionPoolHealth,
 }
-import com.digitalasset.canton.sequencing.client.pool.SequencerPenalties.Penalty
+import com.digitalasset.canton.sequencing.client.pool.SequencerPenalties.PenaltyKind
 import com.digitalasset.canton.time.{Clock, NonNegativeFiniteDuration, WallClock}
 import com.digitalasset.canton.topology.{Member, PhysicalSynchronizerId, SequencerId}
 import com.digitalasset.canton.tracing.{TraceContext, TracingConfig}
@@ -207,7 +209,7 @@ class SequencerConnectionPoolImpl private[sequencing] (
     }
 
     FutureUnlessShutdownUtil.doNotAwaitUnlessShutdown(
-      wallClock.scheduleAfterCancelledOnShutdown(
+      wallClock.scheduleAfter(
         _ => signalTimeout(),
         s"${getClass.getName}: setup timeout",
         initializationTimeout.asJavaApproximation,
@@ -235,7 +237,7 @@ class SequencerConnectionPoolImpl private[sequencing] (
       }
 
     FutureUnlessShutdownUtil.doNotAwaitUnlessShutdown(
-      wallClock.scheduleAfterCancelledOnShutdown(
+      wallClock.scheduleAfter(
         _ => decayPenalties(),
         s"${getClass.getName}: penalty decay",
         config.sequencerConnectionPenaltyConfig.decayInterval.duration,
@@ -463,7 +465,7 @@ class SequencerConnectionPoolImpl private[sequencing] (
         )
         FutureUnlessShutdownUtil.doNotAwaitUnlessShutdown(
           wallClock
-            .scheduleAfterCancelledOnShutdown(
+            .scheduleAfter(
               _ => restart(),
               s"${getClass.getName}: scheduling restart",
               delay.duration,
@@ -548,7 +550,7 @@ class SequencerConnectionPoolImpl private[sequencing] (
       for {
         _ <- newConfig.validate
         _ <- Either.cond(
-          newConfig.expectedPsidO == currentConfig.expectedPsidO,
+          newConfig.expectedPsidO === currentConfig.expectedPsidO,
           (),
           SequencerConnectionPoolError.InvalidConfigurationError(
             "The expected physical synchronizer ID can only be changed during a node restart."
@@ -681,7 +683,7 @@ class SequencerConnectionPoolImpl private[sequencing] (
             val attributes = checked(connection.tryAttributes)
             val bootstrapInfoFromConnection = BootstrapInfo.fromAttributes(attributes)
 
-            if (bootstrapInfoFromConnection == bootstrapInfo) {
+            if (bootstrapInfoFromConnection === bootstrapInfo) {
               addConnectionToPool(connection, attributes.sequencerId, attributes.staticParameters)
             } else {
               invalidBootstrap(connection, bootstrapInfo, bootstrapInfoFromConnection)
@@ -725,7 +727,7 @@ class SequencerConnectionPoolImpl private[sequencing] (
 
         bootstrapCell.get match {
           case None =>
-            if (currentConfig.expectedPsidO.forall(_ == attributes.physicalSynchronizerId)) {
+            if (currentConfig.expectedPsidO.forall(_ === attributes.physicalSynchronizerId)) {
               markValidated(connection)
               getBootstrapIfThresholdReached(currentConfig.trustThreshold)
                 .valueOr(ErrorUtil.invalidState(_)) // We cannot reach the threshold multiple times
@@ -779,10 +781,14 @@ class SequencerConnectionPoolImpl private[sequencing] (
           synchronizerCrypto,
           clock,
           penaltyModifier = new SequencerPenaltyModifier {
-            override def increase(amount: Penalty, reason: String)(implicit
+            override def increase(kind: PenaltyKind, reason: String)(implicit
                 traceContext: TraceContext
             ): Unit =
-              penalties.increase(sequencerId, amount, reason)
+              penalties.increase(
+                sequencerId,
+                config.sequencerConnectionPenaltyConfig.penaltyValues.penalty(kind),
+                reason,
+              )
           },
         )
         .map { userConnection =>
@@ -790,7 +796,7 @@ class SequencerConnectionPoolImpl private[sequencing] (
             .updateWith(sequencerId) {
               case None => Some(NonEmpty.mk(Seq, userConnection))
               // Match on config
-              case Some(current) if current.exists(_.config == connection.config) =>
+              case Some(current) if current.exists(_.config === connection.config) =>
                 // Can happen if a connection is poked several times with the 'validated' state
                 logger.debug(
                   s"Connection ${connection.name} is already present in the pool for $sequencerId"
@@ -834,10 +840,10 @@ class SequencerConnectionPoolImpl private[sequencing] (
           pool
             .updateWith(sequencerId) {
               // Match on config
-              case Some(current) if current.exists(_.config == connection.config) =>
+              case Some(current) if current.exists(_.config === connection.config) =>
                 logger.debug(s"Removing ${connection.name} from the pool")
                 actionIfPresent
-                val newList = current.filter(_.config != connection.config)
+                val newList = current.filter(_.config =!= connection.config)
                 NonEmpty.from(newList)
               case None => None
               case Some(current) => Some(current)
@@ -973,6 +979,8 @@ object SequencerConnectionPoolImpl {
   )
 
   private object BootstrapInfo {
+    implicit val eqBootstrapInfo: Eq[BootstrapInfo] = Eq.fromUniversalEquals
+
     def fromAttributes(attributes: ConnectionAttributes): BootstrapInfo =
       BootstrapInfo(attributes.physicalSynchronizerId, attributes.staticParameters)
   }

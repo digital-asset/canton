@@ -5,6 +5,7 @@ package com.digitalasset.canton.topology.store.db
 
 import cats.data.{EitherT, OptionT}
 import cats.syntax.apply.*
+import cats.syntax.eq.*
 import cats.syntax.foldable.*
 import cats.syntax.option.*
 import cats.syntax.traverse.*
@@ -152,7 +153,7 @@ class DbTopologyStore[+StoreId <: TopologyStoreId](
         FutureUnlessShutdown.pure(Seq.empty)
 
       case Some(neHashes) =>
-        logger.debug(s"Querying transactions for tx hashes ${LoggerUtil.limitForLogging(neHashes)}")
+        logger.trace(s"Querying transactions for tx hashes ${LoggerUtil.limitForLogging(neHashes)}")
 
         MonadUtil.batchedSequentialTraverseNE(
           parallelism = batchingConfig.parallelism,
@@ -175,7 +176,7 @@ class DbTopologyStore[+StoreId <: TopologyStoreId](
   )(implicit
       traceContext: TraceContext
   ): FutureUnlessShutdown[Seq[GenericSignedTopologyTransaction]] = {
-    logger.debug(
+    logger.trace(
       s"Querying transactions for mapping hashes ${LoggerUtil.limitForLogging(hashes)} as of $asOfExclusive"
     )
 
@@ -234,8 +235,7 @@ class DbTopologyStore[+StoreId <: TopologyStoreId](
     val queries =
       DBIOUtil
         .batchedSequentialTraverse(batchingConfig.maxTopologyUpdateBatchSize)(removes.toSeq) {
-          case (bulkIdx, items) =>
-            logger.debug(s"Processing removal batch $bulkIdx")
+          case (_, items) =>
             removalSql(items.map { case (mappingHash, (serialO, txHashes)) =>
               removalForMapping(mappingHash, serialO, txHashes).toActionBuilder
             })
@@ -243,16 +243,12 @@ class DbTopologyStore[+StoreId <: TopologyStoreId](
         .flatMap { _ =>
           DBIOUtil.batchedSequentialTraverse(batchingConfig.maxTopologyUpdateBatchSize)(
             additions.zipWithIndex
-          ) { case (bulkIdx, items) =>
-            logger.debug(s"Processing addition batch $bulkIdx")
+          ) { case (_, items) =>
             insertSignedTransaction[(GenericValidatedTopologyTransaction, Int)] {
               case (vtx, batchIdx) =>
                 val validUntil = Option.when(
                   vtx.rejectionReason.nonEmpty || vtx.expireImmediately
                 )(effective)
-                TopologyMapping.loggerDebug(vtx.transaction.mapping.code)(
-                  s"Adding as batch $effective / $validUntil ${vtx.transaction}"
-                )
                 TransactionEntry(
                   sequenced,
                   effective,
@@ -282,8 +278,8 @@ class DbTopologyStore[+StoreId <: TopologyStoreId](
       initialSnapshot.result.foldLeft((CantonTimestamp.MinValue, -1, Seq.empty[TxWithIdx])) {
         case ((lastValidFrom, batchIdx, acc), next) =>
           val newBatchIdx =
-            if (next.validFrom.value > lastValidFrom || batchIdx == -1) 0
-            else if (next.validFrom.value == lastValidFrom) batchIdx + 1
+            if (next.validFrom.value > lastValidFrom || batchIdx === -1) 0
+            else if (next.validFrom.value === lastValidFrom) batchIdx + 1
             else
               throw new IllegalStateException(
                 s"Topology snapshot is unordered. Previous valid from is $lastValidFrom but next tx is $next"
@@ -300,8 +296,7 @@ class DbTopologyStore[+StoreId <: TopologyStoreId](
 
     val updates =
       DBIOUtil.batchedSequentialTraverse(batchingConfig.maxTopologyWriteBatchSize)(prepared) {
-        case (bidx, elems) =>
-          logger.debug(s"Bulk inserting batch $bidx")
+        case (_, elems) =>
           DbStorage.bulkOperation_(
             statementSql,
             elems,
@@ -356,7 +351,7 @@ class DbTopologyStore[+StoreId <: TopologyStoreId](
     val sourcePsid = sourceStore.storeId.psid
     for {
       _ <- ErrorUtil.requireArgumentAsyncShutdown(
-        predecessor.exists(_.psid == sourcePsid),
+        predecessor.exists(_.psid === sourcePsid),
         s"source synchronizer [$sourcePsid] does not match the configured predecessor [${predecessor
             .map(_.psid)}] of the target synchronizer [$targetPsid]",
       )
@@ -506,7 +501,7 @@ class DbTopologyStore[+StoreId <: TopologyStoreId](
   )(implicit
       traceContext: TraceContext
   ): FutureUnlessShutdown[StoredTopologyTransactions[TopologyChangeOp, TopologyMapping]] = {
-    logger.debug(
+    logger.trace(
       s"Inspecting store for types=$types, filter=$idFilter, time=$timeQuery, recentTimestamp=$asOfExclusiveO"
     )
 
@@ -544,7 +539,7 @@ class DbTopologyStore[+StoreId <: TopologyStoreId](
       filterParticipant: String,
       limit: Int,
   )(implicit traceContext: TraceContext): FutureUnlessShutdown[Set[PartyId]] = {
-    logger.debug(
+    logger.trace(
       s"Inspecting known parties at t=$asOfExclusive with filterParty=$filterParty and filterParticipant=$filterParticipant"
     )
 
@@ -729,7 +724,7 @@ class DbTopologyStore[+StoreId <: TopologyStoreId](
   ): FutureUnlessShutdown[
     Option[StoredTopologyTransaction[Replace, SequencerSynchronizerState]]
   ] = {
-    logger.debug(s"Querying first sequencer state for $sequencerId")
+    logger.trace(s"Querying first sequencer state for $sequencerId")
 
     val query = buildQueryForTransactions(
       // We don't expect too many SequencerSynchronizerState mappings in a single synchronizer, so fetching them all from the db
@@ -756,7 +751,7 @@ class DbTopologyStore[+StoreId <: TopologyStoreId](
   override def findFirstMediatorStateForMediator(mediatorId: MediatorId)(implicit
       traceContext: TraceContext
   ): FutureUnlessShutdown[Option[StoredTopologyTransaction[Replace, MediatorSynchronizerState]]] = {
-    logger.debug(s"Querying first mediator state for $mediatorId")
+    logger.trace(s"Querying first mediator state for $mediatorId")
 
     val query = buildQueryForTransactions(
       // We don't expect too many MediatorSynchronizerState mappings in a single synchronizer, so fetching them all from the db
@@ -783,7 +778,7 @@ class DbTopologyStore[+StoreId <: TopologyStoreId](
   ): FutureUnlessShutdown[
     Option[StoredTopologyTransaction[Replace, SynchronizerTrustCertificate]]
   ] = {
-    logger.debug(s"Querying first trust certificate for participant $participant")
+    logger.trace(s"Querying first trust certificate for participant $participant")
 
     val query = buildQueryForTransactions(
       sql" AND is_proposal = false" ++
@@ -852,7 +847,7 @@ class DbTopologyStore[+StoreId <: TopologyStoreId](
       getResult: GetResult[QueryResultWithId[QueryRes]],
       traceContext: TraceContext,
   ): Source[Output, NotUsed] = {
-    logger.debug(
+    logger.trace(
       s"Querying essential state between fromExclusive=$fromExclusiveO and toInclusive=$toInclusive"
     )
 
@@ -886,9 +881,6 @@ class DbTopologyStore[+StoreId <: TopologyStoreId](
           .mapAsync(batchingConfig.parallelism.value) { fromIdInclusive =>
             val toIdExclusive =
               math.min(fromIdInclusive + batchingConfig.maxItemsInBatch.value, maxId + 1)
-            logger.debug(
-              s"find essential state fromIdInclusive=$fromIdInclusive toIdExclusive=$toIdExclusive"
-            )
             val query = buildQueryForTransactionsWithId[QueryRes](
               selectFields = selectFields,
               // Note: timeFilter is already included in the bounds
@@ -916,19 +908,63 @@ class DbTopologyStore[+StoreId <: TopologyStoreId](
       asOfInclusive: SequencedTime
   )(implicit materializer: Materializer, traceContext: TraceContext): FutureUnlessShutdown[Hash] =
     FutureUnlessShutdown.outcomeF(
-      findAndMapEssentialStateBetween[Hash, Hash](
+      findAndMapEssentialStateBetween[TxHash, TxHash](
         fromExclusiveO = None,
         toInclusive = asOfInclusive,
         includeRejected = true,
         selectFields = TxHashWithIdFields,
         transform = identity,
-      ).runFold(TopologyStateHash.build())(_.add(_))(materializer).map(_.finish().hash)
+      ).runFold(TopologyStateHash.build())(_.addHash(_))(materializer).map(_.finish())
     )
+
+  override def findEssentialStateHashAtSequencedTimeV2(
+      asOfInclusive: SequencedTime
+  )(implicit materializer: Materializer, traceContext: TraceContext): FutureUnlessShutdown[Hash] =
+    // Must mirror findEssentialStateInInterval: validUntil later than the max effective time
+    // of the snapshot is unset in the downloaded transactions, so it has to be unset here, too.
+    maxTimestamp(asOfInclusive, includeRejected = true).flatMap {
+      case None =>
+        FutureUnlessShutdown.pure(TopologyStateHash.build().finish())
+      case Some((_, maxEffective)) =>
+        FutureUnlessShutdown.outcomeF(
+          findAndMapEssentialStateBetween[QueryResultForHash, QueryResultForHash](
+            fromExclusiveO = None,
+            toInclusive = asOfInclusive,
+            includeRejected = true,
+            selectFields = IdWithFieldsForInitialHash,
+            transform = identity,
+          ).runFold(TopologyStateHash.build()) {
+            case (
+                  builder,
+                  (
+                    sequenced,
+                    validFrom,
+                    validUntil,
+                    isRejected,
+                    isProposal,
+                    txHash,
+                    hashOfSignatures,
+                  ),
+                ) =>
+              // by adding the data fields directly, we avoid the cost of reading and deserializing the topology transaction bytes
+              builder.addTxData(
+                sequenced = sequenced,
+                validFrom = validFrom,
+                validUntil = validUntil
+                  .filter(_ <= maxEffective),
+                isRejected = isRejected,
+                isProposal = isProposal,
+                txHash = txHash,
+                hashOfSignatures = hashOfSignatures,
+              )
+          }.map(_.finish())
+        )
+    }
 
   override def findUpcomingEffectiveChanges(asOfInclusive: CantonTimestamp)(implicit
       traceContext: TraceContext
   ): FutureUnlessShutdown[Seq[TopologyStore.Change]] = {
-    logger.debug(s"Querying upcoming effective changes as of $asOfInclusive")
+    logger.trace(s"Querying upcoming effective changes as of $asOfInclusive")
 
     val query = buildQueryForTransactions(
       sql" AND valid_from >= $asOfInclusive ",
@@ -944,7 +980,7 @@ class DbTopologyStore[+StoreId <: TopologyStoreId](
   )(implicit
       traceContext: TraceContext
   ): FutureUnlessShutdown[Option[(SequencedTime, EffectiveTime)]] = {
-    logger.debug(s"Querying max timestamp as of ${sequencedTime.value}")
+    logger.trace(s"Querying max timestamp as of ${sequencedTime.value}")
 
     // Note: this query uses the index idx_common_topology_transactions_max_timestamp
     val query = buildQueryForMetadata[(SequencedTime, EffectiveTime)](
@@ -961,7 +997,7 @@ class DbTopologyStore[+StoreId <: TopologyStoreId](
   override def latestTopologyChangeTimestamp()(implicit
       traceContext: TraceContext
   ): FutureUnlessShutdown[Option[(SequencedTime, EffectiveTime)]] = {
-    logger.debug(s"Querying latest topology change timestamp")
+    logger.trace(s"Querying latest topology change timestamp")
 
     // Note: this query uses the index idx_common_topology_transactions_max_timestamp
     val query = buildQueryForMetadata[(SequencedTime, EffectiveTime)](
@@ -985,7 +1021,7 @@ class DbTopologyStore[+StoreId <: TopologyStoreId](
       sql" AND valid_from > $timestampExclusive AND (not is_proposal OR valid_until is NULL)"
     val limitQ = limitO.fold("")(storage.limit(_))
 
-    logger.debug(s"Querying dispatching transactions after $timestampExclusive")
+    logger.trace(s"Querying dispatching transactions after $timestampExclusive")
     val query = buildQueryForTransactions(subQuery, limit = limitQ)
     toStoredTopologyTransactions(storage.query(query, operationName = functionFullName))
   }
@@ -997,7 +1033,7 @@ class DbTopologyStore[+StoreId <: TopologyStoreId](
   )(implicit
       traceContext: TraceContext
   ): FutureUnlessShutdown[Option[GenericStoredTopologyTransaction]] = {
-    logger.debug(s"Querying for transaction at $asOfExclusive: ${transaction.hash}")
+    logger.trace(s"Querying for transaction at $asOfExclusive: ${transaction.hash}")
 
     findStoredSql(asOfExclusive, transaction.transaction, includeRejected = includeRejected).map(
       _.result.lastOption
@@ -1031,6 +1067,8 @@ class DbTopologyStore[+StoreId <: TopologyStoreId](
           .map(_.toMap)
     }
 
+  // Lifting is intentional here because the rpv is stored in the DB
+  @SuppressWarnings(Array("com.digitalasset.canton.NoLiftedRepresentativeProtocolVersion"))
   override def findStoredForVersion(
       asOfExclusive: CantonTimestamp,
       transaction: GenericTopologyTransaction,
@@ -1039,7 +1077,7 @@ class DbTopologyStore[+StoreId <: TopologyStoreId](
   ): FutureUnlessShutdown[Option[GenericStoredTopologyTransaction]] = {
     val rpv = transaction.representativeProtocolVersion
 
-    logger.debug(
+    logger.trace(
       s"Querying for transaction ${transaction.hash} with representative protocol version $rpv"
     )
 
@@ -1063,8 +1101,6 @@ class DbTopologyStore[+StoreId <: TopologyStoreId](
         // NOTE: The `transactions` sequence is most likely already pre-batched by the upstream outbox
         // using `topologyConfig.broadcastBatchSize` (optimizing for gRPC network transmission).
         // However, we apply a second layer of defensive batching.
-
-        logger.debug(s"Filtering additional signatures for ${neTransactions.size} transactions")
 
         MonadUtil
           .batchedSequentialTraverseNE(
@@ -1097,7 +1133,7 @@ class DbTopologyStore[+StoreId <: TopologyStoreId](
   )(implicit
       traceContext: TraceContext
   ): FutureUnlessShutdown[Seq[GenericSignedTopologyTransaction]] = {
-    logger.debug(
+    logger.trace(
       s"Querying participant onboarding transactions for participant $participantId on synchronizer $synchronizerId"
     )
     val query = buildQueryForTransactions(
@@ -1265,7 +1301,7 @@ class DbTopologyStore[+StoreId <: TopologyStoreId](
     val filterOpStr = filterOp.map(f => s"op $f")
     val filters = filterUidStr.toList ++ filterNamespaceStr ++ filterOpStr
     val filterStr = if (filters.nonEmpty) s" with filters for ${filters.mkString("; ")}" else ""
-    logger.debug(
+    logger.trace(
       s"Querying transactions as of $asOf for types $types$filterStr"
     )
 
@@ -1432,6 +1468,11 @@ class DbTopologyStore[+StoreId <: TopologyStoreId](
   private val TxEntryWithIdFields =
     sql"id, instance, sequenced, valid_from, valid_until, rejection_reason"
   private val TxHashWithIdFields = sql"id, tx_hash"
+  private val IdWithFieldsForInitialHash =
+    sql"id, sequenced, valid_from, valid_until, rejection_reason is not null as rejected, is_proposal, tx_hash, hash_of_signatures"
+
+  private type QueryResultForHash =
+    (SequencedTime, EffectiveTime, Option[EffectiveTime], Boolean, Boolean, TxHash, Hash)
 
   private type QueryResultWithId[A] = (
       Long,
@@ -1555,9 +1596,11 @@ class DbTopologyStore[+StoreId <: TopologyStoreId](
         functionFullName,
       )
       .map { numDeleted =>
-        logger.info(
-          s"Deleted ${numDeleted.sum} transaction(s) and watermark(s) from the topology store $storeId"
-        )
+        val total = numDeleted.sum
+        if (total > 0)
+          logger.info(
+            s"Deleted $total transaction(s) and watermark(s) from the topology store $storeId"
+          )
       }
   }
 
@@ -1571,31 +1614,34 @@ class DbTopologyStore[+StoreId <: TopologyStoreId](
         functionFullName,
       )
 
-      // We materialize the last chunk key rather than using a subquery within the delete statement, as the update must
-      // be idempotent. We use `(store_id, valid_from, batch_idx)` as the key because the table has this as a unique
-      // constraint which implies an internal index allowing efficient range access. The primary key, `id` did not share
-      // any index with `store_id` so would not have had an efficient lookup.
-      lastKeyInChunk <- storage.query(
+      // We materialize the chunk's id bounds rather than using a subquery within the delete statement, as the update
+      // must be idempotent. We use `(store_id, id)` as the key because of the matching index
+      // `idx_common_topology_transactions_store_id_id`.
+      //
+      // The delete is bounded on both sides on purpose: chunks are deleted from the low end of the key range, and the
+      // table statistics keep counting the already deleted rows until the next analyze. With only an upper bound, the
+      // planner therefore overestimates the number of affected rows and falls back to a sequential scan of the whole
+      // (shared) table for every chunk. The lower bound keeps the estimate down to the narrow id range of the chunk.
+      chunkBounds <- storage.query(
         sql"""
-        select valid_from, batch_idx from (
-          select valid_from, batch_idx from common_topology_transactions where store_id = $storeIndex
-          order by valid_from ASC, batch_idx ASC #${storage.limit(chunkSize.value)}
+        select min(id), max(id) from (
+          select id from common_topology_transactions where store_id = $storeIndex
+          order by id ASC #${storage.limit(chunkSize.value)}
         ) as chunk
-        order by valid_from DESC, batch_idx DESC #${storage.limit(1)}
-        """.as[(Long, Int)].headOption,
+        """.as[(Option[Long], Option[Long])].headOption,
         functionFullName,
       )
       deleted <-
-        lastKeyInChunk match {
-          case Some((validFrom, batchIdx)) =>
+        chunkBounds match {
+          case Some((Some(minId), Some(maxId))) =>
             storage.update(
               sql"""delete from common_topology_transactions
                     where store_id = $storeIndex
-                    and (valid_from, batch_idx) <= ( $validFrom, $batchIdx )
+                    and id >= $minId and id <= $maxId
                     """.asUpdate,
               functionFullName,
             )
-          case None => FutureUnlessShutdown.pure(0)
+          case _ => FutureUnlessShutdown.pure(0)
         }
     } yield {
       logger.info(
@@ -1612,7 +1658,7 @@ class DbTopologyStore[+StoreId <: TopologyStoreId](
   )(implicit
       traceContext: TraceContext
   ): Source[PositiveStoredTopologyTransaction, NotUsed] = {
-    logger.debug(
+    logger.trace(
       s"Querying latest state between fromExclusive=$fromExclusive and toInclusive=$toInclusive"
     )
 
@@ -1640,9 +1686,6 @@ class DbTopologyStore[+StoreId <: TopologyStoreId](
         .mapAsync(batchingConfig.parallelism.value) { fromIdInclusive =>
           val toIdExclusive =
             math.min(fromIdInclusive + batchingConfig.maxItemsInBatch.value, maxId + 1)
-          logger.debug(
-            s"find latest state fromIdInclusive=$fromIdInclusive toIdExclusive=$toIdExclusive"
-          )
           val query = buildQueryForTransactionsWithId[QueryResult](
             selectFields = TxEntryWithIdFields,
             // Note: timeFilter is already covered by the bounds
@@ -1751,26 +1794,27 @@ class DbTopologyStore[+StoreId <: TopologyStoreId](
         PhysicalSynchronizerId(psid.logical, synchronizerParameters)
       )
     for {
-      expectedUpgradePsidO <- EitherT.right[TopologyManagerError](
-        findPositiveTransactions(
-          asOf = CantonTimestamp.MaxValue,
-          asOfInclusive = true, // doesn't really matter
-          isProposal = false,
-          types = Seq(LsuAnnouncement.code),
-          filterUid = None,
-          filterNamespace = None,
-        ).map(
-          _.collectOfMapping[LsuAnnouncement].result
-            .map(_.mapping.successorSynchronizerId)
-            .headOption
+      expectedUpgradePsidO <-
+        EitherT.right[TopologyManagerError](
+          findPositiveTransactions(
+            asOf = CantonTimestamp.MaxValue,
+            asOfInclusive = true, // doesn't really matter
+            isProposal = false,
+            types = Seq(LsuAnnouncement.code),
+            filterUid = None,
+            filterNamespace = None,
+          ).map(
+            _.collectOfMapping[LsuAnnouncement].result
+              .map(_.mapping.successorSynchronizerId)
+              .headOption
+          )
         )
-      )
 
       // If there's an announcement in the topology snapshot, we expect that the sequencer being initialized is the successor
       _ <- EitherT.fromEither[FutureUnlessShutdown](
         (psidO, expectedUpgradePsidO).tupled.traverse_ { case (actualPsid, expectedUpgradePsid) =>
           Either.cond(
-            ignoreLsuPsidCheck || expectedUpgradePsid == actualPsid.opaque,
+            ignoreLsuPsidCheck || expectedUpgradePsid === actualPsid.opaque,
             (),
             TopologyManagerError.InconsistentTopologySnapshot.UnexpectedPhysicalSynchronizerId(
               actualPsid,

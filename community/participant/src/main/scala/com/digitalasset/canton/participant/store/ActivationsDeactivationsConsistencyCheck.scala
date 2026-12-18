@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.store
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.participant.store.ActiveContractStore.*
 import com.digitalasset.canton.participant.store.ActiveContractStore.ActivenessChangeDetail.{
   Add,
@@ -44,8 +45,8 @@ object ActivationsDeactivationsConsistencyCheck {
       time of change in the AcsWarning matters, we potentially need to reorder
      */
     def existingToc(prevToc: TimeOfChange, currentToc: TimeOfChange) =
-      if (prevToc == toc) List(currentToc)
-      else if (currentToc == toc) List(prevToc)
+      if (prevToc === toc) List(currentToc)
+      else if (currentToc === toc) List(prevToc)
       else Nil
 
     def doubleContractArchival(prevArchival: TimeOfChange, currentToc: TimeOfChange) =

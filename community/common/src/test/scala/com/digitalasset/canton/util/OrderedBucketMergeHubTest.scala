@@ -3,13 +3,18 @@
 
 package com.digitalasset.canton.util
 
-import com.digitalasset.canton.BaseTest
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.discard.Implicits.DiscardOps
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyInstances, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyInstances,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.tracing.{HasTraceContext, TraceContext}
 import com.digitalasset.canton.util.OrderedBucketMergeHub.*
 import com.digitalasset.canton.util.PekkoUtil.noOpKillSwitch
+import com.digitalasset.canton.{BaseTest, HasExecutionContext}
 import com.digitalasset.nonempty.{NonEmpty, NonEmptyUtil}
 import com.typesafe.config.ConfigFactory
 import org.apache.pekko.Done
@@ -28,7 +33,7 @@ import org.scalatest.wordspec.AnyWordSpecLike
 import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
 import scala.collection.concurrent.TrieMap
 import scala.concurrent.duration.DurationInt
-import scala.concurrent.{ExecutionContext, Future, Promise}
+import scala.concurrent.{Future, Promise}
 
 class OrderedBucketMergeHubTest
     extends TestKit(
@@ -42,9 +47,8 @@ class OrderedBucketMergeHubTest
     )
     with AnyWordSpecLike
     with BeforeAndAfterAll
-    with BaseTest {
-
-  private implicit val executionContext: ExecutionContext = system.dispatcher
+    with BaseTest
+    with HasExecutionContext {
 
   private implicit val prettyString: Pretty[String] = PrettyInstances.prettyString
 
@@ -53,8 +57,11 @@ class OrderedBucketMergeHubTest
   private type Offset = Int
   private type M = String
 
-  private case class Bucket(offset: Int, discriminator: Int) extends PrettyPrinting {
-    override protected def pretty: Pretty[Bucket] = prettyOfClass(
+  private case class Bucket(offset: Int, discriminator: Int) extends PrettyPrintingFromCompanion {
+    override def prettyCompanion: PrettyPrintingCompanion[Bucket] = Bucket
+  }
+  private object Bucket extends PrettyPrintingCompanion[Bucket] {
+    override protected val pretty: Pretty[Bucket] = prettyOfClass(
       param("offset", _.offset),
       param("discriminator", _.discriminator),
     )

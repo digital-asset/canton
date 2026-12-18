@@ -13,7 +13,6 @@ import com.digitalasset.canton.admin.health.v30.NotInitialized.WaitingForExterna
 import com.digitalasset.canton.config.RequireTypes.Port
 import com.digitalasset.canton.logging.pretty.{
   Pretty,
-  PrettyPrinting,
   PrettyPrintingCompanion,
   PrettyPrintingFromCompanion,
 }
@@ -25,7 +24,7 @@ import com.digitalasset.canton.version.ReleaseVersion
 import java.time.Duration
 
 sealed trait NodeStatus[+S <: NodeStatus.Status]
-    extends PrettyPrinting
+    extends PrettyPrintingFromCompanion
     with Product
     with Serializable {
   def trySuccess: S
@@ -44,7 +43,8 @@ object NodeStatus {
 
   /** A failure to query the node's status */
   final case class Failure(msg: String) extends NodeStatus[Nothing] {
-    override protected def pretty: Pretty[Failure] = prettyOfString(_.msg)
+    override def prettyCompanion: PrettyPrintingCompanion[Failure] = Failure
+
     override def trySuccess: Nothing =
       sys.error(s"Status did not complete successfully. Error: $msg")
     override def successOption: Option[Nothing] = None
@@ -70,12 +70,8 @@ object NodeStatus {
       waitingFor: Option[WaitingForExternalInput],
       version: Option[ReleaseVersion],
   ) extends NodeStatus[Nothing] {
-    override protected def pretty: Pretty[NotInitialized] =
-      prettyOfClass(
-        param("active", _.active),
-        paramIfDefined("waitingFor", _.waitingFor),
-        paramIfDefined("version", _.version),
-      )
+    override def prettyCompanion: PrettyPrintingCompanion[NotInitialized] = NotInitialized
+
     override def trySuccess: Nothing = sys.error(s"Node is not yet initialized.")
     override def successOption: Option[Nothing] = None
 
@@ -90,7 +86,7 @@ object NodeStatus {
 
   final case class Success[S <: Status](status: S) extends NodeStatus[S] {
     override def trySuccess: S = status
-    override protected def pretty: Pretty[Success.this.type] = prettyOfParam(_.status)
+    override def prettyCompanion: PrettyPrintingCompanion[Success[? <: Status]] = Success
     override def successOption: Option[S] = status.some
 
     override def isActive: Option[Boolean] = Some(status.active)
@@ -102,7 +98,25 @@ object NodeStatus {
     override def releaseVersion: Option[ReleaseVersion] = Some(status.version)
   }
 
-  trait Status extends PrettyPrinting with Product with Serializable {
+  object Failure extends PrettyPrintingCompanion[Failure] {
+    override protected val pretty: Pretty[Failure] = prettyOfString(_.msg)
+  }
+
+  object NotInitialized extends PrettyPrintingCompanion[NotInitialized] {
+    override protected val pretty: Pretty[NotInitialized] =
+      prettyOfClass(
+        param("active", _.active),
+        paramIfDefined("waitingFor", _.waitingFor),
+        paramIfDefined("version", _.version),
+      )
+  }
+
+  object Success extends PrettyPrintingCompanion[Success[? <: Status]] {
+    override protected val pretty: Pretty[Success[? <: Status]] =
+      prettyOfParam[Success[? <: Status], Status](_.status)
+  }
+
+  trait Status extends PrettyPrintingFromCompanion with Product with Serializable {
     def uid: UniqueIdentifier
     def uptime: Duration
     def ports: Map[String, Port]
@@ -120,19 +134,37 @@ object NodeStatus {
     if (elements.isEmpty) "None" else elements.map(el => s"${System.lineSeparator()}\t$el").mkString
 }
 
-sealed abstract class WaitingForExternalInput extends PrettyPrinting
+sealed abstract class WaitingForExternalInput extends PrettyPrintingFromCompanion
 
 case object WaitingForId extends WaitingForExternalInput {
-  override protected def pretty: Pretty[WaitingForId.this.type] = prettyOfString(_ => "ID")
+  override def prettyCompanion: PrettyPrintingCompanion[WaitingForId.type] =
+    WaitingForIdPrettyPrintingCompanion
+}
+
+private object WaitingForIdPrettyPrintingCompanion
+    extends PrettyPrintingCompanion[WaitingForId.type] {
+  override protected val pretty: Pretty[WaitingForId.type] = prettyOfString(_ => "ID")
 }
 
 case object WaitingForNodeTopology extends WaitingForExternalInput {
-  override protected def pretty: Pretty[WaitingForNodeTopology.this.type] =
+  override def prettyCompanion: PrettyPrintingCompanion[WaitingForNodeTopology.type] =
+    WaitingForNodeTopologyPrettyPrintingCompanion
+}
+
+private object WaitingForNodeTopologyPrettyPrintingCompanion
+    extends PrettyPrintingCompanion[WaitingForNodeTopology.type] {
+  override protected val pretty: Pretty[WaitingForNodeTopology.type] =
     prettyOfString(_ => "Node Topology")
 }
 
 case object WaitingForInitialization extends WaitingForExternalInput {
-  override protected def pretty: Pretty[WaitingForInitialization.this.type] =
+  override def prettyCompanion: PrettyPrintingCompanion[WaitingForInitialization.type] =
+    WaitingForInitializationPrettyPrintingCompanion
+}
+
+private object WaitingForInitializationPrettyPrintingCompanion
+    extends PrettyPrintingCompanion[WaitingForInitialization.type] {
+  override protected val pretty: Pretty[WaitingForInitialization.type] =
     prettyOfString(_ => "Initialization")
 }
 
@@ -160,20 +192,22 @@ final case class SimpleStatus(
     components: Seq[ComponentStatus],
     version: ReleaseVersion,
 ) extends NodeStatus.Status {
-  override protected def pretty: Pretty[SimpleStatus] =
-    prettyOfString(_ =>
-      Seq(
-        s"Node uid: ${uid.toProtoPrimitive}",
-        show"Uptime: $uptime",
-        s"Ports: ${portsString(ports)}",
-        s"Active: $active",
-        s"Components: ${multiline(components.map(_.toString))}",
-        s"Version: $version",
-      ).mkString(System.lineSeparator())
-    )
+  override def prettyCompanion: PrettyPrintingCompanion[SimpleStatus] = SimpleStatus
 }
 
-object SimpleStatus {
+object SimpleStatus extends PrettyPrintingCompanion[SimpleStatus] {
+  override protected val pretty: Pretty[SimpleStatus] =
+    prettyOfString(status =>
+      Seq(
+        s"Node uid: ${status.uid.toProtoPrimitive}",
+        show"Uptime: ${status.uptime}",
+        s"Ports: ${portsString(status.ports)}",
+        s"Active: ${status.active}",
+        s"Components: ${multiline(status.components.map(_.toString))}",
+        s"Version: ${status.version}",
+      ).mkString(System.lineSeparator())
+    )
+
   def fromProtoV30(proto: v30.Status): ParsingResult[SimpleStatus] =
     for {
       uid <- UniqueIdentifier.fromProtoPrimitive(proto.uid, "Status.uid")

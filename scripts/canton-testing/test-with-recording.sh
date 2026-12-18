@@ -48,7 +48,7 @@ dump() {
 dump participant1.dump participant1
 dump mediator.dump mediator
 dump sequencer.dump sequencer
-dump block_reference.dump block_reference
+dump block_bft.dump block_bft
 
 echo
 echo "***** Second full system test to record test events..."

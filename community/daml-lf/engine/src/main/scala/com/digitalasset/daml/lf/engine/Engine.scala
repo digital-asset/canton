@@ -11,8 +11,8 @@ import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.daml.lf.archive.Dar
 import com.digitalasset.daml.lf.command.*
 import com.digitalasset.daml.lf.crypto.{Hash, SValueHash}
-import com.digitalasset.daml.lf.data.*
 import com.digitalasset.daml.lf.data.Ref.{Identifier, PackageId, ParticipantId, Party, TypeConId}
+import com.digitalasset.daml.lf.data.{CostModel as _, *}
 import com.digitalasset.daml.lf.interpretation.{
   ExecutionMode,
   InterpretationConfig,
@@ -36,6 +36,7 @@ import com.digitalasset.daml.lf.transaction.{
   GlobalKey,
   NeedKeyProgression,
   Node,
+  SerializationVersion,
   SubmittedTransaction,
   Versioned,
   VersionedTransaction,
@@ -703,20 +704,28 @@ class Engine(
       traceContext: TraceContext
   ): Result[(SubmittedTransaction, Tx.Metadata, Speedy.Metrics)] = {
 
-    val machine = UpdateMachine(
+    val machine = new UpdateMachine(
+      sexpr = SEApp(sexpr, ArraySeq(SValue.SToken)),
       compiledPackages = compiledPackages,
-      preparationTime = preparationTime,
-      initialSeeding = seeding,
-      expr = SEApp(sexpr, ArraySeq(SValue.SToken)),
-      committers = submitters,
-      authorizationChecker = config.authorizationChecker,
+      profile = new Profile(),
+      iterationsBetweenInterruptions = config.iterationsBetweenInterruptions,
+      packageResolution = packageResolution,
       validating = validating,
+      preparationTime = preparationTime,
       interpretationConfig = interpretationConfig,
       contractIdVersion = contractIdVersion,
-      packageResolution = packageResolution,
+      ptx = PartialTransaction
+        .initial(
+          seeding,
+          submitters,
+          config.authorizationChecker,
+        ),
+      committers = submitters,
       limits = config.transactionLimits,
-      iterationsBetweenInterruptions = config.iterationsBetweenInterruptions,
       initialGasBudget = config.gasBudget,
+      costModel = CostModel.Empty,
+      initialEnvSize = 512,
+      initialKontStackSize = 128,
       metricPlugins = metricPlugins,
       logger = machineLogger(validating),
     )
@@ -972,21 +981,21 @@ class Engine(
                 val snapshotFile =
                   dir.resolve(s"snapshot-${participantId.replaceAll("[^a-zA-Z0-9-_\\.]", "_")}.bin")
                 val metricPlugins =
-                  machine.metrics.totalCount(_.stepCount).map { stepCount =>
+                  machine.metrics.totalCount(_.stepCount).toList.map { stepCount =>
                     Snapshot.MetricPlugin
                       .newBuilder()
                       .setName("StepCount")
                       .setTotal(stepCount)
                       .build()
                   } ++
-                    machine.metrics.totalCount(_.txNodeCount).map { txNodeCount =>
+                    machine.metrics.totalCount(_.txNodeCount).toList.map { txNodeCount =>
                       Snapshot.MetricPlugin
                         .newBuilder()
                         .setName("TxNodeCount")
                         .setTotal(txNodeCount)
                         .build()
                     } ++
-                    machine.metrics.totalCount(_.fetchNodeCount).map { fetchNodeCount =>
+                    machine.metrics.totalCount(_.fetchNodeCount).toList.map { fetchNodeCount =>
                       Snapshot.MetricPlugin
                         .newBuilder()
                         .setName("FetchNodeCount")
@@ -1219,10 +1228,10 @@ class Engine(
         case SResultQuestion(nothing) => nothing: Nothing
       }
     for {
-      view <- preprocessor.preprocessInterfaceView(templateId, argument, interfaceId)
+      expr <- preprocessor.preprocessInterfaceView(templateId, argument, interfaceId)
       sexpr <- runCompilerSafely(
         NameOf.qualifiedNameOfCurrentFunc,
-        compiledPackages.compiler.unsafeCompileInterfaceView(view),
+        compiledPackages.compiler.unsafeCompileInterfaceView(expr),
       )
       machine = Machine.fromPureSExpr(
         compiledPackages,
@@ -1231,8 +1240,11 @@ class Engine(
         config.iterationsBetweenInterruptions,
       )
       r <- interpret(machine, () => { machine.abort(); None })
-      version = machine.assignSerializationVersion(hasKey = false)
-    } yield Versioned(version, r.toNormalizedValue)
+      view = r.toNormalizedValue
+      version =
+        if (Value.hasUint256(view)) SerializationVersion.minUint256
+        else machine.assignSerializationVersion(hasKey = false)
+    } yield Versioned(version, view)
   }
 
   private def machineLogger(validating: Boolean)(implicit traceContext: TraceContext) = {
@@ -1411,6 +1423,8 @@ class Engine(
           } yield result
       }
 
+    // TODO(#39443) remove the annotation
+    @SuppressWarnings(Array("com.digitalasset.canton.EnforceVisibleForTesting"))
     val machine =
       Speedy.Machine.fromUpdateSExpr(
         compiledPackages = compiledPackages,

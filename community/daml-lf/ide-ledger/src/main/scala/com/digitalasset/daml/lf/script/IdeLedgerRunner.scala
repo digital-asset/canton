@@ -316,6 +316,7 @@ private[lf] object IdeLedgerRunner {
       preprocessor.unsafePreprocessApiCommands(packageResolution, commands.to(ImmArray))
     )
 
+    @SuppressWarnings(Array("com.digitalasset.canton.EnforceVisibleForTesting"))
     val ledgerMachine = Speedy.UpdateMachine(
       packageResolution = packageResolution,
       compiledPackages = compiledPackages,

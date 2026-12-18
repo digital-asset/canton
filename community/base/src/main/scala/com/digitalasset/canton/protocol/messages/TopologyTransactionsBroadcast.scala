@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.protocol.messages
 
+import cats.Eq
 import com.digitalasset.canton.protocol.messages.ProtocolMessage.ProtocolMessageContentCast
 import com.digitalasset.canton.protocol.{v30, v32}
 import com.digitalasset.canton.serialization.ProtoConverter
@@ -112,6 +113,8 @@ object TopologyTransactionsBroadcast
   sealed trait State extends Product with Serializable
 
   object State {
+    implicit val eqState: Eq[State] = Eq.fromUniversalEquals
+
     case object Failed extends State
 
     case object Accepted extends State

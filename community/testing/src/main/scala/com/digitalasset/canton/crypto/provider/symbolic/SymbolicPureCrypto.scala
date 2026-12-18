@@ -238,7 +238,9 @@ class SymbolicPureCrypto extends CryptoPureApi {
       _ <- Either.cond(
         bytes.isEmpty,
         (),
-        DecryptionError.FailedToDecrypt(s"Payload contains more than key id and ciphertext"),
+        DecryptionError.FailedToDecrypt(
+          s"Payload contains more than key id and ciphertext"
+        ),
       )
       message <- deserialize(plaintext).leftMap(DecryptionError.FailedToDeserialize.apply)
 
@@ -296,7 +298,9 @@ class SymbolicPureCrypto extends CryptoPureApi {
       _ <- Either.cond(
         bytes.isEmpty,
         (),
-        DecryptionError.FailedToDecrypt(s"Payload contains more than key and ciphertext"),
+        DecryptionError.FailedToDecrypt(
+          s"Payload contains more than key and ciphertext"
+        ),
       )
       message <- deserialize(plaintext).leftMap(DecryptionError.FailedToDeserialize.apply)
 

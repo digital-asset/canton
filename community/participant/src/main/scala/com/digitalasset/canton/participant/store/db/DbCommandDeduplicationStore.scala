@@ -4,6 +4,7 @@
 package com.digitalasset.canton.participant.store.db
 
 import cats.data.OptionT
+import cats.syntax.eq.*
 import cats.syntax.option.*
 import com.daml.nameof.NameOf.functionFullName
 import com.digitalasset.canton.config.ProcessingTimeout
@@ -201,12 +202,12 @@ class DbCommandDeduplicationStore(
       laterAnswersInBatch: Seq[(ChangeId, DefiniteAnswerEvent, Boolean)],
   ): FutureUnlessShutdown[Unit] = {
     implicit val traceContext: TraceContext = definiteAnswerEvent.traceContext
-    if (rowCount == 1) {
+    if (rowCount === 1) {
       val acceptance = if (accepted) definiteAnswerEvent.some else None
       val data = CommandDeduplicationData.tryCreate(changeId, definiteAnswerEvent, acceptance)
       logger.debug(s"Updated command deduplication data for ${changeId.hash} to $data")
       FutureUnlessShutdown.unit
-    } else if (rowCount == 0) {
+    } else if (rowCount === 0) {
       val changeIdHash = ChangeIdHash(changeId)
       // Check what's in the DB
       lookup(changeIdHash).fold[Unit](
@@ -215,9 +216,9 @@ class DbCommandDeduplicationStore(
         )
       ) { data =>
         if (
-          data.latestDefiniteAnswer == definiteAnswerEvent && (!accepted || data.latestAcceptance == definiteAnswerEvent.some)
+          data.latestDefiniteAnswer === definiteAnswerEvent && (!accepted || data.latestAcceptance === definiteAnswerEvent.some)
         ) {
-          if (data.latestDefiniteAnswer.traceContext == definiteAnswerEvent.traceContext) {
+          if (data.latestDefiniteAnswer.traceContext === definiteAnswerEvent.traceContext) {
             logger.debug(
               s"Looked and found expected command deduplication data for ${changeId.hash}."
             )
@@ -246,16 +247,16 @@ class DbCommandDeduplicationStore(
            * So we check for this possibility before we complain.
            */
           val laterDefiniteAnswerOverwrites = laterAnswersInBatch.exists {
-            case (otherChangeId, _answer, _accepted) => changeId == otherChangeId
+            case (otherChangeId, _answer, _accepted) => changeId === otherChangeId
           }
           if (laterDefiniteAnswerOverwrites) {
             if (accepted) {
               val laterAcceptanceOverwrites = laterAnswersInBatch.exists {
                 case (otherChangeId, _answer, otherAccepted) =>
-                  changeId == otherChangeId && otherAccepted
+                  changeId === otherChangeId && otherAccepted
               }
               if (laterAcceptanceOverwrites) laterOverwrite()
-              else if (data.latestAcceptance == definiteAnswerEvent.some) {
+              else if (data.latestAcceptance === definiteAnswerEvent.some) {
                 logger.debug(
                   s"Looked and found expected command deduplication acceptance for ${changeId.hash}"
                 )

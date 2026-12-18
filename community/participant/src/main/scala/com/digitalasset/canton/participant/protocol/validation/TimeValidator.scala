@@ -24,6 +24,11 @@ object TimeValidator {
 
     val CommonData(_updateId, ledgerTime, preparationTime) = commonData
 
+    // A bound outside the valid timestamp range cannot be violated, so it does not reject anything
+    def outsideTolerance(time: CantonTimestamp, tolerance: NonNegativeFiniteDuration): Boolean =
+      sequencerTimestamp.safeSubtract(tolerance).exists(time < _) ||
+        sequencerTimestamp.safeAdd(tolerance).exists(time > _)
+
     def log(msg: String): Unit = {
       lazy val logMsg = s"Time validation has failed: $msg"
       if (amSubmitter) logger.warn(logMsg)
@@ -31,10 +36,7 @@ object TimeValidator {
     }
 
     // check that the ledger time is valid
-    if (
-      ledgerTime < sequencerTimestamp - ledgerTimeRecordTimeTolerance ||
-      ledgerTime > sequencerTimestamp + ledgerTimeRecordTimeTolerance
-    ) {
+    if (outsideTolerance(ledgerTime, ledgerTimeRecordTimeTolerance)) {
       log(
         s"The delta of the ledger time $ledgerTime and the record time $sequencerTimestamp exceeds the max " +
           s"of $ledgerTimeRecordTimeTolerance"
@@ -48,10 +50,7 @@ object TimeValidator {
       )
     }
     // check that the preparation time is valid
-    else if (
-      preparationTime < sequencerTimestamp - preparationTimeRecordTimeTolerance ||
-      preparationTime > sequencerTimestamp + preparationTimeRecordTimeTolerance
-    ) {
+    else if (outsideTolerance(preparationTime, preparationTimeRecordTimeTolerance)) {
       log(
         s"The delta of the preparation time $preparationTime and the record time $sequencerTimestamp exceeds the max " +
           s"of $preparationTimeRecordTimeTolerance"

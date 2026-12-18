@@ -307,6 +307,26 @@ object TopologyTransactionRejection extends PrettyPrintingCompanion[TopologyTran
       )
     }
 
+    final case class NamespaceDelegationLimitExceeded(namespace: Namespace, limit: PositiveInt)
+        extends TopologyTransactionRejection {
+      override def asString: String =
+        s"The namespace $namespace already has the maximum of $limit namespace delegations."
+
+      override def toTopologyManagerError(implicit elc: ErrorLoggingContext): TopologyManagerError =
+        TopologyManagerError.NamespaceDelegationLimitExceeded.Reject(namespace, limit)
+
+      override def prettyCompanion: PrettyPrintingCompanion[NamespaceDelegationLimitExceeded] =
+        NamespaceDelegationLimitExceeded
+    }
+
+    object NamespaceDelegationLimitExceeded
+        extends PrettyPrintingCompanion[NamespaceDelegationLimitExceeded] {
+      override protected val pretty: Pretty[NamespaceDelegationLimitExceeded] = prettyOfClass(
+        param("namespace", _.namespace),
+        param("limit", _.limit),
+      )
+    }
+
     final case class PartyIdConflictWithAdminParty(partyId: PartyId)
         extends TopologyTransactionRejection {
       override def asString: String =

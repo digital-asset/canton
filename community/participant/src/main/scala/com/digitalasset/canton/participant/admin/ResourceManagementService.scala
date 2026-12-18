@@ -4,6 +4,7 @@
 package com.digitalasset.canton.participant.admin
 
 import cats.Eval
+import cats.syntax.eq.*
 import com.digitalasset.canton.config.RequireTypes.NonNegativeNumeric
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.ledger.error.LedgerApiErrors.ParticipantBackpressure
@@ -115,7 +116,7 @@ class ResourceManagementService(
           // the system has been under high load for at least warnInterval
           val newLastWarning =
             lastWarning.updateAndGet(lw => if (now - lw >= warnInterval.duration) now else lw)
-          if (newLastWarning == now) {
+          if (newLastWarning === now) {
             // the last warning has been more than warnInterval in the past
             ParticipantOverloaded.Rejection(overloadedDuration).logWithContext()
           }

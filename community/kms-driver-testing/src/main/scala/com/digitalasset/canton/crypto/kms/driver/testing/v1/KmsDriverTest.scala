@@ -84,6 +84,14 @@ trait KmsDriverTest extends AsyncWordSpec with BaseTest with HasExecutionContext
       driver.supportedSigningAlgoSpecs should not be empty
     }
 
+    "report the compatible signing key spec for each supported signing algorithm spec" in {
+      forAll(driver.supportedSigningAlgoSpecs) { signingAlgoSpec =>
+        driver.supportedSigningKeySpecs should contain(
+          KmsDriverTestUtils.supportedSigningKeySpecsByAlgoSpec(signingAlgoSpec)
+        )
+      }
+    }
+
     "report at least one supported encryption key specs" in {
       driver.supportedEncryptionKeySpecs should not be empty
     }

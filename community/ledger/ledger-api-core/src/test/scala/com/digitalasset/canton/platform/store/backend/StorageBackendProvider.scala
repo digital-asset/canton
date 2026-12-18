@@ -18,7 +18,10 @@ import com.digitalasset.canton.platform.store.backend.localstore.{
 }
 import com.digitalasset.canton.platform.store.backend.postgresql.PostgresStorageBackendFactory
 import com.digitalasset.canton.platform.store.cache.MutableLedgerEndCache
-import com.digitalasset.canton.platform.store.interning.MockStringInterning
+import com.digitalasset.canton.platform.store.interning.{
+  MockStringInterning,
+  StringInternalizingBuilderForIndexing,
+}
 import com.digitalasset.canton.platform.store.testing.postgresql.PostgresAroundAll
 import com.digitalasset.canton.topology.SynchronizerId
 import com.digitalasset.daml.lf.data.Ref
@@ -34,6 +37,8 @@ trait StorageBackendProvider {
   protected def jdbcUrl: String
   protected def lockIdSeed: Int
   protected def backend: TestBackend
+  protected implicit def builder: StringInternalizingBuilderForIndexing =
+    backend.stringInterningSupport.internalizingBuilderForIndexing
 
   protected final def interning: MockStringInterning = backend.stringInterningSupport
 
@@ -53,7 +58,7 @@ trait StorageBackendProvider {
     def typeBoundIngest[T](ingestionStorageBackend: IngestionStorageBackend[T]): Unit =
       ingestionStorageBackend.insertBatch(
         connection,
-        ingestionStorageBackend.batch(dbDtos, backend.stringInterningSupport),
+        ingestionStorageBackend.batch(dbDtos),
       )
     typeBoundIngest(backend.ingestion)
   }

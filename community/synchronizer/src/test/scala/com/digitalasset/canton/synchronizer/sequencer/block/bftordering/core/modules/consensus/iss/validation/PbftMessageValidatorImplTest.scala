@@ -4,7 +4,7 @@
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.validation
 
 import com.daml.metrics.api.MetricsContext
-import com.digitalasset.canton.crypto.{Hash, HashAlgorithm, HashPurpose, Signature}
+import com.digitalasset.canton.crypto.{Hash, HashAlgorithm, HashPurpose, TestSignatures}
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.synchronizer.metrics.SequencerMetrics
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.BftSequencerBaseTest
@@ -14,6 +14,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.mod
   Epoch,
   Segment,
 }
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.data.Bootstrap.BootstrapEpochNumber
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.BftOrderingIdentifiers.{
   BftNodeId,
   BlockNumber,
@@ -36,6 +37,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.topology.SequencingParameters.DefaultMaxBatchesPerProposal
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.topology.{
   Membership,
+  MembershipForTesting,
   SequencingParameters,
 }
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.ConsensusSegment.ConsensusMessage.{
@@ -271,7 +273,7 @@ class PbftMessageValidatorImplTest extends AnyWordSpec with BftSequencerBaseTest
           ),
           aSegment,
           aMembership,
-          Membership.forTesting(myId, Set(otherId)),
+          MembershipForTesting(myId, Set(otherId)),
           Left(
             "The canonical commit set for block (epochNumber=1, blockNumber=12) has size 1 " +
               "which is below the strong quorum of 2 for current topology Set(otherId, self)"
@@ -290,7 +292,7 @@ class PbftMessageValidatorImplTest extends AnyWordSpec with BftSequencerBaseTest
             BlockMetadata(EpochNumber(1L), BlockNumber(13L)),
           ),
           Segment(myId, NonEmpty(Seq, BlockNumber(13L))),
-          Membership.forTesting(myId, Set(otherId)),
+          MembershipForTesting(myId, Set(otherId)),
           aMembership,
           Right(()),
         ),
@@ -305,7 +307,7 @@ class PbftMessageValidatorImplTest extends AnyWordSpec with BftSequencerBaseTest
           ),
           Segment(myId, NonEmpty(Seq, BlockNumber(12L), BlockNumber(13L))),
           aMembership,
-          Membership.forTesting(myId, Set(otherId)),
+          MembershipForTesting(myId, Set(otherId)),
           Left(
             "The canonical commit set for block (epochNumber=1, blockNumber=13) has size 1 " +
               "which is below the strong quorum of 2 for current topology Set(otherId, self)"
@@ -322,7 +324,7 @@ class PbftMessageValidatorImplTest extends AnyWordSpec with BftSequencerBaseTest
           ),
           Segment(myId, NonEmpty(Seq, BlockNumber(12L), BlockNumber(13L))),
           aMembership,
-          Membership.forTesting(myId),
+          MembershipForTesting(myId),
           Left(
             "The canonical commit set for block (epochNumber=1, blockNumber=13) contains a commit from 'otherId' " +
               "that is not part of current topology Set(self)"
@@ -342,7 +344,7 @@ class PbftMessageValidatorImplTest extends AnyWordSpec with BftSequencerBaseTest
           ),
           Segment(myId, NonEmpty(Seq, BlockNumber(12L), BlockNumber(13L))),
           aMembership,
-          Membership.forTesting(myId, Set(otherId)),
+          MembershipForTesting(myId, Set(otherId)),
           Right(()),
         ),
         // negative: canonical commits' senders are not distinct
@@ -367,7 +369,7 @@ class PbftMessageValidatorImplTest extends AnyWordSpec with BftSequencerBaseTest
           ),
           Segment(myId, NonEmpty(Seq, BlockNumber(12L), BlockNumber(13L))),
           aMembership,
-          Membership.forTesting(myId, Set(otherId)),
+          MembershipForTesting(myId, Set(otherId)),
           Left(
             "The canonical commit set for block (epochNumber=1, blockNumber=13) contains duplicate senders: List(otherId, otherId)"
           ),
@@ -422,6 +424,31 @@ class PbftMessageValidatorImplTest extends AnyWordSpec with BftSequencerBaseTest
           aMembership,
           Left(
             "The PrePrepare for block (epochNumber=5, blockNumber=100) has a proof of availability for future epoch 6 (current epoch is 5)"
+          ),
+        ),
+        // positive: a poa at the bootstrap epoch is good
+        (
+          createPrePrepare(
+            OrderingBlock(Seq(createPoa(epochNumber = BootstrapEpochNumber))),
+            CanonicalCommitSet(Set(createCommit())),
+          ),
+          aSegment,
+          aMembership,
+          aMembership,
+          Right(()),
+        ),
+        // negative: don't allow a poa below the bootstrap epoch, even within the validity window
+        (
+          createPrePrepare(
+            OrderingBlock(Seq(createPoa(epochNumber = EpochNumber(-2L)))),
+            CanonicalCommitSet(Set(createCommit())),
+          ),
+          aSegment,
+          aMembership,
+          aMembership,
+          Left(
+            "The PrePrepare for block (epochNumber=1, blockNumber=12) has a proof of availability at epoch -2, " +
+              "which is below the bootstrap epoch number -1."
           ),
         ),
         // positive: poa just one epoch away from expiration is good
@@ -526,9 +553,9 @@ object PbftMessageValidatorImplTest {
     BlockMetadata(EpochNumber(1L), aPreviousBlockNumberInSegment)
   private val aSegment = Segment(myId, NonEmpty(Seq, aPreviousBlockNumberInSegment, aBlockNumber))
 
-  private def aMembership(implicit pv: ProtocolVersion) = Membership.forTesting(myId)
+  private def aMembership(implicit pv: ProtocolVersion) = MembershipForTesting(myId)
   private def aMembershipWithoutKeys(implicit pv: ProtocolVersion) =
-    Membership.forTesting(
+    MembershipForTesting(
       myId,
       nodesTopologyInfos = Map(
         myId -> NodeTopologyInfo(
@@ -589,7 +616,7 @@ object PbftMessageValidatorImplTest {
     )
 
   private def createAck(from: BftNodeId): AvailabilityAck =
-    AvailabilityAck(from, Signature.noSignature)
+    AvailabilityAck(from, TestSignatures.noSignature)
 
   private def createPoa(
       batchId: BatchId = BatchId.createForTesting("test"),

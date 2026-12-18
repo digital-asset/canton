@@ -112,7 +112,12 @@ class MediatorPruningAdministrationGroup(
   )
   def prune_with_retention_period(retentionPeriod: FiniteDuration): Unit = {
     import scala.jdk.DurationConverters.*
-    val pruneUpTo = consoleEnvironment.environment.clock.now.minus(retentionPeriod.toJava)
+    val pruneUpTo = consoleEnvironment.environment.clock.now
+      .safeSubtract(retentionPeriod.toJava)
+      .fold(
+        err => consoleEnvironment.raiseError(s"Invalid retention period $retentionPeriod: $err"),
+        identity,
+      )
     prune_at(pruneUpTo)
   }
 

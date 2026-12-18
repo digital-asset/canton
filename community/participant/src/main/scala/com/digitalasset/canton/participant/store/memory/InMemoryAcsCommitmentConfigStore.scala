@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.store.memory
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.participant.store.AcsCounterParticipantConfigStore
 import com.digitalasset.canton.pruning.{
@@ -44,14 +45,14 @@ class InMemoryAcsCommitmentConfigStore(implicit val ec: ExecutionContext)
 
     slowCounterParticipantConfigs.updateAndGet { x =>
       val filteredConfigs = x.filterNot { config =>
-        configs.exists(_.synchronizerId == config.synchronizerId) || configs.isEmpty
+        configs.exists(_.synchronizerId === config.synchronizerId) || configs.isEmpty
       }
       filteredConfigs ++ configs
     }
 
     thresholdForSynchronizerConfigs.updateAndGet { x =>
       val filteredConfigs = x.filterNot(config =>
-        thresholds.exists(_.synchronizerId == config.synchronizerId) || thresholds.isEmpty
+        thresholds.exists(_.synchronizerId === config.synchronizerId) || thresholds.isEmpty
       )
 
       filteredConfigs ++ thresholds

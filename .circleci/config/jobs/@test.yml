@@ -67,7 +67,6 @@ postgres_conformance_test:
   steps:
     - allow_automatic_protocol_version
     - run_db_tests:
-        db_name: Postgres
         exclude_unstable_tests: true
 
 stability_test:
@@ -317,8 +316,20 @@ nightly_integration_test_with_session_keys:
 nightly_cn_topology_snapshot_test_only:
   executor: canton-2xlarge-docker-with-postgres
   parallelism: 4 # One node per environment (cilr, dev, test, main)
+  parameters:
+    protocol_version:
+      type: string
+      default: ""
   steps:
-    - allow_automatic_protocol_version
+    - when:
+        condition: << parameters.protocol_version >>
+        steps:
+          - set_canton_protocol_version:
+              protocol_version: << parameters.protocol_version >>
+    - unless:
+        condition: << parameters.protocol_version >>
+        steps:
+          - allow_automatic_protocol_version
     - run_tests:
         command: *default_test_command
         filter: "grep -E -e com\\.digitalasset\\.canton\\.integration\\.tests\\.nightly\\.topology"
@@ -423,11 +434,6 @@ model_based_test:
         num_test_buckets: ""
         num_parallel_tasks: "1"
         timeout: "120m"
-        # We break this test too often for now because we don't run each on
-        # every PR and we're making many NUCK related changes. So we disable
-        # reporting to avoid spamming the flaky test rota. Paul is notified of
-        # failures on slack for now (see fixed_volunteer below).
-        report_to_datadog: false
     - slack_notify_failure_with_volunteer:
         fixed_volunteer: "U05KX5V7KJN" # Paul
 
@@ -628,20 +634,6 @@ unstable_test_slow:
         succeed_on_error: true
         fail_on_error_in_output: false # We won't fail anyway, but this also skips checking of stdout
         timeout: 240m # Generous timeouts. Unfortunately, it is difficult to split tests, as split_tests_for_parallel_run does not see UnstableTest annotations
-
-unit_test_coverage:
-  executor: canton-xlarge-docker-with-postgres-toxiproxy
-  steps:
-    - run_test_coverage_test:
-        # Unfortunately, this will skip collectCoverage, if unitTest fails.
-        command: "coverage unitTest collectCoverage"
-        num_test_buckets: ""
-
-full_test_coverage:
-  executor: canton-2xlarge-plus-docker-with-postgres
-  steps:
-    - run_test_coverage_test:
-        command: "dumpClassPath coverage \"$RUN_SPLITTED_TESTS_CMD -- -l UnstableTest -l com.digitalasset.canton.annotations.UnstableTest\""
 
 test_performance_runner:
   executor: canton-xlarge-docker-with-postgres

@@ -228,19 +228,36 @@ object SyncService {
         unassignmentResponseCost +
         assignmentRequestCost +
         assignmentResponseCost
+
+    def requestCost: NonNegativeLong = unassignmentRequestCost + assignmentRequestCost
   }
 
   final case class CostEstimateWithReassignments(
-      transactionCost: NonNegativeLong,
+      transactionRequestCost: NonNegativeLong,
+      transactionResponseCost: NonNegativeLong,
       reassignments: Seq[ReassignmentCostEstimation],
   ) {
     def total: NonNegativeLong =
-      reassignments.foldLeft(transactionCost)(_ + _.totalCost)
+      reassignments.foldLeft(transactionRequestCost + transactionResponseCost)(_ + _.totalCost)
+
+    /** Balance checks use this, because TEA charges only request costs (`paid_traffic_cost`). */
+    def requestTotal: NonNegativeLong =
+      reassignments.foldLeft(transactionRequestCost)(_ + _.requestCost)
   }
 
   object CostEstimateWithReassignments {
     val empty: CostEstimateWithReassignments =
-      CostEstimateWithReassignments(NonNegativeLong.zero, Seq.empty)
+      CostEstimateWithReassignments(NonNegativeLong.zero, NonNegativeLong.zero, Seq.empty)
+
+    def from(
+        transaction: SubmissionCostEstimation,
+        reassignments: Seq[ReassignmentCostEstimation],
+    ): CostEstimateWithReassignments =
+      CostEstimateWithReassignments(
+        transactionRequestCost = transaction.confirmationRequestCost,
+        transactionResponseCost = transaction.confirmationResponseCost,
+        reassignments = reassignments,
+      )
   }
 
   final case class ConnectedSynchronizerRequest(

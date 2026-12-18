@@ -27,7 +27,7 @@ import com.digitalasset.canton.ledger.participant.state.{
 import com.digitalasset.canton.lifecycle.*
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.lifecycle.UnlessShutdown.{AbortedDueToShutdown, Outcome}
-import com.digitalasset.canton.logging.pretty.Pretty
+import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrintingCompanion}
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.participant.ledger.api.LedgerApiIndexer
 import com.digitalasset.canton.participant.sync.SynchronizerConnectionsManager.PerformLsuHandler
@@ -356,7 +356,7 @@ class RecordOrderPublisher private (
   def setSuccessor(successor: Option[SynchronizerSuccessor]): Unit = {
     synchronizerSuccessor.set(successor)
     successor.foreach { successor =>
-      successor.psid.parseAsPhysical match {
+      successor.psid.parseAsPhysical(allowDeletedPv = false) match {
         case Left(err) =>
           logger.warn(OpaquePhysicalSynchronizerId.unparseablePSIdMessage(successor, err))(
             TraceContext.empty
@@ -364,8 +364,10 @@ class RecordOrderPublisher private (
         case Right(_) =>
       }
 
-      if (successor.upgradeTime <= initTimestamp) {
-        lsuAutomaticAttemptAlreadyDone.set(true)
+      if (
+        successor.upgradeTime <= initTimestamp &&
+        lsuAutomaticAttemptAlreadyDone.compareAndSet(false, true)
+      ) {
         // Upon node restart past the upgrade time, we attempt an automatic LSU
         performLsu(successor)(TraceContext.createNew("startup-automatic-lsu"))
       }
@@ -413,14 +415,19 @@ class RecordOrderPublisher private (
     override def perform(): FutureUnlessShutdown[Unit] =
       publishOrBuffer(event, s"event with synchronizer index ${event.synchronizerIndex}")
 
-    override protected def pretty: Pretty[this.type] =
+    override def prettyCompanion: PrettyPrintingCompanion[EventPublicationTask] =
+      EventPublicationTask
+
+    override def close(): Unit = ()
+  }
+
+  private object EventPublicationTask extends PrettyPrintingCompanion[EventPublicationTask] {
+    override protected val pretty: Pretty[EventPublicationTask] =
       prettyOfClass(
         param("timestamp", _.timestamp),
         param("sequencerCounter", _.sequencerCounter),
         param("event", _.event),
       )
-
-    override def close(): Unit = ()
   }
 
   /** Task to publish floating event. */
@@ -465,12 +472,18 @@ class RecordOrderPublisher private (
           FutureUnlessShutdown.unit
       }
 
-    override protected def pretty: Pretty[this.type] =
+    override def prettyCompanion: PrettyPrintingCompanion[FloatingEventPublicationTask[?]] =
+      FloatingEventPublicationTask
+
+    override def close(): Unit = ()
+  }
+
+  private object FloatingEventPublicationTask
+      extends PrettyPrintingCompanion[FloatingEventPublicationTask[?]] {
+    override protected val pretty: Pretty[FloatingEventPublicationTask[?]] =
       prettyOfClass(
         param("timestamp", _.timestamp)
       )
-
-    override def close(): Unit = ()
   }
 
   /** Task to begin buffering Ledger API Indexer events for Online Party Replication. */
@@ -491,12 +504,18 @@ class RecordOrderPublisher private (
       FutureUnlessShutdown.unit
     }
 
-    override protected def pretty: Pretty[this.type] =
+    override def prettyCompanion: PrettyPrintingCompanion[FloatingBufferEventsPublicationTask] =
+      FloatingBufferEventsPublicationTask
+
+    override def close(): Unit = ()
+  }
+
+  private object FloatingBufferEventsPublicationTask
+      extends PrettyPrintingCompanion[FloatingBufferEventsPublicationTask] {
+    override protected val pretty: Pretty[FloatingBufferEventsPublicationTask] =
       prettyOfClass(
         param("timestamp", _.timestamp)
       )
-
-    override def close(): Unit = ()
   }
 
   private def publishOrBuffer(event: SynchronizerUpdate, log: String)(implicit

@@ -6,7 +6,7 @@ package com.digitalasset.canton.synchronizer.block
 import com.digitalasset.canton.BaseTest
 import com.digitalasset.canton.ProtoDeserializationError.MaxBytesToDecompressExceeded
 import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
-import com.digitalasset.canton.crypto.Signature
+import com.digitalasset.canton.crypto.TestSignatures
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.sequencing.protocol.ProtocolObjectTestUtils.normalizeSubmissionRequest
 import com.digitalasset.canton.sequencing.protocol.{
@@ -50,7 +50,7 @@ class LedgerBlockEventTest extends AnyWordSpec with BaseTest {
   private val signedSubmissionRequest =
     SignedContent(
       submissionRequest,
-      Signature.noSignature,
+      TestSignatures.noSignature,
       Some(CantonTimestamp.Epoch),
       testedProtocolVersion,
     )
@@ -73,15 +73,17 @@ class LedgerBlockEventTest extends AnyWordSpec with BaseTest {
     }
 
     "not deserialize submission request over the max size limit" in {
-      LedgerBlockEvent.deserializeSignedSubmissionRequest(
-        testedProtocolVersion,
-        DecompressionPolicy.PerEnvelope(MaxBytesToDecompress(NonNegativeInt.zero)),
-        testedSynchronizerLimits,
-      )(
-        byteString
-      ) shouldBe Left(
-        MaxBytesToDecompressExceeded("Max bytes to decompress is exceeded. The limit is 0 bytes.")
-      )
+      inside(
+        LedgerBlockEvent.deserializeSignedSubmissionRequest(
+          testedProtocolVersion,
+          DecompressionPolicy.PerEnvelope(MaxBytesToDecompress(NonNegativeInt.zero)),
+          testedSynchronizerLimits,
+        )(
+          byteString
+        )
+      ) { case Left(MaxBytesToDecompressExceeded(message)) =>
+        message should fullyMatch regex raw"Max bytes to decompress is exceeded\. The size is \d+ bytes and the limit is 0 bytes\."
+      }
     }
 
     "deserialize send" in {

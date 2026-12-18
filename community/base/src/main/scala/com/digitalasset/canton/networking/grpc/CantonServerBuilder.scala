@@ -15,7 +15,10 @@ import com.digitalasset.canton.config.*
 import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.logging.NamedLoggerFactory
-import com.digitalasset.canton.networking.grpc.ratelimiting.ActiveRequestCounterInterceptor
+import com.digitalasset.canton.networking.grpc.ratelimiting.{
+  ActiveRequestCounterInterceptor,
+  IpAwareRateLimitInterceptor,
+}
 import com.digitalasset.canton.tracing.TracingConfig
 import com.google.common.annotations.VisibleForTesting
 import io.grpc.*
@@ -57,6 +60,9 @@ trait CantonMutableHandlerRegistry extends AutoCloseable {
 
   @VisibleForTesting
   def activeRequestCounter: Option[ActiveRequestCounterInterceptor]
+
+  @VisibleForTesting
+  def rateLimiter: Option[IpAwareRateLimitInterceptor]
 
 }
 
@@ -105,6 +111,8 @@ object CantonServerBuilder {
         override def activeRequestCounter: Option[ActiveRequestCounterInterceptor] =
           interceptors.activeRequestCounter
 
+        override def rateLimiter: Option[IpAwareRateLimitInterceptor] = interceptors.rateLimiter
+
       }
 
     override def maxInboundMessageSize(bytes: NonNegativeInt): CantonServerBuilder = {
@@ -145,6 +153,10 @@ object CantonServerBuilder {
   /** Create a GRPC server build using conventions from our configuration.
     * @param config
     *   server configuration
+    * @param rateLimiter
+    *   the rate limiting interceptor, which a node builds from its own `rate-limiting` config and
+    *   metrics when it supports rate limiting on this api. Only the sequencer public api does so
+    *   far, every other api leaves it empty and is not rate limited.
     * @return
     *   builder to attach application services and interceptors
     */
@@ -157,6 +169,7 @@ object CantonServerBuilder {
       grpcMetrics: DamlGrpcServerMetrics,
       additionalInterceptors: Seq[ServerInterceptor] = Seq.empty,
       nettyServerBuilderCustomizer: NettyServerBuilder => Unit = _ => (),
+      rateLimiter: Option[IpAwareRateLimitInterceptor] = None,
   ): CantonServerBuilder = {
     val builder =
       NettyServerBuilder
@@ -189,6 +202,7 @@ object CantonServerBuilder {
         grpcMetrics,
         additionalInterceptors,
         config.limits,
+        rateLimiter,
       ),
     )
   }

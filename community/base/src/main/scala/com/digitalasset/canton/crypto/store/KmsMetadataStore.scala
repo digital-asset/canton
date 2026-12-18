@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.crypto.store
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.config.{CacheConfig, ProcessingTimeout}
 import com.digitalasset.canton.crypto.kms.KmsKeyId
 import com.digitalasset.canton.crypto.store.KmsMetadataStore.KmsMetadata
@@ -66,8 +67,8 @@ object KmsMetadataStore {
       usage: Option[NonEmpty[Set[SigningKeyUsage]]] = None,
   ) {
     require(
-      purpose == KeyPurpose.Encryption && usage.isEmpty ||
-        purpose == KeyPurpose.Signing && usage.isDefined
+      purpose === KeyPurpose.Encryption && usage.isEmpty ||
+        purpose === KeyPurpose.Signing && usage.isDefined
     )
   }
 

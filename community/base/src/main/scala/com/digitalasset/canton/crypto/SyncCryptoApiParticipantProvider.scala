@@ -5,6 +5,7 @@ package com.digitalasset.canton.crypto
 
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.traverse.*
 import com.digitalasset.canton.checked
 import com.digitalasset.canton.concurrent.{FutureSupervisor, HasFutureSupervision}
@@ -63,7 +64,7 @@ class SyncCryptoApiParticipantProvider(
     extends AutoCloseable
     with NamedLogging {
 
-  require(ips != null)
+  require(Option(ips).isDefined)
 
   def pureCrypto: CryptoPureApi = crypto.pureCrypto
 
@@ -233,7 +234,8 @@ object SyncCryptoClient {
           )
           currentApproximateTimestamp
         case Some(previousTimestamp) =>
-          if (desiredTimestamp <= previousTimestamp.immediateSuccessor)
+          // the successor of `MaxValue` lies beyond every desired timestamp
+          if (previousTimestamp.safeImmediateSuccessor.forall(desiredTimestamp <= _))
             desiredTimestamp
           else {
             import scala.Ordered.orderingToOrdered
@@ -530,7 +532,7 @@ class SynchronizerSnapshotSyncCryptoApi(
       mediatorGroup <- EitherT(
         ipsSnapshot.mediatorGroups().map { groups =>
           groups
-            .find(_.index == mediatorGroupIndex)
+            .find(_.index === mediatorGroupIndex)
             .toRight(
               SignatureCheckError.MemberGroupDoesNotExist(
                 s"Unknown mediator group with index $mediatorGroupIndex"

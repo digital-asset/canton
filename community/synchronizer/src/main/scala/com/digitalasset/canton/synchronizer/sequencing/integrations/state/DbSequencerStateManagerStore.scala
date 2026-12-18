@@ -240,11 +240,16 @@ class DbSequencerStateManagerStore(
       traceContext: TraceContext
   ): FutureUnlessShutdown[Unit] =
     for {
+      upToExclusive <- ErrorUtil.invalidStateOnLeftAsyncShutdown(
+        upToInclusive.safeImmediateSuccessor
+      )(
+        s"Cannot determine the pruning bound after $upToInclusive"
+      )
       pruningIntervals <- storage.query(
         pruningIntervalsDBIO(
           "seq_in_flight_aggregation",
           "max_sequencing_time",
-          upToInclusive.immediateSuccessor,
+          upToExclusive,
         ),
         s"$functionFullName-pruningIntervals",
       )

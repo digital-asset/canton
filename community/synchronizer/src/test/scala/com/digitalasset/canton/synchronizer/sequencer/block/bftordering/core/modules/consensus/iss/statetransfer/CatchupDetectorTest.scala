@@ -9,7 +9,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   BftNodeId,
   EpochNumber,
 }
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.topology.Membership
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.topology.MembershipForTesting
 import com.digitalasset.canton.version.ProtocolVersion
 import org.scalatest.wordspec.AnyWordSpec
 
@@ -36,7 +36,7 @@ class CatchupDetectorTest extends AnyWordSpec with BftSequencerBaseTest {
       EpochNumber(latestKnownNodeEpoch - 1)
     )
 
-    val newMembership = Membership.forTesting(myId, otherNodes = Set.empty)
+    val newMembership = MembershipForTesting(myId, otherNodes = Set.empty)
     catchupDetector.updateMembership(newMembership)
 
     catchupDetector.updateLatestKnownNodeEpoch(node1, latestKnownNodeEpoch) shouldBe false
@@ -91,7 +91,7 @@ class CatchupDetectorTest extends AnyWordSpec with BftSequencerBaseTest {
 
     // switch back to N=4, but to an alternate topology missing two of the original peers
     // this causes two of the original votes to be discarded, and shouldCatchUp is None
-    val altMembership4Nodes = Membership.forTesting(myId, Set(node3, node4, node5))
+    val altMembership4Nodes = MembershipForTesting(myId, Set(node3, node4, node5))
     catchupDetector.updateMembership(altMembership4Nodes)
     catchupDetector.shouldCatchUpTo(localEpoch = EpochNumber.First) shouldBe None
     // one more vote from an active peer reaches the f+1 threshold again
@@ -110,9 +110,9 @@ object CatchupDetectorTest {
   private val node5 = BftNodeId("node5")
   private val node6 = BftNodeId("node6")
   private def membership2Nodes(implicit pv: ProtocolVersion) =
-    Membership.forTesting(myId, Set(node1))
+    MembershipForTesting(myId, Set(node1))
   private def membership4Nodes(implicit pv: ProtocolVersion) =
-    Membership.forTesting(myId, Set(node1, node2, node3))
+    MembershipForTesting(myId, Set(node1, node2, node3))
   private def membership7Nodes(implicit pv: ProtocolVersion) =
-    Membership.forTesting(myId, Set(node1, node2, node3, node4, node5, node6, node6))
+    MembershipForTesting(myId, Set(node1, node2, node3, node4, node5, node6, node6))
 }

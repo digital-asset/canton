@@ -3,35 +3,33 @@
 
 package com.daml.testing.utils
 
+import com.digitalasset.canton.util.Mutex
+
+import java.util.concurrent.atomic.AtomicReference
 import scala.reflect.ClassTag
 
 abstract class ManagedResource[Value: ClassTag] extends Resource[Value] {
-  private var resource: Option[Value] = None
+  private val resource: AtomicReference[Option[Value]] = new AtomicReference(None)
+  private val lock: Mutex = new Mutex
 
   protected def construct(): Value
 
   protected def destruct(resource: Value): Unit
 
   final override def value: Value =
-    resource.getOrElse {
+    resource.get().getOrElse {
       throw new IllegalStateException(
         s"Attempted to read non-initialized resource of ${implicitly[ClassTag[Value]].runtimeClass}"
       )
     }
 
   final override def setup(): Unit =
-    synchronized {
-      if (resource.isEmpty) {
-        resource = Some(construct())
-      }
+    lock.exclusive {
+      if (resource.get().isEmpty) resource.set(Some(construct()))
     }
 
   final override def close(): Unit =
-    synchronized {
-      if (resource.isDefined) {
-        destruct(resource.get)
-        resource = None
-        ()
-      }
+    lock.exclusive {
+      resource.getAndSet(None).foreach(destruct)
     }
 }

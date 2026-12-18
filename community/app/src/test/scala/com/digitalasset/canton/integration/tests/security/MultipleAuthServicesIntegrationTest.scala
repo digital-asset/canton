@@ -3,11 +3,13 @@
 
 package com.digitalasset.canton.integration.tests.security
 
+import com.daml.jwt.WithExecuteUnsafe
 import com.daml.test.evidence.scalatest.ScalaTestSupport.Implicits.*
 import com.daml.test.evidence.tag.Security.SecurityTest.Property.Authorization
 import com.daml.test.evidence.tag.Security.{Attack, SecurityTest, SecurityTestSuite}
 import com.digitalasset.canton.config.AuthServiceConfig
 import com.digitalasset.canton.config.CantonRequireTypes.NonEmptyString
+import com.digitalasset.canton.config.Confidential.Implicits.*
 import com.digitalasset.canton.console.{
   CommandFailure,
   ConsoleEnvironment,
@@ -146,7 +148,7 @@ trait MultipleAuthServicesIntegrationTest
 
           loggerFactory.assertThrowsAndLogs[CommandFailure](
             client.ledger_api.state.acs.of_party(owner),
-            _.warningMessage should include("The Token's Signature resulted invalid"),
+            _.warningMessage should include(WithExecuteUnsafe.InvalidSignatureMessage),
             _.warningMessage should include regex
               """UNAUTHENTICATED\(6,.{8}\): The command is missing a \(valid\) JWT token""".r,
             _.commandFailureMessage should include("UNAUTHENTICATED"),
@@ -160,8 +162,7 @@ trait MultipleAuthServicesIntegrationTest
 
 }
 
-class MultipleAuthServicesReferenceIntegrationTestPostgres
-    extends MultipleAuthServicesIntegrationTest {
+class MultipleAuthServicesIntegrationTestPostgres extends MultipleAuthServicesIntegrationTest {
   registerPlugin(new UsePostgres(loggerFactory))
   registerPlugin(new UseBftSequencer(loggerFactory))
 }

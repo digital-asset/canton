@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.commitment
 
+import cats.syntax.eq.*
 import cats.syntax.foldable.*
 import com.digitalasset.canton.crypto.LtHash16Blake3
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
@@ -66,7 +67,7 @@ class SequentialDigestAccumulator(
             val deltas = DigestOps.computeDeltas(
               update,
               // if tracing is enabled, track the changes coming from the deltas
-              traceChanges = tracingMode != AcsDigestTracingMode.Disabled,
+              traceChanges = tracingMode =!= AcsDigestTracingMode.Disabled,
             )
             MonadUtil
               .sequentialTraverse_(deltas) {
@@ -130,7 +131,7 @@ class SequentialDigestAccumulator(
       .lookup(key, offset)
       .flatMap { acsDigestUpdateO =>
         val (existingDigestO, existingOffsetO) = acsDigestUpdateO.map { digest =>
-          val isIncrementalChangeForSameOffset = digest.digestUpdate.offset == offset
+          val isIncrementalChangeForSameOffset = digest.digestUpdate.offset === offset
           val replacesOffset =
             // if the offset of the digest update from the store is the same as the offset currently being processed,
             // then this is another update to the digest at the same offset and we need to retain the "replaces_offset" value.
@@ -142,8 +143,8 @@ class SequentialDigestAccumulator(
               val trace =
                 // check whether the existing trace that was loaded from the store must be propagated
                 if (
-                  tracingMode == AcsDigestTracingMode.Full ||
-                  (tracingMode == AcsDigestTracingMode.Incremental && isIncrementalChangeForSameOffset)
+                  tracingMode === AcsDigestTracingMode.Full ||
+                  (tracingMode === AcsDigestTracingMode.Incremental && isIncrementalChangeForSameOffset)
                 ) digest.digestUpdate.trace
                 // otherwise, clear the previous tracing data for the new digest
                 else None

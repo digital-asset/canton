@@ -3,6 +3,8 @@
 
 package com.digitalasset.canton.synchronizer.mediator.store
 
+import cats.Eq
+import cats.syntax.eq.*
 import com.digitalasset.canton.concurrent.DirectExecutionContext.directExecutionContext
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
@@ -51,7 +53,7 @@ private[mediator] trait MediatorStateInitialization { self: NamedLogging =>
 
   protected final def requireInitialized()(implicit traceContext: TraceContext): Unit =
     ErrorUtil.requireState(
-      initialized.get() == MediatorStateInitialization.State.Initialized,
+      initialized.get() === MediatorStateInitialization.State.Initialized,
       "The initialize method needs to be called first.",
     )
 }
@@ -59,6 +61,8 @@ private[mediator] trait MediatorStateInitialization { self: NamedLogging =>
 private[mediator] object MediatorStateInitialization {
   private[mediator] sealed trait State extends Product with Serializable
   private[mediator] object State {
+    implicit val eqState: Eq[State] = Eq.fromUniversalEquals
+
     case object Uninitialized extends State
     case object Initializing extends State
     case object Initialized extends State

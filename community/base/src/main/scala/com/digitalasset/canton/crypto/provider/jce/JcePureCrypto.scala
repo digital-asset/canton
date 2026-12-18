@@ -4,6 +4,7 @@
 package com.digitalasset.canton.crypto.provider.jce
 
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.config
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.config.{
@@ -386,7 +387,7 @@ class JcePureCrypto(
 
     for {
       _ <- EitherUtil.condUnit(
-        signature.signedBy == publicKey.id,
+        signature.signedBy === publicKey.id,
         SignatureCheckError.SignatureWithWrongKey(
           s"Signature signed by ${signature.signedBy} instead of ${publicKey.id}"
         ),
@@ -607,7 +608,7 @@ class JcePureCrypto(
   ): Either[DecryptionError, M] =
     for {
       _ <- EitherUtil.condUnit(
-        encrypted.encryptedFor == privateKey.id,
+        encrypted.encryptedFor === privateKey.id,
         DecryptionError.DecryptionWithWrongKey(
           s"Ciphertext encrypted for ${encrypted.encryptedFor} instead of ${privateKey.id}"
         ),
@@ -665,7 +666,9 @@ class JcePureCrypto(
                       decrypter.doFinal(ciphertext.toByteArray)
                     )
                     .leftMap(err =>
-                      DecryptionError.FailedToDecrypt(ThrowableUtil.messageWithStacktrace(err))
+                      DecryptionError.FailedToDecrypt(
+                        ThrowableUtil.messageWithStacktrace(err)
+                      )
                     )
                 } yield plaintext
               )
@@ -704,7 +707,9 @@ class JcePureCrypto(
                           s"Most probably using a wrong secret key to decrypt the ciphertext: ${err.toString}"
                         )
                     case err =>
-                      DecryptionError.FailedToDecrypt(ThrowableUtil.messageWithStacktrace(err))
+                      DecryptionError.FailedToDecrypt(
+                        ThrowableUtil.messageWithStacktrace(err)
+                      )
                   }
                 } yield plaintext
               )
@@ -773,7 +778,7 @@ object JcePureCrypto {
 
     for {
       _ <- EitherUtil.condUnit(
-        config.provider == CryptoProvider.Jce,
+        config.provider === CryptoProvider.Jce,
         "JCE provider must be configured",
       )
       pbkdfSchemes <- cryptoSchemes.pbkdfSchemes.toRight(

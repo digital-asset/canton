@@ -18,7 +18,12 @@ import com.digitalasset.canton.console.{
   ConsoleEnvironment,
   ParticipantReference,
 }
-import com.digitalasset.canton.crypto.{Fingerprint, SigningKeyUsage, SigningKeysWithThreshold}
+import com.digitalasset.canton.crypto.{
+  Fingerprint,
+  SigningKeySpec,
+  SigningKeyUsage,
+  SigningKeysWithThreshold,
+}
 import com.digitalasset.canton.data.OnboardingTransactions
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
@@ -65,6 +70,9 @@ private[canton] class ExternalPartiesTestingAdministration(
     override protected val loggerFactory: NamedLoggerFactory,
 ) extends NamedLogging {
 
+  private def defaultKeySpec: SigningKeySpec =
+    consoleEnvironment.tryGlobalCrypto.privateCrypto.signingSchemes.keySpecs.default
+
   private def defaultLimit: PositiveInt =
     consoleEnvironment.environment.config.parameters.console.defaultLimit
 
@@ -80,6 +88,8 @@ private[canton] class ExternalPartiesTestingAdministration(
     *   Synchronizer
     * @param synchronizeParticipants
     *   Participants that need to see activation of the party
+    * @param keySpec
+    *   Key spec of the party's signing keys, defaults to the default of the global crypto
     */
   @VisibleForTesting
   private[canton] def enable(
@@ -90,6 +100,7 @@ private[canton] class ExternalPartiesTestingAdministration(
       // External party specifics
       keysCount: PositiveInt = PositiveInt.one,
       keysThreshold: PositiveInt = PositiveInt.one,
+      keySpec: SigningKeySpec = defaultKeySpec,
   )(implicit preferredHashingSchemeVersion: HashingSchemeVersion): ExternalParty = {
 
     val onboardingET = for {
@@ -103,6 +114,7 @@ private[canton] class ExternalPartiesTestingAdministration(
         keysCount = keysCount,
         keysThreshold = keysThreshold,
         preferredHashingSchemeVersion = preferredHashingSchemeVersion,
+        keySpec = keySpec,
       )
       (onboardingTxs, externalParty) = onboardingData
 
@@ -296,6 +308,8 @@ private[canton] class ExternalPartiesTestingAdministration(
     * @param protocolVersion
     *   The protocol version to create the topology transactions for, if not the synchronizer's.
     *   Only for a party with a single key and no decentralized namespace.
+    * @param keySpec
+    *   Key spec of the party's signing keys, defaults to the default of the global crypto
     */
   @VisibleForTesting // Ensures external parties are created only in tests
   private[canton] def onboarding_transactions(
@@ -310,6 +324,7 @@ private[canton] class ExternalPartiesTestingAdministration(
       namespaceThreshold: PositiveInt = PositiveInt.one,
       preferredHashingSchemeVersion: HashingSchemeVersion = HashingSchemeVersion.V2,
       protocolVersion: Option[ProtocolVersion] = None,
+      keySpec: SigningKeySpec = defaultKeySpec,
   ): EitherT[FutureUnlessShutdown, String, (OnboardingTransactions, ExternalParty)] = {
     // In the simple case of a non-decentralized party with a single key we can use the generate endpoint
     if (decentralizedNamespaceOwners.isEmpty && keysCount == PositiveInt.one) {
@@ -320,8 +335,9 @@ private[canton] class ExternalPartiesTestingAdministration(
           )
           .leftMap(err => s"Cannot find protocol version: $err")
         partyKey <- consoleEnvironment.tryGlobalCrypto
-          .generateSigningKey(usage =
-            NonEmpty.mk(Set, SigningKeyUsage.Namespace, SigningKeyUsage.Protocol)
+          .generateSigningKey(
+            keySpec,
+            usage = NonEmpty.mk(Set, SigningKeyUsage.Namespace, SigningKeyUsage.Protocol),
           )
           .leftMap(_.toString)
         partyId = PartyId.tryCreate(name, partyKey.fingerprint)
@@ -378,6 +394,7 @@ private[canton] class ExternalPartiesTestingAdministration(
         namespaceSigningKey = consoleEnvironment.global_secret.keys.secret
           .generate_keys(
             PositiveInt.one,
+            keySpec,
             usage = NonEmpty.mk(Set, SigningKeyUsage.Namespace, SigningKeyUsage.Protocol),
           )
           .head1
@@ -390,6 +407,7 @@ private[canton] class ExternalPartiesTestingAdministration(
             val additionalKeys = consoleEnvironment.global_secret.keys.secret
               .generate_keys(
                 additionalProtocolKeysCount,
+                keySpec,
                 usage = NonEmpty.mk(Set, SigningKeyUsage.Protocol),
               )
             NonEmpty.mk(Seq, namespaceSigningKey, additionalKeys*)

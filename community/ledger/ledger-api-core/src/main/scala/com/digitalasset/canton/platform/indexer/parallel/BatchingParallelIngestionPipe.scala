@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.platform.indexer.parallel
 
+import com.digitalasset.canton.platform.store.backend.LedgerEnd
 import com.digitalasset.canton.util.BatchN
 import org.apache.pekko.NotUsed
 import org.apache.pekko.stream.scaladsl.Flow
@@ -15,7 +16,8 @@ object BatchingParallelIngestionPipe {
       submissionBatchSize: Int,
       inputMappingParallelism: Int,
       contractReInsertion: Iterable[In] => Future[Iterable[In]],
-      inputMapper: Iterable[In] => Future[InBatch],
+      persistedLedgerEnd: () => Option[LedgerEnd],
+      inputMapper: ((Iterable[In], Option[LedgerEnd])) => Future[InBatch],
       seqMapperZero: InBatch,
       seqMapper: (InBatch, InBatch) => Future[InBatch],
       dbPrepareParallelism: Int,
@@ -39,6 +41,7 @@ object BatchingParallelIngestionPipe {
         )
       )
       .mapAsync(inputMappingParallelism)(contractReInsertion)
+      .map(_ -> persistedLedgerEnd())
       .mapAsync(inputMappingParallelism)(inputMapper)
       // Encapsulates sequential/stateful computation (generation of sequential IDs for events)
       .scanAsync(seqMapperZero)(seqMapper)

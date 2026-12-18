@@ -48,10 +48,16 @@ message TransactionSubmissionTrackingData {
   RejectionCause rejection_cause = 2;
   string physical_synchronizer_id = 3;
   bytes transaction_hash = 4;
+  // Max sequencing time of the submission request, in microseconds since the epoch.
+  // Not set in tracking data written by older versions.
+  optional int64 max_sequencing_time = 5;
 }
 
 message ReassignmentSubmissionTrackingData {
   CompletionInfo completion_info = 1;
   RejectionCause rejection_cause = 2;
   string physical_synchronizer_id = 3;
+  // Max sequencing time of the submission request, in microseconds since the epoch.
+  // Not set in tracking data written by older versions.
+  optional int64 max_sequencing_time = 4;
 }

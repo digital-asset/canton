@@ -76,13 +76,21 @@ private[lsu] trait LsuBase
     *   the successor sequencers and mediators, which are initialized from the exported data of
     *   their predecessors
     */
-  protected def lsuNodeConfigTransforms(newNodes: Set[String]): Seq[ConfigTransform] =
+  protected def lsuNodeConfigTransforms(
+      newNodes: Set[String],
+      devSupport: Boolean = true,
+  ): Seq[ConfigTransform] = {
+
+    val staticTimeTransform = if (useStaticTime) Seq(ConfigTransforms.useStaticTime) else Seq.empty
+    val devSupportTransform =
+      if (devSupport) ConfigTransforms.enableDevVersionSupport else Seq.empty
+
     Seq(
       ConfigTransforms.disableAutoInit(newNodes),
       // Node keys are exported for the successor nodes
       ConfigTransforms.enableKeyDownload,
-    ) ++ ConfigTransforms.enableDevVersionSupport ++
-      (if (useStaticTime) Seq(ConfigTransforms.useStaticTime) else Seq.empty)
+    ) ++ devSupportTransform ++ staticTimeTransform
+  }
 
   protected def configTransforms: Seq[ConfigTransform] = lsuNodeConfigTransforms(
     newOldNodesResolution.keySet
@@ -139,13 +147,17 @@ private[lsu] trait LsuBase
       SynchronizerNodes(newOldSequencers.keySet.toSeq.map(ls), newOldMediators.keySet.toSeq.map(lm))
   }
 
+  /** Set the dynamic synchronizer parameters used by default in the LSU tests. If traffic control
+    * is enabled, also purchase traffic for a member that is not registered, see
+    * [[purchaseTrafficForUnregisteredMember]].
+    */
   protected def setDefaultsDynamicSynchronizerParameters(
       psid: PhysicalSynchronizerId,
       synchronizerOwners: Set[InstanceReference],
       hasTrafficControl: Boolean = true,
       reconciliationInterval: config.PositiveDurationSeconds =
         config.PositiveDurationSeconds.ofSeconds(1),
-  ): Unit = {
+  )(implicit env: TestConsoleEnvironment): Unit = {
     synchronizerOwners.foreach(
       _.topology.synchronizer_parameters.propose_update(
         psid,
@@ -165,6 +177,11 @@ private[lsu] trait LsuBase
           .reconciliationInterval shouldBe reconciliationInterval
       )
     }
+
+    if (hasTrafficControl)
+      synchronizerOwners
+        .collectFirst { case sequencer: LocalSequencerReference => sequencer }
+        .foreach(purchaseTrafficForUnregisteredMember)
   }
 
   /** Transfer traffic from old sequencers to new ones.
@@ -374,7 +391,7 @@ private[lsu] trait LsuBase
       .acsCommitmentPeriodStore(env.daId)
       .value
     val interning = p.underlying.value.sync.ledgerApiIndexer.asEval
-      .map(_.ledgerApiStore.stringInterningView)
+      .map(_.ledgerApiStore.stringInterning)
       .value
     val internedSender = interning.participantId.internalize(sender.toLf)
     val period = CommitmentPeriod.tryCreate(CantonTimestamp.MinValue, CantonTimestamp.MaxValue)

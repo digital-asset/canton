@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.store.memory
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.config.CantonRequireTypes.String300
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
@@ -58,7 +59,7 @@ class InMemoryIndexedStringStore(val minIndex: Int, val maxIndex: Int) extends I
         val positionInList = idx - minIndex
         if (positionInList >= 0 && list.lengthCompare(positionInList) > 0) {
           val (str, source) = list(positionInList)
-          if (source == dbTyp.source) Some(str) else None
+          if (source === dbTyp.source) Some(str) else None
         } else None
       }
     }

@@ -5,6 +5,7 @@ package com.digitalasset.canton.sequencing.client.transports
 
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.daml.nameof.NameOf.functionFullName
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.discard.Implicits.DiscardOps
@@ -23,6 +24,7 @@ import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.store.SequencedEventStore.ConnectionSequencedEvent
 import com.digitalasset.canton.tracing.TraceContext.withTraceContext
 import com.digitalasset.canton.tracing.{SerializableTraceContext, TraceContext, Traced}
+import com.digitalasset.canton.util.EqInstances.eqGrpcStatusCode
 import com.digitalasset.canton.util.Thereafter.syntax.*
 import com.digitalasset.canton.util.{FutureUtil, SingleUseCell}
 import com.digitalasset.canton.version.ProtocolVersion
@@ -269,7 +271,7 @@ abstract class ConsumesCancellableGrpcStreamObserver[
             .recover(_ => ())
             .thereafter { _ =>
               t match {
-                case s: StatusRuntimeException if s.getStatus.getCode == CANCELLED =>
+                case s: StatusRuntimeException if s.getStatus.getCode === CANCELLED =>
                   if (cancelledByClient.get()) {
                     logger.info(
                       "gRPC subscription successfully closed due to client shutdown.",
@@ -291,14 +293,14 @@ abstract class ConsumesCancellableGrpcStreamObserver[
                 case s: StatusRuntimeException =>
                   val grpcError = GrpcError(request, "sequencer", s)
                   if (
-                    s.getStatus.getCode == Status.Code.UNAVAILABLE &&
-                    s.getStatus.getDescription == ServerSubscriptionCloseReason.TokenExpired.description
+                    s.getStatus.getCode === Status.Code.UNAVAILABLE &&
+                    s.getStatus.getDescription === ServerSubscriptionCloseReason.TokenExpired.description
                   ) {
                     logger.info(
                       "The sequencer subscription has been terminated by the server due to a token expiration."
                     )
                     complete(TokenExpiration)
-                  } else if (s.getStatus.getCode == Status.Code.PERMISSION_DENIED) {
+                  } else if (s.getStatus.getCode === Status.Code.PERMISSION_DENIED) {
                     complete(GrpcPermissionDeniedError(grpcError))
                   } else {
                     complete(GrpcSubscriptionError(grpcError))

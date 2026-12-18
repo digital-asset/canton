@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.pretty
 
+import cats.syntax.eq.*
 import com.daml.ledger.api.v2.completion.Completion
 import com.daml.ledger.javaapi.data.codegen.ContractId
 import com.digitalasset.canton.ledger.participant.state.ChangeId
@@ -20,7 +21,7 @@ object Implicits {
   implicit def prettyContractId: Pretty[ContractId[?]] = prettyOfString { coid =>
     val coidStr = coid.contractId
     val tokens = coidStr.split(':')
-    if (tokens.lengthCompare(2) == 0) {
+    if (tokens.lengthCompare(2) === 0) {
       tokens(0).readableHash.toString + ":" + tokens(1).readableHash.toString
     } else {
       // Don't abbreviate anything for unusual contract ids

@@ -5,6 +5,7 @@ package com.digitalasset.canton.participant.topology
 
 import cats.data.EitherT
 import cats.syntax.bifunctor.*
+import cats.syntax.eq.*
 import cats.syntax.foldable.*
 import com.digitalasset.base.error.{ErrorCategory, ErrorCode, Explanation, Resolution}
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
@@ -103,7 +104,7 @@ object PartyOps {
                 existingPtpTx.mapping.partyId,
                 existingPtpTx.mapping.threshold,
                 existingPtpTx.mapping.participants
-                  .filterNot(_.participantId == participantId) :+ HostingParticipant(
+                  .filterNot(_.participantId === participantId) :+ HostingParticipant(
                   participantId,
                   ParticipantPermission.Submission,
                 ),
@@ -164,7 +165,7 @@ object PartyOps {
   )(implicit
       errorLoggingContext: ErrorLoggingContext
   ): Either[ParticipantTopologyManagerError, Unit] =
-    mapping.participants.find(_.participantId == participantId).map(_.state) match {
+    mapping.participants.find(_.participantId === participantId).map(_.state) match {
       case Some(state) if !state.canHost =>
         Left(HostingStatePreventsPartyAllocation.Failure(mapping.partyId, state))
       case _ => Right(())

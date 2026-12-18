@@ -11,25 +11,36 @@ import com.digitalasset.base.error.RpcError
 import com.digitalasset.canton.ProtoDeserializationError
 import com.digitalasset.canton.ProtoDeserializationError.ProtoDeserializationFailure
 import com.digitalasset.canton.config.NonNegativeFiniteDuration
+import com.digitalasset.canton.config.RequireTypes.{NonNegativeLong, PositiveLong}
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.platform.apiserver.services.metrics.TrafficEnforcementMetrics
+import com.digitalasset.canton.platform.config.TopUpConfig
 import com.digitalasset.canton.protocol.LfHash
 import com.digitalasset.canton.serialization.ProtoConverter
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
-import com.digitalasset.canton.tea.TrafficEnforcementErrors.{InsufficientBalance, UnsafeToPrune}
+import com.digitalasset.canton.tea.TrafficEnforcementErrors.UnsafeToPrune
+import com.digitalasset.canton.tea.TrafficEnforcementService.SelfFunding
+import com.digitalasset.canton.tea.credit.TrafficCreditRules
 import com.digitalasset.canton.tea.projection.{
   CorrelationAccount,
   CorrelationKey,
   EventId,
   EventSource,
+  ReservationCheck,
+  SendReservation,
   SubmissionCorrelation,
   TeaTrafficStore,
   TrafficDelta,
 }
+import com.digitalasset.canton.tea.v1.RegisterSubmissionRequest.ChargedAccount.CoveredBy
 import com.digitalasset.canton.tea.v1.{
+  CheckEstimatedCostRequest,
+  CheckEstimatedCostResponse,
+  CreateRoutingBudgetRequest,
+  CreateRoutingBudgetResponse,
   GetAccountRequest,
   GetAccountResponse,
   ListAccountsPageTokenPayload,
@@ -39,16 +50,21 @@ import com.digitalasset.canton.tea.v1.{
   PruneResponse,
   RegisterSubmissionRequest,
   RegisterSubmissionResponse,
+  ReleaseRoutingBudgetRequest,
+  ReleaseRoutingBudgetResponse,
   ReleaseSubmissionRequest,
   ReleaseSubmissionResponse,
+  TransactionExercise,
   UpdateAccountRequest,
   UpdateAccountResponse,
 }
 import com.digitalasset.canton.time.Clock
+import com.digitalasset.canton.topology.PartyId
 import com.digitalasset.canton.tracing.TraceContext
 
 import java.nio.charset.StandardCharsets
-import java.util.Base64
+import java.time.Duration
+import java.util.{Base64, UUID}
 import scala.concurrent.ExecutionContext
 import scala.util.Try
 
@@ -59,89 +75,214 @@ class TrafficEnforcementService(
     clock: Clock,
     minimumPruningRetention: NonNegativeFiniteDuration,
     metrics: TrafficEnforcementMetrics,
+    selfFunding: Option[SelfFunding],
     override val loggerFactory: NamedLoggerFactory,
 )(implicit ec: ExecutionContext)
     extends NamedLogging {
 
-  /** Return the local accounts (and their balances) configured for the requested account ID. */
+  /** Return the requested account's balance (0 if it has none) and its reserved traffic. */
   def getAccount(request: GetAccountRequest)(implicit
       traceContext: TraceContext
   ): FutureUnlessShutdown[Either[RpcError, GetAccountResponse]] = {
 
     val result = for {
       accountId <- parsed(AccountId.fromProtoPrimitive(request.accountId, "account_id"))
-      balance <- store.getBalance(accountId).leftWiden[RpcError]
-    } yield {
-      balance match {
-        case Some(value) => GetAccountResponse(value.account.str.unwrap, value.balance)
-        // Returning balance 0L if the account is unknown
-        case None => GetAccountResponse(request.accountId, 0L)
-      }
-    }
+      balanceAndReserved <- store
+        .balanceAndReserved(accountId, clock.now)
+        .leftWiden[RpcError]
+      (balance, reserved) = balanceAndReserved
+    } yield GetAccountResponse(accountId.unwrap, balance, reserved.value)
 
     result.value
   }
 
-  /** Record which account a submission is charged to, after checking its balance if requested.
-    *
-    * The balance check and the insert aren't atomic, so concurrent submissions can both pass it.
+  /** Record which account a submission is charged to, and reserve its cost. With a `balance_check`,
+    * the store checks the available balance atomically with the insert. With `available_balance`
+    * with a non-empty `exercises` and self-funded purchases enabled, the check also counts the
+    * traffic that the send's exercises credit to the account. With `check_routing_budget`, the
+    * store moves the cost out of the budget into the send's reservation without checking again.
     */
   def registerSubmission(request: RegisterSubmissionRequest)(implicit
       traceContext: TraceContext
   ): FutureUnlessShutdown[Either[RpcError, RegisterSubmissionResponse]] = {
     val result = for {
       key <- parsed(parseCorrelationKey(request.changeIdHash, request.submissionId))
-      accountO <- parsed(request.account.traverse { charged =>
-        // We check this first so an empty id gets a clearer error.
-        Either
-          .cond(
-            charged.accountId.nonEmpty,
-            charged.accountId,
-            ProtoDeserializationError.ValueConversionError("account_id", "must not be empty"),
+      registrationId <- parsed(parseRegistrationId(request.registrationId))
+      accountAndCheck <- parsed(request.account.traverse { charged =>
+        for {
+          accountId <- parseNonEmptyAccountId(charged.accountId)
+          cost <- ProtoConverter.parseNonNegativeLong("traffic_cost", charged.trafficCost)
+          maxSequencingTime <- ProtoConverter.parseRequired(
+            CantonTimestamp.fromProtoTimestamp,
+            "max_sequencing_time",
+            charged.maxSequencingTime,
           )
-          .flatMap(AccountId.fromProtoPrimitive(_, "account_id"))
+          reservation <- SendReservation
+            .forSend(cost, maxSequencingTime)
+            .leftMap(ProtoDeserializationError.ValueConversionError("max_sequencing_time", _))
+          check <- reservationCheck(charged.coveredBy, accountId)
+        } yield (CorrelationAccount.Account(accountId, reservation), check)
       })
-      _ <- (accountO, request.account.flatMap(_.requiredBalance)) match {
-        case (Some(account), Some(requiredBalance)) =>
-          store.getBalance(account).leftWiden[RpcError].flatMap { stateO =>
-            val balance = stateO.fold(0L)(_.balance)
-            EitherT.cond[FutureUnlessShutdown](
-              balance >= requiredBalance,
-              (),
-              InsufficientBalance.Reject(account.unwrap, balance, requiredBalance): RpcError,
-            )
-          }
-        case _ => EitherT.rightT[FutureUnlessShutdown, RpcError](())
-      }
+      (account, check) = accountAndCheck.getOrElse[(CorrelationAccount, ReservationCheck)](
+        (CorrelationAccount.NoAccountSelected, ReservationCheck.Unchecked)
+      )
       insertedAt = clock.now
       _ <- store
-        .insertCorrelation(
-          SubmissionCorrelation(key, CorrelationAccount.fromOption(accountO), insertedAt)
+        .registerCorrelation(
+          SubmissionCorrelation(key, account, insertedAt, registrationId),
+          check,
         )
         .leftWiden[RpcError]
-    } yield RegisterSubmissionResponse(Some(insertedAt.toProtoTimestamp))
+    } yield RegisterSubmissionResponse()
 
     result.value
   }
 
-  /** Delete the correlation with this key and registration time, if it's still there. */
+  private def reservationCheck(
+      coveredBy: CoveredBy,
+      account: AccountId,
+  )(implicit traceContext: TraceContext): ParsingResult[ReservationCheck] =
+    coveredBy match {
+      case CoveredBy.Empty => Right(ReservationCheck.Unchecked)
+      case CoveredBy.CheckAvailable(check) => Right(checked(check.exercises, account))
+      case CoveredBy.CheckRoutingBudget(budget) =>
+        ProtoConverter.UuidConverter
+          .fromProtoPrimitive(budget.budgetId, "budget_id")
+          .map(ReservationCheck.FromBudget(_))
+    }
+
+  /** The check to run, counting what `exercisesO` credit to `account` if self-funded purchases are
+    * enabled.
+    */
+  private def checked(
+      exercises: Seq[TransactionExercise],
+      account: AccountId,
+  )(implicit traceContext: TraceContext): ReservationCheck.Checked = {
+    def ownCredit(
+        exercises: Seq[TransactionExercise],
+        paymasters: Set[PartyId],
+    ): Option[PositiveLong] = {
+      val credited = TrafficCreditRules.credited(exercises, paymasters, account)
+      // The transaction is not committed and may never be, so rejected credits are not errors.
+      credited.rejections.foreach(rejection =>
+        logger.debug(s"Not counting credit for account $account: ${rejection.message}")
+      )
+      credited.amount
+    }
+
+    val withCredit = for {
+      funding <- selfFunding
+      credit <- ownCredit(exercises, funding.paymasters)
+    } yield ReservationCheck.CheckAvailableWithCredit(credit, funding.maxOverdraft)
+    withCredit.getOrElse(ReservationCheck.CheckAvailable)
+  }
+
+  /** Check an estimated cost against the account's available balance, the same way
+    * [[registerSubmission]] checks a send's cost, without storing anything. A passed check doesn't
+    * hold the balance, so concurrent registrations can still use it up before this one registers.
+    */
+  def checkEstimatedCost(request: CheckEstimatedCostRequest)(implicit
+      traceContext: TraceContext
+  ): FutureUnlessShutdown[Either[RpcError, CheckEstimatedCostResponse]] = {
+    val result = for {
+      accountId <- parsed(AccountId.fromProtoPrimitive(request.accountId, "account_id"))
+      cost <- parsed(ProtoConverter.parseNonNegativeLong("traffic_cost", request.trafficCost))
+      exercises <- parsed(request.coveredBy match {
+        case CheckEstimatedCostRequest.CoveredBy.AvailableBalance(check) =>
+          Right(check.exercises)
+        case CheckEstimatedCostRequest.CoveredBy.Empty =>
+          Left(ProtoDeserializationError.FieldNotSet("covered_by"))
+      })
+      check = checked(exercises, accountId)
+      balanceAndReserved <- store
+        .balanceAndReserved(accountId, clock.now)
+        .leftWiden[RpcError]
+      (balance, reserved) = balanceAndReserved
+      _ <- EitherT.fromEither[FutureUnlessShutdown](
+        ReservationCheck
+          .refusal(check, balance, reserved.value, cost)
+          .map(_.toEstimateError(accountId): RpcError)
+          .toLeft(())
+      )
+    } yield CheckEstimatedCostResponse()
+
+    result.value
+  }
+
+  /** Delete the correlation with this key and registration id, if it's still there. */
   def releaseSubmission(request: ReleaseSubmissionRequest)(implicit
       traceContext: TraceContext
   ): FutureUnlessShutdown[Either[RpcError, ReleaseSubmissionResponse]] = {
     val result = for {
       key <- parsed(parseCorrelationKey(request.changeIdHash, request.submissionId))
-      registeredAt <- parsed(
-        ProtoConverter.parseRequired(
-          CantonTimestamp.fromProtoTimestamp,
-          "registered_at",
-          request.registeredAt,
-        )
-      )
-      _ <- store.deleteCorrelation(key, registeredAt).leftWiden[RpcError]
+      registrationId <- parsed(parseRegistrationId(request.registrationId))
+      _ <- store.deleteCorrelation(key, registrationId).leftWiden[RpcError]
     } yield ReleaseSubmissionResponse()
 
     result.value
   }
+
+  /** Reserve `amount` for a routed submission's sends, if it passes the same check as
+    * [[checkEstimatedCost]].
+    */
+  def createRoutingBudget(request: CreateRoutingBudgetRequest)(implicit
+      traceContext: TraceContext
+  ): FutureUnlessShutdown[Either[RpcError, CreateRoutingBudgetResponse]] = {
+    val result = for {
+      budgetId <- parsed(
+        ProtoConverter.UuidConverter.fromProtoPrimitive(request.budgetId, "budget_id")
+      )
+      accountId <- parsed(parseNonEmptyAccountId(request.accountId))
+      amount <- parsed(ProtoConverter.parseNonNegativeLong("amount", request.amount))
+      exercises <- parsed(request.coveredBy match {
+        case CreateRoutingBudgetRequest.CoveredBy.AvailableBalance(check) =>
+          Right(check.exercises)
+        case CreateRoutingBudgetRequest.CoveredBy.Empty =>
+          Left(ProtoDeserializationError.FieldNotSet("covered_by"))
+      })
+      createdAt = clock.now
+      _ <- store
+        .createRoutingBudget(
+          budgetId,
+          accountId,
+          amount,
+          checked(exercises, accountId),
+          createdAt = createdAt,
+          expiresAt = createdAt.plus(TrafficEnforcementService.RoutingBudgetLifetime),
+        )
+        .leftWiden[RpcError]
+    } yield CreateRoutingBudgetResponse()
+
+    result.value
+  }
+
+  /** Delete what's left of the budget, if it's still there. */
+  def releaseRoutingBudget(request: ReleaseRoutingBudgetRequest)(implicit
+      traceContext: TraceContext
+  ): FutureUnlessShutdown[Either[RpcError, ReleaseRoutingBudgetResponse]] = {
+    val result = for {
+      budgetId <- parsed(
+        ProtoConverter.UuidConverter.fromProtoPrimitive(request.budgetId, "budget_id")
+      )
+      _ <- store.deleteRoutingBudget(budgetId).leftWiden[RpcError]
+    } yield ReleaseRoutingBudgetResponse()
+
+    result.value
+  }
+
+  private def parseNonEmptyAccountId(accountId: String): ParsingResult[AccountId] =
+    for {
+      // Check this first so an empty id gets a clearer error.
+      nonEmptyId <- Either.cond(
+        accountId.nonEmpty,
+        accountId,
+        ProtoDeserializationError.ValueConversionError("account_id", "must not be empty"),
+      )
+      id <- AccountId.fromProtoPrimitive(nonEmptyId, "account_id")
+    } yield id
+
+  private def parseRegistrationId(registrationId: String): ParsingResult[UUID] =
+    ProtoConverter.UuidConverter.fromProtoPrimitive(registrationId, "registration_id")
 
   private def parseCorrelationKey(
       changeIdHash: String,
@@ -164,6 +305,9 @@ class TrafficEnforcementService(
   ): FutureUnlessShutdown[Either[RpcError, UpdateAccountResponse]] = {
     def processBalanceDelta(accountId: AccountId, balanceDelta: Long) = for {
       eventId <- parsed(EventId.fromProtoPrimitive(request.deduplicationId))
+      // Reserved is only a snapshot, so a separate read is fine. We read first so a failed read
+      // can't fail an update that already committed.
+      reserved <- store.reservedAmounts(Set(accountId), clock.now).leftWiden[RpcError]
       newBalance <- store
         .persistTrafficDelta(
           accountId,
@@ -180,16 +324,15 @@ class TrafficEnforcementService(
           clock.now,
         )
         .leftWiden[RpcError]
-    } yield {
-      newBalance match {
-        case Some(accountState) =>
-          UpdateAccountResponse(
-            Some(GetAccountResponse(accountState.account.unwrap, accountState.balance))
-          )
-        case None =>
-          UpdateAccountResponse(None)
-      }
-    }
+    } yield UpdateAccountResponse(
+      newBalance.map(accountState =>
+        GetAccountResponse(
+          accountState.account.unwrap,
+          accountState.balance,
+          reserved.getOrElse(accountId, NonNegativeLong.zero).value,
+        )
+      )
+    )
 
     val result = for {
       accountId <- EitherT.fromEither[FutureUnlessShutdown](
@@ -221,13 +364,22 @@ class TrafficEnforcementService(
       // Fetch one more for lookahead and decision on the nextPageToken
       fetched <- store.listBalances(prefix, after, pageSize + 1).leftWiden[RpcError]
       page = fetched.take(pageSize)
+      reserved <- store
+        .reservedAmounts(page.map(_.account).toSet, clock.now)
+        .leftWiden[RpcError]
       nextPageToken = TrafficEnforcementService.encodePageToken(
         page.lastOption
           .filter(_ => fetched.sizeIs > pageSize)
           .map(_.account)
       )
     } yield ListAccountsResponse(
-      accounts = page.map(state => GetAccountResponse(state.account.unwrap, state.balance)),
+      accounts = page.map(state =>
+        GetAccountResponse(
+          state.account.unwrap,
+          state.balance,
+          reserved.getOrElse(state.account, NonNegativeLong.zero).value,
+        )
+      ),
       nextPageToken = nextPageToken,
     )
 
@@ -258,6 +410,7 @@ class TrafficEnforcementService(
       metrics.markPrunedRows("events", pruneResult.events)
       metrics.markPrunedRows("correlations", pruneResult.correlations)
       metrics.markPrunedRows("uncharged_completions", pruneResult.unchargedCompletions)
+      metrics.markPrunedRows("routing_budgets", pruneResult.routingBudgets)
       PruneResponse(
         prunedEventCount = pruneResult.events,
         prunedCorrelationCount = pruneResult.correlations,
@@ -277,6 +430,10 @@ class TrafficEnforcementService(
 }
 
 object TrafficEnforcementService {
+  // Expiry only frees budgets that weren't released. Routing normally finishes well within
+  // ten minutes. If it takes longer, later sends are reserved without a balance check.
+  val RoutingBudgetLifetime: Duration = Duration.ofMinutes(10)
+
   val MaxListAccountsPageSize: Int = 1000
   private val DefaultListAccountsPageSize: Int = 100
   private val PageTokenField: String = "page_token/pageToken"
@@ -318,4 +475,19 @@ object TrafficEnforcementService {
           ),
         )
       }
+
+  final case class SelfFunding(paymasters: Set[PartyId], maxOverdraft: NonNegativeLong)
+
+  object SelfFunding {
+    def fromConfig(topUp: TopUpConfig): Option[SelfFunding] = topUp match {
+      case damlCredit: TopUpConfig.DamlCredit if damlCredit.selfFundedPurchases.enabled =>
+        Some(
+          SelfFunding(
+            damlCredit.paymasters.forgetNE,
+            damlCredit.selfFundedPurchases.maxOverdraft,
+          )
+        )
+      case _ => None
+    }
+  }
 }

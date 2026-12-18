@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.util
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 
 import scala.collection.{immutable, mutable}
@@ -11,7 +12,7 @@ object SetCover {
 
   def covered[A](universe: Set[A], sets: Seq[Set[A]]): Boolean = {
     val cover = sets.fold(Set.empty[A])(_ ++ _)
-    cover == universe
+    cover === universe
   }
 
   /** Let `universe` be the union of all elements in all the sets in `sets`. Selects a subset of
@@ -28,7 +29,13 @@ object SetCover {
     *     are constant-time. We however use a heap priority queue from the standard library, whose
     *     operations are logarithmic.
     */
-  @SuppressWarnings(Array("org.wartremover.warts.While", "org.wartremover.warts.Var"))
+  @SuppressWarnings(
+    Array(
+      "org.wartremover.warts.Equals",
+      "org.wartremover.warts.Var",
+      "org.wartremover.warts.While",
+    )
+  )
   def greedy[A, Id](sets: immutable.Iterable[(Id, Set[A])]): Seq[Id] = {
     val chosenIds = Seq.newBuilder[Id]
 
@@ -55,12 +62,12 @@ object SetCover {
     while (prioQueue.nonEmpty) {
       val entry = prioQueue.dequeue()
       val newSize = entry.uncovered.size
-      if (newSize == entry.sizeOnLastPrioQueueInsert) {
+      if (newSize === entry.sizeOnLastPrioQueueInsert) {
         chosenIds += entry.id
         entry.uncovered.foreach { elem =>
           elementToId.remove(elem).foreach { entriesToRemoveTheElementFrom =>
             entriesToRemoveTheElementFrom.foreach { entryToRemoveTheElementFrom =>
-              if (entryToRemoveTheElementFrom != entry) {
+              if (entryToRemoveTheElementFrom ne entry) {
                 entryToRemoveTheElementFrom.uncovered.remove(elem).discard[Boolean]
               }
             }

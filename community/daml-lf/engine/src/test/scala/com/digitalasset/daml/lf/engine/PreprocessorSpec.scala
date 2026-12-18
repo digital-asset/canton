@@ -27,8 +27,10 @@ import org.scalatest.prop.TableDrivenPropertyChecks
 import org.scalatest.wordspec.AnyWordSpec
 import org.scalatest.{Assertion, Inside, Inspectors}
 
+import scala.annotation.nowarn
 import scala.collection.immutable
 
+@nowarn("msg=match may not be exhaustive")
 class PreprocessorSpec
     extends AnyWordSpec
     with Inside

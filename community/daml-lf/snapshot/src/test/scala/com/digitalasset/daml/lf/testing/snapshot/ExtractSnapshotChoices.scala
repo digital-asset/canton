@@ -46,9 +46,9 @@ class ExtractSnapshotChoices extends AnyWordSpec with Matchers with BeforeAndAft
 
   private val filteringLabel = {
     val filteringLabels = (
-      minStepCount.map(stepCount => s"step count >= $stepCount")
-        ++ minTxNodeCount.map(txNodeCount => s"tx node count >= $txNodeCount")
-        ++ minFetchNodeCount.map(fetchNodeCount => s"fetch node count >= $fetchNodeCount")
+      minStepCount.map(stepCount => s"step count >= $stepCount").toList
+        ++ minTxNodeCount.map(txNodeCount => s"tx node count >= $txNodeCount").toList
+        ++ minFetchNodeCount.map(fetchNodeCount => s"fetch node count >= $fetchNodeCount").toList
     ).mkString(" and ")
 
     if (filteringLabels.isEmpty) {

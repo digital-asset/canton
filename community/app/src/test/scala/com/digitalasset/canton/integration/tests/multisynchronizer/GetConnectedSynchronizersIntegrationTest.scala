@@ -159,5 +159,4 @@ abstract class GetConnectedSynchronizerIntegrationTest
   }
 }
 
-class ReferenceGetConnectedSynchronizersIntegrationTest
-    extends GetConnectedSynchronizerIntegrationTest
+class GetConnectedSynchronizersIntegrationTest extends GetConnectedSynchronizerIntegrationTest

@@ -95,7 +95,7 @@ object AcsCommitmentProtocolMessage
         acsCommitment.toByteString,
         "acs_commitment",
         pvv,
-        ValidationParam(ProtocolVersion.newBoundsOnPV37 -> sizeLimit),
+        ValidationParam(ProtocolVersion.v37 -> sizeLimit),
       )
       .leftMap(_.message)
       .map(_ =>
@@ -118,7 +118,7 @@ object AcsCommitmentProtocolMessage
         "acs_commitment",
         expectedProtocolVersion,
         ValidationParam(
-          ProtocolVersion.newBoundsOnPV37 -> context.synchronizerLimits.acsCommitmentLimits.maxCommitmentSizeBytes
+          ProtocolVersion.v37 -> context.synchronizerLimits.acsCommitmentLimits.maxCommitmentSizeBytes
         ),
       )(AcsCommitment.fromByteString(expectedProtocolVersion, _))
       signature <- ProtoConverter.parseRequired(

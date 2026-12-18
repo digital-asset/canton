@@ -16,22 +16,22 @@ import java.util.stream.Collectors;
  */
 public final class ContractIdFilter {
 
-  private final String contractId;
+  private final List<String> contractIds;
   private final boolean includeCreatedEventBlob;
   private final List<Identifier> includeInterfaceViews;
 
   public ContractIdFilter(
-      @NonNull String contractId,
+      @NonNull List<@NonNull String> contractIds,
       boolean includeCreatedEventBlob,
       @NonNull List<@NonNull Identifier> includeInterfaceViews) {
-    this.contractId = contractId;
+    this.contractIds = contractIds;
     this.includeCreatedEventBlob = includeCreatedEventBlob;
     this.includeInterfaceViews = List.copyOf(includeInterfaceViews);
   }
 
   public static ContractIdFilter fromProto(TransactionFilterOuterClass.ContractIdFilter proto) {
     return new ContractIdFilter(
-        proto.getContractId(),
+        proto.getContractIdList(),
         proto.getIncludeCreatedEventBlob(),
         proto.getIncludeInterfaceViewsList().stream()
             .map(Identifier::fromProto)
@@ -40,7 +40,7 @@ public final class ContractIdFilter {
 
   public TransactionFilterOuterClass.ContractIdFilter toProto() {
     return TransactionFilterOuterClass.ContractIdFilter.newBuilder()
-        .setContractId(contractId)
+        .addAllContractId(contractIds)
         .setIncludeCreatedEventBlob(includeCreatedEventBlob)
         .addAllIncludeInterfaceViews(
             includeInterfaceViews.stream().map(Identifier::toProto).collect(Collectors.toList()))
@@ -48,8 +48,8 @@ public final class ContractIdFilter {
   }
 
   @NonNull
-  public String getContractId() {
-    return contractId;
+  public List<@NonNull String> getContractIds() {
+    return contractIds;
   }
 
   public boolean getIncludeCreatedEventBlob() {
@@ -64,8 +64,8 @@ public final class ContractIdFilter {
   @Override
   public String toString() {
     return "ContractIdFilter{"
-        + "contractId='"
-        + contractId
+        + "contractIds='"
+        + contractIds
         + '\''
         + ", includeCreatedEventBlob="
         + includeCreatedEventBlob
@@ -80,12 +80,12 @@ public final class ContractIdFilter {
     if (o == null || getClass() != o.getClass()) return false;
     ContractIdFilter that = (ContractIdFilter) o;
     return includeCreatedEventBlob == that.includeCreatedEventBlob
-        && Objects.equals(contractId, that.contractId)
+        && Objects.equals(contractIds, that.contractIds)
         && Objects.equals(includeInterfaceViews, that.includeInterfaceViews);
   }
 
   @Override
   public int hashCode() {
-    return Objects.hash(contractId, includeCreatedEventBlob, includeInterfaceViews);
+    return Objects.hash(contractIds, includeCreatedEventBlob, includeInterfaceViews);
   }
 }

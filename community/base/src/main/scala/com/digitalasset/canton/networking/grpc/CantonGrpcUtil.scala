@@ -24,6 +24,7 @@ import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.lifecycle.{FutureUnlessShutdown, HasRunOnClosing, UnlessShutdown}
 import com.digitalasset.canton.logging.{ErrorLoggingContext, TracedLogger}
 import com.digitalasset.canton.networking.grpc.CantonGrpcUtil.GrpcErrors.AbortedDueToShutdown
+import com.digitalasset.canton.networking.grpc.ratelimiting.LimitResult.FullMethodName
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.tracing.{TraceContext, TraceContextGrpc}
 import com.digitalasset.canton.util.Thereafter.syntax.*
@@ -436,6 +437,21 @@ object CantonGrpcUtil {
         // not logged automatically in order to throttle logging
         override def logOnCreation: Boolean = false
       }
+
+      final case class TooManyRequests(
+          methodName: FullMethodName,
+          remoteAddr: String,
+          limiter: String,
+      )(implicit
+          val loggingContext: ErrorLoggingContext
+      ) extends CantonError.Impl(
+            cause =
+              s"Exceeded the rate limit for $methodName (limiter: $limiter). Please try again later"
+          ) {
+        override def retryable = Some(ErrorCategoryRetry(5.seconds))
+        // not logged automatically in order to throttle logging
+        override def logOnCreation: Boolean = false
+      }
     }
 
   }
@@ -491,7 +507,7 @@ object CantonGrpcUtil {
       )
       _ <-
         EitherTUtil.condUnitET[FutureUnlessShutdown](
-          apiInfo == expectedName,
+          apiInfo === expectedName,
           s"Endpoint '${channelHandle.toString}' provides '$apiInfo', " +
             s"expected '$expectedName'. This message indicates a possible mistake in configuration, " +
             s"please check node connection settings for '$serverName'.",

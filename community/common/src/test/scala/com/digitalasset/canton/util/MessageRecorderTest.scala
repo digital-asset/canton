@@ -9,6 +9,8 @@ import com.digitalasset.canton.util.MessageRecorderTest.{Data, Data2}
 import com.digitalasset.canton.validation.ProtoUnvalidated.syntax.*
 import com.digitalasset.canton.validation.ProtoUnvalidatedString
 import com.digitalasset.canton.{BaseTestWordSpec, HasTempDirectory}
+import com.google.protobuf.duration.Duration as PbDuration
+import com.google.protobuf.timestamp.Timestamp as PbTimestamp
 
 import java.nio.file.Path
 import scala.reflect.ClassTag
@@ -52,6 +54,23 @@ class MessageRecorderTest extends BaseTestWordSpec with HasTempDirectory {
               children = Seq.empty[v30.RecipientsTree],
             )
           ),
+        ),
+      )
+    }
+
+    "round-trip unvalidated timestamp and duration fields" in {
+      recordAndLoad(
+        "vetted-package",
+        v30.VettedPackages.VettedPackage(
+          packageId = "packageId",
+          validFromInclusive = Some(PbTimestamp(seconds = 1, nanos = 2)),
+          validUntilExclusive = None,
+        ),
+      )
+      recordAndLoad(
+        "deduplication-period",
+        v30.DeduplicationPeriod(
+          v30.DeduplicationPeriod.Period.Duration(PbDuration(seconds = 90, nanos = 0))
         ),
       )
     }

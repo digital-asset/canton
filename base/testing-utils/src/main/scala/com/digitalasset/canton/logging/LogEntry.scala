@@ -4,6 +4,7 @@
 package com.digitalasset.canton.logging
 
 import com.digitalasset.base.error.ErrorCode
+import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.util.ThrowableUtil
 import org.scalactic.source
 import org.scalatest.AppendedClues.*
@@ -15,6 +16,8 @@ import org.slf4j.MDC
 import org.slf4j.event.Level
 import org.slf4j.event.Level.*
 import org.slf4j.helpers.FormattingTuple
+
+import java.util.concurrent.atomic.AtomicBoolean
 
 final case class LogEntry(
     level: Level,
@@ -81,14 +84,14 @@ final case class LogEntry(
     }
 
     // Check the error code and group ID
-    msgCode should fullyMatch regex s"${errorCode.id}\\(${errorCode.category.asInt},.*\\)"
+    (msgCode should fullyMatch regex s"${errorCode.id}\\(${errorCode.category.asInt},.*\\)").discard
 
     // Check the message contents
-    messageAssertion(msgDesc)
+    messageAssertion(msgDesc).discard
 
     // Check the context
-    mdc.keySet should contain("location")
-    contextAssertion(mdc)
+    (mdc.keySet should contain("location")).discard
+    contextAssertion(mdc).discard
 
     // Check the logger name
     loggerAssertion(loggerName)
@@ -199,18 +202,18 @@ object LogEntry {
       entry <- entries
       checkpoint <- {
         val checkpoint = new Checkpoint
-        var success = false
+        val success = new AtomicBoolean(false)
 
         def go(assertions: Seq[(LogEntry => Assertion, String)]): Unit =
           for {
             (assertion, clue) <- assertions
-            if !success
+            if !success.get()
           }
             checkpoint {
               withClue(s"\tAssertion $clue: ") {
                 assertion(entry)
-              }
-              success = true
+              }.discard
+              success.set(true)
             }
 
         go(mustContainWithClue.map { case (assertion, clue) =>
@@ -220,7 +223,7 @@ object LogEntry {
           assertion -> s"mayContain[$index]"
         })
 
-        if (success) Seq.empty else Seq(checkpoint)
+        if (success.get()) Seq.empty else Seq(checkpoint)
       }
 
     } yield entry -> checkpoint
@@ -232,18 +235,18 @@ object LogEntry {
       (assertion, clue) <- mustContainWithClue
       checkpoint <- {
         val checkpoint = new Checkpoint
-        var success = false
+        val success = new AtomicBoolean(false)
         for {
           (entry, index) <- entries.zipWithIndex
-          if !success
+          if !success.get()
         } checkpoint {
           withClue(s"\tEntry $index: ") {
             assertion(entry)
-          }
-          success = true
+          }.discard
+          success.set(true)
         }
 
-        if (success) Seq.empty else Seq(checkpoint)
+        if (success.get()) Seq.empty else Seq(checkpoint)
       }
 
     } yield clue -> checkpoint

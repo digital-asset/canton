@@ -4,6 +4,7 @@
 package com.digitalasset.canton.sequencing.client.pool
 
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, PositiveInt}
@@ -27,7 +28,7 @@ import com.digitalasset.canton.sequencing.client.SequencerSubscriptionError.{
   UnreachableTrustThreshold,
 }
 import com.digitalasset.canton.sequencing.client.pool.InternalSequencerConnection.SequencerConnectionState
-import com.digitalasset.canton.sequencing.client.pool.SequencerPenalties.Penalty
+import com.digitalasset.canton.sequencing.client.pool.SequencerPenalties.PenaltyKind
 import com.digitalasset.canton.sequencing.client.pool.SequencerSubscriptionPool.{
   SequencerSubscriptionPoolConfig,
   SequencerSubscriptionPoolHealth,
@@ -138,7 +139,7 @@ final class SequencerSubscriptionPoolImpl private[sequencing] (
 
     def adjustInternal(): Unit =
       lock.exclusive {
-        if (!isClosing && currentRequest.get == myToken) {
+        if (!isClosing && currentRequest.get === myToken) {
           val activeThreshold = currentConfigWithThreshold.activeThreshold
 
           val current = trackedSubscriptions.toSet
@@ -204,7 +205,7 @@ final class SequencerSubscriptionPoolImpl private[sequencing] (
               // This should however not interfere with our processing, and obtain a new connection.
               newSubscriptions.foreach(_.register())
 
-              if (newConnections.sizeIs < nbToRequest) scheduleNext()
+              if (newSubscriptions.sizeIs < nbToRequest) scheduleNext()
 
             case Left(_) if nbToRequest < 0 =>
               val toRemove = trackedSubscriptions.take(-nbToRequest)
@@ -228,7 +229,7 @@ final class SequencerSubscriptionPoolImpl private[sequencing] (
             logger.debug(
               s"Scheduling new check in ${LoggerUtil.roundDurationForHumans(delay.duration)}"
             )
-            wallClock.scheduleAfterCancelledOnShutdown(
+            wallClock.scheduleAfter(
               _ => adjustInternal(),
               s"${getClass.getName}: schedule next adjustment",
               delay.duration,
@@ -342,7 +343,7 @@ final class SequencerSubscriptionPoolImpl private[sequencing] (
       */
     private def handleFaultySequencer(
         failure: String,
-        penalty: Penalty,
+        penalty: PenaltyKind,
         penaltyReason: String,
         throwableO: Option[Throwable] = None,
     )(implicit traceContext: TraceContext): Unit = {
@@ -431,7 +432,7 @@ final class SequencerSubscriptionPoolImpl private[sequencing] (
           } else {
             logger.warn(s"Closing sequencer subscription due to error: $subscriptionError")
             connection.increasePenalty(
-              Penalty.SubscriptionError,
+              PenaltyKind.SubscriptionError,
               reason = s"subscription error: $subscriptionError",
             )
           }
@@ -440,7 +441,7 @@ final class SequencerSubscriptionPoolImpl private[sequencing] (
         case Success(_: SubscriptionCloseReason.PermissionDeniedError) =>
           logger.warn("Closing sequencer subscription due to permission denied")
           connection.increasePenalty(
-            Penalty.SubscriptionPermissionDenied,
+            PenaltyKind.SubscriptionPermissionDenied,
             reason = "permission denied",
           )
           connection.fail(closingReason.toString)
@@ -453,7 +454,10 @@ final class SequencerSubscriptionPoolImpl private[sequencing] (
 
         case Success(SubscriptionCloseReason.SubscriptionIsSilent) =>
           logger.info("Closing sequencer subscription due to inactivity")
-          connection.increasePenalty(Penalty.SubscriptionInactive, reason = "inactive subscription")
+          connection.increasePenalty(
+            PenaltyKind.SubscriptionInactive,
+            reason = "inactive subscription",
+          )
           removeSubscriptionsFromPool(this)
 
         case Success(SubscriptionCloseReason.HandlerError(ApplicationHandlerShutdown)) =>
@@ -482,7 +486,7 @@ final class SequencerSubscriptionPoolImpl private[sequencing] (
             case _: SequencerAggregatorError.BogusEvent if useNewAggregator =>
               logger.warn(s"Closing sequencer subscription due to aggregation error: $error")
               connection.increasePenalty(
-                Penalty.SubscriptionAggregationError,
+                PenaltyKind.SubscriptionAggregationError,
                 reason = "bogus event on subscription",
               )
               connection.fail(closingReason.toString)
@@ -509,7 +513,7 @@ final class SequencerSubscriptionPoolImpl private[sequencing] (
                 s"Closing sequencer subscription due to aggregation error: $error"
               )
               connection.increasePenalty(
-                Penalty.SubscriptionAggregationError,
+                PenaltyKind.SubscriptionAggregationError,
                 reason = "threshold unreachable on subscription",
               )
               connection.fail(closingReason.toString)
@@ -539,7 +543,7 @@ final class SequencerSubscriptionPoolImpl private[sequencing] (
         case Success(SubscriptionCloseReason.HandlerError(error: EventValidationError)) =>
           handleFaultySequencer(
             s"event validation error: $error",
-            Penalty.SubscriptionAggregationError,
+            PenaltyKind.SubscriptionAggregationError,
             penaltyReason = "event validation error on subscription",
           )
           connection.fail(closingReason.toString)
@@ -547,7 +551,7 @@ final class SequencerSubscriptionPoolImpl private[sequencing] (
         case Success(SubscriptionCloseReason.HandlerException(throwable)) =>
           handleFaultySequencer(
             s"handler exception: $throwable",
-            Penalty.SubscriptionHandlerException,
+            PenaltyKind.SubscriptionHandlerException,
             penaltyReason = "handler exception on subscription",
           )
           connection.fail(closingReason.toString)
@@ -560,13 +564,13 @@ final class SequencerSubscriptionPoolImpl private[sequencing] (
             // Kept here in case the retry policy changes in the future.
             logger.warn(s"Closing sequencer subscription due to exception", throwable)
             connection.increasePenalty(
-              Penalty.SubscriptionRetriableFailure,
+              PenaltyKind.SubscriptionRetriableFailure,
               reason = "retryable failure on subscription",
             )
           } else
             handleFaultySequencer(
               "exception",
-              Penalty.SubscriptionNonRetriableFailure,
+              PenaltyKind.SubscriptionNonRetriableFailure,
               penaltyReason = "non-retryable failure on subscription",
               throwableO = Some(throwable),
             )

@@ -26,7 +26,7 @@ import com.digitalasset.canton.store.db.*
 import com.digitalasset.canton.time.{Clock, SimClock}
 import com.digitalasset.canton.util.FutureUnlessShutdownUtil
 import com.digitalasset.canton.util.Thereafter.syntax.*
-import com.digitalasset.canton.{BaseTest, HasExecutionContext}
+import com.digitalasset.canton.{BaseTest, HasExecutionContext, RequiresPostgresSuite}
 import org.scalatest.wordspec.FixtureAsyncWordSpec
 import org.scalatest.{Assertion, BeforeAndAfterAll, FutureOutcome, Suite}
 import org.slf4j.event.Level
@@ -403,7 +403,7 @@ trait DbStorageMultiTest
   }
 }
 
-class DbStorageMultiTestPostgres extends DbStorageMultiTest {
+class DbStorageMultiTestPostgres extends DbStorageMultiTest with RequiresPostgresSuite {
 
   override protected lazy val setup: PostgresDbStorageSetup = DbStorageSetup.postgres(loggerFactory)
 }

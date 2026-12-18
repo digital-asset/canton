@@ -3,8 +3,10 @@
 
 package com.digitalasset.canton.store.memory
 
+import cats.Eq
 import cats.data.{EitherT, OptionT}
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.config.CantonRequireTypes.NonEmptyString
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
@@ -91,7 +93,7 @@ class InMemoryPendingOperationStore[Op <: HasProtocolVersionedWrapper[Op], SId <
       }
 
       storedOperationO match {
-        case Some(existingSerializedOp) if existingSerializedOp != serializedOp =>
+        case Some(existingSerializedOp) if existingSerializedOp =!= serializedOp =>
           val error = ConflictingPendingOperationError(
             operation.synchronizer,
             operation.key,
@@ -157,7 +159,8 @@ class InMemoryPendingOperationStore[Op <: HasProtocolVersionedWrapper[Op], SId <
   ): FutureUnlessShutdown[Set[PendingOperation[Op, SId]]] = FutureUnlessShutdown.pure {
     store.iterator.collect {
       case ((sync, key, `operationName`), op)
-          if synchronizerId.forall(_ == sync) && operationKey.forall(_ == key) =>
+          if synchronizerId
+            .forall(Eq[Synchronizer].eqv(_, sync)) && operationKey.forall(_ === key) =>
         op.tryToPendingOperation(opCompanion)
     }.toSet
   }
@@ -200,6 +203,9 @@ object InMemoryPendingOperationStore {
 
   @VisibleForTesting
   private[memory] object StoredPendingOperation {
+    implicit def eqStoredPendingOperation[SId <: Synchronizer]: Eq[StoredPendingOperation[SId]] =
+      Eq.fromUniversalEquals
+
     def fromPendingOperation[Op <: HasProtocolVersionedWrapper[Op], SId <: Synchronizer](
         po: PendingOperation[Op, SId]
     ): StoredPendingOperation[SId] =

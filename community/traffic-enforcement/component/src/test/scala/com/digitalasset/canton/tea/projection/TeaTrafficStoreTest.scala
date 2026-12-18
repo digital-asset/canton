@@ -4,22 +4,28 @@
 package com.digitalasset.canton.tea.projection
 
 import com.digitalasset.canton.config.CantonRequireTypes.String255
-import com.digitalasset.canton.config.RequireTypes.NonNegativeLong
+import com.digitalasset.canton.config.RequireTypes.{NonNegativeLong, PositiveLong}
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.ledger.participant.state.ChangeId
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.protocol.LfHash
+import com.digitalasset.canton.tea.TrafficEnforcementErrors.InsufficientBalance.{
+  EstimateReject,
+  Reject,
+}
 import com.digitalasset.canton.tea.TrafficEnforcementErrors.TrafficEnforcementError
+import com.digitalasset.canton.tea.projection.ReservationCheck.FromBudget
 import com.digitalasset.canton.tea.projection.TrafficDelta.{creditBalanceDelta, debitBalanceDelta}
 import com.digitalasset.canton.tea.{AccountId, TrafficEnforcementErrors}
 import com.digitalasset.canton.time.SimClock
 import com.digitalasset.canton.{BaseTest, FailOnShutdown, ProtocolVersionChecksAsyncWordSpec}
 import com.digitalasset.daml.lf.data.Ref
-import org.scalatest.BeforeAndAfterAll
 import org.scalatest.wordspec.AsyncWordSpec
+import org.scalatest.{Assertion, BeforeAndAfterAll}
 
 import java.util.UUID
 import scala.language.implicitConversions
+import scala.reflect.ClassTag
 
 trait TeaTrafficStoreTest
     extends BeforeAndAfterAll
@@ -40,7 +46,7 @@ trait TeaTrafficStoreTest
 
   private val ledgerApi = EventSource.LedgerAPICompletions
   private val teaApi = EventSource.TeaAPI
-  private val alice = AccountId.tryCreate("alice")
+  protected val alice = AccountId.tryCreate("alice")
   private val butternut = AccountId.tryCreate("butternut")
   private val unknown = AccountId.tryCreate("unknown")
 
@@ -63,11 +69,41 @@ trait TeaTrafficStoreTest
       Set(Ref.Party.assertFromString("alice")),
     )
 
+  protected def reservation(
+      hash: LfHash,
+      submissionId: String,
+      cost: Long,
+      insertedAt: CantonTimestamp,
+      account: AccountId = alice,
+  ): SubmissionCorrelation = SubmissionCorrelation(
+    CorrelationKey(hash, submissionId),
+    CorrelationAccount.Account(account, SendReservation(cost, insertedAt.plusSeconds(60))),
+    insertedAt,
+    UUID.randomUUID(),
+  )
+
+  protected def assertInsufficient[E <: TrafficEnforcementError: ClassTag](
+      result: Either[TrafficEnforcementError, Unit],
+      balance: Long,
+      reserved: Long,
+      cost: Long,
+      accountId: AccountId = alice,
+  ): Assertion =
+    inside(result) { case Left(error) =>
+      error shouldBe a[E]
+      error.context should contain allOf (
+        "account_id" -> accountId.unwrap,
+        "balance" -> balance.toString,
+        "reserved" -> reserved.toString,
+        "traffic_cost" -> cost.toString,
+      )
+    }
+
   /** Small syntax helper to cut down on the boilerplate of calling `persistTrafficDelta`. Only the
     * account, delta and timestamp usually matter to a given test, everything else defaults to
     * sensible values that can be overridden when a test cares about them.
     */
-  private implicit class StoreOps(store: TeaTrafficStore) {
+  protected implicit class StoreOps(store: TeaTrafficStore) {
     def persist(
         account: AccountId,
         delta: TrafficDelta,
@@ -101,9 +137,85 @@ trait TeaTrafficStoreTest
       }
 
     def insertCorrelationOk(correlation: SubmissionCorrelation): FutureUnlessShutdown[Unit] =
-      store.insertCorrelation(correlation).value.map {
+      store.registerCorrelation(correlation, ReservationCheck.Unchecked).value.map {
         case Right(()) => ()
         case Left(err) => fail(s"expected the correlation to be inserted, but it failed: $err")
+      }
+
+    def register(
+        correlation: SubmissionCorrelation,
+        check: ReservationCheck = ReservationCheck.CheckAvailable,
+    ): FutureUnlessShutdown[Either[TrafficEnforcementError, Unit]] =
+      store.registerCorrelation(correlation, check).value
+
+    def registerOk(
+        correlation: SubmissionCorrelation,
+        check: ReservationCheck = ReservationCheck.CheckAvailable,
+    ): FutureUnlessShutdown[Unit] =
+      register(correlation, check).map {
+        case Right(()) => ()
+        case Left(err) => fail(s"expected the correlation to be registered, but it failed: $err")
+      }
+
+    def reserved(
+        accounts: Set[AccountId],
+        now: CantonTimestamp,
+    ): FutureUnlessShutdown[Map[AccountId, Long]] =
+      store.reservedAmounts(accounts, now).value.map {
+        case Right(amounts) => amounts.view.mapValues(_.value).toMap
+        case Left(err) => fail(s"expected the reserved amounts, but the lookup failed: $err")
+      }
+
+    def balanceAndReservedOk(
+        account: AccountId,
+        now: CantonTimestamp,
+    ): FutureUnlessShutdown[(Long, Long)] =
+      store.balanceAndReserved(account, now).value.map {
+        case Right((balance, reserved)) => (balance, reserved.value)
+        case Left(err) =>
+          fail(s"expected the balance and reserved amount, but the lookup failed: $err")
+      }
+
+    def createBudget(
+        budgetId: UUID,
+        account: AccountId,
+        amount: Long,
+        createdAt: CantonTimestamp,
+        check: ReservationCheck.Checked = ReservationCheck.CheckAvailable,
+    ): FutureUnlessShutdown[Either[TrafficEnforcementError, Unit]] =
+      store
+        .createRoutingBudget(
+          budgetId,
+          account,
+          amount,
+          check,
+          createdAt,
+          createdAt.plusSeconds(600),
+        )
+        .value
+
+    def createBudgetOk(
+        budgetId: UUID,
+        account: AccountId,
+        amount: Long,
+        createdAt: CantonTimestamp,
+        check: ReservationCheck.Checked = ReservationCheck.CheckAvailable,
+    ): FutureUnlessShutdown[Unit] =
+      createBudget(budgetId, account, amount, createdAt, check).map {
+        case Right(()) => ()
+        case Left(err) => fail(s"expected the budget to be created, but it failed: $err")
+      }
+
+    def deleteBudgetOk(budgetId: UUID): FutureUnlessShutdown[Unit] =
+      store.deleteRoutingBudget(budgetId).value.map {
+        case Right(()) => ()
+        case Left(err) => fail(s"expected the budget to be deleted, but it failed: $err")
+      }
+
+    def deleteAllBudgetsOk(): FutureUnlessShutdown[Int] =
+      store.deleteAllRoutingBudgets().value.map {
+        case Right(deleted) => deleted
+        case Left(err) => fail(s"expected the budgets to be deleted, but it failed: $err")
       }
 
     def correlation(key: CorrelationKey): FutureUnlessShutdown[Option[SubmissionCorrelation]] =
@@ -534,9 +646,20 @@ trait TeaTrafficStoreTest
         val keyA1 = CorrelationKey(hashA, "s1")
         val keyA2 = CorrelationKey(hashA, "s2")
         val timestamp = clock.now
-        val withAccount = SubmissionCorrelation(keyA1, CorrelationAccount.Account(alice), timestamp)
+        val registrationId = UUID.randomUUID()
+        val withAccount = SubmissionCorrelation(
+          keyA1,
+          CorrelationAccount.Account(alice, SendReservation(0L, timestamp)),
+          timestamp,
+          registrationId,
+        )
         val withoutAccount =
-          SubmissionCorrelation(keyA2, CorrelationAccount.NoAccountSelected, timestamp)
+          SubmissionCorrelation(
+            keyA2,
+            CorrelationAccount.NoAccountSelected,
+            timestamp,
+            UUID.randomUUID(),
+          )
 
         def assertConflict(result: Either[TrafficEnforcementError, Unit]) = inside(result) {
           case Left(error) =>
@@ -553,27 +676,47 @@ trait TeaTrafficStoreTest
           foundWithAccount <- store.correlation(keyA1)
           foundWithoutAccount <- store.correlation(keyA2)
           missing <- store.correlation(CorrelationKey(hashB, "s1"))
-          sameAccountConflict <- store.insertCorrelation(withAccount).value
+          // A retry after a lost response repeats the registration id.
+          retried <- store
+            .registerCorrelation(withAccount, ReservationCheck.Unchecked)
+            .value
+          sameAccountConflict <- store
+            .registerCorrelation(
+              withAccount.copy(registrationId = UUID.randomUUID()),
+              ReservationCheck.Unchecked,
+            )
+            .value
+          // A duplicate submission has its own registration id.
           otherAccountConflict <- store
-            .insertCorrelation(withAccount.copy(account = CorrelationAccount.Account(butternut)))
+            .registerCorrelation(
+              withAccount
+                .copy(
+                  account = CorrelationAccount.Account(butternut, SendReservation(0L, timestamp)),
+                  registrationId = UUID.randomUUID(),
+                ),
+              ReservationCheck.Unchecked,
+            )
             .value
           unchanged <- store.correlation(keyA1)
-          wrongTime <- store.deleteCorrelation(keyA1, timestamp.immediateSuccessor).value
-          afterWrongTime <- store.correlation(keyA1)
-          deleted <- store.deleteCorrelation(keyA1, timestamp).value
+          wrongId <- store.deleteCorrelation(keyA1, UUID.randomUUID()).value
+          afterWrongId <- store.correlation(keyA1)
+          deleted <- store.deleteCorrelation(keyA1, registrationId).value
           afterDelete <- store.correlation(keyA1)
-          deletedAgain <- store.deleteCorrelation(keyA1, timestamp).value
-          deletedMissing <- store.deleteCorrelation(CorrelationKey(hashB, "s1"), timestamp).value
+          deletedAgain <- store.deleteCorrelation(keyA1, registrationId).value
+          deletedMissing <- store
+            .deleteCorrelation(CorrelationKey(hashB, "s1"), registrationId)
+            .value
           otherKey <- store.correlation(keyA2)
         } yield {
           foundWithAccount shouldBe Some(withAccount)
           foundWithoutAccount shouldBe Some(withoutAccount)
           missing shouldBe None
+          retried shouldBe Right(())
           assertConflict(sameAccountConflict)
           assertConflict(otherAccountConflict)
           unchanged shouldBe Some(withAccount)
-          wrongTime shouldBe Right(())
-          afterWrongTime shouldBe Some(withAccount)
+          wrongId shouldBe Right(())
+          afterWrongId shouldBe Some(withAccount)
           deleted shouldBe Right(())
           afterDelete shouldBe None
           deletedAgain shouldBe Right(())
@@ -582,7 +725,250 @@ trait TeaTrafficStoreTest
         }
       }
 
-      "prune events, correlations and uncharged completions" in {
+      "reserve send costs and check that the available balance covers them" in {
+        val store = mk()
+        val t0 = clock.now
+        val expiry = t0.plusSeconds(60)
+        val hash = changeIdHash("reserve")
+        val first = reservation(hash, "s1", 60L, t0)
+        val tooLarge = reservation(hash, "s2", 50L, t0)
+        val unchecked = reservation(hash, "s3", 50L, t0)
+        val butternutReservation = reservation(hash, "s4", 7L, t0, butternut)
+        val marker =
+          SubmissionCorrelation(
+            CorrelationKey(hash, "s5"),
+            CorrelationAccount.NoAccountSelected,
+            t0,
+            UUID.randomUUID(),
+          )
+        // Live means expires_at > now, so the reservations above no longer count at their expiry.
+        val afterExpiry = reservation(hash, "s6", 90L, insertedAt = expiry)
+
+        for {
+          _ <- store.persistOk(alice, creditBalanceDelta(100), t0)
+          _ <- store.registerOk(first)
+          foundFirst <- store.correlation(first.key)
+          // A retry after a lost response finds its own row before the check, so it succeeds
+          // although the available 40 no longer covers its cost.
+          retriedFirst <- store.register(first)
+          short <- store.register(tooLarge)
+          shortStored <- store.correlation(tooLarge.key)
+          // A taken key returns a conflict whether or not the balance covers the cost.
+          shortTakenKey <- store.register(reservation(hash, "s1", 50L, t0))
+          takenKey <- store.register(reservation(hash, "s1", 10L, t0))
+          _ <- store.registerOk(unchecked, ReservationCheck.Unchecked)
+          _ <- store.registerOk(butternutReservation, ReservationCheck.Unchecked)
+          _ <- store.registerOk(marker)
+          // An account without a balance row has a balance of 0.
+          withoutBalanceRow <- store.register(reservation(hash, "s7", 1L, t0, unknown))
+          _ <- store.registerOk(reservation(hash, "s8", 0L, t0, unknown))
+          reservedAtStart <- store.reserved(Set(alice, butternut, unknown), t0)
+          aliceAtStart <- store.balanceAndReservedOk(alice, t0)
+          // Butternut has a reservation but no balance row.
+          butternutAtStart <- store.balanceAndReservedOk(butternut, t0)
+          _ <- store.registerOk(afterExpiry)
+          reservedAtExpiry <- store.reserved(Set(alice), expiry)
+        } yield {
+          foundFirst shouldBe Some(first)
+          retriedFirst shouldBe Right(())
+          assertInsufficient[Reject](short, balance = 100L, reserved = 60L, cost = 50L)
+          shortStored shouldBe None
+          forEvery(Seq(shortTakenKey, takenKey)) { result =>
+            result.left.value.code.id shouldBe TrafficEnforcementErrors.CorrelationConflict.id
+          }
+          assertInsufficient[Reject](
+            withoutBalanceRow,
+            balance = 0L,
+            reserved = 0L,
+            cost = 1L,
+            accountId = unknown,
+          )
+          reservedAtStart shouldBe Map(alice -> 110L, butternut -> 7L, unknown -> 0L)
+          aliceAtStart shouldBe (100L, 110L)
+          butternutAtStart shouldBe (0L, 7L)
+          reservedAtExpiry shouldBe Map(alice -> 90L)
+        }
+      }
+
+      "count the send's own credit within the overdraft limit" in {
+        val store = mk()
+        val t0 = clock.now
+        val hash = changeIdHash("credit")
+        def withCredit(credited: Long, maxOverdraft: Long) =
+          ReservationCheck.CheckAvailableWithCredit(PositiveLong.tryCreate(credited), maxOverdraft)
+        val covered = reservation(hash, "s1", 50L, t0)
+        val notCovered = reservation(hash, "s2", 50L, t0)
+        val overLimit = reservation(hash, "s3", 50L, t0)
+
+        for {
+          _ <- store.persistOk(alice, creditBalanceDelta(30), t0)
+          _ <- store.registerOk(reservation(hash, "s0", 10L, t0))
+          // Available 20: the credit of 40 covers the cost of 50, which leaves -30 within the limit.
+          _ <- store.registerOk(covered, withCredit(40L, maxOverdraft = 30L))
+          // Available -30: the credit of 50 doesn't cover the cost of 50 beyond the -30.
+          short <- store.register(notCovered, withCredit(50L, maxOverdraft = 1000L))
+          // Available -30: the credit of 100 covers the cost of 50, but that leaves -80 below -60.
+          overdrawn <- store.register(overLimit, withCredit(100L, maxOverdraft = 60L))
+          overLimitStored <- store.correlation(overLimit.key)
+          // A retry finds its own row before the check, so it succeeds although it is now over the limit.
+          retried <- store.register(covered, withCredit(40L, maxOverdraft = 0L))
+          reservedAfter <- store.reserved(Set(alice), t0)
+        } yield {
+          inside(short) {
+            case Left(error: TrafficEnforcementErrors.InsufficientBalance.RejectWithCredit) =>
+              error.context should contain allOf (
+                "account_id" -> alice.unwrap,
+                "balance" -> "30",
+                "reserved" -> "60",
+                "traffic_cost" -> "50",
+                "credited" -> "50",
+              )
+          }
+          inside(overdrawn) {
+            case Left(error: TrafficEnforcementErrors.OverdraftLimitExceeded.Reject) =>
+              error.context should contain allOf (
+                "account_id" -> alice.unwrap,
+                "balance" -> "30",
+                "reserved" -> "60",
+                "traffic_cost" -> "50",
+                "max_overdraft" -> "60",
+              )
+          }
+          overLimitStored shouldBe None
+          retried shouldBe Right(())
+          reservedAfter shouldBe Map(alice -> 60L)
+        }
+      }
+
+      "count the routed transaction's own credit in a routing budget within the overdraft limit" in {
+        val store = mk()
+        val t0 = clock.now
+        def withCredit(credited: Long, maxOverdraft: Long) =
+          ReservationCheck.CheckAvailableWithCredit(PositiveLong.tryCreate(credited), maxOverdraft)
+
+        for {
+          _ <- store.persistOk(alice, creditBalanceDelta(30), t0)
+          // Available 30: the credit of 40 covers the budget of 50, which leaves -20 within the limit.
+          _ <- store.createBudgetOk(UUID.randomUUID(), alice, 50L, t0, withCredit(40L, 30L))
+          // Available -20: the credit of 10 doesn't cover the budget of 50.
+          short <- store.createBudget(UUID.randomUUID(), alice, 50L, t0, withCredit(10L, 1000L))
+          // Available -20: the credit of 100 covers the budget of 50, but that leaves -70 below -60.
+          overdrawn <- store.createBudget(UUID.randomUUID(), alice, 50L, t0, withCredit(100L, 60L))
+          reservedAfter <- store.reserved(Set(alice), t0)
+        } yield {
+          inside(short) {
+            case Left(
+                  error: TrafficEnforcementErrors.InsufficientBalance.EstimateRejectWithCredit
+                ) =>
+              (error.balance, error.reserved, error.estimatedCost, error.credited) shouldBe
+                (30L, 50L, 50L, 10L)
+          }
+          inside(overdrawn) {
+            case Left(error: TrafficEnforcementErrors.OverdraftLimitExceeded.Reject) =>
+              (error.balance, error.reserved, error.trafficCost, error.maxOverdraft) shouldBe
+                (30L, 50L, 50L, 60L)
+          }
+          reservedAfter shouldBe Map(alice -> 50L)
+        }
+      }
+
+      "check routing budgets against the available balance and move routed send costs out of them" in {
+        val store = mk()
+        val t0 = clock.now
+        val hash = changeIdHash("budget")
+        val b1 = UUID.randomUUID()
+        val b2 = UUID.randomUUID()
+        val s1 = reservation(hash, "s1", 25L, t0)
+        val budgetExpiry = t0.plusSeconds(600)
+
+        for {
+          _ <- store.persistOk(alice, creditBalanceDelta(70), t0)
+          tooLarge <- store.createBudget(b1, alice, 120L, t0)
+          _ <- store.createBudgetOk(b1, alice, 40L, t0)
+          _ <- store.createBudgetOk(b2, alice, 10L, t0)
+          afterCreate <- store.reserved(Set(alice), t0)
+          // Only 20 is left, but a retry of b1's creation succeeds because b1 already exists.
+          retriedBudget <- store.createBudget(b1, alice, 40L, t0)
+          // b1 and b2 hold 50 of alice's 70 for their routing, so a checked send of 60 doesn't fit.
+          checked <- store.register(reservation(hash, "s0", 60L, t0))
+          // Neither does a third budget of 30.
+          thirdBudget <- store.createBudget(UUID.randomUUID(), alice, 30L, t0)
+          // A routed send moves its cost from b1 into its own reservation, so the total stays 50.
+          _ <- store.registerOk(s1, FromBudget(b1))
+          afterMove <- store.reserved(Set(alice), t0)
+          // A duplicate submission with s1's key is rejected and must not move cost from b1 again.
+          conflict <- store.register(
+            s1.copy(registrationId = UUID.randomUUID()),
+            FromBudget(b1),
+          )
+          afterConflict <- store.reserved(Set(alice), t0)
+          // A retry of s1 itself succeeds without moving its cost again.
+          retried <- store.register(s1, FromBudget(b1))
+          afterRetry <- store.reserved(Set(alice), t0)
+          // s2 costs 40, but b2 has only 10 left (e.g. underestimated costs). We accept it anyway
+          // without a check, so we don't fail a submission halfway through routing.
+          _ <- store.registerOk(reservation(hash, "s2", 40L, t0), FromBudget(b2))
+          afterOverflow <- store.reserved(Set(alice), t0)
+          _ <- store.deleteBudgetOk(b1)
+          afterDelete <- store.reserved(Set(alice), t0)
+          // b1 is gone (e.g. expired, or cleared by a restart). We still accept s3 without a check,
+          // so we don't fail a submission halfway through routing.
+          _ <- store.registerOk(reservation(hash, "s3", 50L, t0), FromBudget(b1))
+          afterMissing <- store.reserved(Set(alice), t0)
+          atBudgetExpiry <- store.reserved(Set(alice), budgetExpiry)
+          deletedAll <- store.deleteAllBudgetsOk()
+          afterDeleteAll <- store.reserved(Set(alice), t0)
+        } yield {
+          assertInsufficient[EstimateReject](tooLarge, balance = 70L, reserved = 0L, cost = 120L)
+          afterCreate shouldBe Map(alice -> 50L)
+          retriedBudget shouldBe Right(())
+          assertInsufficient[Reject](checked, balance = 70L, reserved = 50L, cost = 60L)
+          assertInsufficient[EstimateReject](thirdBudget, balance = 70L, reserved = 50L, cost = 30L)
+          afterMove shouldBe Map(alice -> 50L)
+          conflict.left.value.code.id shouldBe TrafficEnforcementErrors.CorrelationConflict.id
+          afterConflict shouldBe Map(alice -> 50L)
+          retried shouldBe Right(())
+          afterRetry shouldBe Map(alice -> 50L)
+          afterOverflow shouldBe Map(alice -> 80L)
+          // Deleting b1 releases the 15 it had left.
+          afterDelete shouldBe Map(alice -> 65L)
+          afterMissing shouldBe Map(alice -> 115L)
+          atBudgetExpiry shouldBe Map(alice -> 0L)
+          deletedAll shouldBe 1
+          afterDeleteAll shouldBe Map(alice -> 115L)
+        }
+      }
+
+      "allow only as many concurrent checked reservations and routing budgets as the balance can cover" in {
+        val store = mk()
+        val t0 = clock.now
+        val hash = changeIdHash("concurrent")
+        val registrations = (1 to 5).toList.map(i => reservation(hash, s"s$i", 10L, t0))
+
+        for {
+          _ <- store.persistOk(alice, creditBalanceDelta(30), t0)
+          // Start every operation before awaiting any.
+          (registerFutures, budgetFutures) = registrations.map { registration =>
+            store.register(registration) ->
+              store.createBudget(UUID.randomUUID(), alice, 10L, t0)
+          }.unzip
+          registerResults <- FutureUnlessShutdown.sequence(registerFutures)
+          budgetResults <- FutureUnlessShutdown.sequence(budgetFutures)
+          stored <- FutureUnlessShutdown.sequence(registrations.map(r => store.correlation(r.key)))
+          reservedAfter <- store.reserved(Set(alice), t0)
+        } yield {
+          val (rejected, succeeded) = (registerResults ++ budgetResults).partition(_.isLeft)
+          succeeded should have size 3
+          rejected should have size 7
+          forAll(rejected) { result =>
+            result.left.value.code.id shouldBe TrafficEnforcementErrors.InsufficientBalance.id
+          }
+          stored.map(_.isDefined) shouldBe registerResults.map(_.isRight)
+          reservedAfter shouldBe Map(alice -> 30L)
+        }
+      }
+
+      "prune events, correlations, uncharged completions and routing budgets" in {
         val store = mk()
         val ts1 = clock.now
         val ts2 = ts1.immediateSuccessor
@@ -595,8 +981,9 @@ trait TeaTrafficStoreTest
         val hash = changeIdHash("prune")
         val correlation2 = SubmissionCorrelation(
           CorrelationKey(hash, "s2"),
-          CorrelationAccount.Account(alice),
+          CorrelationAccount.Account(alice, SendReservation(0L, ts2)),
           ts2,
+          UUID.randomUUID(),
         )
         val correlation3 = correlation2.copy(key = CorrelationKey(hash, "s3"), insertedAt = ts3)
         val correlation4 = correlation2.copy(key = CorrelationKey(hash, "s4"), insertedAt = ts4)
@@ -626,6 +1013,8 @@ trait TeaTrafficStoreTest
           _ <- store.persistOk(butternut, delta2, ts2)
           _ <- store.persistOk(alice, delta3, ts3)
           _ <- store.persistOk(butternut, delta4, ts4)
+          _ <- store.createBudgetOk(UUID.randomUUID(), alice, 1L, ts3)
+          _ <- store.createBudgetOk(UUID.randomUUID(), alice, 1L, ts4)
           _ <- store.insertCorrelationOk(correlation2)
           _ <- store.insertCorrelationOk(correlation3)
           _ <- store.insertCorrelationOk(correlation4)
@@ -650,6 +1039,7 @@ trait TeaTrafficStoreTest
           correlation3AfterPrune <- store.correlation(correlation3.key)
           correlation4AfterPrune <- store.correlation(correlation4.key)
           unchargedAfterPrune <- store.getUnchargedCompletions(CantonTimestamp.MinValue)
+          reservedAfterPrune <- store.reserved(Set(alice), ts4)
         } yield {
           aliceEventsBeforePrune should contain theSameElementsInOrderAs Seq(
             deltaEvent(delta1, ts1),
@@ -660,7 +1050,12 @@ trait TeaTrafficStoreTest
             deltaEvent(delta4, ts4),
           )
           unchargedBeforePrune shouldBe Seq(unchargedRow(2L, ts2), unchargedRow(4L, ts4))
-          prunedCount shouldBe PruneCounts(events = 3, correlations = 2, unchargedCompletions = 1)
+          prunedCount shouldBe PruneCounts(
+            events = 3,
+            correlations = 2,
+            unchargedCompletions = 1,
+            routingBudgets = 1,
+          )
           aliceEventsAfterPrune shouldBe empty
           butternutEventsAfterPrune should contain theSameElementsInOrderAs Seq(
             deltaEvent(delta4, ts4)
@@ -669,15 +1064,17 @@ trait TeaTrafficStoreTest
           correlation3AfterPrune shouldBe None
           correlation4AfterPrune shouldBe Some(correlation4)
           unchargedAfterPrune shouldBe Seq(unchargedRow(4L, ts4))
+          reservedAfterPrune shouldBe Map(alice -> 1L)
         }
       }
 
       Seq("a debit" -> 50L, "a zero cost completion" -> 0L).foreach { case (name, cost) =>
-        s"skip a retried completion after $name" in {
+        s"charge a reservation once after $name, even when the completion is replayed" in {
           val store = mk()
           val ts1 = clock.now
           val ts2 = ts1.immediateSuccessor
           val ts3 = ts2.immediateSuccessor
+          val expiresAt = ts3.plusSeconds(60)
           val changeId = retryChangeId
           val key = CorrelationKey(changeId.hash, "retry-submission")
           def completion(offset: Long, timestamp: CantonTimestamp, cost: Long) =
@@ -689,18 +1086,33 @@ trait TeaTrafficStoreTest
 
           for {
             _ <- store.insertCorrelationOk(
-              SubmissionCorrelation(key, CorrelationAccount.Account(alice), ts1)
+              SubmissionCorrelation(
+                key,
+                CorrelationAccount.Account(alice, SendReservation(50L, expiresAt)),
+                ts1,
+                UUID.randomUUID(),
+              )
             )
+            reservedBefore <- store.reserved(Set(alice), ts3)
             first <- applyCompletion(store, completion(2L, ts2, cost))
+            reservedAfterFirst <- store.reserved(Set(alice), ts3)
             _ <- store.insertCorrelationOk(
-              SubmissionCorrelation(key, CorrelationAccount.Account(butternut), ts3)
+              SubmissionCorrelation(
+                key,
+                CorrelationAccount.Account(butternut, SendReservation(30L, expiresAt)),
+                ts3,
+                UUID.randomUUID(),
+              )
             )
             retried <- applyCompletion(store, completion(2L, ts2, cost))
             lower <- applyCompletion(store, completion(1L, ts1, cost))
+            reservedAfterReplays <- store.reserved(Set(alice, butternut), ts3)
             later <- applyCompletion(store, completion(4L, ts3.immediateSuccessor, 30L))
+            reservedAfterLater <- store.reserved(Set(butternut), ts3)
             uncharged <- store.getUnchargedCompletions(CantonTimestamp.MinValue)
             aliceEvents <- store.getEvents(alice, CantonTimestamp.MinValue)
           } yield {
+            reservedBefore shouldBe Map(alice -> 50L)
             if (cost == 0L) {
               first shouldBe Some(CompletionDecision.NoEvent)
               aliceEvents shouldBe empty
@@ -710,12 +1122,15 @@ trait TeaTrafficStoreTest
               )
               aliceEvents shouldBe Seq(deltaEvent(debitBalanceDelta(cost), ts2))
             }
+            reservedAfterFirst shouldBe Map(alice -> 0L)
             retried shouldBe None
             lower shouldBe None
+            reservedAfterReplays shouldBe Map(alice -> 0L, butternut -> 30L)
             // The later completion charges butternut, so the retry left its correlation in place.
             later shouldBe Some(
               CompletionDecision.Debit(AccountDelta(butternut, debitBalanceDelta(30L)))
             )
+            reservedAfterLater shouldBe Map(butternut -> 0L)
             uncharged shouldBe empty
           }
         }

@@ -82,11 +82,11 @@ jobs:
       AWS_DEFAULT_REGION: ${{ secrets.AWS_REGION != '' && secrets.AWS_REGION || 'us-east-1' }}
       AWS_RETRY_MODE: adaptive
       AWS_MAX_ATTEMPTS: "10"
-      EXECUTOR_JVM_HEAP_SIZE: 14000M
+      EXECUTOR_JVM_HEAP_SIZE: 7000M
     steps:
       - name: Checkout
         uses: actions/checkout@v5
-        with: {fetch-depth: 0}
+        with: {fetch-depth: 1}
 
       - name: Start Postgres container
         id: postgres
@@ -139,5 +139,4 @@ jobs:
     with:
       caller_job: protocol_continuity_test_latest
       shard_job_result: ${{ needs.protocol_continuity_test_latest.result }}
-      runner: ${{ inputs.runner }}
       protocol_version: ""

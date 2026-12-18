@@ -7,6 +7,8 @@ import com.daml.metrics.MetricsFilterConfig
 import com.daml.metrics.api.MetricQualification
 import com.digitalasset.canton.UniquePortGenerator
 import com.digitalasset.canton.config.CantonRequireTypes.InstanceName
+import com.digitalasset.canton.config.NonNegativeFiniteDuration
+import com.digitalasset.canton.console.LocalParticipantReference
 import com.digitalasset.canton.integration.plugins.UseBftSequencer.MultiSynchronizer
 import com.digitalasset.canton.integration.plugins.{UseBftSequencer, UsePostgres}
 import com.digitalasset.canton.integration.tests.examples.IouSyntax
@@ -19,7 +21,10 @@ import com.digitalasset.canton.integration.{
 }
 import com.digitalasset.canton.metrics.{MetricValue, MetricsConfig, MetricsReporterConfig}
 import com.digitalasset.canton.protocol.LfContractId
+import com.digitalasset.canton.version.ProtocolVersion
 import monocle.macros.syntax.lens.*
+
+import scala.jdk.CollectionConverters.*
 
 final class ReassignmentMetricsIntegrationTest
     extends CommunityIntegrationTest
@@ -37,10 +42,17 @@ final class ReassignmentMetricsIntegrationTest
   private val metricsPrefix = "daml.participant.sync.reassignments"
 
   override def environmentDefinition: EnvironmentDefinition =
-    EnvironmentDefinition.P1_S1M1_S1M1
+    EnvironmentDefinition.P2_S1M1_S1M1
       .addConfigTransform(ConfigTransforms.disableAutomaticAssignment)
       .addConfigTransforms(
         ConfigTransforms.enableMultiSynchronizerTopologyFeatureFlag,
+        // Only participant2 submits automatic assignments, immediately after the unassignment
+        ConfigTransforms.updateParticipantConfig("participant2")(
+          _.focus(_.parameters.reassignmentsConfig.enableAutomaticAssignment)
+            .replace(true)
+            .focus(_.parameters.reassignmentsConfig.automaticAssignmentDelay)
+            .replace(NonNegativeFiniteDuration.Zero)
+        ),
         _.focus(_.monitoring.metrics)
           .replace(
             MetricsConfig(
@@ -57,14 +69,30 @@ final class ReassignmentMetricsIntegrationTest
       .withSetup { implicit env =>
         import env.*
 
-        participant1.synchronizers.connect_local(sequencer1, alias = daName)
-        participant1.synchronizers.connect_local(sequencer2, alias = acmeName)
+        participants.all.synchronizers.connect_local(sequencer1, alias = daName)
+        participants.all.synchronizers.connect_local(sequencer2, alias = acmeName)
         Seq(daId, acmeId)
-          .foreach(psid => participant1.dars.upload(CantonExamplesPath, synchronizerId = psid))
+          .foreach(psid => participants.all.dars.upload(CantonExamplesPath, synchronizerId = psid))
 
         // Disable automatic assignment
         AutomaticAssignment.disable(Seq(sequencer2), acmeId)
       }
+
+  /** Returns the number of submissions recorded with the given origin, by type, source and target.
+    */
+  private def submissionsByOrigin(
+      participant: LocalParticipantReference,
+      origin: String,
+  ): Map[(String, String, String), Long] =
+    participant.metrics
+      .list(metricsPrefix)
+      .getOrElse(s"$metricsPrefix.submitted", Seq.empty)
+      .collect {
+        case point: MetricValue.LongPoint if point.attributes.get("origin").contains(origin) =>
+          val attributes = point.attributes
+          (attributes("type"), attributes("source"), attributes("target")) -> point.value
+      }
+      .toMap
 
   "Reassignment metrics" should {
     "be recorded with the values and labels each one is meant to carry" in { implicit env =>
@@ -78,6 +106,7 @@ final class ReassignmentMetricsIntegrationTest
       // Two contracts in one request, so that the batch size cannot be confused with a request count
       val cids = ious.map(iou => LfContractId.assertFromString(iou.id.contractId))
 
+      val startNanos = System.nanoTime()
       participant1.ledger_api.commands.submit_reassign(party, cids, daId, acmeId)
 
       val source = daId.logical.toProtoPrimitive
@@ -111,7 +140,7 @@ final class ReassignmentMetricsIntegrationTest
 
         forAll(Seq("unassignment", "assignment")) { reassignmentType =>
           val labels = Seq("type" -> reassignmentType, "source" -> source, "target" -> target)
-          assertCounter("submitted", labels*)
+          assertCounter("submitted", (labels :+ ("origin" -> "manual"))*)
           assertCounter("finalized", labels*)
         }
         forAll(Seq("unassignment", "assignment")) { reassignmentType =>
@@ -129,13 +158,81 @@ final class ReassignmentMetricsIntegrationTest
           }
         }
 
-        inside(valuesOf("unassignment.local-target-timestamp-lag")) {
-          case Seq(histogram: MetricValue.Histogram) =>
+        forAll(Seq("unassignment.local-target-timestamp-lag", "duration")) { name =>
+          inside(valuesOf(name)) { case Seq(histogram: MetricValue.Histogram) =>
             histogram.count shouldBe 1L
             histogram.attributes.get("source").value shouldBe source
             histogram.attributes.get("target").value shouldBe target
+          }
+        }
+
+        // The duration is in milliseconds, and the reassignment took place since `startNanos`
+        inside(valuesOf("duration")) { case Seq(histogram: MetricValue.Histogram) =>
+          val elapsedMillis = (System.nanoTime() - startNanos) / 1000000.0
+          histogram.sum should (be > 0.0 and be <= elapsedMillis)
         }
       }
+    }
+
+    "record the reassignments needed to submit a transaction" in { implicit env =>
+      import env.*
+
+      val party = participant1.adminParty
+      val iou = IouSyntax.createIou(participant1, Some(daId))(party, party)
+
+      // The contract is on da, so the router reassigns it to acme before submitting the transaction
+      participant1.ledger_api.javaapi.commands.submit(
+        Seq(party),
+        iou.id.exerciseArchive().commands().asScala.toSeq,
+        synchronizerId = Some(acmeId),
+      )
+
+      val source = daId.logical.toProtoPrimitive
+      val target = acmeId.logical.toProtoPrimitive
+      eventually() {
+        submissionsByOrigin(participant1, "automatic") shouldBe Map(
+          ("unassignment", source, target) -> 1L,
+          ("assignment", source, target) -> 1L,
+        )
+      }
+    }
+
+    "record the automatic assignments" onlyRunWithOrGreaterThan ProtocolVersion.v37 in {
+      implicit env =>
+        import env.*
+
+        val payer = participant1.adminParty
+        val owner = participant2.parties.enable("owner", synchronizer = daName)
+        participant2.parties.enable("owner", synchronizer = acmeName)
+        val iou = IouSyntax.createIou(participant1, Some(daId))(payer, owner)
+
+        participant1.ledger_api.commands.submit_unassign(
+          payer,
+          Seq(LfContractId.assertFromString(iou.id.contractId)),
+          daId,
+          acmeId,
+        )
+
+        val source = daId.logical.toProtoPrimitive
+        val target = acmeId.logical.toProtoPrimitive
+        eventually() {
+          // An automatic assignment that is retried is recorded once per attempt
+          inside(submissionsByOrigin(participant2, "automatic-assignment").toSeq) {
+            case Seq((labels, count)) =>
+              labels shouldBe ("assignment", source, target)
+              count should be >= 1L
+          }
+        }
+        submissionsByOrigin(participant1, "automatic-assignment") shouldBe empty
+
+        // Wait for the assignment to complete
+        eventually() {
+          participant1.ledger_api.state.acs
+            .of_party(payer)
+            .filter(_.contractId == iou.id.contractId)
+            .loneElement
+            .synchronizerId shouldBe Some(acmeId.logical)
+        }
     }
   }
 }

@@ -10,9 +10,7 @@ import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.lifecycle.LifeCycle
 import com.digitalasset.canton.logging.TracedLogger
 
-import java.util
-import java.util.Collections
-import scala.jdk.CollectionConverters.CollectionHasAsScala
+import java.util.concurrent.ConcurrentLinkedQueue
 
 /** Ported from `SpliceRateLimitMetrics` in splice's
   * `apps/common/src/main/scala/org/lfdecentralizedtrust/splice/util/SpliceRateLimiter.scala`,
@@ -31,7 +29,7 @@ final case class RateLimitMetrics(
     mc: MetricsContext
 ) extends AutoCloseable {
 
-  private val gaugesToClose = Collections.synchronizedList(new util.ArrayList[AutoCloseable]())
+  private val gaugesToClose = new ConcurrentLinkedQueue[AutoCloseable]()
 
   val meter: MetricHandle.Meter = otelFactory.meter(
     MetricInfo(
@@ -66,8 +64,8 @@ final case class RateLimitMetrics(
   }
 
   override def close(): Unit = {
-    val gaugesThatWillBeClosed = gaugesToClose.asScala.toSeq
-    gaugesToClose.clear()
+    val gaugesThatWillBeClosed =
+      Iterator.continually(Option(gaugesToClose.poll())).takeWhile(_.nonEmpty).flatten.toSeq
     LifeCycle.close(gaugesThatWillBeClosed*)(logger)
   }
 

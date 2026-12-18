@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.ledger.api.client
 
+import cats.syntax.eq.*
 import com.daml.ledger.api.v2.commands.Commands
 import com.digitalasset.canton.concurrent.DirectExecutionContext.directExecutionContext
 import com.digitalasset.canton.concurrent.FutureSupervisor
@@ -126,7 +127,7 @@ class CommandSubmitterWithRetry(
                 logger.info(
                   s"Command with id = $commandId failed non-retryable with $status. Giving up."
                 )
-                if (status.code == com.google.rpc.Code.DEADLINE_EXCEEDED.getNumber) {
+                if (status.code === com.google.rpc.Code.DEADLINE_EXCEEDED.getNumber) {
                   FutureUnlessShutdown.pure(CommandResult.TimeoutReached(commandId, status))
                 } else {
                   FutureUnlessShutdown.pure(CommandResult.Failed(commandId, status))

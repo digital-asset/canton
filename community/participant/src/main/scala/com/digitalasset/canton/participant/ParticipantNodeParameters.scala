@@ -49,7 +49,8 @@ final case class ParticipantNodeParameters(
     deprecatedApis: DeprecatedApiConfig,
     enableRepairService: Boolean,
     damlTopUpEnabled: Boolean,
-    alphaAcsReplicationSupport: Option[AlphaAcsReplicationConfig],
+    acsReplicationSupport: Option[AcsReplicationConfig],
+    enableCantonAcsConsistencyChecks: Boolean,
     override val batchingConfig: ParticipantBatchingConfig = ParticipantBatchingConfig(),
     override val cachingConfigs: ParticipantCachingConfigs = ParticipantCachingConfigs(),
 ) extends CantonNodeParameters
@@ -129,11 +130,12 @@ object ParticipantNodeParameters {
     deprecatedApis = DeprecatedApiConfig(),
     enableRepairService = false,
     damlTopUpEnabled = false,
-    alphaAcsReplicationSupport = None,
+    acsReplicationSupport = Some(AcsReplicationConfig()),
     batchingConfig = ParticipantBatchingConfig(
       maxPruningBatchSize = PositiveNumeric.tryCreate(10),
       aggregator = BatchAggregatorConfig.defaultsForTesting,
     ),
     cachingConfigs = ParticipantCachingConfigs(),
+    enableCantonAcsConsistencyChecks = false,
   )
 }

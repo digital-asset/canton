@@ -11,6 +11,7 @@ import com.digitalasset.canton.crypto.*
 import com.digitalasset.canton.crypto.kms.{
   Kms,
   KmsEncryptionPublicKey,
+  KmsError,
   KmsKeyId,
   KmsSigningPublicKey,
 }
@@ -310,7 +311,13 @@ class KmsPrivateCrypto(
             plaintext <- EitherTUtil.timed(decryptionMetrics.decryptLatency)(
               kms
                 .decryptAsymmetric(kmsKeyId, ciphertext, encrypted.encryptionAlgorithmSpec)
-                .leftMap[DecryptionError](err => DecryptionError.FailedToDecrypt(err.show))
+                .leftMap[DecryptionError] {
+                  case KmsError.KmsInvalidCiphertextError(_, reason) =>
+                    DecryptionError.FailedToDecrypt(reason)
+                  // Any other KMS failure (outage, throttling, permissions, misconfiguration, ...)
+                  // is local to this node, as we cannot tell whether the ciphertext is valid.
+                  case err => DecryptionError.KmsFailure(err.show)
+                }
             )
             message <- EitherT
               .fromEither[FutureUnlessShutdown](deserialize(plaintext.unwrap))

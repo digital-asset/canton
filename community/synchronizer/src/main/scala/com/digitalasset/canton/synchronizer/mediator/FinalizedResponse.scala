@@ -17,6 +17,7 @@ import com.digitalasset.canton.protocol.{RequestId, RootHash}
 import com.digitalasset.canton.topology.ParticipantId
 import com.digitalasset.canton.topology.client.TopologySnapshot
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.version.ProtocolVersion
 
 import scala.concurrent.ExecutionContext
 
@@ -41,6 +42,7 @@ final case class FinalizedResponse(
       sender: ParticipantId,
       topologySnapshot: TopologySnapshot,
       batchingConfig: BatchingConfig,
+      protocolVersion: ProtocolVersion,
   )(implicit
       loggingContext: NamedLoggingContext,
       ec: ExecutionContext,

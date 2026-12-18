@@ -9,6 +9,7 @@ import com.digitalasset.canton.config
 import com.digitalasset.canton.config.*
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, Port, PositiveInt}
 import com.digitalasset.canton.networking.grpc.CantonServerBuilder
+import com.digitalasset.canton.topology.UniqueIdentifier
 import io.grpc.netty.shaded.io.netty.handler.ssl.SslContext
 
 import scala.concurrent.duration.Duration
@@ -39,6 +40,11 @@ import scala.concurrent.duration.Duration
   *   overrides the default maximum request size in bytes on the sequencer node
   * @param limits
   *   optional stream limit config
+  * @param rateLimiting
+  *   optional rate limits per gRPC method and per client IP. `None`, the default, means that the
+  *   api is not rate limited. This is the only api that offers the section, and
+  *   [[com.digitalasset.canton.synchronizer.server.DynamicGrpcServer]] builds the interceptor from
+  *   it and hands it to [[com.digitalasset.canton.networking.grpc.CantonServerBuilder.forConfig]]
   */
 // Client authentication over TLS is not supported, because clients authenticate with a token
 // based protocol.
@@ -65,6 +71,8 @@ final case class PublicServerConfig(
     override val maxTokenLifetime: NonNegativeDuration = config.NonNegativeDuration(Duration.Inf),
     override val jwksCacheConfig: JwksCacheConfig = JwksCacheConfig(),
     limits: Option[ActiveRequestLimitsConfig] = None,
+    auth: SequencerPublicApiAuthConfig = SequencerPublicApiAuthConfig(),
+    rateLimiting: Option[RateLimitersConfig] = None,
 ) extends ServerConfig {
 
   override val name: String = "sequencer-api"
@@ -93,6 +101,21 @@ final case class PublicServerConfig(
     s"$scheme://$address:$port"
   }
 }
+
+/** Local login policy for the sequencer public API.
+  *
+  * @param allowLogin
+  *   UIDs whose loginAfter restriction is ignored for authentication and subscriptions. All other
+  *   topology membership and key checks still apply. Submission admission always respects
+  *   loginAfter.
+  * @param denyLogin
+  *   UIDs denied authentication and subscriptions regardless of loginAfter. Takes precedence over
+  *   allowLogin.
+  */
+final case class SequencerPublicApiAuthConfig(
+    allowLogin: Set[UniqueIdentifier] = Set.empty,
+    denyLogin: Set[UniqueIdentifier] = Set.empty,
+)
 
 object PublicServerConfig {
   private val defaultMaxAuthTokensPerMember: PositiveInt = PositiveInt.tryCreate(25)

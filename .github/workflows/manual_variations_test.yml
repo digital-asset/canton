@@ -1,0 +1,64 @@
+# Runs the variations test suite across four shards with the selected protocol version.
+#
+# How to trigger:
+#   gh workflow run manual_variations_test.yml -R <repository> --ref <branch> -f protocol_version=<pv>
+name: Manual Variations Test
+run-name: ${{ github.workflow }} ${{ inputs.protocol_version }}
+on:
+  workflow_dispatch:
+    inputs:
+      protocol_version:
+        description: Stable protocol version or dev
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  pick_runner:
+    name: Pick runner
+    if: ${{ contains(fromJSON('["DACH-NY/canton", "digital-asset/canton"]'), github.repository) }}
+    runs-on: ubuntu-latest
+    outputs:
+      runner: ${{ steps.pick_runner.outputs.runner }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/
+            /scripts/ci/validate_protocol_version.py
+            /community/base/src/main/scala/com/digitalasset/canton/version/ProtocolVersion.scala
+      - name: Validate protocol version
+        uses: ./.github/actions/utils/validate_protocol_version
+        with:
+          protocol_version: ${{ inputs.protocol_version }}
+      - id: pick_runner
+        uses: ./.github/actions/utils/pick_runner
+
+  compile:
+    name: Compile
+    uses: ./.github/workflows/_compile.yml
+    needs: [pick_runner]
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+
+  variations_test:
+    name: Variations Test
+    needs: [pick_runner, compile]
+    uses: ./.github/workflows/_variations_test.yml
+    secrets: inherit
+    permissions:
+      contents: read
+      id-token: write
+      actions: write
+      pull-requests: read
+      issues: write
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+      protocol_version: ${{ inputs.protocol_version }}
+      job_name: manual_variations_test
+      failed_only_rerun: false

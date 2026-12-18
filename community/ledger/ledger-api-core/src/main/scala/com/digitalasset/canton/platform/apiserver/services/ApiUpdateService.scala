@@ -12,7 +12,7 @@ import com.digitalasset.canton.ledger.api.validation.{
   LedgerApiSizeLimitsConfig,
   UpdateServiceRequestValidator,
 }
-import com.digitalasset.canton.ledger.api.{UpdateFormat, ValidationLogger}
+import com.digitalasset.canton.ledger.api.{TemplatePartyFilter, UpdateFormat, ValidationLogger}
 import com.digitalasset.canton.ledger.error.groups.RequestValidationErrors
 import com.digitalasset.canton.ledger.participant.state.index.IndexUpdateService
 import com.digitalasset.canton.logging.LoggingContextWithTrace.implicitExtractTraceContext
@@ -64,7 +64,7 @@ final class ApiUpdateService(
       logger.debug(s"Received new update request $request.")
       Source.single(updateService.currentLedgerEnd()).flatMapConcat { ledgerEnd =>
         val validation =
-          UpdateServiceRequestValidator.validate(request.request, ledgerEnd.map(_.lastOffset))
+          UpdateServiceRequestValidator.validate(request, ledgerEnd.map(_.lastOffset))
 
         validation.fold(
           t => Source.failed(ValidationLogger.logFailureWithTrace(logger, request, t)),
@@ -185,7 +185,7 @@ final class ApiUpdateService(
     logger.debug(s"Received new update request $request.")(loggingContextWithTrace.traceContext)
     val ledgerEnd = updateService.currentLedgerEnd()
     val validation = UpdateServiceRequestValidator.validateUpdatesPageRequest(
-      req = request.request,
+      req = request,
       ledgerEnd = ledgerEnd.map(_.lastOffset),
       participantId = participantId,
       updateServiceConfig = updateServiceConfig,
@@ -222,7 +222,7 @@ final class ApiUpdateService(
 
   private def internalGetUpdateById(
       updateId: UpdateId,
-      updateFormat: UpdateFormat,
+      updateFormat: UpdateFormat[TemplatePartyFilter],
   )(implicit
       loggingContextWithTrace: LoggingContextWithTrace
   ): Future[GetUpdateResponse] =

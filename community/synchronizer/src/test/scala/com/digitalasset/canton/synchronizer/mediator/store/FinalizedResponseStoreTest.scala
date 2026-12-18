@@ -8,8 +8,8 @@ import cats.syntax.parallel.*
 import com.daml.nameof.NameOf.functionFullName
 import com.digitalasset.canton.config.BatchAggregatorConfig
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, PositiveInt}
-import com.digitalasset.canton.crypto.*
 import com.digitalasset.canton.crypto.provider.symbolic.SymbolicPureCrypto
+import com.digitalasset.canton.crypto.{TestSignatures, *}
 import com.digitalasset.canton.data.*
 import com.digitalasset.canton.error.MediatorError
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
@@ -102,7 +102,7 @@ trait FinalizedResponseStoreTest {
     )
   }
   val informeeMessage: InformeeMessage =
-    InformeeMessage(fullInformeeTree, Signature.noSignature, testedProtocolVersion)
+    InformeeMessage(fullInformeeTree, TestSignatures.noSignature, testedProtocolVersion)
   val currentVersion: FinalizedResponse = FinalizedResponse(
     requestId,
     informeeMessage,

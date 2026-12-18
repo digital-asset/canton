@@ -3,11 +3,20 @@
 
 package com.digitalasset.canton.platform.store.interning
 
+import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.topology.SynchronizerId
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.Mutex
 import com.digitalasset.daml.lf.data.Ref
-import com.digitalasset.daml.lf.data.Ref.Party
+import com.digitalasset.daml.lf.data.Ref.{
+  ChoiceName,
+  Identifier,
+  NameTypeConRef,
+  PackageId,
+  ParticipantId,
+  Party,
+  UserId,
+}
 import com.google.common.annotations.VisibleForTesting
 
 import scala.concurrent.Future
@@ -17,7 +26,7 @@ import scala.concurrent.Future
   */
 @SuppressWarnings(Array("org.wartremover.warts.OptionPartial", "org.wartremover.warts.Var"))
 @VisibleForTesting
-class MockStringInterning extends StringInterning {
+class MockStringInterning extends UpdatingStringInterning {
   @volatile private var idToString: Map[Int, String] = Map.empty
   @volatile private var stringToId: Map[String, Int] = Map.empty
   @volatile private var autoIntern: Boolean = true
@@ -28,7 +37,7 @@ class MockStringInterning extends StringInterning {
     new StringInterningAccessor[String] {
       override def internalize(t: String): Int = tryInternalize(t).get
 
-      override def tryInternalize(t: String): Option[Int] = (lock.exclusive {
+      override def tryInternalize(t: String): Option[Int] = lock.exclusive {
         stringToId.get(t) match {
           case Some(id) => Some(id)
           case None if autoIntern =>
@@ -38,7 +47,7 @@ class MockStringInterning extends StringInterning {
             Some(lastId)
           case None => None
         }
-      })
+      }
 
       override def externalize(id: Int): String = tryExternalize(id).get
 
@@ -47,146 +56,134 @@ class MockStringInterning extends StringInterning {
     }
 
   override val templateId: StringInterningDomain[Ref.NameTypeConRef] =
-    new StringInterningDomain[Ref.NameTypeConRef] {
-      override val unsafe: StringInterningAccessor[String] = rawStringInterning
-
-      override def internalize(t: Ref.NameTypeConRef): Int = tryInternalize(t).get
-
-      override def tryInternalize(t: Ref.NameTypeConRef): Option[Int] =
-        rawStringInterning.tryInternalize(t.toString)
-
-      override def externalize(id: Int): Ref.NameTypeConRef = tryExternalize(id).get
-
-      override def tryExternalize(id: Int): Option[Ref.NameTypeConRef] =
-        rawStringInterning.tryExternalize(id).map(Ref.NameTypeConRef.assertFromString)
-    }
+    new MockDomain(Ref.NameTypeConRef.assertFromString, _.toString)
 
   override val packageId: StringInterningDomain[Ref.PackageId] =
-    new StringInterningDomain[Ref.PackageId] {
-      override val unsafe: StringInterningAccessor[String] = rawStringInterning
-
-      override def internalize(t: Ref.PackageId): Int = tryInternalize(t).get
-
-      override def tryInternalize(t: Ref.PackageId): Option[Int] =
-        rawStringInterning.tryInternalize(t.toString)
-
-      override def externalize(id: Int): Ref.PackageId = tryExternalize(id).get
-
-      override def tryExternalize(id: Int): Option[Ref.PackageId] =
-        rawStringInterning.tryExternalize(id).map(Ref.PackageId.assertFromString)
-    }
+    new MockDomain(Ref.PackageId.assertFromString, _.toString)
 
   override def party: StringInterningDomain[Party] =
-    new StringInterningDomain[Party] {
-      override val unsafe: StringInterningAccessor[String] = rawStringInterning
-
-      override def internalize(t: Party): Int = tryInternalize(t).get
-
-      override def tryInternalize(t: Party): Option[Int] =
-        rawStringInterning.tryInternalize(t.toString)
-
-      override def externalize(id: Int): Party = tryExternalize(id).get
-
-      override def tryExternalize(id: Int): Option[Party] =
-        rawStringInterning.tryExternalize(id).map(Party.assertFromString)
-    }
+    new MockDomain(Party.assertFromString, _.toString)
 
   override val synchronizerId: StringInterningDomain[SynchronizerId] =
-    new StringInterningDomain[SynchronizerId] {
-      override val unsafe: StringInterningAccessor[String] = rawStringInterning
-
-      override def internalize(t: SynchronizerId): Int = tryInternalize(t).get
-
-      override def tryInternalize(t: SynchronizerId): Option[Int] =
-        rawStringInterning.tryInternalize(t.toProtoPrimitive)
-
-      override def externalize(id: Int): SynchronizerId = tryExternalize(id).get
-
-      override def tryExternalize(id: Int): Option[SynchronizerId] =
-        rawStringInterning.tryExternalize(id).map(SynchronizerId.tryFromString)
-    }
+    new MockDomain(SynchronizerId.tryFromString, _.toProtoPrimitive)
 
   override val userId: StringInterningDomain[Ref.UserId] =
-    new StringInterningDomain[Ref.UserId] {
-      override val unsafe: StringInterningAccessor[String] = rawStringInterning
-
-      override def internalize(t: Ref.UserId): Int = tryInternalize(t).get
-
-      override def tryInternalize(t: Ref.UserId): Option[Int] =
-        rawStringInterning.tryInternalize(t.toString)
-
-      override def externalize(id: Int): Ref.UserId = tryExternalize(id).get
-
-      override def tryExternalize(id: Int): Option[Ref.UserId] =
-        rawStringInterning.tryExternalize(id).map(Ref.UserId.assertFromString)
-    }
+    new MockDomain(Ref.UserId.assertFromString, _.toString)
 
   override val participantId: StringInterningDomain[Ref.ParticipantId] =
-    new StringInterningDomain[Ref.ParticipantId] {
-      override val unsafe: StringInterningAccessor[String] = rawStringInterning
-
-      override def internalize(t: Ref.ParticipantId): Int = tryInternalize(t).get
-
-      override def tryInternalize(t: Ref.ParticipantId): Option[Int] =
-        rawStringInterning.tryInternalize(t.toString)
-
-      override def externalize(id: Int): Ref.ParticipantId = tryExternalize(id).get
-
-      override def tryExternalize(id: Int): Option[Ref.ParticipantId] =
-        rawStringInterning.tryExternalize(id).map(Ref.ParticipantId.assertFromString)
-    }
+    new MockDomain(Ref.ParticipantId.assertFromString, _.toString)
 
   override val choiceName: StringInterningDomain[Ref.ChoiceName] =
-    new StringInterningDomain[Ref.ChoiceName] {
-      override val unsafe: StringInterningAccessor[String] = rawStringInterning
-
-      override def internalize(t: Ref.ChoiceName): Int = tryInternalize(t).get
-
-      override def tryInternalize(t: Ref.ChoiceName): Option[Int] =
-        rawStringInterning.tryInternalize(t.toString)
-
-      override def externalize(id: Int): Ref.ChoiceName = tryExternalize(id).get
-
-      override def tryExternalize(id: Int): Option[Ref.ChoiceName] =
-        rawStringInterning.tryExternalize(id).map(Ref.ChoiceName.assertFromString)
-    }
+    new MockDomain(Ref.ChoiceName.assertFromString, _.toString)
 
   override val interfaceId: StringInterningDomain[Ref.Identifier] =
-    new StringInterningDomain[Ref.Identifier] {
-      override val unsafe: StringInterningAccessor[String] = rawStringInterning
+    new MockDomain(Ref.Identifier.assertFromString, _.toString)
 
-      override def internalize(t: Ref.Identifier): Int = tryInternalize(t).get
+  private class MockDomain[T](
+      val to: String => T,
+      val from: T => String,
+  ) extends StringInterningDomain[T]
+      with CachedStringInterningDomain[T] {
+    override val unsafe: StringInterningAccessor[String] = rawStringInterning
+    override def internalize(t: T): Int = unsafe.internalize(from(t))
+    override def externalize(id: Int): T = to(unsafe.externalize(id))
+    override def tryInternalize(t: T): Option[Int] = unsafe.tryInternalize(from(t))
+    override def tryExternalize(id: Int): Option[T] = unsafe.tryExternalize(id).map(to)
+  }
 
-      override def tryInternalize(t: Ref.Identifier): Option[Int] =
-        rawStringInterning.tryInternalize(t.toString)
+  private implicit class DomainDecorator[T](domain: StringInterningDomain[T]) {
+    def internalizingBuilder: StringInternalizingBuilderDomainForIndexing[T] =
+      new StringInternalizingBuilderDomainForIndexing[T] {
+        override def add(t: T): Unit = domain.internalize(t).discard
+        override def lookup(t: T): Int = domain.internalize(t)
+      }
 
-      override def externalize(id: Int): Ref.Identifier = tryExternalize(id).get
+    def externalizingBuilder: StringExternalizingBuilderDomainInt[T] =
+      new StringExternalizingBuilderDomainInt[T] {
+        override def add(id: Int): Unit = ()
+        override def lookup(id: Int): T = domain.externalize(id)
+        override def resolvedRawString(id: Int, rawString: String): Unit = ()
+      }
+  }
 
-      override def tryExternalize(id: Int): Option[Ref.Identifier] =
-        rawStringInterning.tryExternalize(id).map(Ref.Identifier.assertFromString)
+  override val internalizingBuilderForIndexing: StringInternalizingBuilderForIndexing =
+    new StringInternalizingBuilderForIndexing {
+      override def templateId: StringInternalizingBuilderDomainForIndexing[NameTypeConRef] =
+        MockStringInterning.this.templateId.internalizingBuilder
+      override def packageId: StringInternalizingBuilderDomainForIndexing[PackageId] =
+        MockStringInterning.this.packageId.internalizingBuilder
+      override def party: StringInternalizingBuilderDomainForIndexing[Party] =
+        MockStringInterning.this.party.internalizingBuilder
+      override def synchronizerId: StringInternalizingBuilderDomainForIndexing[SynchronizerId] =
+        MockStringInterning.this.synchronizerId.internalizingBuilder
+      override def userId: StringInternalizingBuilderDomainForIndexing[UserId] =
+        MockStringInterning.this.userId.internalizingBuilder
+      override def participantId: StringInternalizingBuilderDomainForIndexing[ParticipantId] =
+        MockStringInterning.this.participantId.internalizingBuilder
+      override def choiceName: StringInternalizingBuilderDomainForIndexing[ChoiceName] =
+        MockStringInterning.this.choiceName.internalizingBuilder
+      override def interfaceId: StringInternalizingBuilderDomainForIndexing[Identifier] =
+        MockStringInterning.this.interfaceId.internalizingBuilder
+
+      override def resolve(implicit
+          traceContext: TraceContext
+      ): Future[InternalIdLookup] =
+        throw new UnsupportedOperationException()
+
+      override def internNewRawStringsForIndexing(
+          recentlyInternedNewRawStrings: collection.Map[String, Int]
+      ): (Iterable[(Int, String)], Int) =
+        throw new UnsupportedOperationException()
     }
 
-  private[store] def reset(): Unit = (lock.exclusive {
+  private val internalizingBuilder = internalizingBuilderForIndexing
+
+  private val externalizingBuilder = new StringExternalizingBuilderInt {
+    override def templateId: StringExternalizingBuilderDomainInt[NameTypeConRef] =
+      MockStringInterning.this.templateId.externalizingBuilder
+    override def packageId: StringExternalizingBuilderDomainInt[PackageId] =
+      MockStringInterning.this.packageId.externalizingBuilder
+    override def party: StringExternalizingBuilderDomainInt[Party] =
+      MockStringInterning.this.party.externalizingBuilder
+    override def synchronizerId: StringExternalizingBuilderDomainInt[SynchronizerId] =
+      MockStringInterning.this.synchronizerId.externalizingBuilder
+    override def userId: StringExternalizingBuilderDomainInt[UserId] =
+      MockStringInterning.this.userId.externalizingBuilder
+    override def participantId: StringExternalizingBuilderDomainInt[ParticipantId] =
+      MockStringInterning.this.participantId.externalizingBuilder
+    override def choiceName: StringExternalizingBuilderDomainInt[ChoiceName] =
+      MockStringInterning.this.choiceName.externalizingBuilder
+    override def interfaceId: StringExternalizingBuilderDomainInt[Identifier] =
+      MockStringInterning.this.interfaceId.externalizingBuilder
+
+    override def resolve(implicit
+        traceContext: TraceContext
+    ): Future[ExternalStringLookup] = Future.successful(this)
+  }
+
+  override def update(lastStringInterningId: Option[Int])(implicit
+      traceContext: TraceContext
+  ): Future[Unit] =
+    Future.unit
+
+  private[store] def reset(): Unit = lock.exclusive {
     idToString = Map.empty
     stringToId = Map.empty
     autoIntern = true
     lastId = 0
-  })
+  }
 
-  private[store] def setAutoIntern(newAutoIntern: Boolean): Unit = (lock.exclusive {
+  private[store] def setAutoIntern(newAutoIntern: Boolean): Unit = lock.exclusive {
     autoIntern = newAutoIntern
-  })
+  }
 
-  override def externalize(providers: Iterable[StringExternalizingProvider])(implicit
-      traceContext: TraceContext
-  ): Future[ExternalStringLookup] =
-    // TODO(#37258) will be implemented later
-    throw new UnsupportedOperationException()
+  override def externalize(
+      providers: Iterable[StringExternalizingProvider]
+  )(implicit traceContext: TraceContext): Future[ExternalStringLookup] =
+    externalizingBuilder.resolve
 
-  override def internalize(providers: Iterable[StringInternalizingProvider])(implicit
-      traceContext: TraceContext
-  ): Future[InternalIdLookup] =
-    // TODO(#37258) will be implemented later
-    throw new UnsupportedOperationException()
-
+  override def internalize(
+      providers: Iterable[StringInternalizingProvider]
+  )(implicit traceContext: TraceContext): Future[InternalIdLookup] =
+    internalizingBuilder.resolve
 }

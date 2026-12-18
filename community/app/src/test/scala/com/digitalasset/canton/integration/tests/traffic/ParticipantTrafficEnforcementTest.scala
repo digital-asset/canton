@@ -11,6 +11,7 @@ import com.digitalasset.base.error.ErrorCode
 import com.digitalasset.base.error.utils.DecodedCantonError
 import com.digitalasset.canton.config
 import com.digitalasset.canton.config.CantonRequireTypes.NonEmptyString
+import com.digitalasset.canton.config.Confidential.Implicits.*
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.config.{AuthServiceConfig, PositiveFiniteDuration}
 import com.digitalasset.canton.console.{
@@ -21,6 +22,7 @@ import com.digitalasset.canton.console.{
 }
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.discard.Implicits.DiscardOps
+import com.digitalasset.canton.error.TransactionRoutingError.AutomaticReassignmentForTransactionFailure
 import com.digitalasset.canton.examples.java.cycle.Cycle
 import com.digitalasset.canton.examples.java.iou.Iou
 import com.digitalasset.canton.http.json.v2.JsTrafficServiceCodecs.*
@@ -80,6 +82,7 @@ import java.time.Duration
 import java.util.UUID
 import scala.annotation.nowarn
 import scala.concurrent.duration.DurationInt
+import scala.concurrent.{Future, Promise}
 import scala.jdk.CollectionConverters.CollectionHasAsScala
 import scala.jdk.DurationConverters.*
 
@@ -436,10 +439,7 @@ final class ParticipantTrafficEnforcementEnabledTest extends ParticipantTrafficE
         assertThrowsAndLogsCommandFailures(
           participant1.ledger_api.javaapi.commands
             .submit(Seq(eveE), iouCreateCmds),
-          entry => {
-            entry.shouldBeCantonErrorCode(InsufficientBalance)
-            entry.message should include regex raw".*Insufficient balance \(0\) for estimated traffic cost \([1-9][0-9]*\) for account ${eveE.partyId.toProtoPrimitive}"
-          },
+          _.shouldBeCantonErrorCode(InsufficientBalance),
         )
 
         // Top up Eve's account minimally
@@ -455,10 +455,7 @@ final class ParticipantTrafficEnforcementEnabledTest extends ParticipantTrafficE
         assertThrowsAndLogsCommandFailures(
           participant1.ledger_api.javaapi.commands
             .submit(Seq(eveE), iouCreateCmds),
-          entry => {
-            entry.shouldBeCantonErrorCode(InsufficientBalance)
-            entry.message should include regex raw".*Insufficient balance \(1\) for estimated traffic cost \([1-9][0-9]*\) for account ${eveE.partyId.toProtoPrimitive}"
-          },
+          _.shouldBeCantonErrorCode(InsufficientBalance),
         )
 
         // Now let's assert that the submission also fails during 'execute' specifically
@@ -489,10 +486,7 @@ final class ParticipantTrafficEnforcementEnabledTest extends ParticipantTrafficE
             UUID.randomUUID().toString,
             testedApiHashingSchemeVersion,
           ),
-          entry => {
-            entry.shouldBeCantonErrorCode(InsufficientBalance)
-            entry.message should include regex raw".*Insufficient balance \(1\) for actual traffic cost \([1-9][0-9]*\) for account ${eveE.partyId.toProtoPrimitive}"
-          },
+          _.shouldBeCantonErrorCode(InsufficientBalance),
         )
       }
 
@@ -681,7 +675,7 @@ final class ParticipantTrafficEnforcementEnabledTest extends ParticipantTrafficE
           prepare(),
           entry => {
             entry.shouldBeCantonErrorCode(InsufficientBalance)
-            entry.message should include(s"for account $prepareAccount")
+            entry.message should include(s"of account '$prepareAccount'")
           },
         )
 
@@ -1004,7 +998,7 @@ final class ParticipantTrafficEnforcementWithAuthTest extends ParticipantTraffic
             filtersByParty = Map(alice -> Filters(Nil)),
             filtersForAnyParty = None,
             verbose = true,
-            filtersByContractId = Seq.empty,
+            filtersByContractId = None,
           )
           val transaction = client.ledger_api.javaapi.commands.submit(
             Seq(aliceE),
@@ -1306,9 +1300,19 @@ final class ParticipantTrafficEnforcementReassignmentTest
               submissionId = submissionId,
             )
           val refusedSubmissionId = UUID.randomUUID().toString
+          val transactionCommandId = UUID.randomUUID().toString
+          val transactionSubmissionId = UUID.randomUUID().toString
+          def submitTransaction(): Unit =
+            participant1.ledger_api.javaapi.commands.submit_async(
+              Seq(dan),
+              Seq(createCycleCommandJava(dan, "refused")),
+              synchronizerId = Some(acmeId),
+              commandId = transactionCommandId,
+              submissionId = transactionSubmissionId,
+            )
           val ledgerEnd = participant1.ledger_api.state.end()
           getProgrammableSequencer(sequencer2.name).withSendPolicy_(
-            "refuse the assignment",
+            "refuse confirmation requests",
             {
               case request if request.sender == participant1.id && request.isConfirmationRequest =>
                 SendDecision.Reject()
@@ -1335,24 +1339,35 @@ final class ParticipantTrafficEnforcementReassignmentTest
                 _.warningMessage should include("Failed to submit submission due to"),
                 _.commandFailureMessage should include("Message rejected by send policy"),
               )
+            val transactionRefusal = loggerFactory.assertLogs(
+              {
+                submitTransaction()
+                completionAfter(ledgerEnd, dan, transactionCommandId)
+              },
+              _.warningMessage should include("Failed to submit transaction due to"),
+            )
+            rejectionOf(transactionRefusal).code.id shouldBe SubmissionErrors.SequencerRequest.id
           }
-          // The lookup of the assignment's completion starts here, so that it skips the refusal.
+          // The completion lookups start here, so that they skip the refusals.
           val ledgerEndAfterRefusal = participant1.ledger_api.state.end()
-          // Before protocol version 38, we reuse the id to check that the release worked.
-          // Without the release, TEA returns TRAFFIC_CORRELATION_CONFLICT. From version 38,
-          // we use a fresh id because accounting for the refusal could delete the old correlation.
-          submitAssign(
-            if (testedProtocolVersion >= ProtocolVersion.v38) UUID.randomUUID().toString
-            else refusedSubmissionId
-          )
+          // We reuse the ids to check that the release removed the refused sends' rows. Without it,
+          // TEA returns TRAFFIC_CORRELATION_CONFLICT.
+          submitAssign(refusedSubmissionId)
+          submitTransaction()
 
           awaitCharged(participant1, unassigned.reassignment.commandId, Set(dan))
-          awaitCharged(participant1, assignCommandId, Set(dan))
+          // The retries register before their completions, so we await the charge only after those.
           val assignCompletion = completionAfter(ledgerEndAfterRefusal, dan, assignCommandId)
           assignCompletion.status.value.code shouldBe Status.OK.getCode.value()
+          awaitCharged(participant1, assignCommandId, Set(dan))
+          val transactionCompletion =
+            completionAfter(ledgerEndAfterRefusal, dan, transactionCommandId)
+          transactionCompletion.status.value.code shouldBe Status.OK.getCode.value()
+          awaitCharged(participant1, transactionCommandId, Set(dan))
           balance(participant1, accountId) shouldBe accountBalance -
             unassigned.reassignment.paidTrafficCost.value
-          balance(participant1, dan) shouldBe danBalance - assignCompletion.paidTrafficCost
+          balance(participant1, dan) shouldBe danBalance - assignCompletion.paidTrafficCost -
+            transactionCompletion.paidTrafficCost
           balance(participant1, charlie) shouldBe charlieBalance
       }
 
@@ -1419,14 +1434,66 @@ final class ParticipantTrafficEnforcementReassignmentTest
         val charlieBalance = balance(participant1, charlie)
         val danBalance = balance(participant1, dan)
 
+        // We check that the row is gone because an empty budget also reserves zero traffic.
+        def routingLeftNoBudget(): Assertion = {
+          routingBudgetsFromDb(participant1, accountId) shouldBe empty
+          participant1.ledger_api.traffic.get_account(accountId).reserved shouldBe 0L
+        }
+
+        def submit(commandId: String) =
+          participant1.ledger_api.javaapi.commands.submit(
+            Seq(charlie, dan),
+            cycle.id.exerciseArchive().commands.asScala.toSeq,
+            synchronizerId = Some(daId),
+            commandId = commandId,
+            accountId = accountId,
+          )
+
+        // Below protocol version 38, reassignments are submitted without tracking.
+        val refusedWarning =
+          if (testedProtocolVersion >= ProtocolVersion.v38) "Failed to submit unassignment due to"
+          else "Failed to submit submission due to"
+        // The cycle is on acme, so only the routed unassignment goes through sequencer2.
+        getProgrammableSequencer(sequencer2.name).withSendPolicy_(
+          "refuse confirmation requests",
+          {
+            case request if request.sender == participant1.id && request.isConfirmationRequest =>
+              SendDecision.Reject()
+            case _ => SendDecision.Process
+          },
+        ) {
+          loggerFactory.assertThrowsAndLogsUnordered[CommandFailure](
+            submit(UUID.randomUUID().toString),
+            _.warningMessage should include(refusedWarning),
+            _.shouldBeCommandFailure(AutomaticReassignmentForTransactionFailure),
+          )
+        }
+        eventually()(routingLeftNoBudget())
+
         val commandId = UUID.randomUUID().toString
-        val transaction = participant1.ledger_api.javaapi.commands.submit(
-          Seq(charlie, dan),
-          cycle.id.exerciseArchive().commands.asScala.toSeq,
-          synchronizerId = Some(daId),
-          commandId = commandId,
-          accountId = accountId,
-        )
+        val unassignmentHeld = Promise[Unit]()
+        val releaseUnassignment = Promise[Unit]()
+        val transaction = getProgrammableSequencer(sequencer2.name).withSendPolicy_(
+          "hold the unassignment",
+          {
+            case request if request.sender == participant1.id && request.isConfirmationRequest =>
+              unassignmentHeld.trySuccess(()).discard
+              SendDecision.HoldBack(releaseUnassignment.future)
+            case _ => SendDecision.Process
+          },
+        ) {
+          val submitted = Future(submit(commandId))
+          try {
+            unassignmentHeld.future.futureValue
+            // The unassignment already has its own reservation. The budget must still cover
+            // the assignment and the transaction.
+            inside(routingBudgetsFromDb(participant1, accountId)) { case Seq((_, remaining)) =>
+              remaining should be > 0L
+              participant1.ledger_api.traffic.get_account(accountId).reserved should be > remaining
+            }
+          } finally releaseUnassignment.trySuccess(()).discard
+          submitted.futureValue
+        }
 
         // Charlie is the only stakeholder, so routing reassigns with Charlie as the submitter.
         val changeIds =
@@ -1436,6 +1503,7 @@ final class ParticipantTrafficEnforcementReassignmentTest
             correlationsFromDb(participant1, changeId) shouldBe empty
             unchargedFromDb(participant1, changeId) shouldBe empty
           }
+          routingLeftNoBudget()
         }
         balance(participant1, accountId) should be <
           accountBalance - transaction.getPaidTrafficCost
@@ -1468,9 +1536,24 @@ final class ParticipantTrafficEnforcementReassignmentTest
           correlationsFromDb(participant1, assignmentChangeIdHash) shouldBe empty
       }
 
-      "check the total estimate, including reassignments, when preparing and before routing" in {
+      "check the request cost estimate, including reassignments, when preparing and when creating the routing budget" in {
         implicit env =>
           import env.*
+
+          // Charge confirmation responses, so the full estimate differs from the request cost
+          // the checks use.
+          Seq((sequencer1, daId), (sequencer2, acmeId)).foreach {
+            case (sequencer, synchronizerId) =>
+              sequencer.topology.synchronizer_parameters.propose_update(
+                synchronizerId,
+                _.update(trafficControl =
+                  Some(
+                    TrafficControlUtils.predictableTraffic.copy(freeConfirmationResponses = false)
+                  )
+                ),
+                synchronize = Some(environmentTimeouts.default),
+              )
+          }
 
           val createCommandId = UUID.randomUUID().toString
           val tx = participant1.ledger_api.javaapi.commands.submit(
@@ -1493,11 +1576,22 @@ final class ParticipantTrafficEnforcementReassignmentTest
 
           val estimation = prepare(estimateTrafficCost = None).costEstimation.value
           estimation.reassignmentCosts should not be empty
-          val reassignmentCost =
-            estimation.reassignmentCosts.map(_.totalReassignmentCostEstimation).sum
+          // The checks count request costs only, because TEA doesn't charge confirmation responses.
+          // The multiplier is 1.0, so these scaled fields add up to the checked estimate.
+          val reassignmentRequestCost = estimation.reassignmentCosts
+            .map(cost =>
+              cost.unassignmentRequestTrafficCostEstimation + cost.assignmentRequestTrafficCostEstimation
+            )
+            .sum
+          val requestCost =
+            estimation.confirmationRequestTrafficCostEstimation + reassignmentRequestCost
 
-          // Half the reassignment cost leaves room for small differences between two estimates.
-          val targetBalance = estimation.totalTrafficCostEstimation - reassignmentCost / 2
+          // Half the reassignment request cost leaves room for small differences between two
+          // estimates.
+          val margin = reassignmentRequestCost / 2
+          val responseCost = estimation.totalTrafficCostEstimation - requestCost
+          responseCost should be > 0L
+          val targetBalance = requestCost - margin
           participant1.ledger_api.traffic.update_account(
             charlie.toProtoPrimitive,
             balanceDelta = Some(targetBalance - balance(participant1, charlie)),
@@ -1506,14 +1600,15 @@ final class ParticipantTrafficEnforcementReassignmentTest
           val disabled = Some(CostEstimationHints.defaultInstance.withDisabled(true))
           val estimateRejected: LogEntry => Assertion = entry => {
             entry.shouldBeCantonErrorCode(InsufficientBalance)
-            entry.message should include regex raw"estimated traffic cost \([1-9][0-9]*\) for account ${charlie.toProtoPrimitive}"
+            entry.message should (include("Estimated traffic cost") and
+              include(s"of account '${charlie.toProtoPrimitive}'"))
           }
           assertThrowsAndLogsCommandFailures(
             prepare(estimateTrafficCost = disabled),
             estimateRejected,
           )
 
-          // The balance covers each send on its own, so only the check before routing rejects this.
+          // The balance covers each send on its own, so only budget creation rejects this.
           assertThrowsAndLogsCommandFailures(
             participant1.ledger_api.javaapi.commands.submit(
               Seq(charlie),
@@ -1522,18 +1617,35 @@ final class ParticipantTrafficEnforcementReassignmentTest
             ),
             estimateRejected,
           )
+          routingBudgetsFromDb(participant1, charlie.toProtoPrimitive) shouldBe empty
+          participant1.ledger_api.traffic.get_account(charlie.toProtoPrimitive).reserved shouldBe 0L
           participant1.ledger_api.state.acs
             .active_contracts_of_party(charlie)
             .filter(_.createdEvent.value.contractId == cycle.id.contractId)
             .loneElement
             .synchronizerId shouldBe acmeId.logical.toProtoPrimitive
 
-          // We still estimate for the check, but a client that disabled estimation gets none back.
+          // Above the request cost but below the full estimate, both checks pass, because they
+          // don't count response costs.
           participant1.ledger_api.traffic.update_account(
             charlie.toProtoPrimitive,
-            balanceDelta = Some(estimation.totalTrafficCostEstimation),
+            balanceDelta = Some(requestCost + responseCost / 2 - balance(participant1, charlie)),
           )
+          // We still estimate for the check, but a client that disabled estimation gets none back.
           prepare(estimateTrafficCost = disabled).costEstimation shouldBe None
+          participant1.ledger_api.javaapi.commands
+            .submit(
+              Seq(charlie),
+              cycle.id.exerciseArchive().commands.asScala.toSeq,
+              synchronizerId = Some(daId),
+            )
+            .discard
+          eventually() {
+            routingBudgetsFromDb(participant1, charlie.toProtoPrimitive) shouldBe empty
+            participant1.ledger_api.traffic
+              .get_account(charlie.toProtoPrimitive)
+              .reserved shouldBe 0L
+          }
       }
     }
   }

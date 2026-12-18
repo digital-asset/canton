@@ -13,6 +13,16 @@ class OffsetRangeSpec extends AnyWordSpec with Matchers with BaseTest {
   private def range(startInclusive: Long, endInclusive: Long): OffsetRange =
     OffsetRange(offset(startInclusive), offset(endInclusive))
 
+  "constructor" should {
+    "accept a single-point range" in {
+      range(5, 5).startInclusive shouldBe offset(5)
+    }
+
+    "reject a range whose start is after its end" in {
+      an[AssertionError] should be thrownBy range(6, 5)
+    }
+  }
+
   "intersection" should {
     "return the overlapping part for partially overlapping ranges" in {
       range(2, 8).intersection(range(5, 10)) shouldBe Some(range(5, 8))

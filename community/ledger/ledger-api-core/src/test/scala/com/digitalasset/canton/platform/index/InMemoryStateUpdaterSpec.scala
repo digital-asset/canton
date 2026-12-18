@@ -61,7 +61,7 @@ import com.digitalasset.canton.platform.store.interfaces.TransactionLogUpdate.{
   TransactionAccepted,
   TransactionRejected,
 }
-import com.digitalasset.canton.platform.store.interning.StringInterningView
+import com.digitalasset.canton.platform.store.interning.UpdatingStringInterning
 import com.digitalasset.canton.platform.{DispatcherState, InMemoryState, Key}
 import com.digitalasset.canton.protocol.{
   ContractInstance,
@@ -949,6 +949,7 @@ object InMemoryStateUpdaterSpec {
           targetSynchronizer = ReassignmentTag.Target(synchronizerId2),
           submitter = Option(party1),
           reassignmentId = ReassignmentId.tryCreate("00155555"),
+          unassignmentRecordTime = CantonTimestamp.Epoch,
           isReassigningParticipant = true,
         ),
         reassignments = Seq(
@@ -975,6 +976,7 @@ object InMemoryStateUpdaterSpec {
           targetSynchronizer = ReassignmentTag.Target(synchronizerId1),
           submitter = Option(party2),
           reassignmentId = ReassignmentId.tryCreate("0001555551"),
+          unassignmentRecordTime = CantonTimestamp.Epoch,
           isReassigningParticipant = true,
         ),
         reassignments = Seq(
@@ -1015,7 +1017,7 @@ object InMemoryStateUpdaterSpec {
     val contractStateCaches: ContractStateCaches = mock[ContractStateCaches]
     val offsetCheckpointCache: OffsetCheckpointCache = mock[OffsetCheckpointCache]
     val inMemoryFanoutBuffer: InMemoryFanoutBuffer = mock[InMemoryFanoutBuffer]
-    val stringInterningView: StringInterningView = mock[StringInterningView]
+    val stringInterning: UpdatingStringInterning = mock[UpdatingStringInterning]
     val dispatcherState: DispatcherState = mock[DispatcherState]
     val transactionSubmissionTracker: SubmissionTracker = mock[SubmissionTracker]
     val reassignmentSubmissionTracker: SubmissionTracker = mock[SubmissionTracker]
@@ -1027,7 +1029,7 @@ object InMemoryStateUpdaterSpec {
       ledgerEndCache,
       contractStateCaches,
       inMemoryFanoutBuffer,
-      stringInterningView,
+      stringInterning,
       dispatcherState,
       transactionSubmissionTracker,
       reassignmentSubmissionTracker,
@@ -1043,7 +1045,7 @@ object InMemoryStateUpdaterSpec {
       contractStateCaches = contractStateCaches,
       offsetCheckpointCache = offsetCheckpointCache,
       inMemoryFanoutBuffer = inMemoryFanoutBuffer,
-      stringInterningView = stringInterningView,
+      stringInterning = stringInterning,
       dispatcherState = dispatcherState,
       transactionSubmissionTracker = transactionSubmissionTracker,
       reassignmentSubmissionTracker = reassignmentSubmissionTracker,
@@ -1602,6 +1604,7 @@ object InMemoryStateUpdaterSpec {
         targetSynchronizer = ReassignmentTag.Target(target),
         submitter = Option(party1),
         reassignmentId = ReassignmentId.tryCreate("00155555"),
+        unassignmentRecordTime = CantonTimestamp.Epoch,
         isReassigningParticipant = true,
       ),
       reassignment = Reassignment.Batch(
@@ -1636,6 +1639,7 @@ object InMemoryStateUpdaterSpec {
         targetSynchronizer = ReassignmentTag.Target(target),
         submitter = Option(party2),
         reassignmentId = ReassignmentId.tryCreate("0001555551"),
+        unassignmentRecordTime = CantonTimestamp.Epoch,
         isReassigningParticipant = true,
       ),
       reassignment = Reassignment.Batch(

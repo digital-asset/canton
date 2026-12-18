@@ -4,6 +4,7 @@
 package com.digitalasset.canton.networking
 
 import cats.syntax.either.*
+import cats.syntax.eq.*
 
 import java.net.URI
 import scala.util.Try
@@ -28,7 +29,7 @@ object UrlValidator {
     Try(new URI(url)).toEither
       .leftMap(InvalidFormat(url, _))
       .flatMap { url =>
-        if (url.getScheme != "http" && url.getScheme != "https") {
+        if (url.getScheme =!= "http" && url.getScheme =!= "https") {
           Left(InvalidScheme(url.getScheme))
         } else if (Option(url.getHost).forall(_.isEmpty)) Left(InvalidHost)
         else

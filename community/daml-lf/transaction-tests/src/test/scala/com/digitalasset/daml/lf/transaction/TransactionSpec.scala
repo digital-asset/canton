@@ -29,9 +29,11 @@ import org.scalatest.freespec.AnyFreeSpec
 import org.scalatest.matchers.should.Matchers
 import org.scalatestplus.scalacheck.ScalaCheckDrivenPropertyChecks
 
+import scala.annotation.nowarn
 import scala.collection.immutable.HashMap
 import scala.util.Random
 
+@nowarn("msg=match may not be exhaustive")
 class TransactionSpec
     extends AnyFreeSpec
     with Matchers

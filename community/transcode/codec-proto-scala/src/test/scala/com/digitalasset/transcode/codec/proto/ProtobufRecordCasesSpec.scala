@@ -7,11 +7,8 @@ import com.daml.ledger.api.v2.value.Value.Sum
 import com.digitalasset.transcode.schema.{DynamicValue, FieldName, Identifier}
 import com.digitalasset.transcode.utils.codecspec.CodecCommonSpec
 import com.digitalasset.transcode.{Codec, MissingFieldsException}
-import zio.*
-import zio.test.*
-import zio.test.Assertion.*
 
-object ProtobufCodecWithoutAllowMissingFieldsSpec extends CodecCommonSpec[Value]:
+class ProtobufCodecWithoutAllowMissingFieldsSpec extends CodecCommonSpec[Value]:
 
   val schemaProcessor = ProtobufCodecConfigured(allowMissingFields = false)
 
@@ -27,105 +24,68 @@ object ProtobufCodecWithoutAllowMissingFieldsSpec extends CodecCommonSpec[Value]
     ),
   )
 
-  override def spec =
-    suite("ProtobufCodecConfigured(allowMissingFields = false)")(
-      autoTests,
-      test("required record field not present") {
-        val truncatedRecord = Value(
-          Sum.Record(
-            Record(
-              fields = Seq(
-                RecordField(
-                  label = "required_field",
-                  value = Some(Value(Sum.Int64(7))),
-                )
+  "ProtobufCodecConfigured(allowMissingFields = false)" - {
+    autoTests()
+    "required record field not present" in {
+      val truncatedRecord = Value(
+        Sum.Record(
+          Record(
+            fields = Seq(
+              RecordField(
+                label = "required_field",
+                value = Some(Value(Sum.Int64(7))),
               )
             )
           )
         )
-        assertZIO(
-          ZIO
-            .attempt(
-              decode(
-                truncatedRecord,
-                codec,
-              )
-            )
-            .exit
-        )(
-          fails(
-            isSubtype[MissingFieldsException](hasMessage(containsString("required_party_field")))
+      )
+      val exception = intercept[MissingFieldsException](decode(truncatedRecord, codec))
+      exception.getMessage should include("required_party_field")
+    }
+    "multiple required record fields not present" in {
+      val truncatedRecord = Value(
+        Sum.Record(
+          Record(
+            fields = Seq.empty
           )
         )
-      },
-      test("multiple required record fields not present") {
-        val truncatedRecord = Value(
-          Sum.Record(
-            Record(
-              fields = Seq.empty
-            )
-          )
-        )
-        assertZIO(
-          ZIO
-            .attempt(
-              decode(
-                truncatedRecord,
-                codec,
-              )
-            )
-            .exit
-        )(
-          fails(
-            isSubtype[MissingFieldsException](
-              hasField(
-                "missingFields",
-                _.missingFields,
-                equalTo(Set("required_field", "required_party_field")),
-              )
+      )
+      val exception = intercept[MissingFieldsException](decode(truncatedRecord, codec))
+      exception.missingFields shouldBe Set("required_field", "required_party_field")
+    }
+    "extra field in record is ignored" in {
+      val recordWithExtraField = Value(
+        Sum.Record(
+          Record(
+            fields = Seq(
+              RecordField(
+                label = "required_field",
+                value = Some(Value(Sum.Int64(9))),
+              ),
+              RecordField(
+                label = "required_party_field",
+                value = Some(Value(Sum.Party("some_party"))),
+              ),
+              RecordField(
+                label = "optional_field",
+                value = Some(Value(Sum.Optional(Optional(Some(Value(Sum.Text("hello"))))))),
+              ),
+              RecordField(
+                label = "unexpected_extra_field",
+                value = Some(Value(Sum.Text("should be ignored"))),
+              ),
             )
           )
         )
-      },
-      test("extra field in record is ignored") {
-        val recordWithExtraField = Value(
-          Sum.Record(
-            Record(
-              fields = Seq(
-                RecordField(
-                  label = "required_field",
-                  value = Some(Value(Sum.Int64(9))),
-                ),
-                RecordField(
-                  label = "required_party_field",
-                  value = Some(Value(Sum.Party("some_party"))),
-                ),
-                RecordField(
-                  label = "optional_field",
-                  value = Some(Value(Sum.Optional(Optional(Some(Value(Sum.Text("hello"))))))),
-                ),
-                RecordField(
-                  label = "unexpected_extra_field",
-                  value = Some(Value(Sum.Text("should be ignored"))),
-                ),
-              )
-            )
-          )
-        )
-        assertZIO(
-          ZIO
-            .attempt(
-              decode(
-                recordWithExtraField,
-                codec,
-              )
-            )
-            .exit
-        )(
-          succeeds(equalTo(Array[Any](9, "some_party", Some("hello"))))
-        )
-      },
-    )
+      )
+      val expected = DynamicValue.Record(
+        DynamicValue.Int64(9),
+        DynamicValue.Party("some_party"),
+        DynamicValue.Optional(Some(DynamicValue.Text("hello"))),
+      )
+      assertSameDynamicValue("decoding", decode(recordWithExtraField, codec), expected)
+    }
+  }
 
   def decode[T](
       value: Value,

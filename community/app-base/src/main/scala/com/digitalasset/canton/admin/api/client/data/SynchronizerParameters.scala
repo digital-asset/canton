@@ -32,17 +32,12 @@ import com.digitalasset.canton.protocol.DynamicSynchronizerParameters.InvalidDyn
 import com.digitalasset.canton.protocol.SynchronizerParameters.MaxRequestSize
 import com.digitalasset.canton.protocol.{
   v30,
-  v31,
-  v32,
-  v33,
   AcsCommitmentsCatchUpParameters as AcsCommitmentsCatchUpParametersInternal,
   DynamicSynchronizerParameters as DynamicSynchronizerParametersInternal,
   OnboardingRestriction as OnboardingRestrictionInternal,
   StaticSynchronizerParameters as StaticSynchronizerParametersInternal,
-  SynchronizerLimits as InternalSynchronizerLimits,
 }
-import com.digitalasset.canton.serialization.ProtoConverter
-import com.digitalasset.canton.serialization.ProtoConverter.{ParsingResult, parseRequired}
+import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.synchronizer.config.SynchronizerParametersConfig
 import com.digitalasset.canton.time.{
   Clock,
@@ -52,9 +47,8 @@ import com.digitalasset.canton.time.{
   NonNegativeFiniteDuration as InternalNonNegativeFiniteDuration,
 }
 import com.digitalasset.canton.util.BinaryFileUtil
-import com.digitalasset.canton.validation.{ProtoUnvalidatedSeq, ProtoValidation}
-import com.digitalasset.canton.version.{ProtocolVersion, ProtocolVersionValidation}
-import com.digitalasset.canton.{ProtoDeserializationError, config, crypto as SynchronizerCrypto}
+import com.digitalasset.canton.version.ProtocolVersion
+import com.digitalasset.canton.{ProtoDeserializationError, config}
 import com.digitalasset.nonempty.NonEmpty
 import com.digitalasset.nonempty.NonEmptyUtil.instances.*
 import io.scalaland.chimney.dsl.*
@@ -140,7 +134,7 @@ object StaticSynchronizerParameters extends PrettyPrintingCompanion[StaticSynchr
         )
       )
 
-    StaticSynchronizerParameters(internal)
+    StaticSynchronizerParameters.fromInternal(internal)
   }
 
   @deprecated(
@@ -170,7 +164,7 @@ object StaticSynchronizerParameters extends PrettyPrintingCompanion[StaticSynchr
           s"Cannot instantiate static synchronizer parameters: $err"
         )
       )
-    StaticSynchronizerParameters(internal)
+    StaticSynchronizerParameters.fromInternal(internal)
   }
 
   def defaults(
@@ -191,7 +185,7 @@ object StaticSynchronizerParameters extends PrettyPrintingCompanion[StaticSynchr
     defaults(CryptoConfig(), protocolVersion, serial, topologyChangeDelay.toConfig)
   }
 
-  def apply(
+  def fromInternal(
       synchronizer: StaticSynchronizerParametersInternal
   ): StaticSynchronizerParameters =
     synchronizer.transformInto[StaticSynchronizerParameters]: @nowarn(
@@ -208,328 +202,7 @@ object StaticSynchronizerParameters extends PrettyPrintingCompanion[StaticSynchr
         )
       )
 
-    StaticSynchronizerParameters(staticSynchronizerParametersInternal)
-  }
-
-  private def parseRequiredSet[P, A](
-      field: String,
-      content: ProtoUnvalidatedSeq[P],
-      parse: (P, String) => ParsingResult[A],
-  ): ParsingResult[NonEmpty[Set[A]]] =
-    ProtoValidation
-      .validateLength(
-        content,
-        field,
-        ProtocolVersionValidation.AlwaysValidation,
-        ProtoValidation.MaxCollectionSize,
-      )
-      .flatMap(ProtoConverter.parseRequiredNonEmpty(parse(_, field), field, _))
-      .map(_.toSet)
-
-  def fromProtoV31(
-      synchronizerParametersP: v31.StaticSynchronizerParameters
-  ): ParsingResult[StaticSynchronizerParameters] = {
-    val v31.StaticSynchronizerParameters(
-      requiredSigningSpecsOP,
-      requiredEncryptionSpecsOP,
-      requiredSymmetricKeySchemesP,
-      requiredHashAlgorithmsP,
-      requiredCryptoKeyFormatsP,
-      requiredSignatureFormatsP,
-      protocolVersionP,
-      serialP,
-      enableTransparencyChecks,
-      topologyChangeDelayP,
-      synchronizerLimitsP,
-    ) = synchronizerParametersP
-
-    for {
-      requiredSigningSpecsP <- requiredSigningSpecsOP.toRight(
-        ProtoDeserializationError.FieldNotSet(
-          "required_signing_specs"
-        )
-      )
-      requiredSigningAlgorithmSpecs <- parseRequiredSet(
-        "required_signing_algorithm_specs",
-        requiredSigningSpecsP.algorithms,
-        SynchronizerCrypto.SigningAlgorithmSpec.fromProtoEnum,
-      )
-      requiredSigningKeySpecs <- parseRequiredSet(
-        "required_signing_key_specs",
-        requiredSigningSpecsP.keys,
-        SynchronizerCrypto.SigningKeySpec.fromProtoEnum,
-      )
-      requiredEncryptionSpecsP <- requiredEncryptionSpecsOP.toRight(
-        ProtoDeserializationError.FieldNotSet(
-          "required_encryption_specs"
-        )
-      )
-      requiredEncryptionAlgorithmSpecs <- parseRequiredSet(
-        "required_encryption_algorithm_specs",
-        requiredEncryptionSpecsP.algorithms,
-        SynchronizerCrypto.EncryptionAlgorithmSpec.fromProtoEnum,
-      )
-      requiredEncryptionKeySpecs <- parseRequiredSet(
-        "required_encryption_key_specs",
-        requiredEncryptionSpecsP.keys,
-        SynchronizerCrypto.EncryptionKeySpec.fromProtoEnum,
-      )
-      requiredSymmetricKeySchemes <- parseRequiredSet(
-        "required_symmetric_key_schemes",
-        requiredSymmetricKeySchemesP,
-        SynchronizerCrypto.SymmetricKeyScheme.fromProtoEnum,
-      )
-      requiredHashAlgorithms <- parseRequiredSet(
-        "required_hash_algorithms",
-        requiredHashAlgorithmsP,
-        SynchronizerCrypto.HashAlgorithm.fromProtoEnum,
-      )
-      requiredCryptoKeyFormats <- parseRequiredSet(
-        "required_crypto_key_formats",
-        requiredCryptoKeyFormatsP,
-        SynchronizerCrypto.CryptoKeyFormat.fromProtoEnum,
-      )
-      requiredSignatureFormats <- parseRequiredSet(
-        "required_signature_formats",
-        requiredSignatureFormatsP,
-        SynchronizerCrypto.SignatureFormat.fromProtoEnum,
-      )
-      topologyChangeDelay <- ProtoConverter.parseRequired(
-        config.NonNegativeFiniteDuration.fromProtoPrimitive("topology_change_delay")(_),
-        "topology_change_delay",
-        topologyChangeDelayP,
-      )
-      // Data in the console is not really validated, so we allow for deleted
-      protocolVersion <- ProtocolVersion.fromProtoPrimitive(protocolVersionP, allowDeleted = true)
-      serial <- ProtoConverter.parseNonNegativeInt("serial", serialP)
-      synchronizerLimits <- parseRequired(
-        InternalSynchronizerLimits.fromProtoV31,
-        "synchronizer_limits",
-        synchronizerLimitsP,
-      )
-
-      staticSynchronizerParameters <- StaticSynchronizerParametersInternal
-        .create(
-          SynchronizerCrypto
-            .RequiredSigningSpecs(requiredSigningAlgorithmSpecs, requiredSigningKeySpecs),
-          SynchronizerCrypto
-            .RequiredEncryptionSpecs(requiredEncryptionAlgorithmSpecs, requiredEncryptionKeySpecs),
-          requiredSymmetricKeySchemes,
-          requiredHashAlgorithms,
-          requiredCryptoKeyFormats,
-          requiredSignatureFormats,
-          topologyChangeDelay.toInternal,
-          enableTransparencyChecks,
-          protocolVersion,
-          serial,
-          synchronizerLimits,
-        )
-        .leftMap(_.toProtoDeserializationError)
-    } yield StaticSynchronizerParameters(staticSynchronizerParameters)
-  }
-
-  def fromProtoV32(
-      synchronizerParametersP: v32.StaticSynchronizerParameters
-  ): ParsingResult[StaticSynchronizerParameters] = {
-    val v32.StaticSynchronizerParameters(
-      requiredSigningSpecsOP,
-      requiredEncryptionSpecsOP,
-      requiredSymmetricKeySchemesP,
-      requiredHashAlgorithmsP,
-      requiredCryptoKeyFormatsP,
-      requiredSignatureFormatsP,
-      protocolVersionP,
-      serialP,
-      enableTransparencyChecks,
-      topologyChangeDelayP,
-      synchronizerLimitsP,
-    ) = synchronizerParametersP
-
-    for {
-      requiredSigningSpecsP <- requiredSigningSpecsOP.toRight(
-        ProtoDeserializationError.FieldNotSet(
-          "required_signing_specs"
-        )
-      )
-      requiredSigningAlgorithmSpecs <- parseRequiredSet(
-        "required_signing_algorithm_specs",
-        requiredSigningSpecsP.algorithms,
-        SynchronizerCrypto.SigningAlgorithmSpec.fromProtoEnum,
-      )
-      requiredSigningKeySpecs <- parseRequiredSet(
-        "required_signing_key_specs",
-        requiredSigningSpecsP.keys,
-        SynchronizerCrypto.SigningKeySpec.fromProtoEnum,
-      )
-      requiredEncryptionSpecsP <- requiredEncryptionSpecsOP.toRight(
-        ProtoDeserializationError.FieldNotSet(
-          "required_encryption_specs"
-        )
-      )
-      requiredEncryptionAlgorithmSpecs <- parseRequiredSet(
-        "required_encryption_algorithm_specs",
-        requiredEncryptionSpecsP.algorithms,
-        SynchronizerCrypto.EncryptionAlgorithmSpec.fromProtoEnum,
-      )
-      requiredEncryptionKeySpecs <- parseRequiredSet(
-        "required_encryption_key_specs",
-        requiredEncryptionSpecsP.keys,
-        SynchronizerCrypto.EncryptionKeySpec.fromProtoEnum,
-      )
-      requiredSymmetricKeySchemes <- parseRequiredSet(
-        "required_symmetric_key_schemes",
-        requiredSymmetricKeySchemesP,
-        SynchronizerCrypto.SymmetricKeyScheme.fromProtoEnum,
-      )
-      requiredHashAlgorithms <- parseRequiredSet(
-        "required_hash_algorithms",
-        requiredHashAlgorithmsP,
-        SynchronizerCrypto.HashAlgorithm.fromProtoEnum,
-      )
-      requiredCryptoKeyFormats <- parseRequiredSet(
-        "required_crypto_key_formats",
-        requiredCryptoKeyFormatsP,
-        SynchronizerCrypto.CryptoKeyFormat.fromProtoEnum,
-      )
-      requiredSignatureFormats <- parseRequiredSet(
-        "required_signature_formats",
-        requiredSignatureFormatsP,
-        SynchronizerCrypto.SignatureFormat.fromProtoEnum,
-      )
-      topologyChangeDelay <- ProtoConverter.parseRequired(
-        config.NonNegativeFiniteDuration.fromProtoPrimitive("topology_change_delay")(_),
-        "topology_change_delay",
-        topologyChangeDelayP,
-      )
-      // Data in the console is not really validated, so we allow for deleted
-      protocolVersion <- ProtocolVersion.fromProtoPrimitive(protocolVersionP, allowDeleted = true)
-      serial <- ProtoConverter.parseNonNegativeInt("serial", serialP)
-      synchronizerLimits <- parseRequired(
-        InternalSynchronizerLimits.fromProtoV32,
-        "synchronizer_limits",
-        synchronizerLimitsP,
-      )
-
-      staticSynchronizerParameters <- StaticSynchronizerParametersInternal
-        .create(
-          SynchronizerCrypto
-            .RequiredSigningSpecs(requiredSigningAlgorithmSpecs, requiredSigningKeySpecs),
-          SynchronizerCrypto
-            .RequiredEncryptionSpecs(requiredEncryptionAlgorithmSpecs, requiredEncryptionKeySpecs),
-          requiredSymmetricKeySchemes,
-          requiredHashAlgorithms,
-          requiredCryptoKeyFormats,
-          requiredSignatureFormats,
-          topologyChangeDelay.toInternal,
-          enableTransparencyChecks,
-          protocolVersion,
-          serial,
-          synchronizerLimits,
-        )
-        .leftMap(_.toProtoDeserializationError)
-    } yield StaticSynchronizerParameters(staticSynchronizerParameters)
-  }
-
-  def fromProtoV33(
-      synchronizerParametersP: v33.StaticSynchronizerParameters
-  ): ParsingResult[StaticSynchronizerParameters] = {
-    val v33.StaticSynchronizerParameters(
-      requiredSigningSpecsOP,
-      requiredEncryptionSpecsOP,
-      requiredSymmetricKeySchemesP,
-      requiredHashAlgorithmsP,
-      requiredCryptoKeyFormatsP,
-      requiredSignatureFormatsP,
-      protocolVersionP,
-      serialP,
-      enableTransparencyChecks,
-      topologyChangeDelayP,
-      synchronizerLimitsP,
-    ) = synchronizerParametersP
-
-    for {
-      requiredSigningSpecsP <- requiredSigningSpecsOP.toRight(
-        ProtoDeserializationError.FieldNotSet(
-          "required_signing_specs"
-        )
-      )
-      requiredSigningAlgorithmSpecs <- parseRequiredSet(
-        "required_signing_algorithm_specs",
-        requiredSigningSpecsP.algorithms,
-        SynchronizerCrypto.SigningAlgorithmSpec.fromProtoEnum,
-      )
-      requiredSigningKeySpecs <- parseRequiredSet(
-        "required_signing_key_specs",
-        requiredSigningSpecsP.keys,
-        SynchronizerCrypto.SigningKeySpec.fromProtoEnum,
-      )
-      requiredEncryptionSpecsP <- requiredEncryptionSpecsOP.toRight(
-        ProtoDeserializationError.FieldNotSet(
-          "required_encryption_specs"
-        )
-      )
-      requiredEncryptionAlgorithmSpecs <- parseRequiredSet(
-        "required_encryption_algorithm_specs",
-        requiredEncryptionSpecsP.algorithms,
-        SynchronizerCrypto.EncryptionAlgorithmSpec.fromProtoEnum,
-      )
-      requiredEncryptionKeySpecs <- parseRequiredSet(
-        "required_encryption_key_specs",
-        requiredEncryptionSpecsP.keys,
-        SynchronizerCrypto.EncryptionKeySpec.fromProtoEnum,
-      )
-      requiredSymmetricKeySchemes <- parseRequiredSet(
-        "required_symmetric_key_schemes",
-        requiredSymmetricKeySchemesP,
-        SynchronizerCrypto.SymmetricKeyScheme.fromProtoEnum,
-      )
-      requiredHashAlgorithms <- parseRequiredSet(
-        "required_hash_algorithms",
-        requiredHashAlgorithmsP,
-        SynchronizerCrypto.HashAlgorithm.fromProtoEnum,
-      )
-      requiredCryptoKeyFormats <- parseRequiredSet(
-        "required_crypto_key_formats",
-        requiredCryptoKeyFormatsP,
-        SynchronizerCrypto.CryptoKeyFormat.fromProtoEnum,
-      )
-      requiredSignatureFormats <- parseRequiredSet(
-        "required_signature_formats",
-        requiredSignatureFormatsP,
-        SynchronizerCrypto.SignatureFormat.fromProtoEnum,
-      )
-      topologyChangeDelay <- ProtoConverter.parseRequired(
-        config.NonNegativeFiniteDuration.fromProtoPrimitive("topology_change_delay")(_),
-        "topology_change_delay",
-        topologyChangeDelayP,
-      )
-      // Data in the console is not really validated, so we allow for deleted
-      protocolVersion <- ProtocolVersion.fromProtoPrimitive(protocolVersionP, allowDeleted = true)
-      serial <- ProtoConverter.parseNonNegativeInt("serial", serialP)
-      synchronizerLimits <- parseRequired(
-        InternalSynchronizerLimits.fromProtoV33,
-        "synchronizer_limits",
-        synchronizerLimitsP,
-      )
-
-      staticSynchronizerParameters <- StaticSynchronizerParametersInternal
-        .create(
-          SynchronizerCrypto
-            .RequiredSigningSpecs(requiredSigningAlgorithmSpecs, requiredSigningKeySpecs),
-          SynchronizerCrypto
-            .RequiredEncryptionSpecs(requiredEncryptionAlgorithmSpecs, requiredEncryptionKeySpecs),
-          requiredSymmetricKeySchemes,
-          requiredHashAlgorithms,
-          requiredCryptoKeyFormats,
-          requiredSignatureFormats,
-          topologyChangeDelay.toInternal,
-          enableTransparencyChecks,
-          protocolVersion,
-          serial,
-          synchronizerLimits,
-        )
-        .leftMap(_.toProtoDeserializationError)
-    } yield StaticSynchronizerParameters(staticSynchronizerParameters)
+    StaticSynchronizerParameters.fromInternal(staticSynchronizerParametersInternal)
   }
 }
 

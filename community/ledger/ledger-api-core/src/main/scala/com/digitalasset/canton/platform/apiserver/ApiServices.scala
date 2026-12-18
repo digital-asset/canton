@@ -413,6 +413,7 @@ object ApiServices {
         submit = apiSubmissionService.submitWithTraceContext,
         submitReassignment = apiSubmissionService.submitReassignmentWithTraceContext,
         defaultTrackingTimeout = commandConfig.defaultTrackingTimeout,
+        maxTrackingTimeout = commandConfig.maxTrackingTimeout,
         updateServices = updateServices,
         timeProvider = timeProvider,
         maxDeduplicationDuration = maxDeduplicationDuration,
@@ -444,9 +445,10 @@ object ApiServices {
             contractStore,
             packagePreferenceBackend,
             transactionSubmissionTracker,
-            commandConfig.defaultTrackingTimeout,
-            trafficEnforcementBackendO,
-            loggerFactory,
+            defaultTrackingTimeout = commandConfig.defaultTrackingTimeout,
+            maxTrackingTimeout = commandConfig.maxTrackingTimeout,
+            trafficEnforcementBackendO = trafficEnforcementBackendO,
+            loggerFactory = loggerFactory,
           )
 
         new ApiInteractiveSubmissionService(

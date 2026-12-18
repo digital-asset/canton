@@ -15,7 +15,9 @@ import com.digitalasset.canton.ledger.error.groups.CommandExecutionErrors.Interp
   UnhandledException,
 }
 import com.digitalasset.canton.participant.ledger.api.client.JavaDecodeUtil
+import com.digitalasset.canton.platform.config.TopUpConfig.SelfFundedPurchases
 import com.digitalasset.canton.platform.config.{TopUpConfig, TrafficEnforcementServerConfig}
+import com.digitalasset.canton.tea.TrafficEnforcementErrors.InsufficientBalance
 import com.digitalasset.canton.tea.tests.java.canton.api.traffic.creditv1.{
   Metadata,
   TrafficCreditReporter,
@@ -30,7 +32,7 @@ import com.digitalasset.canton.topology.PartyId
 import com.digitalasset.nonempty.NonEmpty
 import monocle.macros.syntax.lens.*
 
-import java.util.List as JList
+import java.util.{UUID, List as JList}
 import scala.jdk.CollectionConverters.{
   CollectionHasAsScala,
   MapHasAsJava,
@@ -83,14 +85,19 @@ final class ParticipantTrafficEnforcementDamlTopUpTest extends ParticipantTraffi
       .asScala
       .toSeq
 
-  private def enableDamlTopUp(paymaster: PartyId)(implicit env: TestConsoleEnvironment): Unit = {
+  private def enableDamlTopUp(paymaster: PartyId, selfFundedPurchases: Boolean = false)(implicit
+      env: TestConsoleEnvironment
+  ): Unit = {
     import env.*
 
     val newConfig = ConfigTransforms.updateParticipantConfig("participant1")(
       _.focus(_.trafficAccounting.trafficEnforcementServer).replace(
         TrafficEnforcementServerConfig.Internal(
           teaServerName,
-          topUp = TopUpConfig.DamlCredit(NonEmpty(Set, paymaster)),
+          topUp = TopUpConfig.DamlCredit(
+            NonEmpty(Set, paymaster),
+            selfFundedPurchases = SelfFundedPurchases(enabled = selfFundedPurchases),
+          ),
         )
       )
     )(environment.config)
@@ -411,6 +418,103 @@ final class ParticipantTrafficEnforcementDamlTopUpTest extends ParticipantTraffi
           participant1.ledger_api.javaapi.state.acs.filter(Token.COMPANION)(receiver).loneElement
         payment.data.owner shouldBe receiver.toProtoPrimitive
         payment.data.amount.compareTo(new java.math.BigDecimal("2.5")) shouldBe 0
+      }
+
+      "let a purchase through interactive submission pay for itself from an empty account" in {
+        implicit env =>
+          import env.*
+
+          val purchaseAccount = "self-funded-account"
+          val issuer = participant1.parties.testing.enable("self-funded-issuer")
+          val receiver = participant1.parties.testing.enable("self-funded-receiver")
+          val purchaser = participant1.parties.testing.external.enable("SelfFundedPurchaser")
+          participant1.ledger_api.traffic
+            .update_account(issuer.toProtoPrimitive, balanceDelta = Some(1_000_000L))
+
+          val purchaserTx = participant1.ledger_api.javaapi.commands.submit(
+            Seq(paymaster),
+            new TrafficPurchaser(
+              paymaster.toProtoPrimitive,
+              receiver.toProtoPrimitive,
+              issuer.toProtoPrimitive,
+              new java.math.BigDecimal("1000.0"),
+            ).create.commands.asScala.toSeq,
+            includeCreatedEventBlob = true,
+          )
+          val trafficPurchaserCid =
+            JavaDecodeUtil.decodeAllCreated(TrafficPurchaser.COMPANION)(purchaserTx).loneElement.id
+
+          // Each purchase credits 1000 bytes of traffic per token to the purchase account.
+          def prepare(tokenAmount: String) = {
+            val tokenTx = participant1.ledger_api.javaapi.commands.submit(
+              Seq(issuer),
+              new Token(
+                issuer.toProtoPrimitive,
+                purchaser.partyId.toProtoPrimitive,
+                new java.math.BigDecimal(tokenAmount),
+              ).create.commands.asScala.toSeq,
+            )
+            val tokenCid = JavaDecodeUtil.decodeAllCreated(Token.COMPANION)(tokenTx).loneElement.id
+            participant1.ledger_api.javaapi.interactive_submission.prepare(
+              Seq(purchaser),
+              trafficPurchaserCid
+                .exerciseTrafficPurchaser_PurchaseCredits(
+                  purchaser.partyId.toProtoPrimitive,
+                  purchaseAccount,
+                  tokenCid,
+                )
+                .commands
+                .asScala
+                .toSeq,
+              disclosedContracts =
+                Seq(JavaDecodeUtil.decodeDisclosedContracts(purchaserTx).loneElement),
+              hashingSchemeVersion = testedApiHashingSchemeVersion,
+              accountId = purchaseAccount,
+            )
+          }
+
+          participant1.ledger_api.traffic.get_account(purchaseAccount).balance shouldBe 0L
+
+          // Shared so we don't accidentally break the negative check when we reword the message.
+          val creditCounted = "the submission credits to it"
+
+          // Without self-funding, the purchase can't pay for itself.
+          assertThrowsAndLogsCommandFailures(
+            prepare("50.0"),
+            entry => {
+              entry.shouldBeCantonErrorCode(InsufficientBalance)
+              entry.message should not include (creditCounted)
+            },
+          )
+
+          enableDamlTopUp(paymaster, selfFundedPurchases = true)
+
+          // A credit of 1 byte doesn't cover the cost of the purchase.
+          assertThrowsAndLogsCommandFailures(
+            prepare("0.001"),
+            entry => {
+              entry.shouldBeCantonErrorCode(InsufficientBalance)
+              entry.message should include(s"plus the 1 traffic $creditCounted")
+            },
+          )
+
+          val prepared = prepare("50.0")
+          val transaction = participant1.ledger_api.interactive_submission
+            .execute_and_wait_for_transaction(
+              prepared.getPreparedTransaction,
+              Map(
+                purchaser.partyId -> global_secret.sign(prepared.preparedTransactionHash, purchaser)
+              ),
+              UUID.randomUUID().toString,
+              prepared.hashingSchemeVersion,
+              accountId = purchaseAccount,
+            )
+
+          // The account is charged for the purchase and credited with what it bought.
+          eventually() {
+            participant1.ledger_api.traffic.get_account(purchaseAccount).balance shouldBe
+              50_000L - transaction.paidTrafficCost.value
+          }
       }
     }
   }

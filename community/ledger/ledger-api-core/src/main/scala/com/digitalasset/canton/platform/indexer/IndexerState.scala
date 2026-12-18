@@ -248,11 +248,12 @@ class IndexerState(
       case Normal(recoveringQueue, _) => {
         implicit val success = retry.Success.always
         retry
-          .Pause(
+          .Backoff(
             logger = logger,
             operationName = s"Ensure no processing for synchronizer $synchronizerId",
             maxRetries = Int.MaxValue,
-            delay = 200.millis,
+            initialDelay = 25.millis,
+            maxDelay = 5.seconds,
             hasSynchronizeWithClosing = HasSynchronizeWithClosing.NeverClosing,
           )
           .applyFut(

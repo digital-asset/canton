@@ -16,7 +16,11 @@ import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.error.{CantonBaseError, CantonErrorGroups}
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.lifecycle.{FlagCloseable, FutureUnlessShutdown}
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.resource.{DbStorage, MemoryStorage, Storage}
 import com.digitalasset.canton.tracing.TraceContext
@@ -332,7 +336,10 @@ object CryptoPublicStore {
 
 }
 
-sealed trait CryptoPublicStoreError extends Product with Serializable with PrettyPrinting
+sealed trait CryptoPublicStoreError
+    extends Product
+    with Serializable
+    with PrettyPrintingFromCompanion
 object CryptoPublicStoreError extends CantonErrorGroups.CommandErrorGroup {
 
   @Explanation("This error indicates that a key could not be stored.")
@@ -352,16 +359,25 @@ object CryptoPublicStoreError extends CantonErrorGroups.CommandErrorGroup {
   // TODO(i34279): Make error handling in public and private key stores uniform
   final case class FailedToInsertKey(keyId: Fingerprint, reason: String)
       extends CryptoPublicStoreError {
-    override protected def pretty: Pretty[FailedToInsertKey] =
+    override def prettyCompanion: PrettyPrintingCompanion[FailedToInsertKey] = FailedToInsertKey
+  }
+
+  object FailedToInsertKey extends PrettyPrintingCompanion[FailedToInsertKey] {
+    override protected val pretty: Pretty[FailedToInsertKey] =
       prettyOfClass(param("keyId", _.keyId), param("reason", _.reason.unquoted))
   }
 
-  final case class KeyAlreadyExists[K <: PublicKeyWithName: Pretty](
+  final case class KeyAlreadyExists[+K <: PublicKeyWithName](
       keyId: Fingerprint,
       existingPublicKey: K,
       newPublicKey: K,
   ) extends CryptoPublicStoreError {
-    override protected def pretty: Pretty[KeyAlreadyExists[K]] =
+    override def prettyCompanion: PrettyPrintingCompanion[KeyAlreadyExists[PublicKeyWithName]] =
+      KeyAlreadyExists
+  }
+
+  object KeyAlreadyExists extends PrettyPrintingCompanion[KeyAlreadyExists[PublicKeyWithName]] {
+    override protected val pretty: Pretty[KeyAlreadyExists[PublicKeyWithName]] =
       prettyOfClass(
         param("keyId", _.keyId),
         param("existingPublicKey", _.existingPublicKey),
@@ -371,7 +387,11 @@ object CryptoPublicStoreError extends CantonErrorGroups.CommandErrorGroup {
 
   final case class FailedToMigrateKey(keyId: Fingerprint, reason: String)
       extends CryptoPublicStoreError {
-    override protected def pretty: Pretty[FailedToMigrateKey] =
+    override def prettyCompanion: PrettyPrintingCompanion[FailedToMigrateKey] = FailedToMigrateKey
+  }
+
+  object FailedToMigrateKey extends PrettyPrintingCompanion[FailedToMigrateKey] {
+    override protected val pretty: Pretty[FailedToMigrateKey] =
       prettyOfClass(param("keyId", _.keyId), param("reason", _.reason.unquoted))
   }
 

@@ -193,8 +193,9 @@ final class ParticipantPurgeStoresAfterLsuSchedulerTest
         )
         // Ensure it's there.
         configStore.upsert(psid, (cfg, status, predecessor)).futureValueUS.value.discard
+        val currentStatus = configStore.get(psid).value.status
         configStore
-          .setStatus(alias, KnownPhysicalSynchronizerId(psid), status)
+          .setStatus(alias, KnownPhysicalSynchronizerId(psid), NonEmpty(Set, currentStatus), status)
           .futureValueUS
           .value
           .discard

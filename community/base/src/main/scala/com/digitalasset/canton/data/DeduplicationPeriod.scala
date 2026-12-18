@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.data
 
+import cats.syntax.eq.*
 import com.daml.logging.entries.{LoggingValue, ToLoggingValue}
 import com.digitalasset.daml.lf.data.Time.Timestamp
 
@@ -52,7 +53,7 @@ object DeduplicationPeriod {
     def create(duration: Duration): Either[String, DeduplicationDuration] =
       if (duration.isNegative)
         Left(s"The deduplication window must not be negative: $duration")
-      else if (duration.getNano % 1000 != 0)
+      else if (duration.getNano % 1000 =!= 0)
         Left(s"The deduplication window must not use nanosecond precision: $duration")
       else Right(new DeduplicationDuration(duration))
 

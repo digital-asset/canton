@@ -1,0 +1,38 @@
+// Copyright (c) 2026 Digital Asset (Switzerland) GmbH and/or its affiliates. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+//
+// Gives NODE the Submission permission on PARTIES, which NODE hosts as an active host. NODE submits the change, which the
+// key of each party signs:
+//   1. Without SUBMIT=yes, it writes <party>.upgrade.tx and .hash to WORK_DIR, for the key to sign.
+//   2. Sign and assemble, so that <party>.upgrade.signed exists.
+//   3. With SUBMIT=yes, it submits the signed transactions.
+//
+// Runs on:   the console of NODE
+// Parameters (environment variables): NODE, SYNCHRONIZER_ALIAS, PARTIES, WORK_DIR, SUBMIT (`yes` for step 3)
+//
+//   export NODE=participant2 SYNCHRONIZER_ALIAS=mysync PARTIES="alice::1220...,bob::1220..." WORK_DIR=/path/to/work
+//   ./bin/canton run upgrade-party-to-submission.canton -c remote-node.conf --log-level-stdout=INFO
+
+import com.digitalasset.canton.topology.transaction.ParticipantPermission.Submission
+
+import $file.party_topology, party_topology._
+import $file.node_config, node_config._
+import $file.script_support, script_support._
+
+val node = participant(env("NODE"))
+val psid = connectedPsid(node, envSynchronizerAlias)
+// For every party: raise the permission of the node to Submission, then prepare or submit the transaction
+changeHosting(
+  node,
+  psid,
+  envWorkDir,
+  "upgrade",
+  requiredPartyList("PARTIES"),
+  envSubmit,
+  nodeAuthorizes = true,
+) { mapping =>
+  // The node must be an active host, not onboarding
+  requireActiveHost(mapping, node)
+  warnIfExternalWithSubmission(mapping, Submission)
+  setPermission(node.id, Submission)(mapping)
+}

@@ -47,7 +47,7 @@ sealed trait AchsRepairIntegrationTest extends RepairServiceIntegrationTest {
       participantRef.underlying.value.sync.participantNodePersistentState.value.ledgerApiStore
     val storageBackendFactory = ledgerApiStore.ledgerApiDbSupport.storageBackendFactory
     val parameterStorageBackend =
-      storageBackendFactory.createParameterStorageBackend(ledgerApiStore.stringInterningView)
+      storageBackendFactory.createParameterStorageBackend(ledgerApiStore.stringInterning)
     ledgerApiStore.ledgerApiDbSupport.dbDispatcher
       .executeSql(
         DatabaseMetrics.ForTesting("fetchAchsState")

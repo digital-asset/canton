@@ -5,24 +5,93 @@ syntax = "proto3";
 
 package com.digitalasset.canton.tea.v1;
 
+import "com/daml/ledger/api/v2/value.proto";
 import "google/protobuf/timestamp.proto";
 
 // Records which traffic account a command submission is charged to.
 // Internal to the participant: not exposed through the Ledger API.
 service SubmissionAccountingService {
-  // Store the account for a submission so its completion can be debited.
-  // Fails with TRAFFIC_ACCOUNT_VALIDATION_FAILED if the balance is below required_balance,
-  // and with TRAFFIC_CORRELATION_CONFLICT if the submission is already registered.
+  // Store the account for a submission so its completion can be debited, and reserve traffic_cost
+  // until max_sequencing_time plus two minutes.
+  // Fails if the account's balance_check fails, and with TRAFFIC_CORRELATION_CONFLICT if the
+  // submission is already registered with a different registration_id. Retrying with the same registration_id succeeds as long as the correlation
+  // still exists, without storing, reserving or checking anything again.
   //
   // Required permissions: none as it is not exposed through the Ledger API.
   rpc RegisterSubmission(RegisterSubmissionRequest) returns (RegisterSubmissionResponse);
 
-  // Delete the correlation with this key and registration time.
+  // Delete the correlation with this key and registration_id.
   // Does nothing if there is no such correlation.
   //
   // Required permissions: none as it is not exposed through the Ledger API.
   rpc ReleaseSubmission(ReleaseSubmissionRequest) returns (ReleaseSubmissionResponse);
+
+  // Check whether the account's balance covers an estimated traffic_cost, with the same rule as
+  // RegisterSubmission's balance_check, without storing or reserving anything.
+  // Fails with TRAFFIC_ACCOUNT_VALIDATION_FAILED or TRAFFIC_ACCOUNT_OVERDRAFT_LIMIT_EXCEEDED if
+  // the check fails.
+  //
+  // Required permissions: none as it is not exposed through the Ledger API.
+  rpc CheckEstimatedCost(CheckEstimatedCostRequest) returns (CheckEstimatedCostResponse);
+
+  // Reserve amount for the sends of a routed submission until ReleaseRoutingBudget is called
+  // or the budget expires after ten minutes.
+  // Fails with TRAFFIC_ACCOUNT_VALIDATION_FAILED or TRAFFIC_ACCOUNT_OVERDRAFT_LIMIT_EXCEEDED if
+  // covered_by fails for amount.
+  //
+  // Required permissions: none as it is not exposed through the Ledger API.
+  rpc CreateRoutingBudget(CreateRoutingBudgetRequest) returns (CreateRoutingBudgetResponse);
+
+  // Release the remaining budget. Does nothing if the budget no longer exists.
+  //
+  // Required permissions: none as it is not exposed through the Ledger API.
+  rpc ReleaseRoutingBudget(ReleaseRoutingBudgetRequest) returns (ReleaseRoutingBudgetResponse);
 }
+
+// Require the available balance (balance minus unexpired reservations and routing budgets)
+// to cover traffic_cost. Otherwise, fail with TRAFFIC_ACCOUNT_VALIDATION_FAILED.
+message AvailableBalanceCheck {
+  // Exercise nodes of the send's transaction. If TEA allows self-funded purchases, we add
+  // the traffic they credit to account_id to the available balance for this check, and allow
+  // the balance to go negative up to the configured overdraft limit. Beyond that, we fail
+  // with TRAFFIC_ACCOUNT_OVERDRAFT_LIMIT_EXCEEDED.
+  // Only valid credits to account_id from a configured paymaster count.
+  //
+  // Optional
+  repeated TransactionExercise exercises = 1;
+}
+
+// TEA checked the balance when created the budget, so it doesn't check again.
+// It moves min(traffic_cost, remaining budget) out of the budget into this send's reservation.
+// If the budget no longer exists, has expired, or belongs to another account, TEA reserves the
+// full cost without moving anything.
+message FromRoutingBudget {
+  // The `budget_id` sent to `CreateRoutingBudget`.
+  //
+  // Required
+  string budget_id = 1;
+}
+
+message CheckEstimatedCostRequest {
+  // Must not be empty. Uses the same format as `TrafficService`'s `GetAccountRequest.account_id`.
+  //
+  // Required
+  string account_id = 1;
+
+  // Estimated traffic cost to check. Must not be negative.
+  //
+  // Required
+  int64 traffic_cost = 2;
+
+  // How to check the balance, as in RegisterSubmissionRequest.ChargedAccount.
+  //
+  // Required
+  oneof covered_by {
+    AvailableBalanceCheck available_balance = 3;
+  }
+}
+
+message CheckEstimatedCostResponse {}
 
 message RegisterSubmissionRequest {
   message ChargedAccount {
@@ -31,10 +100,29 @@ message RegisterSubmissionRequest {
     // Required
     string account_id = 1;
 
-    // Minimum balance the account must have. If unset, the balance is not checked.
+    reserved 2;
+    reserved "required_balance";
+
+    // Traffic cost of the send to reserve. Must not be negative.
+    // TEA reserves it even without a balance check, so that other sends' balance checks count it.
+    //
+    // Required
+    int64 traffic_cost = 3;
+
+    // Max sequencing time of the send. TEA keeps the reservation until this time plus two minutes,
+    // because the send can no longer be sequenced after it.
+    //
+    // Required
+    google.protobuf.Timestamp max_sequencing_time = 4;
+
+    // How to check the balance before reserving traffic_cost.
+    // If unset, TEA reserves without checking.
     //
     // Optional
-    optional int64 required_balance = 2;
+    oneof covered_by {
+      AvailableBalanceCheck check_available = 5;
+      FromRoutingBudget check_routing_budget = 6;
+    }
   }
 
   // Hex encoding of the submission's change id hash.
@@ -49,13 +137,16 @@ message RegisterSubmissionRequest {
   //
   // Optional
   ChargedAccount account = 3;
+
+  // UUID that the caller generates once per registration and repeats on retries.
+  //
+  // Required
+  string registration_id = 4;
 }
 
 message RegisterSubmissionResponse {
-  // When TEA stored the correlation.
-  //
-  // Required
-  google.protobuf.Timestamp registered_at = 1;
+  reserved 1;
+  reserved "registered_at";
 }
 
 message ReleaseSubmissionRequest {
@@ -67,10 +158,67 @@ message ReleaseSubmissionRequest {
   // Required
   string submission_id = 2;
 
-  // The `registered_at` returned by `RegisterSubmission`.
+  reserved 3;
+  reserved "registered_at";
+
+  // The `registration_id` sent to `RegisterSubmission`.
   //
   // Required
-  google.protobuf.Timestamp registered_at = 3;
+  string registration_id = 4;
 }
 
 message ReleaseSubmissionResponse {}
+
+message CreateRoutingBudgetRequest {
+  // UUID that the caller generates once per routed submission and repeats on retries.
+  // If a budget with this id already exists for account_id, TEA returns success without
+  // checking the balance again.
+  //
+  // Required
+  string budget_id = 1;
+
+  // Uses the same format as `ChargedAccount.account_id`.
+  //
+  // Required
+  string account_id = 2;
+
+  // Must not be negative.
+  //
+  // Required
+  int64 amount = 3;
+
+  // How to check the balance, as in CheckEstimatedCostRequest.
+  //
+  // Required
+  oneof covered_by {
+    AvailableBalanceCheck available_balance = 4;
+  }
+}
+
+message CreateRoutingBudgetResponse {}
+
+message ReleaseRoutingBudgetRequest {
+  // The `budget_id` sent to `CreateRoutingBudget`.
+  //
+  // Required
+  string budget_id = 1;
+}
+
+message ReleaseRoutingBudgetResponse {}
+
+// An exercise node of a transaction that has not been committed yet.
+message TransactionExercise {
+  // The interface the choice was exercised through. Unset for exercises on a template choice.
+  //
+  // Optional
+  com.daml.ledger.api.v2.Identifier interface_id = 1;
+
+  // Required
+  string choice = 2;
+
+  // Required
+  com.daml.ledger.api.v2.Value choice_argument = 3;
+
+  // Required
+  repeated string acting_parties = 4;
+}

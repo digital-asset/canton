@@ -4,6 +4,7 @@
 package com.digitalasset.canton.synchronizer.sequencer
 
 import cats.data.EitherT
+import cats.syntax.eq.*
 import cats.syntax.parallel.*
 import com.daml.nameof.NameOf.functionFullName
 import com.digitalasset.canton.data.CantonTimestamp
@@ -61,7 +62,7 @@ trait DatabaseSequencerIntegration extends SequencerIntegration with Spanning {
     new retry.Success({
       // We only retry overloaded as other possible error here:
       // * Unavailable - indicates a programming bug and should not happen during normal operation
-      case Left(err) => err.code.id != SequencerErrors.Overloaded.id
+      case Left(err) => err.code.id =!= SequencerErrors.Overloaded.id
       case _ => true
     })
   private val retryWithBackoff = retry.Backoff(

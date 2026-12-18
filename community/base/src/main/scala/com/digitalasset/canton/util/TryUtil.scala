@@ -50,6 +50,7 @@ object TryUtil {
   /** Unwraps all [[java.util.concurrent.CompletionException]]s from a failure and leaves only the
     * wrapped causes (unless there is no such cause)
     */
+  @SuppressWarnings(Array("org.wartremover.warts.Equals"))
   def unwrapCompletionException[A](x: Try[A]): Try[A] = x match {
     case _: Success[?] => x
     case Failure(ex) =>
@@ -57,16 +58,20 @@ object TryUtil {
       if (stripped eq ex) x else Failure(stripped)
   }
 
-  @tailrec private def stripCompletionException(throwable: Throwable): Throwable = throwable match {
+  /** Strips all (possibly nested) [[java.util.concurrent.CompletionException]]s and returns the
+    * actual cause (or the last `CompletionException` if it has no cause)
+    */
+  @tailrec def stripCompletionException(throwable: Throwable): Throwable = throwable match {
     case ce: CompletionException =>
       val cause = ce.getCause
-      if (cause != null) stripCompletionException(cause) else ce
+      if (Option(cause).isDefined) stripCompletionException(cause) else ce
     case _ => throwable
   }
 
   /** Unwraps all [[java.util.concurrent.ExecutionException]]s from a failure and leaves only the
     * wrapped causes (unless there is no such cause)
     */
+  @SuppressWarnings(Array("org.wartremover.warts.Equals"))
   def unwrapExecutionException[A](x: Try[A]): Try[A] = x match {
     case _: Success[?] => x
     case Failure(ex) =>
@@ -77,7 +82,7 @@ object TryUtil {
   @tailrec def stripExecutionException(throwable: Throwable): Throwable = throwable match {
     case exec: ExecutionException =>
       val cause = exec.getCause
-      if (cause != null) stripExecutionException(cause) else exec
+      if (Option(cause).isDefined) stripExecutionException(cause) else exec
     case _ => throwable
   }
 

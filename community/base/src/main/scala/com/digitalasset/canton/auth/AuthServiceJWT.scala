@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.auth
 
+import cats.syntax.eq.*
 import com.daml.jwt.{
   AuthServiceJWTCodec,
   AuthServiceJWTPayload,
@@ -13,9 +14,10 @@ import com.daml.jwt.{
   StandardJWTPayload,
   StandardJWTTokenFormat,
 }
-import com.digitalasset.canton.config.DeprecatedFeaturesConfig
+import com.digitalasset.canton.config.{Confidential, DeprecatedFeaturesConfig}
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.EqInstances.eqStandardJWTTokenFormat
 import io.circe.parser
 
 import scala.concurrent.Future
@@ -29,7 +31,7 @@ object AccessLevel {
 }
 
 final case class AuthorizedUser(
-    userId: String,
+    userId: Confidential[String],
     allowedServices: Seq[String],
 )
 
@@ -177,8 +179,8 @@ class UserConfigAuthService private[auth] (
     case payload: PartyJWTPayload => ClaimSet.Unauthenticated
     case payload: StandardJWTPayload => {
       users
-        .find(_.userId == payload.userId)
-        .flatMap(_.allowedServices.find(_ == serviceName))
+        .find(_.userId.unwrap === payload.userId)
+        .flatMap(_.allowedServices.find(_ === serviceName))
         .fold[ClaimSet](ClaimSet.Unauthenticated)(_ => ClaimSet.Claims.Admin)
     }
   }
@@ -229,7 +231,7 @@ object AuthServiceJWT {
   ): Either[Error, AuthServiceJWTPayload] =
     payload match {
       case payload: StandardJWTPayload
-          if payload.format == StandardJWTTokenFormat.Scope && !enableScopeOnlyJwt =>
+          if payload.format === StandardJWTTokenFormat.Scope && !enableScopeOnlyJwt =>
         Left(
           Error(
             Symbol("scopeOnlyJwtDisabled"),

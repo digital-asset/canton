@@ -6,6 +6,7 @@ package com.digitalasset.canton.environment
 import better.files.File
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.foldable.*
 import cats.syntax.functorFilter.*
 import cats.syntax.traverse.*
@@ -70,7 +71,7 @@ import com.digitalasset.canton.networking.grpc.{
   CantonMutableHandlerRegistry,
   CantonServerBuilder,
 }
-import com.digitalasset.canton.protocol.TopologyLimits
+import com.digitalasset.canton.protocol.TopologyLimitsView
 import com.digitalasset.canton.replica.ReplicaManager
 import com.digitalasset.canton.resource.DbStorage.RetryConfig
 import com.digitalasset.canton.resource.{DbMigrations, Storage, StorageFactory}
@@ -131,6 +132,7 @@ import com.digitalasset.canton.version.{ProtocolVersion, ReleaseProtocolVersion,
 import com.digitalasset.canton.watchdog.WatchdogService
 import com.digitalasset.nonempty.NonEmpty
 import io.grpc.ServerServiceDefinition
+import io.grpc.health.v1.HealthCheckResponse.ServingStatus
 import io.grpc.protobuf.services.{HealthStatusManager, ProtoReflectionServiceV1}
 import io.opentelemetry.api.trace.Tracer
 import org.apache.pekko.actor.ActorSystem
@@ -361,6 +363,16 @@ abstract class CantonNodeBootstrapImpl[
   protected def sequencedTopologyManagers
       : Seq[TopologyStoreInitializationStatus[SynchronizerStore, TopologyManager.Aux]]
 
+  /** Creates an offline topology manager for a synchronizer the node (in practice only participant)
+    * is not connected to.
+    *
+    * The instance is created on demand, it's the responsibility of the caller to close the instance
+    * when it's no longer used.
+    */
+  protected def createOfflineTopologyManager(
+      psid: PhysicalSynchronizerId
+  ): Option[TopologyManager[TopologyStoreId, BaseCrypto]] = None
+
   protected val bootstrapStageCallback: BootstrapStage.Callback = new BootstrapStage.Callback {
     override def loggerFactory: NamedLoggerFactory = CantonNodeBootstrapImpl.this.loggerFactory
     override def timeouts: ProcessingTimeout = CantonNodeBootstrapImpl.this.timeouts
@@ -407,6 +419,13 @@ abstract class CantonNodeBootstrapImpl[
       val healthManager = config.monitoring.grpcHealthServer.map { healthConfig =>
         logger.info(s"Starting gRPC liveness health server for node $name")
         val healthStatusManager = new io.grpc.protobuf.services.HealthStatusManager()
+        // gRPC-java starts "" as SERVING, so we report NOT_SERVING until storage init
+        // registers the real services.
+        healthStatusManager.setStatus(
+          HealthStatusManager.SERVICE_NAME_ALL_SERVICES,
+          ServingStatus.NOT_SERVING,
+        )
+        healthStatusManager.setStatus(LivenessHealthService.Name, ServingStatus.SERVING)
         val executor = Executors.newFixedThreadPool(healthConfig.parallelism)
         val server = new GrpcHealthServer(
           healthConfig,
@@ -417,10 +436,6 @@ abstract class CantonNodeBootstrapImpl[
           metrics.grpcMetrics,
           this.timeouts,
           healthStatusManager,
-        )
-        healthStatusManager.setStatus(
-          LivenessHealthService.Name,
-          io.grpc.health.v1.HealthCheckResponse.ServingStatus.SERVING,
         )
 
         addCloseable(server)
@@ -443,6 +458,7 @@ abstract class CantonNodeBootstrapImpl[
         )
       }
       httpHealthServer.foreach(addCloseable)
+      addCloseable(startupLivenessService)
 
       EitherT.rightT[FutureUnlessShutdown, String](
         Option(new CheckDbMigrations(healthManager, httpHealthServer))
@@ -684,7 +700,7 @@ abstract class CantonNodeBootstrapImpl[
         new CantonAdminTokenDispenser(
           tokenDuration = adminTokenConfig.adminTokenDuration.asJava,
           randomOps = crypto.pureCrypto,
-          fixedToken = adminTokenConfig.fixedAdminToken,
+          fixedToken = adminTokenConfig.fixedAdminToken.map(_.unwrap),
         )
       createAdminServerRegistry(adminTokenDispenser).map { adminServerRegistry =>
         adminServerRegistry.addServiceU(bindNodeStatusService())
@@ -918,7 +934,7 @@ abstract class CantonNodeBootstrapImpl[
         ) match {
           case (Some(cfg), Some(cert)) =>
             EitherT.cond[FutureUnlessShutdown](
-              cfg == cert.unwrap,
+              cfg === cert.unwrap,
               cert,
               s"Provided namespace '$cfg' does not match the certificate ${cert.unwrap} '",
             )
@@ -968,7 +984,7 @@ abstract class CantonNodeBootstrapImpl[
                 SignedTopologyTransaction
                   .fromByteString(
                     ProtocolVersionValidation.AlwaysValidation,
-                    TopologyTransactionDeserializationContext(TopologyLimits.default),
+                    TopologyTransactionDeserializationContext(TopologyLimitsView.default),
                     bytes,
                   )
                   .leftMap(_.message)
@@ -1149,6 +1165,7 @@ abstract class CantonNodeBootstrapImpl[
                     sequencedTopologyManagers ++
                       (temporaryStoreRegistry.managers() :+ topologyManager)
                         .map(Initialized[TopologyStoreId, TopologyManager.Aux](_)),
+                    createOfflineTopologyManager,
                     lookupActivePsid,
                     temporaryStoreRegistry,
                     bootstrapStageCallback.loggerFactory,
@@ -1183,7 +1200,7 @@ abstract class CantonNodeBootstrapImpl[
         // Note that we only do this for participants, as the authorized store has been
         // removed from sequencer and mediator nodes.
         _ <-
-          if (member(nodeId).code == ParticipantId.Code) {
+          if (member(nodeId).code === ParticipantId.Code) {
             topologyManager
               .add(transactions, forceChanges = ForceFlags.none, expectFullAuthorization = true)
               .leftMap(_.cause)
@@ -1198,7 +1215,7 @@ abstract class CantonNodeBootstrapImpl[
         traceContext: TraceContext
     ): FutureUnlessShutdown[Option[Unit]] = {
       val myMember = member(nodeId)
-      if (myMember.code == ParticipantId.Code) {
+      if (myMember.code === ParticipantId.Code) {
         authorizedStore
           .findPositiveTransactions(
             CantonTimestamp.MaxValue,
@@ -1216,7 +1233,7 @@ abstract class CantonNodeBootstrapImpl[
                 case OwnerToKeyMapping(`myMember`, keys) =>
                   // stage is clear if we have a general signing key and possibly also an encryption key
                   // this tx can not exist without appropriate certificates, so don't need to check for them
-                  keys.exists(_.isSigning) && (myMember.code != ParticipantId.Code || keys
+                  keys.exists(_.isSigning) && (myMember.code =!= ParticipantId.Code || keys
                     .exists(x => !x.isSigning))
                 case _ => false
               }
@@ -1249,7 +1266,7 @@ abstract class CantonNodeBootstrapImpl[
 
     override protected def autoCompleteStage()
         : EitherT[FutureUnlessShutdown, String, Option[Unit]] =
-      if (member(nodeId).code == ParticipantId.Code) {
+      if (member(nodeId).code === ParticipantId.Code) {
         generateOnboardingTransactions
           .generate(
             topologyStore = authorizedStore,

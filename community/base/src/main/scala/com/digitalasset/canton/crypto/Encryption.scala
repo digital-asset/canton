@@ -6,6 +6,7 @@ package com.digitalasset.canton.crypto
 import cats.Order
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.base.error.{ErrorCategory, ErrorCode, Explanation, Resolution}
 import com.digitalasset.canton.ProtoDeserializationError
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, PositiveInt}
@@ -242,31 +243,44 @@ final case class AsymmetricEncrypted[+M](
 object AsymmetricEncrypted extends HasVersionedMessageCompanion[AsymmetricEncrypted[?]] {
   override val name: String = "AsymmetricEncrypted"
 
+  // TODO(#34479): HasVersionedWrapper deserializers do not get a pvv.
+  @SuppressWarnings(Array("com.digitalasset.canton.NoProtocolVersionValidation"))
   val supportedProtoVersions: SupportedProtoVersions = SupportedProtoVersions(
     ProtoVersion(30) -> ProtoCodec(
       ProtocolVersion.minimum,
-      supportedProtoVersion(v30.AsymmetricEncrypted)(fromProtoV30),
+      supportedProtoVersion(v30.AsymmetricEncrypted)(
+        fromProtoV30(ProtocolVersionValidation.NoValidation, _)
+      ),
       _.toProtoV30,
     )
   )
 
-  // TODO(#34479): validate the crypto key fingerprint once the negotiated pvv is threaded here.
-  @SuppressWarnings(Array("com.digitalasset.canton.NoProtocolVersionValidation"))
   def fromProtoV30[T](
-      encryptedP: v30.AsymmetricEncrypted
+      pvv: ProtocolVersionValidation,
+      encryptedP: v30.AsymmetricEncrypted,
   ): ParsingResult[AsymmetricEncrypted[T]] =
     for {
       fingerprint <- ProtoValidation.validateThen(
         encryptedP.fingerprint,
         "fingerprint",
-        ProtocolVersionValidation.NoValidation,
+        pvv,
       )(Fingerprint.fromProtoPrimitive)
       encryptionAlgorithmSpec <- EncryptionAlgorithmSpec.fromProtoEnum(
         encryptedP.encryptionAlgorithmSpec,
         "encryption_algorithm_spec",
       )
-      ciphertext = encryptedP.ciphertext
+      ciphertext <- ProtoValidation.validateLength(
+        bytes = encryptedP.ciphertext,
+        field = "ciphertext",
+        pvv = pvv,
+        maxLength = CryptoLimits.MaxAsymmetricCiphertextSizeBytes,
+      )
     } yield AsymmetricEncrypted(ciphertext, encryptionAlgorithmSpec, fingerprint)
+
+  // TODO(#37595): Remove backwards-compatibility bridge once downstream callers thread pvv
+  @SuppressWarnings(Array("com.digitalasset.canton.NoProtocolVersionValidation"))
+  def fromProtoV30[T](encryptedP: v30.AsymmetricEncrypted): ParsingResult[AsymmetricEncrypted[T]] =
+    fromProtoV30(ProtocolVersionValidation.NoValidation, encryptedP)
 }
 
 /** An encryption key specification. */
@@ -295,6 +309,7 @@ object EncryptionKeySpec extends PrettyPrintingCompanion[EncryptionKeySpec] {
     // Name of the elliptic curve as expected by Java's ECGenParameterSpec (JCA standard name)
     override val jcaCurveName: String = "secp256r1"
     override val experimental: Boolean = false
+    override val pqc: Boolean = false
   }
 
   /** RSA key with 2048 bits */
@@ -305,6 +320,7 @@ object EncryptionKeySpec extends PrettyPrintingCompanion[EncryptionKeySpec] {
     override def toProtoEnum: v30.EncryptionKeySpec =
       v30.EncryptionKeySpec.ENCRYPTION_KEY_SPEC_RSA_2048
     override val experimental: Boolean = false
+    override val pqc: Boolean = false
   }
 
   def fromProtoEnum(
@@ -390,6 +406,7 @@ object EncryptionAlgorithmSpec extends PrettyPrintingCompanion[EncryptionAlgorit
     override def toProtoEnum: v30.EncryptionAlgorithmSpec =
       v30.EncryptionAlgorithmSpec.ENCRYPTION_ALGORITHM_SPEC_ECIES_HKDF_HMAC_SHA256_AES128CBC
     override val experimental: Boolean = false
+    override val pqc: Boolean = false
   }
 
   /* This public encryption scheme (https://datatracker.ietf.org/doc/html/rfc8017#section-7.1) is
@@ -405,6 +422,7 @@ object EncryptionAlgorithmSpec extends PrettyPrintingCompanion[EncryptionAlgorit
     override def toProtoEnum: v30.EncryptionAlgorithmSpec =
       v30.EncryptionAlgorithmSpec.ENCRYPTION_ALGORITHM_SPEC_RSA_OAEP_SHA256
     override val experimental: Boolean = false
+    override val pqc: Boolean = false
   }
 
   def fromProtoEnum(
@@ -517,6 +535,7 @@ object SymmetricKeyScheme extends PrettyPrintingCompanion[SymmetricKeyScheme] {
       v30.SymmetricKeyScheme.SYMMETRIC_KEY_SCHEME_AES128GCM
     override def keySizeInBytes: Int = 16
     override def experimental: Boolean = false
+    override def pqc: Boolean = false
   }
 
   def fromProtoEnum(
@@ -558,10 +577,14 @@ final case class SymmetricKey private (
 object SymmetricKey extends HasVersionedMessageCompanion[SymmetricKey] {
   override val name: String = "SymmetricKey"
 
+  // TODO(#34479): HasVersionedWrapper deserializers do not get a pvv.
+  @SuppressWarnings(Array("com.digitalasset.canton.NoProtocolVersionValidation"))
   val supportedProtoVersions: SupportedProtoVersions = SupportedProtoVersions(
     ProtoVersion(30) -> ProtoCodec(
       ProtocolVersion.minimum,
-      supportedProtoVersion(v30.SymmetricKey)(fromProtoV30),
+      supportedProtoVersion(v30.SymmetricKey)(
+        fromProtoV30(ProtocolVersionValidation.NoValidation, _)
+      ),
       _.toProtoV30,
     )
   )
@@ -573,18 +596,32 @@ object SymmetricKey extends HasVersionedMessageCompanion[SymmetricKey] {
   ): Either[EncryptionKeyCreationError, SymmetricKey] =
     SymmetricKey(format, key, keyScheme).validated
 
-  def fromProtoV30(keyP: v30.SymmetricKey): ParsingResult[SymmetricKey] =
+  def fromProtoV30(
+      pvv: ProtocolVersionValidation,
+      keyP: v30.SymmetricKey,
+  ): ParsingResult[SymmetricKey] =
     for {
       format <- CryptoKeyFormat.fromProtoEnum(keyP.format, "format")
       scheme <- SymmetricKeyScheme.fromProtoEnum(keyP.scheme, "scheme")
+      keyBytes <- ProtoValidation.validateLength(
+        bytes = keyP.key,
+        field = "key",
+        pvv = pvv,
+        maxLength = CryptoLimits.MaxSymmetricKeySizeBytes,
+      )
       key <- SymmetricKey
-        .create(format, keyP.key, scheme)
+        .create(format, keyBytes, scheme)
         .leftMap(err =>
           ProtoDeserializationError.CryptoDeserializationError(
             CryptoParseAndValidationError(err.show)
           )
         )
     } yield key
+
+  // TODO(#37595): Remove backwards-compatibility bridge once downstream callers thread pvv
+  @SuppressWarnings(Array("com.digitalasset.canton.NoProtocolVersionValidation"))
+  def fromProtoV30(keyP: v30.SymmetricKey): ParsingResult[SymmetricKey] =
+    fromProtoV30(ProtocolVersionValidation.NoValidation, keyP)
 }
 
 final case class EncryptionKeyPair private (
@@ -593,7 +630,7 @@ final case class EncryptionKeyPair private (
 ) extends CryptoKeyPair[EncryptionPublicKey, EncryptionPrivateKey] {
 
   require(
-    publicKey.keySpec == privateKey.keySpec,
+    publicKey.keySpec === privateKey.keySpec,
     s"Public [${publicKey.keySpec}] and private[${privateKey.keySpec}] key must have the same key spec",
   )
 
@@ -648,11 +685,15 @@ object EncryptionKeyPair {
   ): EncryptionKeyPair = EncryptionKeyPair(publicKey, privateKey)
 
   def fromProtoV30(
-      encryptionKeyPairP: v30.EncryptionKeyPair
+      pvv: ProtocolVersionValidation,
+      encryptionKeyPairP: v30.EncryptionKeyPair,
   ): ParsingResult[EncryptionKeyPair] =
+    // No separate key-pair length check is needed here: `v30.EncryptionKeyPair` only wraps
+    // `private_key` (validated in `EncryptionPrivateKey.fromProtoV30`), the public key is derived
+    // directly from it, and outer versioned-envelope bytes are bounded in `CryptoKeyPair.fromByteString`.
     for {
       privateKey <- ProtoConverter.parseRequired(
-        EncryptionPrivateKey.fromProtoV30,
+        EncryptionPrivateKey.fromProtoV30(pvv, _),
         "private_key",
         encryptionKeyPairP.privateKey,
       )
@@ -742,10 +783,15 @@ object EncryptionPublicKey
     with HasVersionedMessageCompanionDbHelpers[EncryptionPublicKey]
     with PrettyPrintingCompanion[EncryptionPublicKey] {
   override def name: String = "encryption public key"
+
+  // TODO(#34479): HasVersionedWrapper deserializers do not get a pvv.
+  @SuppressWarnings(Array("com.digitalasset.canton.NoProtocolVersionValidation"))
   val supportedProtoVersions: SupportedProtoVersions = SupportedProtoVersions(
     ProtoVersion(30) -> ProtoCodec(
       ProtocolVersion.minimum,
-      supportedProtoVersion(v30.EncryptionPublicKey)(fromProtoV30),
+      supportedProtoVersion(v30.EncryptionPublicKey)(
+        fromProtoV30(ProtocolVersionValidation.NoValidation, _)
+      ),
       _.toProtoV30,
     )
   )
@@ -770,7 +816,8 @@ object EncryptionPublicKey
 
   @nowarn("cat=deprecation")
   def fromProtoV30(
-      publicKeyP: v30.EncryptionPublicKey
+      pvv: ProtocolVersionValidation,
+      publicKeyP: v30.EncryptionPublicKey,
   ): ParsingResult[EncryptionPublicKey] =
     for {
       format <- CryptoKeyFormat.fromProtoEnum(publicKeyP.format, "format")
@@ -778,10 +825,16 @@ object EncryptionPublicKey
         publicKeyP.keySpec,
         publicKeyP.scheme,
       )
+      keyBytes <- ProtoValidation.validateLength(
+        bytes = publicKeyP.publicKey,
+        field = "public_key",
+        pvv = pvv,
+        maxLength = CryptoLimits.MaxEncryptionPublicKeySizeBytes,
+      )
       encryptionPublicKey <- EncryptionPublicKey
         .create(
           format,
-          publicKeyP.publicKey,
+          keyBytes,
           keySpec,
         )
         .leftMap(err =>
@@ -789,6 +842,7 @@ object EncryptionPublicKey
             CryptoParseAndValidationError(err.show)
           )
         )
+      _ <- PublicKey.validateCurve(pvv, encryptionPublicKey)
     } yield encryptionPublicKey
 }
 
@@ -888,10 +942,15 @@ final case class EncryptionPrivateKey private (
 }
 
 object EncryptionPrivateKey extends HasVersionedMessageCompanion[EncryptionPrivateKey] {
+
+  // TODO(#34479): HasVersionedWrapper deserializers do not get a pvv.
+  @SuppressWarnings(Array("com.digitalasset.canton.NoProtocolVersionValidation"))
   val supportedProtoVersions: SupportedProtoVersions = SupportedProtoVersions(
     ProtoVersion(30) -> ProtoCodec(
       ProtocolVersion.minimum,
-      supportedProtoVersion(v30.EncryptionPrivateKey)(fromProtoV30),
+      supportedProtoVersion(v30.EncryptionPrivateKey)(
+        fromProtoV30(ProtocolVersionValidation.NoValidation, _)
+      ),
       _.toProtoV30,
     )
   )
@@ -909,25 +968,30 @@ object EncryptionPrivateKey extends HasVersionedMessageCompanion[EncryptionPriva
     keyAfterMigration.validated
   }
 
-  // TODO(#34479): pass the pvv once it is threaded into the private key parsers.
-  @SuppressWarnings(Array("com.digitalasset.canton.NoProtocolVersionValidation"))
   @nowarn("cat=deprecation")
   def fromProtoV30(
-      privateKeyP: v30.EncryptionPrivateKey
+      pvv: ProtocolVersionValidation,
+      privateKeyP: v30.EncryptionPrivateKey,
   ): ParsingResult[EncryptionPrivateKey] =
     for {
       id <- ProtoValidation.validateThen(
         privateKeyP.id,
         "id",
-        ProtocolVersionValidation.NoValidation,
+        pvv,
       )(Fingerprint.fromProtoPrimitive)
       format <- CryptoKeyFormat.fromProtoEnum(privateKeyP.format, "format")
       keySpec <- EncryptionKeySpec.fromProtoEnumWithDefaultScheme(
         privateKeyP.keySpec,
         privateKeyP.scheme,
       )
+      keyBytes <- ProtoValidation.validateLength(
+        bytes = privateKeyP.privateKey,
+        field = "private_key",
+        pvv = pvv,
+        maxLength = CryptoLimits.MaxEncryptionPrivateKeySizeBytes,
+      )
       epk <- EncryptionPrivateKey
-        .create(id, format, privateKeyP.privateKey, keySpec)
+        .create(id, format, keyBytes, keySpec)
         .leftMap(err =>
           ProtoDeserializationError.CryptoDeserializationError(
             CryptoParseAndValidationError(err.show)
@@ -1032,12 +1096,43 @@ object EncryptionError {
   }
 }
 
-sealed trait DecryptionError extends Product with Serializable with PrettyPrintingFromCompanion
+sealed trait DecryptionError extends Product with Serializable with PrettyPrintingFromCompanion {
+
+  /** Whether the failure may depend on the local node (private keys, key store); other nodes may
+    * then get a different outcome for the same ciphertext. `false` means the outcome is determined
+    * by the ciphertext alone.
+    */
+  def isLocalFailure: Boolean
+}
+
+/** The failure depends on the local node (keys, key store, KMS outage): other nodes may get a
+  * different outcome for the same ciphertext, so it is never safe to reject the message.
+  */
+sealed trait LocalDecryptionError extends DecryptionError {
+  final override def isLocalFailure: Boolean = true
+}
+
+/** The failure is determined by the ciphertext alone, but other informees only detect it through
+  * the transparency checks (e.g., by re-encrypting the randomness and comparing it to the entry).
+  * It is safe to reject the message only if transparency checks are enabled.
+  */
+sealed trait PublicWithTransparencyDecryptionError extends DecryptionError {
+  final override def isLocalFailure: Boolean = false
+}
+
+/** The failure is determined by the ciphertext and the static synchronizer parameters: every
+  * informee rejects the message on its own, so it is safe to reject even without transparency
+  * checks.
+  */
+sealed trait PublicDecryptionError extends DecryptionError {
+  final override def isLocalFailure: Boolean = false
+}
+
 object DecryptionError {
   final case class UnsupportedAlgorithmSpec(
       algorithmSpec: EncryptionAlgorithmSpec,
       supportedAlgorithmSpecs: Set[EncryptionAlgorithmSpec],
-  ) extends DecryptionError {
+  ) extends PublicDecryptionError {
     override def prettyCompanion: PrettyPrintingCompanion[UnsupportedAlgorithmSpec] =
       UnsupportedAlgorithmSpec
   }
@@ -1051,7 +1146,7 @@ object DecryptionError {
       encryptionKeySpec: EncryptionKeySpec,
       algorithmSpec: EncryptionAlgorithmSpec,
       supportedKeySpecsByAlgo: Set[EncryptionKeySpec],
-  ) extends DecryptionError {
+  ) extends PublicWithTransparencyDecryptionError {
     override def prettyCompanion: PrettyPrintingCompanion[KeyAlgoSpecsMismatch] =
       KeyAlgoSpecsMismatch
   }
@@ -1065,7 +1160,7 @@ object DecryptionError {
   final case class UnsupportedKeySpec(
       encryptionKeySpec: EncryptionKeySpec,
       supportedKeySpecs: Set[EncryptionKeySpec],
-  ) extends DecryptionError {
+  ) extends LocalDecryptionError {
     override def prettyCompanion: PrettyPrintingCompanion[UnsupportedKeySpec] = UnsupportedKeySpec
   }
   object UnsupportedKeySpec extends PrettyPrintingCompanion[UnsupportedKeySpec] {
@@ -1077,7 +1172,7 @@ object DecryptionError {
   final case class UnsupportedKeyFormat(
       keyFormat: CryptoKeyFormat,
       supportedKeyFormats: Set[CryptoKeyFormat],
-  ) extends DecryptionError {
+  ) extends LocalDecryptionError {
     override def prettyCompanion: PrettyPrintingCompanion[UnsupportedKeyFormat] =
       UnsupportedKeyFormat
   }
@@ -1090,7 +1185,7 @@ object DecryptionError {
   final case class UnsupportedSymmetricKeySpec(
       symmetricKeySpec: SymmetricKeyScheme,
       supportedKeySpecs: Set[SymmetricKeyScheme],
-  ) extends DecryptionError {
+  ) extends PublicWithTransparencyDecryptionError {
     override def prettyCompanion: PrettyPrintingCompanion[UnsupportedSymmetricKeySpec] =
       UnsupportedSymmetricKeySpec
   }
@@ -1100,7 +1195,7 @@ object DecryptionError {
       param("supportedKeySpecs", _.supportedKeySpecs),
     )
   }
-  final case class FailedToDecrypt(error: String) extends DecryptionError {
+  final case class FailedToDecrypt(error: String) extends PublicWithTransparencyDecryptionError {
     override def prettyCompanion: PrettyPrintingCompanion[FailedToDecrypt] = FailedToDecrypt
   }
   object FailedToDecrypt extends PrettyPrintingCompanion[FailedToDecrypt] {
@@ -1108,7 +1203,8 @@ object DecryptionError {
       unnamedParam(_.error.unquoted)
     )
   }
-  final case class InvalidSymmetricKey(error: String) extends DecryptionError {
+  final case class InvalidSymmetricKey(error: String)
+      extends PublicWithTransparencyDecryptionError {
     override def prettyCompanion: PrettyPrintingCompanion[InvalidSymmetricKey] = InvalidSymmetricKey
   }
   object InvalidSymmetricKey extends PrettyPrintingCompanion[InvalidSymmetricKey] {
@@ -1116,7 +1212,7 @@ object DecryptionError {
       unnamedParam(_.error.unquoted)
     )
   }
-  final case class InvariantViolation(error: String) extends DecryptionError {
+  final case class InvariantViolation(error: String) extends PublicWithTransparencyDecryptionError {
     override def prettyCompanion: PrettyPrintingCompanion[InvariantViolation] = InvariantViolation
   }
   object InvariantViolation extends PrettyPrintingCompanion[InvariantViolation] {
@@ -1124,7 +1220,7 @@ object DecryptionError {
       unnamedParam(_.error.unquoted)
     )
   }
-  final case class InvalidEncryptionKey(error: String) extends DecryptionError {
+  final case class InvalidEncryptionKey(error: String) extends LocalDecryptionError {
     override def prettyCompanion: PrettyPrintingCompanion[InvalidEncryptionKey] =
       InvalidEncryptionKey
   }
@@ -1133,7 +1229,7 @@ object DecryptionError {
       unnamedParam(_.error.unquoted)
     )
   }
-  final case class UnknownEncryptionKey(keyId: Fingerprint) extends DecryptionError {
+  final case class UnknownEncryptionKey(keyId: Fingerprint) extends LocalDecryptionError {
     override def prettyCompanion: PrettyPrintingCompanion[UnknownEncryptionKey] =
       UnknownEncryptionKey
   }
@@ -1142,7 +1238,7 @@ object DecryptionError {
       param("keyId", _.keyId)
     )
   }
-  final case class DecryptionWithWrongKey(error: String) extends DecryptionError {
+  final case class DecryptionWithWrongKey(error: String) extends LocalDecryptionError {
     override def prettyCompanion: PrettyPrintingCompanion[DecryptionWithWrongKey] =
       DecryptionWithWrongKey
   }
@@ -1151,7 +1247,8 @@ object DecryptionError {
       unnamedParam(_.error.unquoted)
     )
   }
-  final case class FailedToDeserialize(error: DeserializationError) extends DecryptionError {
+  final case class FailedToDeserialize(error: DeserializationError)
+      extends PublicWithTransparencyDecryptionError {
     override def prettyCompanion: PrettyPrintingCompanion[FailedToDeserialize] = FailedToDeserialize
   }
   object FailedToDeserialize extends PrettyPrintingCompanion[FailedToDeserialize] {
@@ -1159,7 +1256,20 @@ object DecryptionError {
       unnamedParam(_.error)
     )
   }
-  final case class KeyStoreError(error: String) extends DecryptionError {
+
+  /** The KMS failed to decrypt, e.g., because of an outage, throttling, missing permissions, or a
+    * misconfiguration. If the KMS positively reports that the ciphertext is invalid, the error is a
+    * [[FailedToDecrypt]] instead.
+    */
+  final case class KmsFailure(error: String) extends LocalDecryptionError {
+    override def prettyCompanion: PrettyPrintingCompanion[KmsFailure] = KmsFailure
+  }
+  object KmsFailure extends PrettyPrintingCompanion[KmsFailure] {
+    override protected val pretty: Pretty[KmsFailure] = prettyOfClass(
+      unnamedParam(_.error.unquoted)
+    )
+  }
+  final case class KeyStoreError(error: String) extends LocalDecryptionError {
     override def prettyCompanion: PrettyPrintingCompanion[KeyStoreError] = KeyStoreError
   }
   object KeyStoreError extends PrettyPrintingCompanion[KeyStoreError] {

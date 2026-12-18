@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.http.json.v2
 
+import com.digitalasset.transcode.codec.json.JsonTypeMismatchException
 import org.scalatest.Inside
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
@@ -103,6 +104,15 @@ class EndpointsTest extends AnyWordSpec with Matchers with Inside {
         Seq("*"),
         Some("https://anything.example.com"),
       ) shouldBe Allowed
+    }
+  }
+
+  "JsonTypeMismatchException" should {
+    "be an IllegalArgumentException so Endpoints maps it to BadRequest" in {
+      new JsonTypeMismatchException(
+        expected = "string",
+        actual = "number",
+      ) shouldBe an[IllegalArgumentException]
     }
   }
 }

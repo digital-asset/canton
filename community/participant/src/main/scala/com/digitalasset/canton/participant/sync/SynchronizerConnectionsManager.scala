@@ -6,6 +6,7 @@ package com.digitalasset.canton.participant.sync
 import cats.Eval
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.functorFilter.*
 import cats.syntax.parallel.*
 import cats.syntax.traverse.*
@@ -76,13 +77,12 @@ import com.digitalasset.canton.store.SequencedEventStore.SearchCriterion
 import com.digitalasset.canton.time.{Clock, SynchronizerTimeTracker}
 import com.digitalasset.canton.topology.*
 import com.digitalasset.canton.topology.client.{
+  SynchronizerTopologyClient,
   SynchronizerTopologyClientWithInit,
-  TopologySnapshot,
 }
 import com.digitalasset.canton.topology.transaction.SignedTopologyTransaction.GenericSignedTopologyTransaction
 import com.digitalasset.canton.tracing.{Spanning, TraceContext, Traced}
 import com.digitalasset.canton.util.*
-import com.digitalasset.canton.util.OptionUtils.OptionExtension
 import com.digitalasset.canton.util.retry.Backoff
 import com.digitalasset.daml.lf.engine.Engine
 import com.digitalasset.nonempty.NonEmpty
@@ -94,10 +94,11 @@ import org.apache.pekko.stream.Materializer
 import org.slf4j.event.Level
 
 import java.util.concurrent.atomic.AtomicReference
+import scala.annotation.unused
 import scala.collection.concurrent.TrieMap
 import scala.collection.mutable
 import scala.concurrent.duration.Duration
-import scala.concurrent.{ExecutionContext, ExecutionContextExecutor, Future}
+import scala.concurrent.{ExecutionContext, ExecutionContextExecutor}
 import scala.jdk.CollectionConverters.*
 import scala.util.chaining.*
 import scala.util.{Failure, Right, Success, Try}
@@ -175,7 +176,7 @@ private[sync] class SynchronizerConnectionsManager(
   def subscribeToConnections(subscriber: ConnectionListener): ConnectionListenerHandle = {
     connectionListeners.updateAndGet(subscriber :: _).discard
     new ConnectionListenerHandle(() =>
-      connectionListeners.updateAndGet(_.filter(_ != subscriber)).discard
+      connectionListeners.updateAndGet(_.filter(_ ne subscriber)).discard
     )
   }
 
@@ -203,7 +204,7 @@ private[sync] class SynchronizerConnectionsManager(
   private[sync] val connectQueue = {
     val queueName = "sync-service-connect-and-repair-queue"
 
-    new SimpleExecutionQueue(
+    new SimpleExecutionQueueWithHandle(
       queueName,
       futureSupervisor,
       timeouts,
@@ -325,10 +326,11 @@ private[sync] class SynchronizerConnectionsManager(
   ): EitherT[FutureUnlessShutdown, SyncServiceError, Seq[SynchronizerAlias]] =
     if (isActive() || !mustBeActive)
       connectQueue.executeEUS(
-        performReconnectSynchronizers(
-          ignoreFailures = ignoreFailures,
-          isTriggeredManually = isTriggeredManually,
-        ),
+        implicit executionHandle =>
+          performReconnectSynchronizers(
+            ignoreFailures = ignoreFailures,
+            isTriggeredManually = isTriggeredManually,
+          ),
         "reconnect synchronizers",
       )
     else {
@@ -337,7 +339,9 @@ private[sync] class SynchronizerConnectionsManager(
     }
 
   private def performReconnectSynchronizers(ignoreFailures: Boolean, isTriggeredManually: Boolean)(
-      implicit traceContext: TraceContext
+      implicit
+      traceContext: TraceContext,
+      executionHandle: connectQueue.ExecutionHandle,
   ): EitherT[FutureUnlessShutdown, SyncServiceError, Seq[SynchronizerAlias]] = {
 
     // TODO(i2833): do this in parallel to speed up start-up once this is stable enough
@@ -403,12 +407,12 @@ private[sync] class SynchronizerConnectionsManager(
 
     def startConnectedSynchronizers(
         synchronizers: Seq[SynchronizerAlias]
-    ): EitherT[Future, SyncServiceError, Unit] = {
+    ): EitherT[FutureUnlessShutdown, SyncServiceError, Unit] = {
       // we need to start all synchronizers concurrently in order to avoid the reassignment processing
       // to hang
-      val futE = Future.traverse(synchronizers)(synchronizer =>
+      val futE = synchronizers.parTraverse(synchronizer =>
         (for {
-          connectedSynchronizer <- EitherT.fromOption[Future](
+          connectedSynchronizer <- EitherT.fromOption[FutureUnlessShutdown](
             connectedSynchronizerForAlias(synchronizer),
             SyncServiceError.SyncServiceUnknownSynchronizer.Error(synchronizer),
           )
@@ -468,9 +472,9 @@ private[sync] class SynchronizerConnectionsManager(
           logger.info("Not starting any connected-synchronizer as none can be contacted")
       }
       // step subscribe
-      _ <- startConnectedSynchronizers(connected).mapK(FutureUnlessShutdown.outcomeK)
+      _ <- startConnectedSynchronizers(connected)
     } yield {
-      if (connected != configs)
+      if (connected =!= configs.toList)
         logger.info(
           s"Successfully re-connected to a subset of synchronizers $connected, failed to connect to ${configs.toSet -- connected.toSet}"
         )
@@ -486,22 +490,25 @@ private[sync] class SynchronizerConnectionsManager(
       connectedSynchronizer: ConnectedSynchronizer,
   )(implicit
       traceContext: TraceContext
-  ): EitherT[Future, SyncServiceError, Unit] =
-    EitherT(connectedSynchronizer.start())
+  ): EitherT[FutureUnlessShutdown, SyncServiceError, Unit] = {
+    val started = EitherT(connectedSynchronizer.start())
       .map(_ =>
         aliasManager.synchronizerIdForAlias(synchronizerAlias).foreach { synchronizerId =>
           connectionListeners.get().foreach(_(Traced(synchronizerId)))
         }
       )
-      .leftMap(error =>
+      .leftMap[SyncServiceError](error =>
         SyncServiceError.SyncServiceStartupError.InitError(synchronizerAlias, error)
       )
-      .onShutdown(
+    EitherT(
+      started.value.transformOnShutdown(
         Left(
           SyncServiceError.SyncServiceStartupError
             .InitError(synchronizerAlias, AbortedDueToShutdownError("Aborted due to shutdown"))
         )
       )
+    )
+  }
 
   /** Connect the sync service to the given synchronizer. This method makes sure there can only be
     * one connection in progress at a time.
@@ -569,38 +576,39 @@ private[sync] class SynchronizerConnectionsManager(
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, SyncServiceError, Option[PhysicalSynchronizerId]] =
     connectQueue.executeEUS(
-      if (keepRetrying && !attemptReconnect.isDefinedAt(synchronizerAlias)) {
-        EitherT.rightT[FutureUnlessShutdown, SyncServiceError](None)
-      } else {
-        performSynchronizerConnectionOrHandshake(
-          synchronizerAlias,
-          connectSynchronizer,
-          skipStatusCheck = false,
-          onboardingTransactions = onboardingTransactions,
-        ).transform {
-          case Left(SyncServiceError.SyncServiceFailedSynchronizerConnection(_, err))
-              if keepRetrying && err.retryable.nonEmpty =>
-            val level = if (initial) logLevelFailureInitialAttempt else Level.INFO
+      implicit executionHandle =>
+        if (keepRetrying && !attemptReconnect.isDefinedAt(synchronizerAlias)) {
+          EitherT.rightT[FutureUnlessShutdown, SyncServiceError](None)
+        } else {
+          performSynchronizerConnectionOrHandshake(
+            synchronizerAlias,
+            connectSynchronizer,
+            skipStatusCheck = false,
+            onboardingTransactions = onboardingTransactions,
+          ).transform {
+            case Left(SyncServiceError.SyncServiceFailedSynchronizerConnection(_, err))
+                if keepRetrying && err.retryable.nonEmpty =>
+              val level = if (initial) logLevelFailureInitialAttempt else Level.INFO
 
-            LoggerUtil.logAtLevel(
-              level,
-              s"Initial connection attempt to $synchronizerAlias failed with ${err.code
-                  .toMsg(err.cause, traceContext.traceId, limit = None)}. Will keep on trying.",
-            )
+              LoggerUtil.logAtLevel(
+                level,
+                s"Initial connection attempt to $synchronizerAlias failed with ${err.code
+                    .toMsg(err.cause, traceContext.traceId, limit = None)}. Will keep on trying.",
+              )
 
-            scheduleReconnectAttempt(
-              clock.now.plus(parameters.sequencerClient.startupConnectionRetryDelay.asJava),
-              ConnectSynchronizer.Connect,
-            )
-            Right(None)
-          case Right(psid) =>
-            resolveReconnectAttempts(synchronizerAlias)
-            Right(Some(psid))
-          case Left(x) =>
-            resolveReconnectAttempts(synchronizerAlias)
-            Left(x)
-        }
-      },
+              scheduleReconnectAttempt(
+                clock.now.plus(parameters.sequencerClient.startupConnectionRetryDelay.asJava),
+                ConnectSynchronizer.Connect,
+              )
+              Right(None)
+            case Right(psid) =>
+              resolveReconnectAttempts(synchronizerAlias)
+              Right(Some(psid))
+            case Left(x) =>
+              resolveReconnectAttempts(synchronizerAlias)
+              Left(x)
+          }
+        },
       s"connect to $synchronizerAlias",
     )
 
@@ -652,7 +660,7 @@ private[sync] class SynchronizerConnectionsManager(
     }
 
     clock
-      .scheduleAtCancelledOnShutdown(
+      .scheduleAt(
         reconnectAttempt,
         s"${getClass.getName}: scheduling reconnection",
         timestamp,
@@ -724,7 +732,8 @@ private[sync] class SynchronizerConnectionsManager(
       skipStatusCheck: Boolean,
       onboardingTransactions: Option[NonEmpty[Seq[GenericSignedTopologyTransaction]]],
   )(implicit
-      traceContext: TraceContext
+      traceContext: TraceContext,
+      executionHandle: connectQueue.ExecutionHandle,
   ): EitherT[FutureUnlessShutdown, SyncServiceError, PhysicalSynchronizerId] =
     connectSynchronizer match {
       case ConnectSynchronizer.HandshakeOnly =>
@@ -766,7 +775,8 @@ private[sync] class SynchronizerConnectionsManager(
       skipStatusCheck: Boolean,
       onboardingTransactions: Option[NonEmpty[Seq[GenericSignedTopologyTransaction]]],
   )(implicit
-      traceContext: TraceContext
+      traceContext: TraceContext,
+      @unused executionHandle: connectQueue.ExecutionHandle,
   ): EitherT[FutureUnlessShutdown, SyncServiceError, PhysicalSynchronizerId] =
     isConnected(synchronizerAlias) match {
       case Some(psid) =>
@@ -931,73 +941,89 @@ private[sync] class SynchronizerConnectionsManager(
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, SyncServiceError, Unit] = {
     val successorPsid = initialPendingOperation.operation.successorPsid
-    logger.info(s"Resuming pending LSU operations for $successorPsid")
-
-    // return the predecessor psid
-    def performTopologyCopy(
-        staticParams: StaticSynchronizerParameters
-    ): EitherT[FutureUnlessShutdown, SyncServiceError, PhysicalSynchronizerId] =
-      for {
-        synchronizerConnectionConfig <- EitherT.fromEither[FutureUnlessShutdown](
-          synchronizerConnectionConfigStore
-            .get(successorPsid)
-            .leftMap(e =>
-              SyncServiceError.SynchronizerRegistration
-                .SuccessorInitializationError(successorPsid, e.message): SyncServiceError
-            )
+    synchronizerConnectionConfigStore.get(successorPsid) match {
+      case Right(config)
+          if config.status.isActive || config.status === SynchronizerConnectionConfigStore.LsuSource =>
+        logger.info(
+          s"Not resuming pending LSU operation for $successorPsid as its status is already ${config.status}; deleting pending operation"
+        )
+        EitherT.right[SyncServiceError](
+          pendingLsuOperationsStore.delete(
+            initialPendingOperation.synchronizer,
+            initialPendingOperation.key,
+            initialPendingOperation.name,
+          )
         )
 
-        predecessor <- EitherT.fromOption[FutureUnlessShutdown](
-          synchronizerConnectionConfig.predecessor,
-          SyncServiceError.SynchronizerRegistration
-            .SuccessorInitializationError(
-              successorPsid,
-              s"No predecessor configured for $successorPsid",
-            ): SyncServiceError,
-        )
+      case _ =>
+        logger.info(s"Resuming pending LSU operations for $successorPsid")
 
-        successorPersistentState <- syncPersistentStateManager
-          .lookupOrCreatePersistentState(successorPsid, staticParams, Some(predecessor))
-          .leftMap[SyncServiceError](err =>
-            SyncServiceError.SynchronizerRegistration
-              .SuccessorInitializationError(successorPsid, err.toString)
-          )
-
-        _ <- SynchronizerRegistryHelpers
-          .copyTopologyStateFromLocalPredecessorIfNeeded(
-            Some(predecessor),
-            successorPersistentState,
-            syncPersistentStateManager,
-            metrics,
-          )
-          .leftMap[SyncServiceError](err =>
-            SyncServiceError.SynchronizerRegistration
-              .SuccessorInitializationError(successorPsid, err.toString)
-          )
-
-      } yield predecessor.psid
-
-    for {
-      staticParamsO <- performLsuHandshakeWithRetries(initialPendingOperation)
-
-      _ <- staticParamsO match {
-        case Some(staticParams) =>
-          logger.info("Preparing to perform topology copy")
+        // return the predecessor psid
+        def performTopologyCopy(
+            staticParams: StaticSynchronizerParameters
+        ): EitherT[FutureUnlessShutdown, SyncServiceError, PhysicalSynchronizerId] =
           for {
-            predecessorPsid <- performTopologyCopy(staticParams)
-            _ <- EitherT.right[SyncServiceError](
-              pendingLsuOperationsStore.delete(
-                predecessorPsid,
-                PendingLsuOperation.operationKey,
-                PendingLsuOperation.operationName,
-              )
+            synchronizerConnectionConfig <- EitherT.fromEither[FutureUnlessShutdown](
+              synchronizerConnectionConfigStore
+                .get(successorPsid)
+                .leftMap(e =>
+                  SyncServiceError.SynchronizerRegistration
+                    .SuccessorInitializationError(successorPsid, e.message): SyncServiceError
+                )
             )
-          } yield ()
 
-        case None => EitherTUtil.unitUS[SyncServiceError]
-      }
+            predecessor <- EitherT.fromOption[FutureUnlessShutdown](
+              synchronizerConnectionConfig.predecessor,
+              SyncServiceError.SynchronizerRegistration
+                .SuccessorInitializationError(
+                  successorPsid,
+                  s"No predecessor configured for $successorPsid",
+                ): SyncServiceError,
+            )
 
-    } yield logger.info(s"Successfully performed pending LSU operation for $successorPsid")
+            successorPersistentState <- syncPersistentStateManager
+              .lookupOrCreatePersistentState(successorPsid, staticParams, Some(predecessor))
+              .leftMap[SyncServiceError](err =>
+                SyncServiceError.SynchronizerRegistration
+                  .SuccessorInitializationError(successorPsid, err.toString)
+              )
+
+            _ <- SynchronizerRegistryHelpers
+              .copyTopologyStateFromLocalPredecessorIfNeeded(
+                Some(predecessor),
+                successorPersistentState,
+                syncPersistentStateManager,
+                metrics,
+              )
+              .leftMap[SyncServiceError](err =>
+                SyncServiceError.SynchronizerRegistration
+                  .SuccessorInitializationError(successorPsid, err.toString)
+              )
+
+          } yield predecessor.psid
+
+        for {
+          staticParamsO <- performLsuHandshakeWithRetries(initialPendingOperation)
+
+          _ <- staticParamsO match {
+            case Some(staticParams) =>
+              logger.info("Preparing to perform topology copy")
+              for {
+                predecessorPsid <- performTopologyCopy(staticParams)
+                _ <- EitherT.right[SyncServiceError](
+                  pendingLsuOperationsStore.delete(
+                    predecessorPsid,
+                    PendingLsuOperation.operationKey,
+                    PendingLsuOperation.operationName,
+                  )
+                )
+              } yield ()
+
+            case None => EitherTUtil.unitUS[SyncServiceError]
+          }
+
+        } yield logger.info(s"Successfully performed pending LSU operation for $successorPsid")
+    }
   }
 
   /** Performs handshake with the successor synchronizer. Retry until the handshake is successful.
@@ -1085,7 +1111,8 @@ private[sync] class SynchronizerConnectionsManager(
       skipStatusCheck: Boolean,
       onboardingTransactions: Option[NonEmpty[Seq[GenericSignedTopologyTransaction]]],
   )(implicit
-      traceContext: TraceContext
+      traceContext: TraceContext,
+      executionHandle: connectQueue.ExecutionHandle,
   ): EitherT[FutureUnlessShutdown, SyncServiceError, PhysicalSynchronizerId] = {
     // returns the synchronizer handle and whether the onboarding transactions were loaded from the
     // pending store (and thus need clearing)
@@ -1351,9 +1378,7 @@ private[sync] class SynchronizerConnectionsManager(
               logger.info(
                 s"Connected to synchronizer and starting synchronisation: $synchronizerAlias"
               )
-              startConnectedSynchronizer(synchronizerAlias, connectedSynchronizer).mapK(
-                FutureUnlessShutdown.outcomeK
-              )
+              startConnectedSynchronizer(synchronizerAlias, connectedSynchronizer)
             } else {
               logger.info(
                 s"Connected to synchronizer: $synchronizerAlias, without starting synchronisation"
@@ -1445,7 +1470,7 @@ private[sync] class SynchronizerConnectionsManager(
       synchronizerAlias: SynchronizerAlias
   )(implicit traceContext: TraceContext): EitherT[FutureUnlessShutdown, SyncServiceError, Unit] =
     connectQueue.executeE(
-      {
+      implicit executionHandle => {
         resolveReconnectAttempts(synchronizerAlias)
         EitherT.fromEither(performSynchronizerDisconnect(synchronizerAlias))
       },
@@ -1472,7 +1497,10 @@ private[sync] class SynchronizerConnectionsManager(
     */
   def performSynchronizerDisconnect(
       synchronizerAlias: SynchronizerAlias
-  )(implicit traceContext: TraceContext): Either[SyncServiceError, Unit] = {
+  )(implicit
+      traceContext: TraceContext,
+      @unused executionHandle: connectQueue.ExecutionHandle,
+  ): Either[SyncServiceError, Unit] = {
     logger.info(show"Disconnecting from $synchronizerAlias")
 
     aliasManager
@@ -1563,12 +1591,14 @@ private[sync] class SynchronizerConnectionsManager(
       )
 
       successorPsid <- EitherT.fromEither[FutureUnlessShutdown](
-        synchronizerSuccessor.psid.parseAsPhysical.leftMap(err =>
-          // Internal error because preconditions of the method have been violated
-          LsuError.Internal.Error(
-            OpaquePhysicalSynchronizerId.unparseablePSIdMessage(synchronizerSuccessor, err)
+        synchronizerSuccessor.psid
+          .parseAsPhysical()
+          .leftMap(err =>
+            // Internal error because preconditions of the method have been violated
+            LsuError.Internal.Error(
+              OpaquePhysicalSynchronizerId.unparseablePSIdMessage(synchronizerSuccessor, err)
+            )
           )
-        )
       )
 
       upgrader = new AutomaticLogicalSynchronizerUpgrade(
@@ -1615,6 +1645,14 @@ private[sync] class SynchronizerConnectionsManager(
       request: LateLsuRequest
   )(implicit traceContext: TraceContext): EitherT[FutureUnlessShutdown, LsuError, Unit] =
     for {
+      // Leftover successor state can hold outdated topology, which the late LSU would then use.
+      leftover <- EitherT.right[LsuError](
+        syncPersistentStateManager.hasStateWithoutConnectionConfig(request.successorPsid)
+      )
+      _ <- EitherTUtil.condUnitET[FutureUnlessShutdown](
+        !leftover,
+        LsuError.LeftoverSuccessorState.Error(request.successorPsid): LsuError,
+      )
       _ <- validateSequencerConnection(
         request.successorConfig,
         request.successorConnectionValidation,
@@ -1718,52 +1756,56 @@ private[sync] class SynchronizerConnectionsManager(
   )(implicit
       traceContext: TraceContext
   ): FutureUnlessShutdown[SyncService.ConnectedSynchronizerResponse] = {
-    def getSnapshot(
+    def connectedSynchronizerInfo(
         synchronizerAlias: SynchronizerAlias,
         synchronizerId: PhysicalSynchronizerId,
-    ): FutureUnlessShutdown[TopologySnapshot] =
-      syncCrypto.ips
-        .forSynchronizer(synchronizerId)
-        .toFutureUS(
-          new Exception(
-            s"Failed retrieving SynchronizerTopologyClient for synchronizer `$synchronizerId` with alias $synchronizerAlias"
+        topologyClient: SynchronizerTopologyClient,
+    ): FutureUnlessShutdown[Option[ConnectedSynchronizerResponse.ConnectedSynchronizer]] =
+      for {
+        topology <- topologyClient.currentSnapshotApproximation
+        // Find the attributes for the party if one is passed in, and if we can find it in topology
+        attributesO <- request.party.flatTraverse(party =>
+          topology
+            .hostedOn(
+              Set(party),
+              participantId = request.participantId.getOrElse(participantId),
+            )
+            .map(_.get(party))
+        )
+      } yield attributesO
+        .map(attributes =>
+          ConnectedSynchronizerResponse.ConnectedSynchronizer(
+            synchronizerAlias,
+            synchronizerId,
+            Some(attributes.permission),
           )
         )
-        .flatMap(_.currentSnapshotApproximation)
+        .orElse(
+          // Return the connected synchronizer without party information only when no party was requested
+          Option.when(request.party.isEmpty) {
+            ConnectedSynchronizerResponse.ConnectedSynchronizer(
+              synchronizerAlias,
+              synchronizerId,
+              None,
+            )
+          }
+        )
 
     val result = readySynchronizers
       // keep only healthy synchronizers
       .collect {
         case (synchronizerAlias, (synchronizerId, submissionReady)) if submissionReady.unwrap =>
-          for {
-            topology <- getSnapshot(synchronizerAlias, synchronizerId)
-            // Find the attributes for the party if one is passed in, and if we can find it in topology
-            attributesO <- request.party.flatTraverse(party =>
-              topology
-                .hostedOn(
-                  Set(party),
-                  participantId = request.participantId.getOrElse(participantId),
-                )
-                .map(_.get(party))
-            )
-          } yield attributesO
-            .map(attributes =>
-              ConnectedSynchronizerResponse.ConnectedSynchronizer(
-                synchronizerAlias,
-                synchronizerId,
-                Some(attributes.permission),
+          syncCrypto.ips.forSynchronizer(synchronizerId) match {
+            case Some(topologyClient) =>
+              connectedSynchronizerInfo(synchronizerAlias, synchronizerId, topologyClient)
+            case None =>
+              // The synchronizer is being disconnected concurrently: its topology client is removed
+              // before the synchronizer itself is removed from the connected synchronizers.
+              logger.debug(
+                s"Skipping synchronizer `$synchronizerId` with alias $synchronizerAlias as it is being disconnected"
               )
-            )
-            .orElse(
-              // Return the connected synchronizer without party information only when no party was requested
-              Option.when(request.party.isEmpty) {
-                ConnectedSynchronizerResponse.ConnectedSynchronizer(
-                  synchronizerAlias,
-                  synchronizerId,
-                  None,
-                )
-              }
-            )
+              FutureUnlessShutdown.pure(None)
+          }
       }.toSeq
 
     FutureUnlessShutdown.sequence(result).map(_.flatten).map(ConnectedSynchronizerResponse.apply)

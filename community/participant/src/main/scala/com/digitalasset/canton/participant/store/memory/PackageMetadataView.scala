@@ -94,15 +94,19 @@ class MutablePackageMetadataViewImpl(
   ): FutureUnlessShutdown[Unit] =
     mutatePackageMetadataExecutionQueue.execute(
       execution = Future {
-        newPackagesMetadata.foreach(other =>
-          packageMetadataRef.updateAndGet {
-            case Some(packageMetadata) => Some(packageMetadata |+| other)
-            case None =>
-              throw CommonErrors.ServiceInternalError
-                .Generic(s"$loggingSubject is not initialized")
-                .asGrpcError
-          }.discard
-        )
+        // Merge all new package metadata into a single combined metadata object before updating the reference,
+        // to ensure the reference is always in a consistent state.
+        newPackagesMetadata
+          .reduceOption(_ |+| _)
+          .foreach { other =>
+            packageMetadataRef.updateAndGet {
+              case Some(packageMetadata) => Some(packageMetadata |+| other)
+              case None =>
+                throw CommonErrors.ServiceInternalError
+                  .Generic(s"$loggingSubject is not initialized")
+                  .asGrpcError
+            }.discard
+          }
       },
       description = s"update $loggingSubject",
     )

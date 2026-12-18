@@ -1,0 +1,51 @@
+// Copyright (c) 2026 Digital Asset (Switzerland) GmbH and/or its affiliates. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package com.digitalasset.daml.lf.data
+package support.crypto
+
+import com.daml.scalautil.Statement.discard
+import org.bouncycastle.jce.provider.BouncyCastleProvider
+import org.slf4j.LoggerFactory
+
+import java.security.{Security, MessageDigest as JMessageDigest}
+
+/*
+ * Use MessageDigest prototypes as a workaround for
+ * https://bugs.openjdk.java.net/browse/JDK-7092821, similar to Guava's
+ * workaround https://github.com/google/guava/issues/1197
+ */
+final class MessageDigestPrototype(val algorithm: String) {
+  Security.addProvider(new BouncyCastleProvider)
+
+  private[this] val logger = LoggerFactory.getLogger(getClass)
+
+  private def createDigest: JMessageDigest = JMessageDigest.getInstance(algorithm)
+
+  private val prototype = createDigest
+
+  private val supportsClone: Boolean =
+    try {
+      discard(prototype.clone())
+      true
+    } catch {
+      case _: CloneNotSupportedException =>
+        logger.warn(
+          s"${prototype.getClass.getName}.clone() is not supported. It might have implications on performance."
+        )
+        false
+    }
+
+  @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf")) // clone() returns Object
+  def newDigest: JMessageDigest =
+    if (supportsClone)
+      prototype.clone().asInstanceOf[JMessageDigest]
+    else
+      createDigest
+}
+
+object MessageDigestPrototype {
+  final val Sha256 = new MessageDigestPrototype("SHA-256")
+
+  final val KecCak256 = new MessageDigestPrototype("KECCAK-256")
+}

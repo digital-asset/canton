@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.protocol
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.crypto.{Hash, HashAlgorithm, HashPurpose}
 import com.digitalasset.canton.ledger.participant.state.Update.TopologyTransactionEffective.AuthorizationEvent.{
   Added,
@@ -20,6 +21,7 @@ import com.digitalasset.canton.protocol.UpdateId
 import com.digitalasset.canton.topology.transaction.*
 import com.digitalasset.canton.topology.transaction.SignedTopologyTransactions.PositiveSignedTopologyTransactions
 import com.digitalasset.canton.topology.{ParticipantId, PhysicalSynchronizerId}
+import com.digitalasset.canton.util.EqInstances.eqLedgerParticipantId
 import com.digitalasset.canton.{LedgerParticipantId, LfPartyId}
 
 private[protocol] object TopologyTransactionDiff {
@@ -62,7 +64,7 @@ private[protocol] object TopologyTransactionDiff {
     }.toSet
     val changed: Set[TopologyEvent] = after.view.collect {
       case ((partyId, participantId), (permission, _))
-          if before.get(partyId -> participantId).exists { case (p, _) => p != permission } =>
+          if before.get(partyId -> participantId).exists { case (p, _) => p =!= permission } =>
         PartyToParticipantAuthorization(partyId, participantId, ChangedTo(permission))
     }.toSet
     val removed: Set[TopologyEvent] = before.view.collect {
@@ -75,14 +77,14 @@ private[protocol] object TopologyTransactionDiff {
     val clearingOnboardingLocalParty = after.exists {
       case ((partyId, participantId), (_, onboardingAfter)) =>
         !onboardingAfter &&
-        participantId == localParticipantId.toLf &&
+        participantId === localParticipantId.toLf &&
         before.get(partyId -> participantId).exists { case (_, onboardingBefore) =>
           onboardingBefore
         }
     }
 
     val revokingLocalParty = before.exists { case ((partyId, participantId), _) =>
-      participantId == localParticipantId.toLf && !after.contains(partyId -> participantId)
+      participantId === localParticipantId.toLf && !after.contains(partyId -> participantId)
     }
 
     val changedSynchronizerParam = extractSynchronizerParameterStateChanges(
@@ -94,7 +96,7 @@ private[protocol] object TopologyTransactionDiff {
       TopologyTransactionDiff(
         allEvents,
         updateId(psid, oldRelevantState, currentRelevantState),
-        onboardingLocalParty = onboarding.exists(_.participant == localParticipantId.toLf),
+        onboardingLocalParty = onboarding.exists(_.participant === localParticipantId.toLf),
         clearingOnboardingLocalParty = clearingOnboardingLocalParty,
         revokingLocalParty = revokingLocalParty,
         genericTopologyEvents = changedSynchronizerParam.toList,
@@ -115,7 +117,7 @@ private[protocol] object TopologyTransactionDiff {
     // this way of checking doesn't work in the general case for all mappings, because store.findEffectiveStateChanges doesn't return
     // topology transactions with operation=REMOVE. For synchronizer parameters we know that they will (or rather should) never be removed,
     // because that would pretty much render the synchronizer in a broken state.
-    if (beforeSynchronizerParams.map(_.mapping) != afterSynchronizerParams.map(_.mapping))
+    if (beforeSynchronizerParams.map(_.mapping) =!= afterSynchronizerParams.map(_.mapping))
       afterSynchronizerParams.map(
         GenericTopologyEvent.SynchronizerParametersState.fromTopologyTransaction
       )

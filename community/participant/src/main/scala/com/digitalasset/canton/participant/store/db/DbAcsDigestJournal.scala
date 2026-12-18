@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.store.db
 
+import cats.syntax.eq.*
 import com.daml.nameof.NameOf.functionFullName
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.data.Offset
@@ -523,14 +524,14 @@ class DbAcsDigestJournal[K](
               s"Replaces offset should point to $precedentOffset but it is empty!"
           )
         case (key, offset, Some(currentReplacesOffset), Some(precedingOffset))
-            if currentReplacesOffset != precedingOffset =>
+            if currentReplacesOffset =!= precedingOffset =>
           ErrorUtil.invalidState(
             s"ReplacesOffset check error for key ${prettyKey(key)} - " +
               s"We cannot have an entry with (offset=$offset, replacesOffset=$currentReplacesOffset) " +
               s"which is not pointing to the preceding offset=$precedingOffset"
           )
         case (key, offset, Some(currentReplacesOffset), Some(precedingOffset))
-            if currentReplacesOffset == precedingOffset && latestPruningOffsetO
+            if currentReplacesOffset === precedingOffset && latestPruningOffsetO
               .exists(_ > offset) =>
           ErrorUtil.invalidState(
             s"ReplacesOffset check error for key ${prettyKey(key)} at offset $offset below the latest pruning offset ${latestPruningOffsetO

@@ -7,6 +7,7 @@ import com.daml.ledger.api.v2.command_completion_service.CompletionStreamRespons
 import com.daml.ledger.api.v2.completion.Completion
 import com.digitalasset.base.error.ErrorsAssertions
 import com.digitalasset.canton.concurrent.DirectExecutionContext.directExecutionContext
+import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.ledger.error.groups.ConsistencyErrors
 import com.digitalasset.canton.ledger.error.{CommonErrors, LedgerApiErrors}
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
@@ -25,7 +26,6 @@ import org.scalatest.concurrent.ScalaFutures
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.{Assertion, Succeeded}
 
-import java.util.Timer
 import scala.annotation.nowarn
 import scala.concurrent.{Future, Promise}
 import scala.util.Try
@@ -427,9 +427,9 @@ class SubmissionTrackerSpec
   }
 
   abstract class SubmissionTrackerFixture extends BaseTest {
-    private val timer = new Timer("test-timer")
+    private val scheduler = CancellableTimeoutSupport.newScheduler("test-timer", loggerFactory)
     def timeoutSupport: CancellableTimeoutSupport =
-      new CancellableTimeoutSupportImpl(timer, loggerFactory)
+      new CancellableTimeoutSupportImpl(scheduler, loggerFactory)
 
     def maxInFlight = 3
 
@@ -495,8 +495,7 @@ class SubmissionTrackerSpec
     run.futureValue shouldBe Succeeded
     // We want to assert this for each test
     streamTracker.pending shouldBe empty
-    // Stop the timer
-    timer.purge()
-    timer.cancel()
+    // Stop the scheduler
+    scheduler.shutdownNow().discard
   }
 }

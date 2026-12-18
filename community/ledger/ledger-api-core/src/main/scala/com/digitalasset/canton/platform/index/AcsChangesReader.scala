@@ -25,14 +25,14 @@ import com.digitalasset.canton.platform.store.dao.events.OffsetRange
 import com.digitalasset.canton.platform.store.dao.events.OrderingUtils.offsetOrdering
 import com.digitalasset.canton.platform.store.dao.{
   DbDispatcher,
-  EventProjectionProperties,
   LedgerDaoUpdateReader,
+  TemplatePartyEventProjectionProperties,
 }
 import com.digitalasset.canton.platform.{
   InternalEventFormat,
   InternalTransactionFormat,
   InternalUpdateFormat,
-  TemplatePartiesFilter,
+  TemplatePartyFilter,
 }
 import com.digitalasset.canton.protocol.LfContractId
 import com.digitalasset.canton.serialization.ProtoConverter
@@ -44,6 +44,7 @@ import com.google.protobuf.timestamp.Timestamp as ProtoTimestamp
 import org.apache.pekko.NotUsed
 import org.apache.pekko.stream.scaladsl.Flow
 
+import scala.annotation.nowarn
 import scala.collection.mutable
 import scala.concurrent.{ExecutionContext, Future}
 
@@ -126,12 +127,12 @@ object AcsChangesReader {
 
   private val wildcardInternalUpdateFormat: InternalUpdateFormat = {
     val wildcardEventFormat = InternalEventFormat(
-      templatePartiesFilter = TemplatePartiesFilter(
+      eventFilter = TemplatePartyFilter(
         relation = Map.empty,
         // None means all parties known to the participant, i.e. a party-wildcard.
         templateWildcardParties = None,
       ),
-      eventProjectionProperties = EventProjectionProperties(
+      eventProjectionProperties = TemplatePartyEventProjectionProperties(
         verbose = false,
         witnessTemplateProjections = Map.empty,
       )(interfaceViewPackageUpgrade =
@@ -245,6 +246,7 @@ object AcsChangesReader {
     }
 
   @VisibleForTesting
+  @nowarn("msg=Marked as deprecated in proto file")
   private[canton] def acsChangeOf(reassignment: Reassignment): AcsChange = {
     val activations =
       mutable.Map.empty[LfContractId, ContractStakeholdersAndReassignmentCounter]

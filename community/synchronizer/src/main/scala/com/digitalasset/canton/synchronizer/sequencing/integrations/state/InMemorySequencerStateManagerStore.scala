@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencing.integrations.state
 
+import cats.syntax.eq.*
 import cats.syntax.functorFilter.*
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.discard.Implicits.DiscardOps
@@ -103,7 +104,7 @@ class InMemorySequencerStateManagerStore(
               inFlightAggregation.rule,
             )
             ErrorUtil.requireArgument(
-              fresh == existing,
+              fresh === existing,
               s"Mismatch with existing in-flight aggregation: existing: $existing, new: $fresh",
             )
           }

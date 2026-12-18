@@ -521,6 +521,17 @@ class PolicyTest extends AsyncFunSpec with BaseTest with HasExecutorService {
         operationName = "backoff-exception-logging-forever-op",
       )(Jitter.none(1.millis))
     )
+
+    testExceptionRepetitionCounting(
+      Backoff(
+        logger,
+        hasSynchronizeWithClosing = flagCloseable,
+        maxRetries = retry.Forever,
+        initialDelay = 1.millis,
+        maxDelay = 1.millis,
+        operationName = "backoff-exception-repetition-op",
+      )(Jitter.none(1.millis))
+    )
   }
 
   trait AlgoCreator {
@@ -1293,6 +1304,64 @@ class PolicyTest extends AsyncFunSpec with BaseTest with HasExecutorService {
             _ shouldBe empty,
           )
       } yield succeed
+    }
+
+  def testExceptionRepetitionCounting(policy: => Policy): Unit =
+    it(
+      "should name the last exception in each retry message and count its consecutive repetitions"
+    ) {
+      implicit val success: Success[Any] = Success.always
+
+      // Both exceptions are of the same error kind, so the full exception is only logged once
+      // ("Detected an error."), when the error kind first appears. The retry messages must still
+      // name the current exception and how many times in a row it has occurred.
+      val retryable = new ExceptionRetryPolicy {
+        override protected def determineExceptionErrorKind(
+            exception: Throwable,
+            logger: TracedLogger,
+        )(implicit tc: TraceContext): ErrorKind = TransientErrorKind()
+      }
+
+      val exceptionA = new RuntimeException("repeated exception A")
+      val exceptionB = new RuntimeException("repeated exception B")
+      val failuresA = 3
+      // Enough failures of B to escalate to WARN, after `complainAfterRetries`.
+      val failuresB = RetryWithDelay.complainAfterRetries
+      val attempts = new AtomicInteger(0)
+
+      def run(): Future[Int] = {
+        val attempt = attempts.incrementAndGet()
+        if (attempt <= failuresA) Future.failed(exceptionA)
+        else if (attempt <= failuresA + failuresB) Future.failed(exceptionB)
+        else Future.successful(attempt)
+      }
+
+      def lastException(exception: Throwable, count: Int): String =
+        if (count == 1) s"Last exception: $exception"
+        else s"Last exception ($count times in a row): $exception"
+
+      loggerFactory.assertLogsSeq(SuppressionRule.LevelAndAbove(Level.INFO))(
+        policy[Future, Int](run(), retryable).map(_ shouldBe failuresA + failuresB + 1),
+        entries => {
+          entries.count(_.message.startsWith("Detected an error")) shouldBe 1
+
+          val retryEntries = entries.filter(_.message.contains("has failed with an exception"))
+          val expectedSuffixes =
+            (1 to failuresA).map(lastException(exceptionA, _)) ++
+              (1 to failuresB).map(lastException(exceptionB, _))
+          // Compare from "Last exception" onwards, or the whole message if it's missing.
+          retryEntries.map { e =>
+            val start = e.message.indexOf("Last exception")
+            if (start >= 0) e.message.substring(start) else e.message
+          } shouldBe expectedSuffixes
+
+          // The first warning after escalating to WARN carries the full exception, the others don't.
+          val withThrowable = retryEntries.zipWithIndex.collect {
+            case (entry, index) if entry.throwable.isDefined => (index, entry.level)
+          }
+          withThrowable shouldBe Seq(RetryWithDelay.complainAfterRetries -> Level.WARN)
+        },
+      )
     }
 
 }

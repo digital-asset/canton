@@ -4,6 +4,7 @@
 package com.digitalasset.canton.protocol
 
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.checked
 import com.digitalasset.canton.config.CantonRequireTypes.String255
 import com.digitalasset.canton.crypto.*
@@ -122,7 +123,7 @@ sealed abstract class CantonContractIdV1Version(
     override protected val comparisonKey: Int
 ) extends CantonContractIdVersion {
   require(
-    versionPrefixBytes.length == CantonContractIdVersion.versionPrefixBytesSize,
+    versionPrefixBytes.length === CantonContractIdVersion.versionPrefixBytesSize,
     s"Version prefix of size ${versionPrefixBytes.length} should have size ${CantonContractIdVersion.versionPrefixBytesSize}",
   )
 

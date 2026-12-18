@@ -3,6 +3,8 @@
 
 package com.digitalasset.canton.participant.commitment
 
+import cats.Eq
+import cats.syntax.eq.*
 import cats.syntax.functor.*
 import cats.syntax.parallel.*
 import cats.syntax.traverse.*
@@ -231,7 +233,7 @@ class InMemoryDigestAccumulator(
       // Identify whether we have added the accumulator to the digests (and so we are responsible for initializing it)
       // or whether it has already been there.
       val accumulator = current.accumulator
-      val added = current.usageCounter == 1 && !accumulator.isInitialized
+      val added = current.usageCounter === 1 && !accumulator.isInitialized
       if (added) metrics.runningDigestProcessor.loadedDigests.inc()
       Either.cond(
         added,
@@ -281,7 +283,7 @@ class InMemoryDigestAccumulator(
               }
               accumulator.initializeAccumulator(
                 rawDigest,
-                if (tracingMode == AcsDigestTracingMode.Full) acsDigest.trace else None,
+                if (tracingMode === AcsDigestTracingMode.Full) acsDigest.trace else None,
                 prettyIdentifier(identifier),
               )
             }
@@ -343,7 +345,7 @@ class InMemoryDigestAccumulator(
   ): ComputedDigestChanges = {
     val deltas = DigestOps.computeDeltas(
       contractChangeBatch,
-      traceChanges = tracingMode != AcsDigestTracingMode.Disabled,
+      traceChanges = tracingMode =!= AcsDigestTracingMode.Disabled,
     )
 
     deltas.map {
@@ -487,7 +489,7 @@ class InMemoryDigestAccumulator(
       input: ApplyDigestChangesInput,
   ): NonEmpty[Seq[DigestUpdateContext[UpdatedAccumulators]]] = {
     implicit val traceContext: TraceContext = input.traceContext
-    ErrorUtil.requireState(acc.sizeIs == 1, "Aggregation function called on full accumulator")
+    ErrorUtil.requireState(acc.size === 1, "Aggregation function called on full accumulator")
     val accState = acc.head1.value.getOption
       .flatMap(_._2)
       .getOrElse(
@@ -594,7 +596,7 @@ class InMemoryDigestAccumulator(
             val decremented = cad.decrementUsage(prettyIdentifier(identifier), multiplicity)
             // Immediately evict if the usage counter reaches zero.
             // Could instead enlist the entry in an LRU-style eviction list to keep it around for a bit
-            if (decremented.usageCounter == 0) None else Some(decremented)
+            if (decremented.usageCounter === 0) None else Some(decremented)
           case None =>
             throw new IllegalStateException(
               s"Attempted to deregister an identifier that is not present: ${prettyIdentifier(identifier)}"
@@ -746,7 +748,7 @@ object InMemoryDigestAccumulator {
     @SuppressWarnings(Array("org.wartremover.warts.Var"))
     private[this] var currentTimepointInternal: Timepoint = initialTimepoint
 
-    def isInitialized: Boolean = state.get == AccumulatingDigestState.Loaded
+    def isInitialized: Boolean = state.get === AccumulatingDigestState.Loaded
 
     def awaitInitialization: FutureUnlessShutdown[AccumulatingDigest] = state.get match {
       case AccumulatingDigestState.Loading(promise) => FutureUnlessShutdown(promise.future)
@@ -899,6 +901,8 @@ object InMemoryDigestAccumulator {
   private sealed trait AccumulatingDigestState extends Product with Serializable
 
   private object AccumulatingDigestState {
+
+    implicit val eqAccumulatingDigestState: Eq[AccumulatingDigestState] = Eq.fromUniversalEquals
 
     /** The digest is being loaded from the store
       * @param initializationPromise

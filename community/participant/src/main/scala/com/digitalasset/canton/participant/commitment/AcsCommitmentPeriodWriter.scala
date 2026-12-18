@@ -76,8 +76,9 @@ class AcsCommitmentPeriodWriter(
                   val hashedDigest = Digest.hashDigest(rawDigest).getCryptographicEvidence
                   AcsCommitmentPeriodStore.CommitmentMatchPeriod.outstanding(
                     participant = acsDigestUpdate.digestUpdate.key,
-                    fromExclusive = acsDigestUpdate.digestUpdate.timestamp.immediatePredecessor
-                      .max(reconciliationWatermark),
+                    // without a predecessor (at `MinValue`), the watermark is the lower bound
+                    fromExclusive = acsDigestUpdate.digestUpdate.timestamp.safeImmediatePredecessor
+                      .fold(_ => reconciliationWatermark, _.max(reconciliationWatermark)),
                     toInclusive = atInclusive,
                     hashedDigest = hashedDigest,
                   )

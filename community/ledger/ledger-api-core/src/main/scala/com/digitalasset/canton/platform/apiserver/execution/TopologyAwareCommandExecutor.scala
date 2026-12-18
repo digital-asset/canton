@@ -8,7 +8,7 @@ import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.*
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.ledger.api.Commands
-import com.digitalasset.canton.ledger.api.PackageReference.*
+import com.digitalasset.canton.ledger.api.PackageReference.PackageReferenceOps
 import com.digitalasset.canton.ledger.participant.state.{RoutingSynchronizerState, SyncService}
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*

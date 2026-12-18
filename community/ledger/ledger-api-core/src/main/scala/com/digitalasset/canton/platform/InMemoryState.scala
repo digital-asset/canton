@@ -23,7 +23,7 @@ import com.digitalasset.canton.platform.store.cache.{
   MutableLedgerEndCache,
   OffsetCheckpointCache,
 }
-import com.digitalasset.canton.platform.store.interning.StringInterningView
+import com.digitalasset.canton.platform.store.interning.UpdatingStringInterning
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.daml.lf.data.Ref
 import io.opentelemetry.api.trace.Tracer
@@ -41,7 +41,7 @@ class InMemoryState(
     val offsetCheckpointCache: OffsetCheckpointCache,
     val achsStateCache: AchsStateCache,
     val inMemoryFanoutBuffer: InMemoryFanoutBuffer,
-    val stringInterningView: StringInterningView,
+    val stringInterning: UpdatingStringInterning,
     val dispatcherState: DispatcherState,
     val transactionSubmissionTracker: SubmissionTracker,
     val reassignmentSubmissionTracker: SubmissionTracker,
@@ -127,6 +127,7 @@ object InMemoryState {
       bufferedStreamsPageSize: Int,
       maxContractStateCacheSize: Long,
       maxContractKeyStateCacheSize: Long,
+      invalidateContractStateCacheOnArchivalWriteBack: Boolean,
       maxTransactionsInMemoryFanOutBufferSize: Int,
       maxCommandsInFlight: Int,
       metrics: LedgerApiServerMetrics,
@@ -135,7 +136,7 @@ object InMemoryState {
       loggerFactory: NamedLoggerFactory,
   )(
       mutableLedgerEndCache: MutableLedgerEndCache,
-      stringInterningView: StringInterningView,
+      stringInterning: UpdatingStringInterning,
   )(implicit
       traceContext: TraceContext,
       scheduler: ScheduledExecutorService,
@@ -172,6 +173,7 @@ object InMemoryState {
         initialLedgerEnd.map(_.lastEventSeqId).getOrElse(0L),
         maxContractStateCacheSize,
         maxContractKeyStateCacheSize,
+        invalidateContractStateCacheOnArchivalWriteBack,
         metrics,
         loggerFactory,
       )(executionContext),
@@ -182,7 +184,7 @@ object InMemoryState {
         maxBufferedChunkSize = bufferedStreamsPageSize,
         loggerFactory = loggerFactory,
       ),
-      stringInterningView = stringInterningView,
+      stringInterning = stringInterning,
       transactionSubmissionTracker = transactionSubmissionTracker,
       reassignmentSubmissionTracker = reassignmentSubmissionTracker,
       partyAllocationTracker = partyAllocationTracker,

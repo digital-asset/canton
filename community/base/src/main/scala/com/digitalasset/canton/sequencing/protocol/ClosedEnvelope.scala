@@ -4,6 +4,8 @@
 package com.digitalasset.canton.sequencing.protocol
 
 import cats.data.EitherT
+import cats.syntax.eq.*
+import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
 import com.digitalasset.canton.crypto.*
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.protocol.SynchronizerLimits
@@ -23,6 +25,11 @@ trait ClosedEnvelope extends Envelope[ByteString] {
 
   /** The semantic meaning of the bytes is different between the implementations */
   def bytes: ByteString
+
+  /** The declared size of the serialized view trees if the content is an
+    * [[com.digitalasset.canton.protocol.messages.EncryptedViewMessage]], and unspecified otherwise.
+    */
+  def decompressedSize: NonNegativeInt
 
   def toOpenEnvelope(
       hashOps: HashOps,
@@ -46,6 +53,21 @@ trait ClosedEnvelope extends Envelope[ByteString] {
 }
 
 object ClosedEnvelope {
+
+  /** Checks that the protocol version declares decompressed sizes if `decompressedSize` is not 0.
+    */
+  private[protocol] def checkDecompressedSize(
+      decompressedSize: NonNegativeInt,
+      pvv: ProtocolVersionValidation,
+  ): Either[String, Unit] =
+    pvv match {
+      case ProtocolVersionValidation.PV(pv)
+          if pv < ProtocolVersion.declaredViewDecompressedSize && decompressedSize =!= NonNegativeInt.zero =>
+        Left(
+          s"Protocol version $pv does not declare decompressed sizes, but the envelope declares ${decompressedSize.unwrap} bytes."
+        )
+      case _ => Right(())
+    }
 
   @VisibleForTesting
   val recipientsLens: Optional[ClosedEnvelope, Recipients] =

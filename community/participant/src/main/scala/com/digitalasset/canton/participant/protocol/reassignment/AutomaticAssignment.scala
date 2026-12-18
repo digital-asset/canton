@@ -6,6 +6,7 @@ package com.digitalasset.canton.participant.protocol.reassignment
 import cats.data.*
 import cats.syntax.bifunctor.*
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.functor.*
 import cats.syntax.traverse.*
 import com.digitalasset.canton.config.{
@@ -18,7 +19,12 @@ import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.error.CantonBaseError.isStatusErrorCode
 import com.digitalasset.canton.error.MediatorError
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
-import com.digitalasset.canton.lifecycle.{FlagCloseable, FutureUnlessShutdown, HasCloseContext}
+import com.digitalasset.canton.lifecycle.{
+  CloseContext,
+  FlagCloseable,
+  FutureUnlessShutdown,
+  HasCloseContext,
+}
 import com.digitalasset.canton.logging.{ErrorLoggingContext, TracedLogger}
 import com.digitalasset.canton.participant.protocol.reassignment.AssignmentValidation.NoReassignmentData
 import com.digitalasset.canton.participant.protocol.reassignment.ReassignmentProcessingSteps.*
@@ -74,6 +80,7 @@ private[participant] object AutomaticAssignment {
       unassignmentTs: CantonTimestamp,
       reassignmentsConfig: ReassignmentsConfig,
       clock: Clock,
+      targetCloseContext: Target[CloseContext],
   )(implicit
       ec: ExecutionContext,
       elc: ErrorLoggingContext,
@@ -105,12 +112,12 @@ private[participant] object AutomaticAssignment {
               submissionId = Some(LedgerSubmissionId.assertFromString(UUID.randomUUID().toString)),
               userId,
               workflowId = None,
+              origin = ReassignmentOrigin.AutomaticAssignment,
             ),
             id,
             targetTopology,
             SubmissionAccounting.participantAdmin(participantId.adminParty.toLf),
           )
-          .mapK(FutureUnlessShutdown.outcomeK)
         completionF <- EitherT.fromEither[FutureUnlessShutdown](submissionResult match {
           case AssignmentProcessingSteps.AssignmentSubmitted(completionF) => Right(completionF)
           case notSubmitted =>
@@ -118,7 +125,7 @@ private[participant] object AutomaticAssignment {
         })
         status <- EitherT.right(completionF).mapK(FutureUnlessShutdown.outcomeK)
         _ <- EitherTUtil.condUnitET[FutureUnlessShutdown](
-          status.code == Code.OK_VALUE,
+          status.code === Code.OK_VALUE,
           AssignmentFailed(status): ReassignmentProcessorError,
         )
       } yield ()
@@ -135,7 +142,7 @@ private[participant] object AutomaticAssignment {
     def performAutoAssignmentRepeatedly
         : EitherT[FutureUnlessShutdown, ReassignmentProcessorError, Unit] = {
       // SUBMISSION_ALREADY_IN_FLIGHT is retried: the entry of an earlier attempt is deleted only once its completion is indexed
-      // TODO(#15875): Wait for the completion of the earlier attempt on the Ledger API before retrying
+      // TODO(#38855): Wait for the completion of the earlier attempt on the Ledger API before retrying
       implicit val StopRetry: Success[Either[ReassignmentProcessorError, Unit]] = Success {
         case Left(e: AssignmentFailed) => !isStatusErrorCode(MediatorError.Timeout, e.status)
         case Left(_: ReassignmentSubmissionErrors.SubmissionAlreadyInFlight) => false
@@ -176,10 +183,10 @@ private[participant] object AutomaticAssignment {
                   Either.unit
                 // Filter out the case that the participant has disconnected from the target synchronizer in the meantime.
                 case UnknownPhysicalSynchronizer(synchronizer, _)
-                    if synchronizer == targetSynchronizer.unwrap =>
+                    if synchronizer === targetSynchronizer.unwrap =>
                   Either.unit
                 case SynchronizerNotReady(synchronizer, _)
-                    if synchronizer == targetSynchronizer.unwrap =>
+                    if synchronizer === targetSynchronizer.unwrap =>
                   Either.unit
                 // Filter out the case that the target synchronizer is closing right now
                 case other => Left(other)
@@ -267,7 +274,11 @@ private[participant] object AutomaticAssignment {
                 s"Scheduling automatic assignment of $id at $submissionTime ($delay after the unassignment at $unassignmentTs)"
               )
               EitherT.right[ReassignmentProcessorError](
-                clock.scheduleAt(_ => (), s"automatic assignment of $id", submissionTime)
+                clock.scheduleAt(
+                  _ => (),
+                  s"automatic assignment of $id",
+                  submissionTime,
+                )(ec, targetCloseContext.unwrap)
               )
             },
           )

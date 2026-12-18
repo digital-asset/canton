@@ -4,6 +4,7 @@
 package com.digitalasset.canton.crypto
 
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.logging.pretty.{
   Pretty,
@@ -174,7 +175,7 @@ final class MerkleHashTree private (
       val (_, steps) =
         levels.forgetNE.dropRight(1).zipWithIndex.foldLeft((index, List.empty[(Int, Hash)])) {
           case ((position, steps), (level, height)) =>
-            if (height == 0 && position >= pairedHashes)
+            if (height === 0 && position >= pairedHashes)
               (position - pairedHashes / 2, steps)
             else (position >> 1, (position & 1, level(position ^ 1)) :: steps)
         }
@@ -233,7 +234,7 @@ object MerkleHashTree extends PrettyPrintingCompanion[MerkleHashTree] {
   def rootFromPath(hash: Hash, path: InclusionPath): Hash =
     // Bit `t` of the index gives the side of the node next to the sibling at position `t`
     path.siblings.zipWithIndex.foldLeft(hash) { case (node, (sibling, t)) =>
-      if (((path.index >> t) & 1) == 0) innerNode(node, sibling)
+      if (((path.index >> t) & 1) === 0) innerNode(node, sibling)
       else innerNode(sibling, node)
     }
 
@@ -263,10 +264,10 @@ object MerkleHashTree extends PrettyPrintingCompanion[MerkleHashTree] {
         level: NonEmpty[IndexedSeq[Hash]],
         lowerLevels: List[NonEmpty[IndexedSeq[Hash]]],
     ): NonEmpty[Seq[NonEmpty[IndexedSeq[Hash]]]] =
-      if (level.sizeIs == 1) NonEmpty.mk(Seq, level, lowerLevels*).reverse
+      if (level.sizeCompare(1) === 0) NonEmpty.mk(Seq, level, lowerLevels*).reverse
       else go(pairAll(level), level :: lowerLevels)
 
-    if (leaves.sizeIs == 1) NonEmpty(Seq, leaves)
+    if (leaves.sizeCompare(1) === 0) NonEmpty(Seq, leaves)
     else go(pairLowestLevel(leaves), List(leaves))
   }
 
@@ -274,7 +275,7 @@ object MerkleHashTree extends PrettyPrintingCompanion[MerkleHashTree] {
     * 2^(d-1))` for `d = ceil(log2(n))`, so that the next level has `2^(d-1)` nodes
     */
   private def pairedOnLowestLevel(n: Int): Int =
-    if (n == 1) 0 else 2 * (n - Integer.highestOneBit(n - 1))
+    if (n === 1) 0 else 2 * (n - Integer.highestOneBit(n - 1))
 
   /** Pairs the first [[pairedOnLowestLevel]] leaves from left to right, and moves the other leaves
     * up unchanged

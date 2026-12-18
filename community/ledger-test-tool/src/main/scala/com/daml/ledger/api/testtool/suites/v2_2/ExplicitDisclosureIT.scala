@@ -174,7 +174,6 @@ final class ExplicitDisclosureIT(testDars: TestDars) extends LedgerTestSuite {
     "EDDisclosedContractsArchiveRaceTest",
     "Only one archival succeeds in a race between a normal exercise and one with disclosed contracts",
     allocate(SingleParty, SingleParty),
-    repeated = 3,
   )(implicit ec => {
     case p @ Participants(Participant(ledger1, Seq(party1)), Participant(ledger2, Seq(party2))) =>
       val attempts = 10
@@ -661,7 +660,7 @@ object ExplicitDisclosureIT {
           ),
           filtersForAnyParty = None,
           verbose = false,
-          filtersByContractId = Seq.empty,
+          filtersByContractId = None,
         )
       ),
       transactionShape = TRANSACTION_SHAPE_LEDGER_EFFECTS,

@@ -3,6 +3,7 @@
 
 package com.daml.grpc.test
 
+import com.digitalasset.canton.util.Mutex
 import io.grpc.stub.StreamObserver
 
 import scala.concurrent.{Future, Promise}
@@ -15,10 +16,11 @@ private[test] final class FiniteStreamObserver[A] extends StreamObserver[A] {
 
   private[this] val promise = Promise[Vector[A]]()
   private[this] val items = Vector.newBuilder[A]
+  private val lock: Mutex = new Mutex
 
   val result: Future[Vector[A]] = promise.future
 
-  override def onNext(value: A): Unit = items.synchronized {
+  override def onNext(value: A): Unit = lock.exclusive {
     val _ = items += value
   }
 
@@ -26,7 +28,7 @@ private[test] final class FiniteStreamObserver[A] extends StreamObserver[A] {
     val _ = promise.tryFailure(t)
   }
 
-  override def onCompleted(): Unit = items.synchronized {
+  override def onCompleted(): Unit = lock.exclusive {
     val _ = promise.trySuccess(items.result())
   }
 

@@ -8,7 +8,10 @@ import cats.syntax.functorFilter.*
 import cats.syntax.traverse.*
 import com.daml.nameof.NameOf.functionFullName
 import com.digitalasset.base.error.RpcError
-import com.digitalasset.canton.admin.api.client.commands.TopologyAdminCommands.Write.GenerateTransactions
+import com.digitalasset.canton.admin.api.client.commands.TopologyAdminCommands.Write.{
+  GenerateAndSignTransactions,
+  GenerateTransactions,
+}
 import com.digitalasset.canton.admin.api.client.commands.{GrpcAdminCommand, TopologyAdminCommands}
 import com.digitalasset.canton.admin.api.client.data.topology.*
 import com.digitalasset.canton.admin.api.client.data.{
@@ -42,8 +45,9 @@ import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.error.CantonError
 import com.digitalasset.canton.grpc.{ByteStringStreamObserver, OutputFileStreamObserver}
+import com.digitalasset.canton.lifecycle.{CloseContext, FlagCloseable, RunOnClosing}
 import com.digitalasset.canton.logging.NamedLoggerFactory
-import com.digitalasset.canton.protocol.TopologyLimits
+import com.digitalasset.canton.protocol.TopologyLimitsView
 import com.digitalasset.canton.topology.*
 import com.digitalasset.canton.topology.admin.grpc.{BaseQuery, BaseWriteRequest, TopologyStoreId}
 import com.digitalasset.canton.topology.admin.v30.{
@@ -84,7 +88,6 @@ import scala.collection.immutable.SeqMap
 import scala.concurrent.{ExecutionContext, Future}
 import scala.math.Ordering.Implicits.infixOrderingOps
 import scala.reflect.ClassTag
-import scala.util.control.NoStackTrace
 
 class TopologyAdministrationGroup(
     protected val instance: InstanceReference,
@@ -197,7 +200,7 @@ class TopologyAdministrationGroup(
           SignedTopologyTransaction
             .fromByteString(
               ProtocolVersionValidation.AlwaysValidation,
-              TopologyTransactionDeserializationContext(TopologyLimits.default),
+              TopologyTransactionDeserializationContext(TopologyLimitsView.default),
               bytes,
             )
             .leftMap(_.message)
@@ -519,22 +522,17 @@ class TopologyAdministrationGroup(
         )
       }
 
-    @Help.Summary("Loads topology transactions from a file into the specified topology store")
+    @Help.Summary("Reads a signed topology transaction from a file without loading it anywhere")
     @Help.Description(
       """The file must contain data serialized by SignedTopologyTransaction. If `password` is
         |set, the file must contain it encrypted with the password, as written by
-        |`export_single_to_file`. The console decrypts it."""
+        |`export_single_to_file`. The console decrypts it. The signatures are not verified."""
     )
-    def load_single_from_file(
+    def read_single_from_file(
         file: String,
-        store: TopologyStoreId,
-        forceFlags: ForceFlags = ForceFlags.none,
-        synchronize: Option[NonNegativeDuration] = Some(
-          consoleEnvironment.commandTimeouts.unbounded
-        ),
         password: Option[String] = None,
-    ): Unit = {
-      val context = TopologyTransactionDeserializationContext(TopologyLimits.default)
+    ): GenericSignedTopologyTransaction = {
+      val context = TopologyTransactionDeserializationContext(TopologyLimitsView.default)
       val transactionE = password match {
         case Some(password) =>
           for {
@@ -552,12 +550,29 @@ class TopologyAdministrationGroup(
             .readFromTrustedFile(context, file)
             .leftMap(err => s"$err. If the file is password-encrypted, pass `password`.")
       }
-      val transaction = transactionE.valueOr { err =>
+      transactionE.valueOr { err =>
         consoleEnvironment.run(
           CommandErrors.GenericCommandError(s"Unable to read from `$file`: $err")
         )
       }
+    }
 
+    @Help.Summary("Loads topology transactions from a file into the specified topology store")
+    @Help.Description(
+      """The file must contain data serialized by SignedTopologyTransaction. If `password` is
+        |set, the file must contain it encrypted with the password, as written by
+        |`export_single_to_file`. The console decrypts it."""
+    )
+    def load_single_from_file(
+        file: String,
+        store: TopologyStoreId,
+        forceFlags: ForceFlags = ForceFlags.none,
+        synchronize: Option[NonNegativeDuration] = Some(
+          consoleEnvironment.commandTimeouts.unbounded
+        ),
+        password: Option[String] = None,
+    ): Unit = {
+      val transaction = read_single_from_file(file, password)
       consoleEnvironment.run {
         adminCommand(
           TopologyAdminCommands.Write
@@ -612,7 +627,7 @@ class TopologyAdministrationGroup(
       val transactions = files.map { file =>
         SignedTopologyTransaction
           .readFromTrustedFile(
-            TopologyTransactionDeserializationContext(TopologyLimits.default),
+            TopologyTransactionDeserializationContext(TopologyLimitsView.default),
             file,
           )
           .valueOr { err =>
@@ -642,7 +657,7 @@ class TopologyAdministrationGroup(
     ): Unit = {
       val transactions = SignedTopologyTransactions
         .readFromTrustedFile(
-          TopologyTransactionDeserializationContext(TopologyLimits.default),
+          TopologyTransactionDeserializationContext(TopologyLimitsView.default),
           file,
         )
         .valueOr { err =>
@@ -659,8 +674,24 @@ class TopologyAdministrationGroup(
       }
     }
 
+    @Help.Summary("Generate transactions")
+    @Help.Description(
+      """This commands generates topology transactions without signing
+        | and submitting them to the synchronizer.
+        |
+        |For participants, the command also works offline
+        | (when the participant is not connected to the synchronizer),
+        | but only if the `store` parameter is specified (per request, not per proposal)
+        |
+        |Parameters:
+        |- proposals: transaction proposals for which to generate topology transactions.
+        |- store: topology store, for which the topology manager will be used. When
+        |  specified, the stores of each proposal have to be the same value as this store.
+        |"""
+    )
     def generate(
-        proposals: Seq[GenerateTransactions.Proposal]
+        proposals: Seq[GenerateTransactions.Proposal],
+        store: Option[TopologyStoreId] = None,
     ): Seq[TopologyTransaction[TopologyChangeOp, TopologyMapping]] = {
       val nodeStatus = instance.health.status
 
@@ -673,22 +704,88 @@ class TopologyAdministrationGroup(
                 clientVersion = Some(ReleaseVersion.current)
               ),
               serverVersion = nodeStatus.releaseVersion,
+              store = store,
             )
         )
       }
     }
 
+    @Help.Summary("Sign transactions")
+    @Help.Description(
+      """This commands signs previously generated topology transactions
+        |  without submitting them to the synchronizer.
+        |
+        |For participants, the command also works offline
+        | (when the participant is not connected to the synchronizer).
+        |
+        |Parameters:
+        |- transactions: previously signed transactions.
+        |- store: topology store, for which the topology manager will be used.
+        |- signedBy: fingerprints of the keys signing the authorization.
+        |- forceFlags: force specific changes even if dangerous.
+        |- unsignedTransactions: unsigned transactions. After signing, they will be
+        |  combined with `transactions` and returned together in the response.
+        |"""
+    )
     def sign(
         transactions: Seq[GenericSignedTopologyTransaction],
         store: TopologyStoreId,
         signedBy: Seq[Fingerprint] = Seq.empty,
         forceFlags: ForceFlags = ForceFlags.none,
+        unsignedTransactions: Seq[TopologyTransaction[TopologyChangeOp, TopologyMapping]] =
+          Seq.empty,
     ): Seq[GenericSignedTopologyTransaction] =
       consoleEnvironment.run {
         adminCommand(
-          TopologyAdminCommands.Write.SignTransactions(transactions, store, signedBy, forceFlags)
+          TopologyAdminCommands.Write.SignTransactions(
+            signedTransactions = transactions,
+            unsignedTransactions = unsignedTransactions,
+            store = store,
+            signedBy = signedBy,
+            forceFlags = forceFlags,
+          )
         )
       }
+
+    @Help.Summary("Generate and sign transactions")
+    @Help.Description(
+      """This commands generates and signs topology transactions
+        | without submitting them to the synchronizer.
+        |
+        |For participants, the command also works offline
+        | (when the participant is not connected to the synchronizer).
+        |
+        |Parameters:
+        |- proposals: transaction proposals for which to generate topology transactions.
+        |- store: topology store, for which the topology manager will be used.
+        |- signedBy: fingerprints of the keys signing the authorization.
+        |- forceFlags: Force specific changes even if dangerous
+        |"""
+    )
+    def generate_and_sign(
+        proposals: Seq[GenerateAndSignTransactions.Proposal],
+        store: TopologyStoreId,
+        signedBy: Seq[Fingerprint] = Seq.empty,
+        forceFlags: ForceFlags = ForceFlags.none,
+    ): Seq[GenericSignedTopologyTransaction] = {
+      val nodeStatus = instance.health.status
+
+      consoleEnvironment.run {
+        adminCommand(
+          TopologyAdminCommands.Write
+            .GenerateAndSignTransactions(
+              proposals = proposals,
+              baseRequest = BaseWriteRequest(
+                clientVersion = Some(ReleaseVersion.current)
+              ),
+              serverVersion = nodeStatus.releaseVersion,
+              store = store,
+              signedBy = signedBy,
+              forceFlags = forceFlags,
+            )
+        )
+      }
+    }
 
     @Help.Summary("Authorize a transaction by its hash")
     def authorize(
@@ -2939,6 +3036,64 @@ class TopologyAdministrationGroup(
       runAdminCommand(cmd)
     }
 
+    @Help.Summary("Revokes the synchronizer trust certificate of a participant")
+    @Help.Description(
+      """Synchronizer operators and the participant operator may use this command to revoke a
+        |participant's permissions on a synchronizer.
+        |
+        |Parameters:
+        |- synchronizerId: The target synchronizer.
+        |- participantId: The participant whose synchronizer trust certificate should be revoked.
+        |- mustFullyAuthorize: When set to true, the proposal's previously received signatures and
+        |  the signature of this node must be sufficient to fully authorize the topology
+        |  transaction. If this is not the case, the request fails.
+        |  When set to false, the proposal retains the proposal status until enough signatures are
+        |  accumulated to satisfy the mapping's authorization requirements.
+        |- store:
+        |  - "Authorized": The topology transaction will be stored in the node's authorized store
+        |  and automatically propagated to connected synchronizers, if applicable.
+        |  - "<synchronizer id>": The topology transaction will be directly submitted to the
+        |  specified synchronizer without storing it locally first. This also means it will _not_
+        |  be synchronized to other synchronizers automatically.
+        """
+    )
+    def revoke(
+        synchronizerId: SynchronizerId,
+        participantId: ParticipantId,
+        synchronize: Option[NonNegativeDuration] = Some(
+          consoleEnvironment.commandTimeouts.bounded
+        ),
+        mustFullyAuthorize: Boolean = false,
+        store: Option[TopologyStoreId] = None,
+    ): SignedTopologyTransaction[TopologyChangeOp, SynchronizerTrustCertificate] =
+      list(
+        store = store,
+        filterUid = participantId.filterString,
+      ) match {
+        case Seq() =>
+          consoleEnvironment.raiseError(
+            s"No SynchronizerTrustCertificate found for participant $participantId."
+          )
+        case Seq(result) =>
+          val item = result.item
+          propose(
+            item.participantId,
+            item.synchronizerId,
+            synchronize,
+            store = store,
+            serial = Some(
+              result.context.serial.increment.getOrElse(
+                consoleEnvironment.raiseError("SynchronizerTrustCertificate max serial reached")
+              )
+            ),
+            mustFullyAuthorize = mustFullyAuthorize,
+            change = TopologyChangeOp.Remove,
+          )
+        case _ =>
+          consoleEnvironment.raiseError(
+            s"Found more than one SynchronizerTrustCertificate for participant $participantId on synchronizer $synchronizerId"
+          )
+      }
   }
 
   @Help.Summary("Inspect participant synchronizer permissions")
@@ -3047,9 +3202,9 @@ class TopologyAdministrationGroup(
         filterUid = participantId.filterString,
       ) match {
         case Seq() =>
-          throw new IllegalStateException(
+          consoleEnvironment.raiseError(
             s"No ParticipantSynchronizerPermission found for participant $participantId."
-          ) with NoStackTrace
+          )
         case Seq(result) =>
           val item = result.item
           propose(
@@ -3071,9 +3226,9 @@ class TopologyAdministrationGroup(
             change = TopologyChangeOp.Remove,
           )
         case _ =>
-          throw new IllegalStateException(
+          consoleEnvironment.raiseError(
             s"Found more than one ParticipantSynchronizerPermission for participant $participantId on synchronizer $synchronizerId"
-          ) with NoStackTrace
+          )
       }
 
     def list(
@@ -3245,9 +3400,9 @@ class TopologyAdministrationGroup(
 
       val duplicatePackageIds = adds.map(_.packageId).intersect(removes)
       if (duplicatePackageIds.nonEmpty) {
-        throw new IllegalArgumentException(
+        consoleEnvironment.raiseError(
           s"Cannot both add and remove a packageId: $duplicatePackageIds"
-        ) with NoStackTrace
+        )
       }
       // compute the diff and then call the propose method
       val current0 = expectAtMostOneResult(
@@ -3260,9 +3415,9 @@ class TopologyAdministrationGroup(
 
       (adds, removes) match {
         case (Nil, Nil) =>
-          throw new IllegalArgumentException(
+          consoleEnvironment.raiseError(
             "Ensure that at least one of the two parameters (adds or removes) is not empty."
-          ) with NoStackTrace
+          )
         case (_, _) =>
           val allChangedPackageIds = (adds.map(_.packageId) ++ removes).toSet
 
@@ -4085,7 +4240,7 @@ class TopologyAdministrationGroup(
       )
 
       // Poll until it is safe to increase preparationTimeRecordTimeTolerance
-      def checkPreconditions(): Future[Unit] = {
+      def checkPreconditions()(implicit closeContext: CloseContext): Future[Unit] = {
         val startTs = consoleEnvironment.environment.clock.now
 
         // Doing a no-op update so that the resulting topology transaction gives us a meaningful lower bound on the sequencer clock
@@ -4139,16 +4294,20 @@ class TopologyAdministrationGroup(
             show"Found incompatible past synchronizer parameters. Waiting for $waitDuration..."
           )
 
+          val waitUntil = startTs
+            .safeAdd(waitDuration)
+            .valueOr(err => consoleEnvironment.raiseError(s"Cannot wait $waitDuration: $err"))
+
           // Use the clock instead of Threading.sleep to support sim clock based tests.
           val delayF = consoleEnvironment.environment.clock
             .scheduleAt(
               action = _ => (),
               taskName = s"${getClass.getName}: delay",
-              timestamp = startTs.plus(waitDuration),
+              timestamp = waitUntil,
             ) // avoid scheduleAfter, because that causes a race condition in integration tests
             .onShutdown(
               throw new IllegalStateException(
-                "Update of preparationTimeRecordTimeTolerance interrupted due to shutdown."
+                "Update of preparationTimeRecordTimeTolerance interrupted (command aborted or console closed)."
               )
             )
           // Do not submit checkPreconditions() to the clock because it is blocking and would therefore block the clock.
@@ -4158,11 +4317,23 @@ class TopologyAdministrationGroup(
         }
       }
 
-      consoleEnvironment.commandTimeouts.unbounded.await(
-        "Wait until preparationTimeRecordTimeTolerance can be increased."
-      )(
-        checkPreconditions()
-      )
+      val commandScopeCloseable =
+        FlagCloseable.withCloseContext(logger, consoleEnvironment.environmentTimeouts)
+      val consoleEnvCloseHandle = consoleEnvironment.runOnOrAfterClose(new RunOnClosing {
+        override def name: String = "cancel-scheduled-checks-for-set-prep-time-tolerance"
+        override def done: Boolean = commandScopeCloseable.isClosing
+        override def run()(implicit tc: TraceContext): Unit = commandScopeCloseable.close()
+      })
+      try {
+        consoleEnvironment.commandTimeouts.unbounded.await(
+          "Wait until preparationTimeRecordTimeTolerance can be increased."
+        )(
+          checkPreconditions()(commandScopeCloseable.closeContext)
+        )
+      } finally {
+        consoleEnvCloseHandle.cancel().discard
+        commandScopeCloseable.close()
+      }
 
       // Now that past values of mediatorDeduplicationTimeout have been large enough,
       // we can change preparationTimeRecordTimeTolerance.

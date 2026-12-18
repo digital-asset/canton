@@ -3,7 +3,9 @@
 
 package com.digitalasset.canton.topology.cache
 
+import cats.Eq
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.option.*
 import cats.syntax.parallel.*
 import com.daml.metrics.CacheMetrics
@@ -329,7 +331,7 @@ class TopologyStateWriteThroughCache(
             txs: Seq[GenericStoredTopologyTransaction]
         ): Seq[GenericStoredTopologyTransaction] = {
           if (enableConsistencyChecks) {
-            txs.sliding(2).filter(_.sizeIs == 2).foreach { items =>
+            txs.sliding(2).filter(_.sizeCompare(2) === 0).foreach { items =>
               val ts0 = items(0).validUntil.map(_.value).getOrElse(CantonTimestamp.MaxValue)
               val ts1 = items(1).validUntil.map(_.value).getOrElse(CantonTimestamp.MaxValue)
               ErrorUtil.requireState(
@@ -419,7 +421,7 @@ class TopologyStateWriteThroughCache(
       if (evictionLock.get().isCompleted) {
         val size = lock.exclusive(cachedKeys.size) + fresh.get()._1
         if (size > maxCacheSize.value + cacheEvictionThreshold.value) {
-          logger.debug(s"Topology cache size is $size, starting eviction run")
+          logger.trace(s"Topology cache size is $size, starting eviction run")
           val (currentLock, promise) = acquireEvictionLock()
           FutureUtil.doNotAwait(
             currentLock
@@ -495,11 +497,11 @@ class TopologyStateWriteThroughCache(
       if (numToRemove > 0) {
         val (excess, kept) = go(todo = numToRemove, index = 0, kept = 0, maxIdx = oldSize)
         metrics.evictionCount.inc((numToRemove - excess).toLong)
-        logger.debug(
+        logger.trace(
           s"Completed topology cache eviction: now=${cachedKeys.size + newItemsSize}, fresh=${newItems.size}, cached=$oldSize, kept=$kept, excess=$excess"
         )
       } else {
-        logger.debug(
+        logger.trace(
           s"No cache eviction necessary: now=${cachedKeys.size + newItemsSize}, fresh=${newItems.size}, cached=$oldSize"
         )
       }
@@ -600,11 +602,10 @@ class TopologyStateWriteThroughCache(
         stateData.validUntilInclusive.value <= effective.value,
         s"Current state is too recent for $effective $stateData",
       )
-      val loggerDebug = TopologyMapping.loggerDebug(tx.transaction.mapping.code)(_)
-      loggerDebug(s"Adding $toStore")
+      logger.trace(s"Adding $toStore")
       def expire(toExpire: MaybeUpdatedTx): Unit = {
         val before = toExpire.expireAt(effective)
-        loggerDebug("Marking transaction as expired:" + toExpire)
+        logger.trace("Marking transaction as expired:" + toExpire)
         ErrorUtil.requireState(
           before.isEmpty,
           s"Trying to expire an already expired transaction $toExpire because of\n   $tx",
@@ -629,7 +630,7 @@ class TopologyStateWriteThroughCache(
           .findAtMostOne(
             existing =>
               existing.transaction.isProposal && existing.validUntil.isEmpty &&
-                existing.transaction.transaction.hash == tx.transaction.transaction.hash,
+                existing.transaction.transaction.hash === tx.transaction.transaction.hash,
             enableConsistencyChecks,
             "append-archive-existing-proposal",
           )
@@ -642,16 +643,16 @@ class TopologyStateWriteThroughCache(
         //    AND valid_until is NULL and valid_from < effective
         val existing = stateData.findAtMostOne(
           existing =>
-            !existing.transaction.isProposal && existing.validUntil.isEmpty && existing.mapping.uniqueKey == tx.mapping.uniqueKey,
+            !existing.transaction.isProposal && existing.validUntil.isEmpty && existing.mapping.uniqueKey === tx.mapping.uniqueKey,
           enableConsistencyChecks,
           "append-archive-existing-tx",
         )
         existing match {
-          case None if tx.transaction.serial == PositiveInt.one => () // Nothing to archive
+          case None if tx.transaction.serial === PositiveInt.one => () // Nothing to archive
           case None =>
             // This case might happen if somebody added an authorized transaction with serial > 1
             // It is odd but supported
-            loggerDebug("No existing transaction to expire for " + tx.transaction)
+            logger.trace("No existing transaction to expire for " + tx.transaction)
           case Some(toExpire) =>
             ErrorUtil.requireState(
               toExpire.stored.serial.value <= tx.serial.value,
@@ -662,7 +663,7 @@ class TopologyStateWriteThroughCache(
         // expire all proposals for this mapping
         stateData.head
           .filter(existing =>
-            existing.isActive && existing.stored.transaction.isProposal && existing.stored.mapping.uniqueKey == tx.mapping.uniqueKey &&
+            existing.isActive && existing.stored.transaction.isProposal && existing.stored.mapping.uniqueKey === tx.mapping.uniqueKey &&
               existing.stored.serial <= tx.serial // (only proposals up to and including the serial of the accepted tx)
           )
           .foreach(expire)
@@ -748,7 +749,7 @@ class TopologyStateWriteThroughCache(
             })
             .map { res =>
               ErrorUtil.requireState(
-                toLoad.sizeCompare(res) == 0,
+                toLoad.sizeCompare(res) === 0,
                 s"Batch aggregator in topology cache prefetch is violating its contract toLoad=${toLoad.size}, res=${res.size}",
               )
               toLoad.zip(res).foreach { case ((key, promise), txs) =>
@@ -763,13 +764,13 @@ class TopologyStateWriteThroughCache(
                 stateCache.put(key, loaded).discard
                 completePromise(promise, loaded)
               }
-              if (logger.underlying.isDebugEnabled && prepared.nonEmpty) {
+              if (logger.underlying.isTraceEnabled && prepared.nonEmpty) {
                 val uncached = toLoad.zip(res)
                 val hits = (keys -- prepared.map(_._1)).map(s => s"hit:  $s").view
                 val misses = uncached.map { case ((key, _), res) =>
                   s"miss: $key, #${res.size}"
                 }.view
-                logger.debug(
+                logger.trace(
                   s"Prefetching into topology cache (${java.util.concurrent.TimeUnit.NANOSECONDS
                       .toMillis(System.nanoTime() - started)} ms):\n  " +
                     (hits ++ misses).mkString("\n  ")
@@ -1026,7 +1027,7 @@ class TopologyStateWriteThroughCache(
       loaded.currentState
         .findAtMostOne(
           stored =>
-            tx.hash == stored.transaction.transaction.hash &&
+            tx.hash === stored.transaction.transaction.hash &&
               stored.rejectionReason.isEmpty && stored.validUntil.isEmpty && stored.transaction.isProposal,
           enableConsistencyChecks,
           s"lookup-pending-proposal for $tx",
@@ -1057,6 +1058,7 @@ object TopologyStateWriteThroughCache {
   }
 
   private[cache] object StateKey extends PrettyPrintingCompanion[StateKey] {
+    implicit val eqStateKey: Eq[StateKey] = Eq.fromUniversalEquals
 
     override protected val pretty: Pretty[StateKey] = prettyOfClass[StateKey](
       param("code", _.code.code.unquoted),
@@ -1143,7 +1145,7 @@ object TopologyStateWriteThroughCache {
       } else {
         val newTail = archived.map(_.stored) ++ tail
         if (enableConsistencyChecks) {
-          newTail.sliding(2).filter(_.sizeIs == 2).foreach { items =>
+          newTail.sliding(2).filter(_.sizeCompare(2) === 0).foreach { items =>
             val one = items(0)
             val two = items(1)
             (one.validUntil.map(_.value), two.validUntil.map(_.value)) match {
@@ -1188,7 +1190,7 @@ object TopologyStateWriteThroughCache {
           tail ++ transactions.filter(_.validUntil.exists(_.value < validUntilInclusive.value))
         if (enableConsistencyChecks) {
           val invalid = newTail.filter(tt =>
-            tt.validUntil.isEmpty || StateKey(tt.mapping) != key || tt.rejectionReason.nonEmpty
+            tt.validUntil.isEmpty || StateKey(tt.mapping) =!= key || tt.rejectionReason.nonEmpty
           )
           ErrorUtil.requireState(
             invalid.isEmpty,
@@ -1221,7 +1223,7 @@ object TopologyStateWriteThroughCache {
       val inHead = findAtMostOne(
         tx =>
           tx.validUntil.isEmpty &&
-            tx.mapping.uniqueKey == mapping.uniqueKey && !tx.transaction.isProposal && tx.rejectionReason.isEmpty,
+            tx.mapping.uniqueKey === mapping.uniqueKey && !tx.transaction.isProposal && tx.rejectionReason.isEmpty,
         checkConsistency,
         "find-last-update-for-mapping",
       )
@@ -1231,18 +1233,16 @@ object TopologyStateWriteThroughCache {
       if (checkConsistency) {
         val prev = (head.map(_.stored).view ++ tail).find(tx =>
           !inHeadStored.contains(tx) &&
-            tx.mapping.uniqueKey == mapping.uniqueKey && tx.rejectionReason.isEmpty && !tx.transaction.isProposal
+            tx.mapping.uniqueKey === mapping.uniqueKey && tx.rejectionReason.isEmpty && !tx.transaction.isProposal
         )
         (inHeadStored, prev) match {
           case (Some(cur), Some(old)) =>
             val nextOld = old.serial.increment.getOrElse(
               ErrorUtil.invalidState("Reached max serial")
             )
-            if (!(cur.serial == old.serial || cur.serial == nextOld))
-              errorLoggingContext.debug("GOING TO BOUNCE\n  " + tail.mkString("\n  "))
             ErrorUtil.requireState(
               // may be equal if late signature was added, otherwise must be an increment
-              cur.serial == old.serial || cur.serial == nextOld,
+              cur.serial === old.serial || cur.serial === nextOld,
               s"Inconsistent head=$cur vs old=$old",
             )
           case (Some(_), None) => ()
@@ -1306,13 +1306,13 @@ object TopologyStateWriteThroughCache {
         op: TopologyChangeOp,
     )(implicit errorLoggingContext: ErrorLoggingContext): Seq[GenericStoredTopologyTransaction] = {
       ErrorUtil.requireState(
-        validUntilInclusive.value == CantonTimestamp.MinValue,
+        validUntilInclusive.value === CantonTimestamp.MinValue,
         s"Accessing history, but history is not available for $key, ${validUntilInclusive.value}",
       )
       (head.iterator.map(_.stored) ++ tail.iterator)
         .filter(tx =>
           isEffectiveAtOrBefore(tx, asOf, asOfInclusive)
-            && !tx.transaction.isProposal && op == tx.transaction.operation
+            && !tx.transaction.isProposal && op === tx.transaction.operation
         )
         .toSeq
         .sortBy(c =>
@@ -1340,7 +1340,7 @@ object TopologyStateWriteThroughCache {
         tail.iterator.takeWhile(_.validUntil.exists(_.value >= asOf.value))
       headAndTail.filter { tx =>
         tx.isActiveAsOf(asOf = asOf, asOfInclusive = asOfInclusive) &&
-        !tx.transaction.isProposal && op.forall(_ == tx.transaction.operation)
+        !tx.transaction.isProposal && op.forall(_ === tx.transaction.operation)
         && tx.rejectionReason.isEmpty
       }.toSeq
     }
@@ -1365,7 +1365,7 @@ object TopologyStateWriteThroughCache {
     )(implicit errorLoggingContext: ErrorLoggingContext): StateData = {
       if (checkConsistency) {
         val invalid = initial.filter { tx =>
-          tx.rejectionReason.nonEmpty || StateKey(tx.mapping) != stateKey || tx.validUntil.exists(
+          tx.rejectionReason.nonEmpty || StateKey(tx.mapping) =!= stateKey || tx.validUntil.exists(
             _ < validUntilInclusive
           )
         }
@@ -1453,7 +1453,7 @@ object TopologyStateWriteThroughCache {
         if (cur.validUntilInclusive.value <= asOf.value) {
           FutureUnlessShutdown.pure(cur)
         } else {
-          elc.debug(s"Extending history of $key to $asOf, as current is ${cur.validUntilInclusive}")
+          elc.trace(s"Extending history of $key to $asOf, as current is ${cur.validUntilInclusive}")
           // check if we can serve the data from the current history set
           fetchHistory(asOf).map { loaded =>
             // historical fetches might race, we'll just keep the longest history around
@@ -1523,7 +1523,7 @@ object TopologyStateWriteThroughCache {
 
     def toValidated: GenericValidatedTopologyTransaction = {
       require(
-        stored.rejectionReason == typedRejectionReasonOfNewlyAppendedTxs.map(_.asString300),
+        stored.rejectionReason === typedRejectionReasonOfNewlyAppendedTxs.map(_.asString300),
         s"Mismatch in rejection reason for $stored vs $typedRejectionReasonOfNewlyAppendedTxs",
       )
       ValidatedTopologyTransaction(

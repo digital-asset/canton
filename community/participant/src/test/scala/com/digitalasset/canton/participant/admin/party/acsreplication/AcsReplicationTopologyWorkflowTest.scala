@@ -4,7 +4,7 @@
 package com.digitalasset.canton.participant.admin.party.acsreplication
 
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
-import com.digitalasset.canton.crypto.Signature
+import com.digitalasset.canton.crypto.TestSignatures
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.lifecycle.{CloseContext, FutureUnlessShutdown}
 import com.digitalasset.canton.topology.processing.{EffectiveTime, SequencedTime}
@@ -77,7 +77,7 @@ final class AcsReplicationTopologyWorkflowTest
             val tx = ValidatedTopologyTransaction[TopologyChangeOp, PartyToParticipant](
               SignedTopologyTransaction.withSignature(
                 transaction = txn,
-                signature = Signature.noSignature,
+                signature = TestSignatures.noSignature,
                 isProposal = false,
                 protocolVersion = testedProtocolVersion,
               )

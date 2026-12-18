@@ -9,7 +9,11 @@ import com.digitalasset.canton.config.NonNegativeDuration
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.lifecycle.{FutureUnlessShutdown, SyncCloseable}
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.logging.{ErrorLoggingContext, NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.tracing.TraceContext
 
@@ -100,8 +104,13 @@ trait HasFlushFuture
 
 object HasFlushFuture {
   // Not a case class so that we get by-reference equality
-  private class NamedTask(val name: String, val future: Future[?]) extends PrettyPrinting {
-    override protected def pretty: Pretty[NamedTask] =
+  private class NamedTask(val name: String, val future: Future[?])
+      extends PrettyPrintingFromCompanion {
+    override def prettyCompanion: PrettyPrintingCompanion[NamedTask] = NamedTask
+  }
+
+  private object NamedTask extends PrettyPrintingCompanion[NamedTask] {
+    override protected val pretty: Pretty[NamedTask] =
       prettyOfString(x => if (x.future.isCompleted) x.name + " (completed)" else x.name)
   }
 }

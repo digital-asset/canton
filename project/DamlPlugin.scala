@@ -38,8 +38,6 @@ object DamlPlugin extends AutoPlugin {
       settingKey[Seq[String]](
         "Lf versions for which to generate DAR files. If more than one is specified, output DARs are suffixed with their LF version."
       )
-    val damlExtractMainDalf =
-      settingKey[Boolean]("Extract main dalf from output DARs")
     val useVersionedDarName = settingKey[Boolean](
       "If enabled, the output DAR file name is <project-name>-<project-version>.dar otherwise it is <project-name>.dar"
     )
@@ -87,7 +85,6 @@ object DamlPlugin extends AutoPlugin {
     damlInstall := installDaml.value,
     damlPinnedProjects := Seq(),
     damlDarLfVersions := Seq("default"),
-    damlExtractMainDalf := false,
     damlDependencies := Seq(),
     useVersionedDarName := false,
   )
@@ -510,7 +507,6 @@ object DamlPlugin extends AutoPlugin {
     val useVersionedDarFileName = useVersionedDarName.value
     val damlVersion = damlCompilerVersion.value
     val buildDependencies = damlBuildOrder.value
-    val shouldExtractMainDalf = damlExtractMainDalf.value
     val relativePinnedProjectFiles = damlPinnedProjects.value
       .map(p => relativeFile(sourceDirectory, p.toPath.resolve("daml.yaml")))
       .toSet
@@ -550,17 +546,15 @@ object DamlPlugin extends AutoPlugin {
       outputDirectory.toString,
       useVersionedDarFileName,
       damlVersion,
-      shouldExtractMainDalf,
       relativePinnedProjectFiles,
     )
     // implicit resolution fails
     val cacheFormat = basicCache(
-      tuple6Format(
+      tuple5Format(
         immSetFormat[HashFileInfo], // source files and dependencies
         StringJsonFormat, // outputDirectory
         BooleanJsonFormat, // useVersionedDarFileName
         StringJsonFormat, // daml compiler version
-        BooleanJsonFormat, // shouldExtractMainDalf
         immSetFormat[File], // list of pinned projects
       ),
       FileStamp.Formats.seqFileJsonFormatter,
@@ -570,27 +564,25 @@ object DamlPlugin extends AutoPlugin {
     def cachedTask(lfVersion: String) = Def.task {
       val cacheStore = streams.cacheStoreFactory.make(s"damlBuild-$lfVersion")
       val cachedOutputDars =
-        Cache.cached(cacheStore) {
-          (_: (Set[HashFileInfo], String, Boolean, String, Boolean, Set[File])) =>
-            // build the daml files in a sorted way, using the build order definition
-            for {
-              projectFile <- damlProjectFiles.sortWith(buildOrder)
-              relativeProjectFile = relativeFile(sourceDirectory, projectFile.toPath)
-              if !relativePinnedProjectFiles.contains(relativeProjectFile)
-              file <-
-                buildDamlProject(
-                  streams.log,
-                  sourceDirectory,
-                  targetDir / s"daml-$lfVersion",
-                  outputDirectory,
-                  lfVersion,
-                  lfVersions.size > 1,
-                  useVersionedDarFileName,
-                  relativeProjectFile,
-                  damlVersion,
-                  shouldExtractMainDalf,
-                )
-            } yield file
+        Cache.cached(cacheStore) { (_: (Set[HashFileInfo], String, Boolean, String, Set[File])) =>
+          // build the daml files in a sorted way, using the build order definition
+          for {
+            projectFile <- damlProjectFiles.sortWith(buildOrder)
+            relativeProjectFile = relativeFile(sourceDirectory, projectFile.toPath)
+            if !relativePinnedProjectFiles.contains(relativeProjectFile)
+            file <-
+              buildDamlProject(
+                streams.log,
+                sourceDirectory,
+                targetDir / s"daml-$lfVersion",
+                outputDirectory,
+                lfVersion,
+                lfVersions.size > 1,
+                useVersionedDarFileName,
+                relativeProjectFile,
+                damlVersion,
+              )
+          } yield file
         }(cacheFormat)
       cachedOutputDars(cacheInput)
     }
@@ -628,7 +620,6 @@ object DamlPlugin extends AutoPlugin {
           useVersionedDarFileName,
           new File("daml.yaml"),
           damlVersion,
-          false,
         )
       } yield file
     } else {
@@ -647,7 +638,6 @@ object DamlPlugin extends AutoPlugin {
       useVersionedDarName: Boolean,
       relativeDamlProjectFile: File,
       damlVersion: String,
-      shouldExtractMainDalf: Boolean,
   ): Seq[File] = {
 
     val originalDamlProjectFile =
@@ -672,7 +662,6 @@ object DamlPlugin extends AutoPlugin {
 
     val damlYamlMap = readYaml(originalDamlProjectFile)
     val damlProjectName = damlYamlMap.get("name").toString
-    val damlProjectVersion = damlYamlMap.get("version").toString
     val pluginNameSuffix =
       if (damlYamlMap.containsKey("canton-daml-plugin-name-suffix"))
         s"-${damlYamlMap.get("canton-daml-plugin-name-suffix").toString}"
@@ -689,8 +678,6 @@ object DamlPlugin extends AutoPlugin {
         ""
     val outputDar =
       outputDirectory / s"$damlProjectName$pluginNameSuffix$versionSuffix$lfVersionSuffix.dar"
-    val outputDalf =
-      outputDirectory / s"$damlProjectName$pluginNameSuffix$versionSuffix$lfVersionSuffix.dalf"
 
     val processLogger = new BufferedLogger
 
@@ -710,29 +697,7 @@ object DamlPlugin extends AutoPlugin {
       extraEnv = Seq("DAML_VERSION" -> damlVersion, "LF_VERSION_SUFFIX" -> lfVersionSuffix),
     )(failureMessage = s"dpm build failed [$originalDamlProjectFile]")
 
-    if (shouldExtractMainDalf) {
-      IO.withTemporaryDirectory { dir =>
-        runCommand(
-          Seq(
-            "unzip",
-            outputDar.getAbsolutePath,
-            s"$damlProjectName-$damlProjectVersion-*/$damlProjectName-$damlProjectVersion-*.dalf",
-          ),
-          workingDir = dir,
-          extraEnv = Seq(),
-        )(failureMessage = s"unzip failed")
-        val extractedFiles = sbt.io
-          .PathFinder(dir)
-          .glob(s"$damlProjectName-$damlProjectVersion-*")
-          .glob(s"$damlProjectName-$damlProjectVersion-*.dalf")
-          .get
-        IO.copyFile(extractedFiles.head, outputDalf)
-      }
-
-      Seq(outputDar, outputDalf)
-    } else {
-      Seq(outputDar)
-    }
+    Seq(outputDar)
   }
 
   private lazy val yamlConfig = new YamlConfig()

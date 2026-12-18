@@ -5,6 +5,7 @@ package com.digitalasset.canton.integration.tests.connection
 
 import com.digitalasset.canton.SequencerAlias
 import com.digitalasset.canton.admin.api.client.data.{
+  GrpcSequencerConnection,
   SequencerConnection,
   SequencerConnectionPoolDelays,
   SequencerConnectionValidation,
@@ -199,6 +200,70 @@ sealed trait SequencerConnectionServiceIntegrationTest
           ),
         )
       }
+    }
+
+    "Fail to modify a sequencer connection with an unknown alias" in { implicit env =>
+      import env.*
+
+      val unknownAlias = SequencerAlias.tryCreate("unknown-sequencer")
+
+      val connectionsBefore = mediator1.sequencer_connection.get().value
+
+      assertThrowsAndLogsCommandFailures(
+        mediator1.sequencer_connection.modify(identity, unknownAlias),
+        _.commandFailureMessage should include(
+          "not found in the sequencer connections"
+        ),
+      )
+
+      mediator1.sequencer_connection.get().value shouldBe connectionsBefore
+    }
+
+    "Modify a sequencer connection selected by sequencer id" in { implicit env =>
+      import env.*
+
+      val sequencer2Alias = SequencerAlias.tryCreate(sequencer2.name)
+
+      clue("fail to modify a sequencer connection with an unknown sequencer id") {
+        val connectionsBefore = mediator1.sequencer_connection.get().value
+        connectionsBefore.aliasToConnection(sequencer2Alias).sequencerId shouldBe None
+
+        assertThrowsAndLogsCommandFailures(
+          mediator1.sequencer_connection.modify(identity, sequencer2.id),
+          _.commandFailureMessage should include(
+            s"Sequencer id ${sequencer2.id} not found in the sequencer connections"
+          ),
+        )
+
+        mediator1.sequencer_connection.get().value shouldBe connectionsBefore
+      }
+
+      clue("set the sequencer id of the connection selected by sequencer alias") {
+        mediator1.sequencer_connection.modify(_.withSequencerId(sequencer2.id), sequencer2Alias)
+
+        mediator1.sequencer_connection
+          .get()
+          .value
+          .aliasToConnection(sequencer2Alias)
+          .sequencerId shouldBe Some(sequencer2.id)
+      }
+
+      clue("modify the connection selected by sequencer id") {
+        val connectionsBefore = mediator1.sequencer_connection.get().value
+        val connectionBefore = connectionsBefore.aliasToConnection(sequencer2Alias) match {
+          case grpc: GrpcSequencerConnection => grpc
+          case other => fail(s"Unexpected sequencer connection: $other")
+        }
+        val newConnection = connectionBefore.copy(sequencerId = None)
+
+        mediator1.sequencer_connection.modify(_ => newConnection, sequencer2.id)
+
+        mediator1.sequencer_connection.get().value shouldBe connectionsBefore
+          .modify(sequencer2.id, _ => newConnection)
+          .value
+      }
+
+      participant1.health.ping(participant1.id)
     }
   }
 }

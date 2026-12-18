@@ -9,6 +9,18 @@ on:
       protocol_version:
         required: true
         type: string
+      job_name:
+        description: Job name used for flaky-test reporting and artifacts.
+        default: unstable_test
+        type: string
+      succeed_on_error:
+        description: Whether to succeed the job even if the test command fails.
+        default: true
+        type: boolean
+      failed_only_rerun:
+        description: Whether to rerun failed test classes once when the rerun policy allows it.
+        default: false
+        type: boolean
     secrets:
       DATADOG_API_KEY:
         required: true
@@ -40,6 +52,9 @@ jobs:
     timeout-minutes: 120
     env:
       DATADOG_API_KEY: ${{ secrets.DATADOG_API_KEY }}
+      # Upload JUnit results to Datadog Test Optimization (see cleanup_test_job), but only
+      # when the nightly calls this workflow. github.workflow is the caller's name.
+      DATADOG_TEST_OPTIMIZATION: ${{ github.workflow == 'Canton Nightly Workflow' }}
       # Slack creds for the flaky consecutive-failure alert (alert_slack.py), set at job level so they reach the nix child process.
       SLACK_BOT_QA_NOTIFICATIONS: ${{ secrets.SLACK_BOT_QA_NOTIFICATIONS }}
       SLACK_CHANNEL_ID_TEAM_CANTON_NOTIFICATIONS: ${{ vars.SLACK_CHANNEL_ID_TEAM_CANTON_NOTIFICATIONS }}
@@ -54,10 +69,11 @@ jobs:
       AWS_RETRY_MODE: adaptive
       AWS_MAX_ATTEMPTS: "10"
       EXECUTOR_JVM_HEAP_SIZE: 14000M
+      CANTON_CI_JOB_NAME: ${{ inputs.job_name }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
-        with: {fetch-depth: 0}
+        with: {fetch-depth: 1}
 
       - name: Set up workspace path
         uses: ./.github/actions/utils/setup_tmp_workspace
@@ -95,7 +111,9 @@ jobs:
           num_parallel_tasks: '1'
           num_test_buckets: '0'
           release_path: ${{ env.TMP_WORKSPACE }}
-          succeed_on_error: 'true'
+          succeed_on_error: ${{ inputs.succeed_on_error }}
+          failed_only_rerun: ${{ inputs.failed_only_rerun }}
+          job_name: ${{ inputs.job_name }}
           # Must stay below the job's timeout-minutes (120) with room for the setup steps before
           # sbt starts and the cleanup/bundle upload after it. Otherwise GitHub cancels the job
           # first, so the sbt wrapper never reports the timeout and the cleanup steps gated by
@@ -125,9 +143,10 @@ jobs:
     if: always()
     uses: ./.github/workflows/_aggregate_test_shard_outputs.yml
     with:
+      datadog_test_optimization: ${{ github.workflow == 'Canton Nightly Workflow' }}
       caller_job: unstable_test
+      job_name: ${{ inputs.job_name }}
       shard_job_result: ${{ needs.unstable_test.result }}
-      runner: ${{ inputs.runner }}
       protocol_version: ${{ inputs.protocol_version }}
       # The set of tests marked with @UnstableTest can legitimately be empty, in which case no
       # JUnit testcases (and hence no timings) are produced. The timings are not used for

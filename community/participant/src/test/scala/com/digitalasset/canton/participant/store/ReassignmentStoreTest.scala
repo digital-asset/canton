@@ -195,7 +195,7 @@ trait ReassignmentStoreTest extends AsyncWordSpec with FailOnShutdown with BaseT
           lookup <- store
             .findAfter(
               requestAfter = Some(
-                reassignment2.unassignmentTs -> reassignment2.sourcePsid
+                reassignment2.unassignmentTs -> reassignment2.sourcePsid.map(_.logical)
               ),
               10,
             )
@@ -249,7 +249,7 @@ trait ReassignmentStoreTest extends AsyncWordSpec with FailOnShutdown with BaseT
       val data = unassignmentData
       val assignmentData = AssignmentData(
         data.reassignmentId,
-        data.sourcePsid,
+        data.sourcePsid.map(_.logical),
         data.contractsBatch,
       )
 
@@ -310,7 +310,7 @@ trait ReassignmentStoreTest extends AsyncWordSpec with FailOnShutdown with BaseT
           modifiedUnassignmentData = ReassignmentStoreTest.mkUnassignmentDataForSynchronizer(
             sourceMediator = mediator1,
             data.submitterMetadata.submitter,
-            data.sourcePsid,
+            sourceSynchronizer1,
             targetSynchronizer,
             contract,
           )
@@ -327,7 +327,7 @@ trait ReassignmentStoreTest extends AsyncWordSpec with FailOnShutdown with BaseT
         val dataWithTs = mkUnassignmentData(sourceSynchronizer1, unassignmentTs, mediator1)
         val assignmentDataWithTs = AssignmentData(
           dataWithTs.reassignmentId,
-          dataWithTs.sourcePsid,
+          dataWithTs.sourcePsid.map(_.logical),
           dataWithTs.contractsBatch,
         )
         for {
@@ -405,7 +405,7 @@ trait ReassignmentStoreTest extends AsyncWordSpec with FailOnShutdown with BaseT
 
         val data = (1L until 13).flatMap { i =>
           val reassignmentData =
-            unassignmentDataFor(unassignmentData.sourcePsid, ofEpochSecond(i), contract)
+            unassignmentDataFor(sourceSynchronizer1, ofEpochSecond(i), contract)
 
           val mod = 4
 
@@ -847,7 +847,7 @@ trait ReassignmentStoreTest extends AsyncWordSpec with FailOnShutdown with BaseT
         val unassignmentOffset = 20L
         val assignmentData = AssignmentData(
           unassignmentData.reassignmentId,
-          unassignmentData.sourcePsid,
+          unassignmentData.sourcePsid.map(_.logical),
           unassignmentData.contractsBatch,
         )
 
@@ -1552,6 +1552,30 @@ trait ReassignmentStoreTest extends AsyncWordSpec with FailOnShutdown with BaseT
       }
     }
 
+    "findContractReassignmentId" should {
+      "filter by source synchronizer" in {
+        val store = mk(indexedTargetSynchronizer, new FailingOfflineTopologyLookup())
+        val contractId = unassignmentData.contractsBatch.contractIds.head1
+
+        for {
+          _ <- store.addUnassignmentData(unassignmentData)
+          _ <- store.addUnassignmentData(unassignmentData3)
+          all <- store.findContractReassignmentId(Seq(contractId), None, None, None)
+          fromSource1 <- store.findContractReassignmentId(
+            Seq(contractId),
+            Some(sourceSynchronizer1.map(_.logical)),
+            None,
+            None,
+          )
+        } yield {
+          all.view.mapValues(_.toSet).toMap shouldBe Map(
+            contractId -> Set(unassignmentData.reassignmentId, unassignmentData3.reassignmentId)
+          )
+          fromSource1 shouldBe Map(contractId -> Seq(unassignmentData.reassignmentId))
+        }
+      }
+    }
+
     "addUnassignmentData" should {
       "be idempotent" in {
         val store = mk(indexedTargetSynchronizer, new FailingOfflineTopologyLookup())
@@ -1720,6 +1744,67 @@ trait ReassignmentStoreTest extends AsyncWordSpec with FailOnShutdown with BaseT
         _ <- storeTarget.addUnassignmentData(unassignmentData)
         found <- store1.lookup(unassignmentData.reassignmentId).value
       } yield found shouldBe Left(UnknownReassignmentId(unassignmentData.reassignmentId))
+    }
+
+    "findContractReassignmentId" should {
+      // unassignmentData and unassignmentData3 reassign the same contract (coidAbs1)
+      // from sourceSynchronizer1 and sourceSynchronizer2, respectively
+      val otherContract = ReassignmentStoreTest.contract(coidAbs2, alice)
+      val otherContractUnassignmentData =
+        unassignmentDataFor(sourceSynchronizer1, ofEpochSecond(2), otherContract)
+      val unknownContractId = suffixedId(3, 0)
+
+      def populate(store: ReassignmentStore): FutureUnlessShutdown[Unit] =
+        for {
+          _ <- store.addUnassignmentData(unassignmentData)
+          _ <- store.addUnassignmentData(unassignmentData3)
+          _ <- store.addUnassignmentData(otherContractUnassignmentData)
+        } yield ()
+
+      def asSets(
+          found: Map[LfContractId, Seq[ReassignmentId]]
+      ): Map[LfContractId, Set[ReassignmentId]] =
+        found.view.mapValues(_.toSet).toMap
+
+      "find the reassignments of the given contracts" in {
+        val store = mk(indexedTargetSynchronizer, new FailingOfflineTopologyLookup())
+        for {
+          _ <- populate(store)
+          foundOne <- store.findContractReassignmentId(Seq(coidAbs1), None, None, None)
+          foundBoth <- store.findContractReassignmentId(
+            Seq(coidAbs1, coidAbs2),
+            None,
+            None,
+            None,
+          )
+          foundNone <- store.findContractReassignmentId(Seq(unknownContractId), None, None, None)
+        } yield {
+          asSets(foundOne) shouldBe Map(
+            coidAbs1 -> Set(unassignmentData.reassignmentId, unassignmentData3.reassignmentId)
+          )
+          asSets(foundBoth) shouldBe Map(
+            coidAbs1 -> Set(unassignmentData.reassignmentId, unassignmentData3.reassignmentId),
+            coidAbs2 -> Set(otherContractUnassignmentData.reassignmentId),
+          )
+          foundNone shouldBe empty
+        }
+      }
+
+      "filter by the logical source synchronizer" in {
+        val store = mk(indexedTargetSynchronizer, new FailingOfflineTopologyLookup())
+        val source1 = Some(sourceSynchronizer1.map(_.logical))
+        val source2 = Some(sourceSynchronizer2.map(_.logical))
+        for {
+          _ <- populate(store)
+          fromSource1 <- store.findContractReassignmentId(Seq(coidAbs1), source1, None, None)
+          fromSource2 <- store.findContractReassignmentId(Seq(coidAbs1), source2, None, None)
+          otherFromSource2 <- store.findContractReassignmentId(Seq(coidAbs2), source2, None, None)
+        } yield {
+          asSets(fromSource1) shouldBe Map(coidAbs1 -> Set(unassignmentData.reassignmentId))
+          asSets(fromSource2) shouldBe Map(coidAbs1 -> Set(unassignmentData3.reassignmentId))
+          otherFromSource2 shouldBe empty
+        }
+      }
     }
 
     "deleteCompletionsSince" should {

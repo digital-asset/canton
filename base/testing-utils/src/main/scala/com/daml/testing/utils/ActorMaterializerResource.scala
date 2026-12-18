@@ -3,6 +3,7 @@
 
 package com.daml.testing.utils
 
+import com.digitalasset.canton.discard.Implicits.DiscardOps
 import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.stream.Materializer
 
@@ -19,8 +20,7 @@ final class ActorMaterializerResource(actorSystemName: String = "")
 
   override protected def destruct(resource: Materializer): Unit = {
     resource.shutdown()
-    Await.result(resource.system.terminate(), 30.seconds)
-    ()
+    Await.result(resource.system.terminate(), 30.seconds).discard
   }
 }
 

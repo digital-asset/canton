@@ -4,7 +4,7 @@
 package com.digitalasset.canton.synchronizer.sequencer
 
 import com.digitalasset.canton.BaseTest
-import com.digitalasset.canton.crypto.Signature
+import com.digitalasset.canton.crypto.TestSignatures
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.sequencing.protocol.{
   SequencerDeliverError,
@@ -61,7 +61,7 @@ object SendDecision {
   object Replace {
     def apply(replacement: SubmissionRequest, more: SubmissionRequest*): Replace = {
       def fakeSignature(request: SubmissionRequest): SignedContent[SubmissionRequest] =
-        SignedContent(request, Signature.noSignature, None, BaseTest.testedProtocolVersion)
+        SignedContent(request, TestSignatures.noSignature, None, BaseTest.testedProtocolVersion)
 
       Replace(fakeSignature(replacement), more.map(fakeSignature)*)
     }

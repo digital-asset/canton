@@ -115,7 +115,7 @@ object EffectTunnel {
   )(implicit ec: ExecutionContext): Future[B] =
     x.value.transform(_.flatMap(leftAsException(_, tag, context)))
 
-  @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
+  @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf", "org.wartremover.warts.Equals"))
   private def exceptionAsLeft[A, B](x: Try[B], expectedTag: AnyRef): Try[Either[A, B]] =
     x.map(Right(_)).recover {
       case LeftDisguisedAsAnException(left, tag) if tag eq expectedTag =>

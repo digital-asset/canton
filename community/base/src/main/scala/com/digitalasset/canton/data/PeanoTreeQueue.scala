@@ -3,6 +3,8 @@
 
 package com.digitalasset.canton.data
 
+import cats.Eq
+import cats.syntax.eq.*
 import com.digitalasset.canton.data.PeanoQueue.{
   AssociatedValue,
   BeforeHead,
@@ -21,6 +23,8 @@ import scala.collection.mutable
   */
 @SuppressWarnings(Array("org.wartremover.warts.Var"))
 class PeanoTreeQueue[Discr, V](initHead: Counter[Discr]) extends PeanoQueue[Counter[Discr], V] {
+
+  private implicit val eqV: Eq[V] = Eq.fromUniversalEquals
 
   private val elems: mutable.TreeMap[Counter[Discr], V] = mutable.TreeMap.empty[Counter[Discr], V]
 
@@ -45,9 +49,9 @@ class PeanoTreeQueue[Discr, V](initHead: Counter[Discr]) extends PeanoQueue[Coun
 
     if (key >= frontV) {
       elems.put(key, value) match {
-        case None => if (key == frontV) cleanup()
+        case None => if (key === frontV) cleanup()
         case Some(oldValue) =>
-          if (oldValue != value) {
+          if (oldValue =!= value) {
             elems.put(key, oldValue).discard // undo the changes
             associationChanged(oldValue)
           }
@@ -59,7 +63,7 @@ class PeanoTreeQueue[Discr, V](initHead: Counter[Discr]) extends PeanoQueue[Coun
           key,
           throw new IllegalStateException("Unreachable code by properties of the PeanoQueue"),
         )
-      if (value != oldValue)
+      if (value =!= oldValue)
         associationChanged(oldValue)
       true
     } else false
@@ -82,7 +86,7 @@ class PeanoTreeQueue[Discr, V](initHead: Counter[Discr]) extends PeanoQueue[Coun
     @SuppressWarnings(Array("org.wartremover.warts.Var"))
     var next = frontV
     val iter = elems.keysIteratorFrom(next)
-    while (iter.hasNext && iter.next() == next) {
+    while (iter.hasNext && iter.next() === next) {
       next += 1
     }
     frontV = next
@@ -116,7 +120,7 @@ class PeanoTreeQueue[Discr, V](initHead: Counter[Discr]) extends PeanoQueue[Coun
   @VisibleForTesting
   def invariant: Boolean =
     headV <= frontV &&
-      elems.rangeImpl(None, Some(frontV + 1)).toSeq.map(_._1) == (headV until frontV)
+      elems.rangeImpl(None, Some(frontV + 1)).toSeq.map(_._1) === (headV until frontV)
 
   override def toString: String = {
     val builder = new StringBuilder("PeanoQueue(front = ").append(frontV)

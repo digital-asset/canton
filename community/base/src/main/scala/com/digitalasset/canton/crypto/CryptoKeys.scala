@@ -3,8 +3,9 @@
 
 package com.digitalasset.canton.crypto
 
-import cats.Order
 import cats.syntax.either.*
+import cats.syntax.eq.*
+import cats.{Eq, Order}
 import com.digitalasset.canton.ProtoDeserializationError
 import com.digitalasset.canton.config.CantonRequireTypes.{
   LengthLimitedStringWrapper,
@@ -13,14 +14,19 @@ import com.digitalasset.canton.config.CantonRequireTypes.{
   String68,
 }
 import com.digitalasset.canton.crypto.CryptoPureApiError.KeyParseAndValidateError
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.resource.ToDbPrimitive
 import com.digitalasset.canton.serialization.ProtoConverter
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.store.db.DbDeserializationException
 import com.digitalasset.canton.topology.UniqueIdentifier
 import com.digitalasset.canton.validation.ProtoUnvalidated.syntax.*
-import com.digitalasset.canton.validation.ProtoValidation
+import com.digitalasset.canton.validation.{ProtoUnvalidatedByteString, ProtoValidation}
+import com.digitalasset.canton.version.v1.UntypedVersionedMessage
 import com.digitalasset.canton.version.{
   HasVersionedMessageCompanionE,
   HasVersionedWrapperE,
@@ -48,17 +54,19 @@ trait CryptoKey extends Product with Serializable {
 /** a human readable fingerprint of a key that serves as a unique identifier */
 final case class Fingerprint private (protected val str: String68)
     extends LengthLimitedStringWrapper
-    with PrettyPrinting {
+    with PrettyPrintingFromCompanion {
   def toLengthLimitedString: String68 = str
 
-  override protected def pretty: Pretty[Fingerprint] = prettyOfParam(_.unwrap.readableHash)
+  override def prettyCompanion: PrettyPrintingCompanion[Fingerprint] = Fingerprint
 }
 
 trait HasFingerprint {
   @inline def fingerprint: Fingerprint
 }
 
-object Fingerprint {
+object Fingerprint extends PrettyPrintingCompanion[Fingerprint] {
+
+  override protected val pretty: Pretty[Fingerprint] = prettyOfParam(_.unwrap.readableHash)
 
   implicit val fingerprintOrder: Order[Fingerprint] =
     Order.by[Fingerprint, String](_.unwrap)
@@ -139,7 +147,7 @@ trait CryptoKeyPair[+PK <: PublicKey, +SK <: PrivateKey]
     with Serializable {
 
   require(
-    publicKey.id == privateKey.id,
+    publicKey.id === privateKey.id,
     "Public and private key of the same key pair must have the same ids.",
   )
 
@@ -161,28 +169,69 @@ object CryptoKeyPair extends HasVersionedMessageCompanionE[CryptoKeyPair[PublicK
 
   override def name: String = "crypto key pair"
 
+  // TODO(#34479): Remove once HasVersionedWrapper supports pvv; keep in sync with `supportedProtoVersions`.
+  def fromByteString(
+      pvv: ProtocolVersionValidation,
+      bytes: ProtoUnvalidatedByteString,
+  ): ParsingResult[CryptoKeyPair[PublicKey, PrivateKey]] =
+    for {
+      validatedBytes <- ProtoValidation.validateLength(
+        bytes = bytes,
+        field = "key_pair",
+        pvv = pvv,
+        maxLength = CryptoLimits.MaxKeyPairSizeBytes,
+      )
+      keyPair <- ProtoConverter.parse(
+        UntypedVersionedMessage.parseFrom,
+        (untyped: UntypedVersionedMessage) =>
+          (untyped.version, untyped.wrapper.data) match {
+            case (30, Some(data)) =>
+              ProtoConverter.parse(
+                v30.CryptoKeyPair.parseFrom,
+                (kp: v30.CryptoKeyPair) => fromProtoCryptoKeyPairV30(pvv, kp),
+                data,
+              )
+            case (30, None) =>
+              Left(ProtoDeserializationError.FieldNotSet(s"$name: data"))
+            case (other, _) =>
+              Left(
+                ProtoDeserializationError.InvariantViolation(
+                  field = None,
+                  error = s"Cannot deserialize $name in unsupported proto version $other",
+                )
+              )
+          },
+        validatedBytes,
+      )
+    } yield keyPair
+
+  // TODO(#34479): HasVersionedWrapper deserializers do not get a pvv.
+  @SuppressWarnings(Array("com.digitalasset.canton.NoProtocolVersionValidation"))
   val supportedProtoVersions: SupportedProtoVersions = SupportedProtoVersions(
     ProtoVersion(30) -> ProtoCodec(
       ProtocolVersion.minimum,
-      supportedProtoVersion(v30.CryptoKeyPair)(fromProtoCryptoKeyPairV30),
+      supportedProtoVersion(v30.CryptoKeyPair)(
+        fromProtoCryptoKeyPairV30(ProtocolVersionValidation.NoValidation, _)
+      ),
       _.toProtoCryptoKeyPairV30,
     )
   )
 
   def fromProtoCryptoKeyPairV30(
-      keyPair: v30.CryptoKeyPair
+      pvv: ProtocolVersionValidation,
+      keyPair: v30.CryptoKeyPair,
   ): ParsingResult[CryptoKeyPair[? <: PublicKey, ? <: PrivateKey]] =
     for {
       pair <- keyPair.pair match {
         case v30.CryptoKeyPair.Pair.EncryptionKeyPair(value) =>
           EncryptionKeyPair
-            .fromProtoV30(value): Either[
+            .fromProtoV30(pvv, value): Either[
             ProtoDeserializationError,
             CryptoKeyPair[EncryptionPublicKey, EncryptionPrivateKey],
           ]
         case v30.CryptoKeyPair.Pair.SigningKeyPair(value) =>
           SigningKeyPair
-            .fromProtoV30(value): Either[
+            .fromProtoV30(pvv, value): Either[
             ProtoDeserializationError,
             CryptoKeyPair[SigningPublicKey, SigningPrivateKey],
           ]
@@ -221,9 +270,9 @@ trait PublicKey extends CryptoKeyPairKey {
 
   def purpose: KeyPurpose
 
-  def isSigning: Boolean = purpose == KeyPurpose.Signing
+  def isSigning: Boolean = purpose === KeyPurpose.Signing
 
-  def isEncryption: Boolean = purpose == KeyPurpose.Encryption
+  def isEncryption: Boolean = purpose === KeyPurpose.Encryption
 
   def asSigningKey: Option[SigningPublicKey] = this match {
     case k: SigningPublicKey => Some(k)
@@ -244,6 +293,7 @@ trait PublicKey extends CryptoKeyPairKey {
 }
 
 object PublicKey {
+  implicit val eqPublicKey: Eq[PublicKey] = Eq.fromUniversalEquals
 
   /** Return the latest key from a sequence of keys */
   def getLatestKey[A <: PublicKey](availableKeys: NonEmpty[Seq[A]]): A =
@@ -257,22 +307,67 @@ object PublicKey {
     publicKeyP.key match {
       case v30.PublicKey.Key.Empty => Left(ProtoDeserializationError.FieldNotSet("key"))
       case v30.PublicKey.Key.EncryptionPublicKey(encPubKeyP) =>
-        EncryptionPublicKey.fromProtoV30(encPubKeyP)
+        EncryptionPublicKey.fromProtoV30(pvv, encPubKeyP)
       case v30.PublicKey.Key.SigningPublicKey(signPubKeyP) =>
         SigningPublicKey.fromProtoV30(pvv, signPubKeyP)
     }
+
+  /** Requires an EC public key to use the curve of its key spec, by naming it or by giving its
+    * parameters; rejects other curves and parameters.
+    *
+    * @param pvv
+    *   the protocol version validation of the enclosing message
+    * @param publicKey
+    *   the deserialized public key
+    */
+  private[crypto] def validateCurve(
+      pvv: ProtocolVersionValidation,
+      publicKey: PublicKey,
+  ): ParsingResult[Unit] = checkCurve(pvv, publicKey, allowExplicitParameters = true)
+
+  /** Requires an EC public key to name the curve of its key spec; rejects curve parameters, even
+    * ones equal to the named curve's. For keys Canton generates itself, such as session keys.
+    *
+    * @param pvv
+    *   the protocol version validation of the enclosing message
+    * @param publicKey
+    *   the deserialized public key
+    */
+  private[crypto] def validateNamedCurve(
+      pvv: ProtocolVersionValidation,
+      publicKey: PublicKey,
+  ): ParsingResult[Unit] = checkCurve(pvv, publicKey, allowExplicitParameters = false)
+
+  private def checkCurve(
+      pvv: ProtocolVersionValidation,
+      publicKey: PublicKey,
+      allowExplicitParameters: Boolean,
+  ): ParsingResult[Unit] =
+    ProtoValidation.validateConditionSince(pvv, ProtocolVersion.v38)(
+      CryptoKeyValidation.matchesCurveOfKeySpec(publicKey, allowExplicitParameters),
+      ProtoDeserializationError.CryptoParseAndValidationError(
+        if (allowExplicitParameters)
+          s"Invalid EC public key [${publicKey.id}]: the key must use the curve of its key spec"
+        else
+          s"Invalid EC public key [${publicKey.id}]: the key must name the curve of its key spec, curve parameters are not supported"
+      ),
+    )
 
 }
 
 final case class KeyName(protected val str: String300)
     extends LengthLimitedStringWrapper
-    with PrettyPrinting {
+    with PrettyPrintingFromCompanion {
   def emptyStringAsNone: Option[KeyName] = if (str.unwrap.isEmpty) None else Some(this)
-  override protected def pretty: Pretty[KeyName] = prettyOfClass(
+  override def prettyCompanion: PrettyPrintingCompanion[KeyName] = KeyName
+}
+
+object KeyName
+    extends LengthLimitedStringWrapperCompanion[String300, KeyName]
+    with PrettyPrintingCompanion[KeyName] {
+  override protected val pretty: Pretty[KeyName] = prettyOfClass(
     unnamedParam(_.str.unwrap.unquoted)
   )
-}
-object KeyName extends LengthLimitedStringWrapperCompanion[String300, KeyName] {
   override def instanceName: String = "KeyName"
   override protected def companion: String300.type = String300
   override protected def factoryMethodWrapper(str: String300): KeyName = KeyName(str)
@@ -281,7 +376,8 @@ object KeyName extends LengthLimitedStringWrapperCompanion[String300, KeyName] {
 trait PublicKeyWithName
     extends Product
     with Serializable
-    with HasVersionedWrapperE[PublicKeyWithName] {
+    with HasVersionedWrapperE[PublicKeyWithName]
+    with PrettyPrintingFromCompanion {
   type PK <: PublicKey
   def publicKey: PK
   def name: Option[KeyName]
@@ -323,7 +419,7 @@ object PublicKeyWithName extends HasVersionedMessageCompanionE[PublicKeyWithName
   ): ParsingResult[PublicKeyWithName] =
     for {
       publicKey <- ProtoConverter.parseRequired(
-        PublicKey.fromProtoPublicKeyV30(pvv, _),
+        (keyP: v30.PublicKey) => PublicKey.fromProtoPublicKeyV30(pvv, keyP),
         "public_key",
         key.publicKey,
       )
@@ -363,14 +459,15 @@ trait PrivateKey extends CryptoKeyPairKey {
 object PrivateKey {
 
   def fromProtoPrivateKey(
-      privateKeyP: v30.PrivateKey
+      pvv: ProtocolVersionValidation,
+      privateKeyP: v30.PrivateKey,
   ): ParsingResult[PrivateKey] =
     privateKeyP.key match {
       case v30.PrivateKey.Key.Empty => Left(ProtoDeserializationError.FieldNotSet("key"))
       case v30.PrivateKey.Key.EncryptionPrivateKey(encPrivKeyP) =>
-        EncryptionPrivateKey.fromProtoV30(encPrivKeyP)
+        EncryptionPrivateKey.fromProtoV30(pvv, encPrivKeyP)
       case v30.PrivateKey.Key.SigningPrivateKey(signPrivKeyP) =>
-        SigningPrivateKey.fromProtoV30(signPrivKeyP)
+        SigningPrivateKey.fromProtoV30(pvv, signPrivKeyP)
     }
 
 }
@@ -387,13 +484,14 @@ trait MlDsaKeySpec {
   def jcaParameterSpec: MLDSAParameterSpec
 }
 
-sealed trait CryptoKeyFormat extends Product with Serializable with PrettyPrinting {
+sealed trait CryptoKeyFormat extends Product with Serializable with PrettyPrintingFromCompanion {
   def name: String
   def toProtoEnum: v30.CryptoKeyFormat
-  override protected def pretty: Pretty[this.type] = prettyOfString(_.name)
+  override def prettyCompanion: PrettyPrintingCompanion[CryptoKeyFormat] = CryptoKeyFormat
 }
 
-object CryptoKeyFormat {
+object CryptoKeyFormat extends PrettyPrintingCompanion[CryptoKeyFormat] {
+  override protected val pretty: Pretty[CryptoKeyFormat] = prettyOfString(_.name)
 
   implicit val cryptoKeyFormatOrder: Order[CryptoKeyFormat] =
     Order.by[CryptoKeyFormat, String](_.name)
@@ -505,7 +603,7 @@ object CryptoKeyFormat {
     }
 }
 
-sealed trait KeyPurpose extends Product with Serializable with PrettyPrinting {
+sealed trait KeyPurpose extends Product with Serializable with PrettyPrintingFromCompanion {
 
   def name: String
 
@@ -514,10 +612,13 @@ sealed trait KeyPurpose extends Product with Serializable with PrettyPrinting {
 
   def toProtoEnum: v30.KeyPurpose
 
-  override protected def pretty: Pretty[KeyPurpose.this.type] = prettyOfString(_.name)
+  override def prettyCompanion: PrettyPrintingCompanion[KeyPurpose] = KeyPurpose
 }
 
-object KeyPurpose {
+object KeyPurpose extends PrettyPrintingCompanion[KeyPurpose] {
+  override protected val pretty: Pretty[KeyPurpose] = prettyOfString(_.name)
+
+  implicit val eqKeyPurpose: Eq[KeyPurpose] = Eq.fromUniversalEquals
 
   val All: Set[KeyPurpose] = Set(Signing, Encryption)
 

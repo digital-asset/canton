@@ -6,7 +6,7 @@ package com.digitalasset.canton.synchronizer.mediator
 import com.daml.grpc.adapter.ExecutionSequencerFactory
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
-import com.digitalasset.canton.crypto.*
+import com.digitalasset.canton.crypto.TestSignatures
 import com.digitalasset.canton.data.*
 import com.digitalasset.canton.data.CantonTimestamp.Epoch
 import com.digitalasset.canton.error.MediatorError
@@ -55,7 +55,7 @@ class GrpcMediatorInspectionServiceTest
   private val informeeMessage: InformeeMessage =
     InformeeMessage(
       fullInformeeTree,
-      Signature.noSignature,
+      TestSignatures.noSignature,
       testedProtocolVersion,
     )
 

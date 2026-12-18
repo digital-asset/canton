@@ -3,7 +3,7 @@
 
 module GetAndSetTime where
 
-import DA.Time (addRelTime, minutes)
+import DA.Time (addRelTime, minutes, seconds)
 import Daml.Script
 
 template T
@@ -23,7 +23,8 @@ createAndSetTime = do
   alice <- allocateParty "alice"
   now1 <- getTime
   _ <- submit alice (createAndExerciseCmd (T alice now1) (Add 7))
-  setTime (now1 `addRelTime` minutes 10)
+  -- We only advance by 30 seconds as the default Canton maximum sequencing time is 1 minute
+  setTime (now1 `addRelTime` seconds 30)
   now2 <- getTime
   _ <- submit alice (createAndExerciseCmd (T alice now2) (Add 10))
   pure ()

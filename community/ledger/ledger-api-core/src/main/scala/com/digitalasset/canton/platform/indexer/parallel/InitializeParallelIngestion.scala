@@ -27,12 +27,11 @@ import com.digitalasset.canton.platform.store.backend.{
   IngestionStorageBackend,
   LedgerEnd,
   ParameterStorageBackend,
-  StringInterningStorageBackend,
 }
 import com.digitalasset.canton.platform.store.cache.AchsStateCache
 import com.digitalasset.canton.platform.store.dao.DbDispatcher
 import com.digitalasset.canton.platform.store.dao.events.OffsetRange
-import com.digitalasset.canton.platform.store.interning.UpdatingStringInterningView
+import com.digitalasset.canton.platform.store.interning.UpdatingStringInterning
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.PekkoUtil.ShutdownInProgress
 import com.digitalasset.daml.lf.data.Ref
@@ -53,13 +52,13 @@ private[platform] final case class InitializeParallelIngestion(
     parameterStorageBackend: ParameterStorageBackend,
     eventStorageBackend: EventStorageBackend,
     completionStorageBackend: CompletionStorageBackend,
-    stringInterningStorageBackend: StringInterningStorageBackend,
-    updatingStringInterningView: UpdatingStringInterningView,
+    updatingStringInterning: UpdatingStringInterning,
     postProcessor: (Vector[PostPublishData], TraceContext) => Future[Unit],
     achsStateCache: AchsStateCache,
     achsConfig: Option[AchsConfig],
     contractPruningDbLockMeta: DbLockMeta,
     metrics: LedgerApiServerMetrics,
+    executionContext: ExecutionContext,
     loggerFactory: NamedLoggerFactory,
 )(implicit materializer: Materializer)
     extends NamedLogging {
@@ -102,31 +101,24 @@ private[platform] final case class InitializeParallelIngestion(
         )
         ingestionStorageBackend.deletePartiallyIngestedData(ledgerEnd)(connection)
       }
-      _ <- updatingStringInterningView.update(ledgerEnd.map(_.lastStringInterningId)) {
-        (fromExclusive, toInclusive) =>
-          dbDispatcher.executeSql(metrics.index.db.loadStringInterningEntries) {
-            stringInterningStorageBackend.loadStringInterningEntries(
-              fromExclusive,
-              toInclusive,
-            )
-          }
-      }
+      _ <- updatingStringInterning.update(ledgerEnd.map(_.lastStringInterningId))
       // post processing recovery should come after initializing string interning when the dependent storage backend operations are running
       postProcessingEndOffset <- dbDispatcher.executeSql(metrics.index.db.getPostProcessingEnd)(
         parameterStorageBackend.postProcessingEnd
       )
       potentiallyNonPostProcessedCompletions <- ledgerEnd.map(_.lastOffset) match {
         case Some(lastOffset) =>
-          dbDispatcher.executeSql(
-            metrics.index.db.getPostProcessingEnd
-          )(
-            completionStorageBackend.commandCompletionsForRecovery(
-              OffsetRange(
-                startInclusive = postProcessingEndOffset.fold(Offset.firstOffset)(_.increment),
-                endInclusive = lastOffset,
+          val startInclusive = postProcessingEndOffset.fold(Offset.firstOffset)(_.increment)
+          // post-processing has already caught up with the ledger end, nothing to recover
+          if (startInclusive > lastOffset) Future.successful(Vector.empty)
+          else
+            dbDispatcher.executeSql(
+              metrics.index.db.getPostProcessingEnd
+            )(
+              completionStorageBackend.commandCompletionsForRecovery(
+                OffsetRange(startInclusive = startInclusive, endInclusive = lastOffset)
               )
             )
-          )
         case None => Future.successful(Vector.empty)
       }
       _ <- postProcessor(potentiallyNonPostProcessedCompletions, loggingContext.traceContext)
@@ -261,15 +253,7 @@ private[platform] final case class InitializeParallelIngestion(
       dbDispatcher = dbDispatcher,
       achsConfig = config,
     )
-      .map { elem =>
-        lastPointers.set(
-          AchsLastPointers(
-            lastPopulated = elem.activationsPopulation.endInclusive,
-            lastRemoved = elem.deactivatedRemoval.endInclusive,
-          )
-        )
-        elem
-      }
+      .wireTap(elem => lastPointers.set(elem.after))
       .takeWhile(_ => !shutdownRequested())
       .runWith(Sink.ignore)
       .transform { tryDone =>
@@ -334,7 +318,7 @@ private[platform] final case class InitializeParallelIngestion(
       logger.info(
         s"$action current: $currentState, target: $targetState $currentDist/$totalDist events processed, $percentage, (since last: $delta, $reportRate events/s) (avg: $avgRate events/s, estimated minutes left: $minutesLeft)"
       )
-    }(materializer.executionContext)
+    }(executionContext)
   }
 
   private def achsMaintenancePipeSource(

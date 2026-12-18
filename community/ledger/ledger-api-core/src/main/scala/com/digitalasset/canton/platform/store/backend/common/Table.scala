@@ -3,12 +3,10 @@
 
 package com.digitalasset.canton.platform.store.backend.common
 
-import com.digitalasset.canton.platform.store.interning.StringInterning
-
 import java.sql.Connection
 
 private[backend] trait Table[From] {
-  def prepareData(in: Vector[From], stringInterning: StringInterning): Array[Array[?]]
+  def prepareData(in: Vector[From]): Array[Array[?]]
   def executeUpdate: Array[Array[?]] => Connection => Unit
 }
 
@@ -16,12 +14,9 @@ private[backend] abstract class BaseTable[From](
     fields: Seq[(String, Field[From, ?, ?])],
     ordering: Option[Ordering[From]] = None,
 ) extends Table[From] {
-  override def prepareData(
-      in: Vector[From],
-      stringInterning: StringInterning,
-  ): Array[Array[?]] = {
+  override def prepareData(in: Vector[From]): Array[Array[?]] = {
     val sortedIn = ordering.map(in.sorted(_)).getOrElse(in)
-    fields.view.map(_._2.toArray(sortedIn, stringInterning)).toArray
+    fields.view.map(_._2.toArray(sortedIn)).toArray
   }
 }
 

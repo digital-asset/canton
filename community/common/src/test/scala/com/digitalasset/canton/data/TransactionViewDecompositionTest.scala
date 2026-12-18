@@ -40,8 +40,8 @@ final class TransactionViewDecompositionTest
     with ComparesLfTransactions
     with NeedsNewLfContractIds {
 
-  private lazy val factory: TransactionViewDecompositionFactory.type =
-    TransactionViewDecompositionFactory
+  private lazy val factory: TransactionViewDecompositionFactory =
+    TransactionViewDecompositionFactoryImpl
 
   private val transactionViewMetrics: TransactionViewMetrics =
     CommonMockMetrics.transactionViewMetrics
@@ -142,7 +142,7 @@ final class TransactionViewDecompositionTest
 
       "be constructed without stack overflow" in {
         val decomposition = timeouts.default.await("Decomposing test transaction")(
-          TransactionViewDecompositionFactory
+          factory
             .fromTransaction(
               defaultTopologySnapshot,
               wftWithCreateNodes(flatTransactionSize, signatory, observer),
@@ -160,7 +160,7 @@ final class TransactionViewDecompositionTest
 
       s"be constructed without stack overflow with a maximum of $flatTransactionSize views" in {
         val decomposition = timeouts.default.await("Decomposing test transaction")(
-          TransactionViewDecompositionFactory
+          factory
             .fromTransaction(
               defaultTopologySnapshot,
               wftWithCreateNodes(flatTransactionSize, signatory, observer),
@@ -227,7 +227,7 @@ final class TransactionViewDecompositionTest
 
       "decomposing rollbacks" must {
 
-        val result = TransactionViewDecompositionFactory
+        val result = factory
           .fromTransaction(
             defaultTopologySnapshot,
             toWellFormedUnsuffixedTransaction(embeddedRollbackExample),
@@ -245,7 +245,7 @@ final class TransactionViewDecompositionTest
         val maxSubViewsLimit = expectedSubViews.map(_.viewCount).maxOption.getOrElse(0)
 
         "with a maximal number of root views and zero subviews" in {
-          val decompositionE = TransactionViewDecompositionFactory
+          val decompositionE = factory
             .fromTransaction(
               defaultTopologySnapshot,
               toWellFormedUnsuffixedTransaction(embeddedRollbackExample),
@@ -267,7 +267,7 @@ final class TransactionViewDecompositionTest
         }
 
         "succeed with maximal root views and subviews" in {
-          val decompositionE = TransactionViewDecompositionFactory
+          val decompositionE = factory
             .fromTransaction(
               defaultTopologySnapshot,
               toWellFormedUnsuffixedTransaction(embeddedRollbackExample),
@@ -290,7 +290,7 @@ final class TransactionViewDecompositionTest
         }
 
         "fail with a maximal number of root views and one fewer subview than the limit" in {
-          val decompositionE = TransactionViewDecompositionFactory
+          val decompositionE = factory
             .fromTransaction(
               defaultTopologySnapshot,
               toWellFormedUnsuffixedTransaction(embeddedRollbackExample),

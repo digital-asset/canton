@@ -25,9 +25,17 @@ import com.digitalasset.canton.topology.transaction.ParticipantPermission
   *   - P1, P2 connected to both da and acme
   *   - P1 and P2 both hosting Alice and Bob
   */
-abstract class PartyOffboardingIncompleteReassignmentIntegrationTest
+final class PartyOffboardingIncompleteReassignmentIntegrationTestPostgres
     extends CommunityIntegrationTest
     with SharedEnvironment {
+
+  registerPlugin(new UsePostgres(loggerFactory))
+  registerPlugin(
+    new UseBftSequencer(
+      loggerFactory,
+      sequencerGroups = MultiSynchronizer.tryCreate(Set("sequencer1"), Set("sequencer2")),
+    )
+  )
 
   override def environmentDefinition: EnvironmentDefinition = EnvironmentDefinition.P2_S1M1_S1M1
     .addConfigTransform(ConfigTransforms.disableAutomaticAssignment)
@@ -167,25 +175,4 @@ abstract class PartyOffboardingIncompleteReassignmentIntegrationTest
         .contractId shouldBe iou.id.contractId
     }
   }
-}
-
-final class PartyOffboardingIncompleteReassignmentIntegrationTestPostgres
-    extends PartyOffboardingIncompleteReassignmentIntegrationTest {
-  registerPlugin(new UsePostgres(loggerFactory))
-  registerPlugin(
-    new UseBftSequencer(
-      loggerFactory,
-      sequencerGroups = MultiSynchronizer.tryCreate(Set("sequencer1"), Set("sequencer2")),
-    )
-  )
-}
-
-final class PartyOffboardingIncompleteReassignmentIntegrationTestInMemory
-    extends PartyOffboardingIncompleteReassignmentIntegrationTest {
-  registerPlugin(
-    new UseBftSequencer(
-      loggerFactory,
-      sequencerGroups = MultiSynchronizer.tryCreate(Set("sequencer1"), Set("sequencer2")),
-    )
-  )
 }

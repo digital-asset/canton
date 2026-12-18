@@ -9,13 +9,15 @@ import org.scalatest.exceptions.TestFailedException
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-class TemplatePartiesFilterSpec extends AnyFlatSpec with Matchers {
+class TemplatePartyFilterSpec extends AnyFlatSpec with Matchers {
 
   private def templateId(name: String): Ref.NameTypeConRef =
     NameTypeConRef.fromString(s"#Test:Test:$name") match {
       case Left(str) => throw new TestFailedException(s"can't create template id, $str", 0)
       case Right(templateId) => templateId
     }
+
+  private val contractId: ContractId = ContractId.assertFromString("00" + "01" * 32)
 
   private val testData =
     Seq(
@@ -26,40 +28,40 @@ class TemplatePartiesFilterSpec extends AnyFlatSpec with Matchers {
     )
 
   "TemplateParties Filter" should "allow all parties" in {
-    val testFilter = TemplatePartiesFilter(
+    val testFilter = TemplatePartyFilter(
       Map.empty,
       None,
     )
     val results = testData.map { case (templateId, parties) =>
-      testFilter(templateId = templateId, parties = parties)
+      testFilter(templateId = templateId, parties = parties, contractId = contractId)
     }
     results should contain theSameElementsInOrderAs Seq(false, true, true, true)
   }
 
   "TemplateParties Filter" should "filter empty parties" in {
-    val testFilter = TemplatePartiesFilter(
+    val testFilter = TemplatePartyFilter(
       Map.empty,
       Some(Set()),
     )
     val results = testData.map { case (templateId, parties) =>
-      testFilter(templateId = templateId, parties = parties)
+      testFilter(templateId = templateId, parties = parties, contractId = contractId)
     }
     results should contain theSameElementsInOrderAs Seq(false, false, false, false)
   }
 
   "TemplateParties Filter" should "filter by parties only" in {
-    val testFilter = TemplatePartiesFilter(
+    val testFilter = TemplatePartyFilter(
       Map.empty,
       Some(Set(Party.assertFromString("alice"))),
     )
     val results = testData.map { case (templateId, parties) =>
-      testFilter(templateId = templateId, parties = parties)
+      testFilter(templateId = templateId, parties = parties, contractId = contractId)
     }
     results should contain theSameElementsInOrderAs Seq(false, true, false, true)
   }
 
   "TemplateParties Filter" should "filter by template parties" in {
-    val testFilter = TemplatePartiesFilter(
+    val testFilter = TemplatePartyFilter(
       Map(
         templateId("test") -> Some(
           Set(Party.assertFromString("alice"), Party.assertFromString("bob"))
@@ -68,13 +70,13 @@ class TemplatePartiesFilterSpec extends AnyFlatSpec with Matchers {
       Some(Set(Party.assertFromString("cecil"))),
     )
     val results = testData.map { case (templateId, parties) =>
-      testFilter(templateId = templateId, parties = parties)
+      testFilter(templateId = templateId, parties = parties, contractId = contractId)
     }
     results should contain theSameElementsInOrderAs Seq(false, true, true, false)
   }
 
   "TemplateParties Filter" should "filter by template only" in {
-    val testFilter = TemplatePartiesFilter(
+    val testFilter = TemplatePartyFilter(
       Map(
         templateId("other") -> Some(
           Set(Party.assertFromString("alice"), Party.assertFromString("bob"))
@@ -83,7 +85,7 @@ class TemplatePartiesFilterSpec extends AnyFlatSpec with Matchers {
       Some(Set()),
     )
     val results = testData.map { case (templateId, parties) =>
-      testFilter(templateId = templateId, parties = parties)
+      testFilter(templateId = templateId, parties = parties, contractId = contractId)
     }
     results should contain theSameElementsInOrderAs Seq(false, false, false, true)
   }

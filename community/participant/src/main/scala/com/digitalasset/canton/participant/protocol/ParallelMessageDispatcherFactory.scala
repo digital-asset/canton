@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.protocol
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.data.ViewType
 import com.digitalasset.canton.data.ViewType.TransactionViewType
 import com.digitalasset.canton.lifecycle.PromiseUnlessShutdownFactory
@@ -27,7 +28,7 @@ object ParallelMessageDispatcherFactory
     extends MessageDispatcher.Factory[ParallelMessageDispatcher] {
   // Process transactions and reassignments asynchronously
   private def processAsynchronously(viewType: ViewType): Boolean =
-    viewType == TransactionViewType || viewType == ViewType.UnassignmentViewType || viewType == ViewType.AssignmentViewType
+    viewType === TransactionViewType || viewType === ViewType.UnassignmentViewType || viewType === ViewType.AssignmentViewType
 
   override def create(
       psid: PhysicalSynchronizerId,

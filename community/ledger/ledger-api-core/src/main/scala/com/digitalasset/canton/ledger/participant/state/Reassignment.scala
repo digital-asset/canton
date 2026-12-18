@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.ledger.participant.state
 
+import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.participant.store.PersistedContractInstance
 import com.digitalasset.canton.protocol.ReassignmentId
 import com.digitalasset.canton.topology.SynchronizerId
@@ -18,6 +19,7 @@ sealed trait Reassignment {
   def packageName: Ref.PackageName
   def stakeholders: Set[Ref.Party]
   def nodeId: Int
+  def contractId: Value.ContractId
 }
 
 object Reassignment {
@@ -91,6 +93,7 @@ object Reassignment {
     def packageName: Ref.PackageName = persistedContractInstance.inst.packageName
     def stakeholders: Set[Ref.Party] = persistedContractInstance.inst.stakeholders
     def internalContractId: Long = persistedContractInstance.internalContractId
+    def contractId: Value.ContractId = persistedContractInstance.inst.contractId
   }
 }
 
@@ -106,6 +109,9 @@ object Reassignment {
   *   Submitter of the command, unless the operation is performed offline.
   * @param reassignmentId
   *   The ID of the unassign event. This should be used for the assign command.
+  * @param unassignmentRecordTime
+  *   The record time of the unassignment on the source synchronizer. For an assign update, it is
+  *   the time declared in the assignment request.
   * @param isReassigningParticipant
   *   Whether the participant is reassigning for the reassignment.
   */
@@ -114,5 +120,6 @@ final case class ReassignmentInfo(
     targetSynchronizer: Target[SynchronizerId],
     submitter: Option[Ref.Party],
     reassignmentId: ReassignmentId,
+    unassignmentRecordTime: CantonTimestamp,
     isReassigningParticipant: Boolean,
 )

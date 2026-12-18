@@ -5,8 +5,8 @@ package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewo
 
 import com.digitalasset.canton.ProtoDeserializationError
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
-import com.digitalasset.canton.crypto.Signature
-import com.digitalasset.canton.protocol.BftOrdererLimits
+import com.digitalasset.canton.crypto.TestSignatures
+import com.digitalasset.canton.protocol.BftOrdererLimitsView
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.BftSequencerBaseTest
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.SegmentStateTest.*
@@ -26,9 +26,10 @@ import org.scalatest.wordspec.AnyWordSpec
 
 class AcksAndCanonicalCommitsLimitsTest extends AnyWordSpec with BftSequencerBaseTest {
 
-  // maxAcks = maxCanonicalCommits = maxSequencersInSynchronizer
+  // maxAcks = maxCanonicalCommits = maxSequencersPerSynchronizer
   private val bound = 2
-  private val limits = BftOrdererLimits.default.copy(maxSequencersInSynchronizer = PositiveInt.two)
+  private val limits =
+    BftOrdererLimitsView.default.copy(maxSequencersPerSynchronizer = PositiveInt.two)
 
   private val enforcing = ProtocolVersionValidation.PV(ProtocolVersion.dev)
 
@@ -41,11 +42,11 @@ class AcksAndCanonicalCommitsLimitsTest extends AnyWordSpec with BftSequencerBas
       Seq(
         ProofOfAvailability(
           BatchId.createForTesting("batch"),
-          Seq.tabulate(acks)(i => AvailabilityAck(node(i), Signature.noSignature)),
+          Seq.tabulate(acks)(i => AvailabilityAck(node(i), TestSignatures.noSignature)),
           EpochNumber.First,
         )
       )
-    ).toProto.proofs.head
+    ).toProtoV30.proofs.head
 
   private def commitSet(commits: Int) =
     CanonicalCommitSet(
@@ -54,19 +55,19 @@ class AcksAndCanonicalCommitsLimitsTest extends AnyWordSpec with BftSequencerBas
           createCommit(0L, 0L, node(i), createPrePrepare(0L, 0L, myId).message.hash)
         )
         .toSet
-    ).toProto
+    ).toProtoV30
 
   private val cases: Seq[(String, String, (Int, ProtocolVersionValidation) => ParsingResult[Any])] =
     Seq[(String, String, (Int, ProtocolVersionValidation) => ParsingResult[Any])](
       (
         "ProofOfAvailability",
         "acks",
-        (n, pvv) => ProofOfAvailability.fromProto(pvv, limits, proof(n)),
+        (n, pvv) => ProofOfAvailability.fromProtoV30(pvv, limits, proof(n)),
       ),
       (
         "CanonicalCommitSet",
         "canonical_commits",
-        (n, pvv) => CanonicalCommitSet.fromProto(pvv, limits, commitSet(n)),
+        (n, pvv) => CanonicalCommitSet.fromProtoV30(pvv, limits, commitSet(n)),
       ),
     )
 
@@ -88,6 +89,32 @@ class AcksAndCanonicalCommitsLimitsTest extends AnyWordSpec with BftSequencerBas
         parse(bound + 1, ProtocolVersionValidation.PV(ProtocolVersion.v37)) shouldBe a[Right[?, ?]]
         parse(bound + 1, ProtocolVersionValidation.PV(ProtocolVersion.v36)) shouldBe a[Right[?, ?]]
         parse(bound + 1, ProtocolVersionValidation.NoValidation) shouldBe a[Right[?, ?]]
+      }
+    }
+  }
+
+  "ProofOfAvailability" should {
+    "accept the bootstrap epoch number and reject epoch numbers below it" in {
+      forEvery(
+        Seq(
+          enforcing,
+          ProtocolVersionValidation.NoValidation,
+          ProtocolVersionValidation.AlwaysValidation,
+        )
+      ) { pvv =>
+        ProofOfAvailability
+          .fromProtoV30(pvv, limits, proof(1).withEpochNumber(-1L))
+          .value
+          .epochNumber shouldBe EpochNumber(-1L)
+        forEvery(Seq(-2L, -499L, Long.MinValue)) { epochNumber =>
+          ProofOfAvailability.fromProtoV30(
+            pvv,
+            limits,
+            proof(1).withEpochNumber(epochNumber),
+          ) should matchPattern {
+            case Left(ProtoDeserializationError.ValueConversionError("epoch_number", _)) =>
+          }
+        }
       }
     }
   }

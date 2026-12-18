@@ -117,8 +117,7 @@ trait CommandResubmissionIntegrationTest
 
 }
 
-class CommandResubmissionReferenceIntegrationTestPostgres
-    extends CommandResubmissionIntegrationTest {
+class CommandResubmissionIntegrationTestPostgres extends CommandResubmissionIntegrationTest {
   registerPlugin(new UsePostgres(loggerFactory))
   registerPlugin(new UseBftSequencer(loggerFactory))
   registerPlugin(new UseProgrammableSequencer(this.getClass.toString, loggerFactory))

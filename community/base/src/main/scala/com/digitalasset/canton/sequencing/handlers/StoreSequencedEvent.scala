@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.sequencing.handlers
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.lifecycle.{CloseContext, FutureUnlessShutdown}
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
@@ -65,7 +66,7 @@ class StoreSequencedEvent(
   ): FutureUnlessShutdown[BoxedEnvelope[OrdinaryEnvelopeBox, ClosedEnvelope]] =
     tracedEvents.traverseWithTraceContext { implicit batchTraceContext => events =>
       val wrongSynchronizerEvents =
-        events.filter(_.signedEvent.content.synchronizerId != synchronizerId)
+        events.filter(_.signedEvent.content.synchronizerId =!= synchronizerId)
       ErrorUtil.requireArgument(
         wrongSynchronizerEvents.isEmpty, {
           val wrongSynchronizerIds =

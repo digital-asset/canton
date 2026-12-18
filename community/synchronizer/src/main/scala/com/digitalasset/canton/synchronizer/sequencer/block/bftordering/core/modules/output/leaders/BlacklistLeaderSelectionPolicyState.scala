@@ -3,10 +3,10 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.output.leaders
 
+import cats.Eq
 import com.digitalasset.canton.sequencer.admin.v30
 import com.digitalasset.canton.sequencer.admin.v30.BlacklistLeaderSelectionPolicyState.BlacklistStatus.Status
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.integration.canton.SupportedVersions
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.EpochState.Epoch
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.output.leaders.BlacklistLeaderSelectionPolicy.Blacklist
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.output.leaders.LeaderSelectionPolicy.rotateLeaders
@@ -140,6 +140,9 @@ final case class BlacklistLeaderSelectionPolicyState(
 
 object BlacklistLeaderSelectionPolicyState
     extends VersioningCompanion[BlacklistLeaderSelectionPolicyState] {
+  implicit val eqBlacklistLeaderSelectionPolicyState: Eq[BlacklistLeaderSelectionPolicyState] =
+    Eq.fromUniversalEquals
+
   def create(
       epochNumber: EpochNumber,
       startBlockNumber: BlockNumber,
@@ -181,7 +184,7 @@ object BlacklistLeaderSelectionPolicyState
     VersioningTable(
       ProtoVersion(30) ->
         VersionedProtoCodec(
-          SupportedVersions.CantonProtocol36
+          ProtocolVersion.v36
         )(v30.BlacklistLeaderSelectionPolicyState)(
           supportedProtoVersion(_)(fromProto30),
           _.toProto30,

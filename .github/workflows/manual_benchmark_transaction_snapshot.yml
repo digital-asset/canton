@@ -1,0 +1,46 @@
+# Benchmarks replay performance using a Daml-LF transaction snapshot from GCS.
+#
+# How to trigger:
+#   gh workflow run manual_benchmark_transaction_snapshot.yml -R DACH-NY/canton --ref <branch>
+name: Manual Benchmark Transaction Snapshot
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pick_runner:
+    name: Pick runner
+    if: ${{ contains(fromJSON('["DACH-NY/canton", "digital-asset/canton"]'), github.repository) }}
+    runs-on: ubuntu-latest
+    outputs:
+      runner: ${{ steps.pick_runner.outputs.runner }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github
+      - id: pick_runner
+        uses: ./.github/actions/utils/pick_runner
+
+  compile:
+    name: Compile
+    uses: ./.github/workflows/_compile.yml
+    needs: [pick_runner]
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+
+  benchmark_transaction_snapshot:
+    name: Benchmark Transaction Snapshot
+    needs: [pick_runner, compile]
+    uses: ./.github/workflows/_benchmark_transaction_snapshot.yml
+    permissions:
+      contents: read
+      id-token: write
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+      report_metrics: true
+      notify_on_failure: false

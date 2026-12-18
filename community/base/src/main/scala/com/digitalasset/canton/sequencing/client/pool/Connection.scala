@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.sequencing.client.pool
 
+import cats.Eq
 import com.digitalasset.canton.crypto.ValidatedPemCertificate
 import com.digitalasset.canton.health.AtomicHealthElement
 import com.digitalasset.canton.lifecycle.{FlagCloseable, HasRunOnClosing}
@@ -75,6 +76,8 @@ object Connection {
   }
 
   object ConnectionConfig extends PrettyPrintingCompanion[ConnectionConfig] {
+    implicit val eqConnectionConfig: Eq[ConnectionConfig] = Eq.fromUniversalEquals
+
     override protected val pretty: Pretty[ConnectionConfig] = prettyOfClass(
       param("name", _.name.singleQuoted),
       param("endpoint", c => c.endpoint.toURI(c.transportSecurity)),

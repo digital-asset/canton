@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencing.traffic.store.memory
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
@@ -40,7 +41,7 @@ class InMemoryTrafficPurchasedStore(override protected val loggerFactory: NamedL
         // If the update has the same timestamp than the last one, we keep the one with the highest serial
         case Some(old)
             if old.lastOption.exists(b =>
-              b.sequencingTimestamp == trafficPurchased.sequencingTimestamp && b.serial < trafficPurchased.serial
+              b.sequencingTimestamp === trafficPurchased.sequencingTimestamp && b.serial < trafficPurchased.serial
             ) =>
           Some(NonEmpty.mk(SortedSet, trafficPurchased, old.dropRight(1).toSeq*))
         case Some(old) => Some(old.incl(trafficPurchased))
@@ -64,7 +65,7 @@ class InMemoryTrafficPurchasedStore(override protected val loggerFactory: NamedL
     val latestBalances = trafficPurchaseds.toSeq.mapFilter { case (member, balances) =>
       val balancesByTs = balances.map(balance => balance.sequencingTimestamp -> balance).toMap
       val tsBeforeO =
-        balances.forgetNE.map(_.sequencingTimestamp).maxBefore(timestamp.immediateSuccessor)
+        balances.forgetNE.map(_.sequencingTimestamp).rangeTo(timestamp).lastOption
       tsBeforeO.map(ts => balancesByTs(ts))
     }
 
@@ -85,13 +86,11 @@ class InMemoryTrafficPurchasedStore(override protected val loggerFactory: NamedL
               val maxBelowTimestamp =
                 balances.forgetNE
                   .map(_.sequencingTimestamp)
-                  .maxBefore(upToExclusive.immediateSuccessor)
-              val (belowTimestamp, aboveTimestamp) =
-                balances.partition(b => maxBelowTimestamp.forall(b.sequencingTimestamp < _))
-              val keptPurchases =
-                if (aboveTimestamp.isEmpty)
-                  NonEmpty.from(SortedSet.from(belowTimestamp.lastOption.toList))
-                else NonEmpty.from(aboveTimestamp)
+                  .rangeTo(upToExclusive)
+                  .lastOption
+              val aboveTimestamp =
+                balances.filterNot(b => maxBelowTimestamp.exists(b.sequencingTimestamp < _))
+              val keptPurchases = NonEmpty.from(aboveTimestamp)
               keptPurchases
             case None => None
           }

@@ -11,17 +11,16 @@ import com.digitalasset.canton.platform.store.backend.common.{
   Schema,
   Table,
 }
-import com.digitalasset.canton.platform.store.interning.StringInterning
 
 private[h2] object H2Schema {
   private val H2FieldStrategy = new FieldStrategy {
     override def bytea[From](
-        extractor: StringInterning => From => Array[Byte]
+        extractor: From => Array[Byte]
     ): Field[From, Array[Byte], ?] =
       H2Bytea(extractor)
 
     override def byteaOptional[From](
-        extractor: StringInterning => From => Option[Array[Byte]]
+        extractor: From => Option[Array[Byte]]
     ): Field[From, Option[Array[Byte]], ?] =
       H2ByteaOptional(extractor)
 

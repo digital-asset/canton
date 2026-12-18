@@ -4,6 +4,7 @@
 package com.digitalasset.canton.participant.sync
 
 import cats.Eval
+import cats.syntax.eq.*
 import cats.syntax.traverse.*
 import com.digitalasset.canton.concurrent.FutureSupervisor
 import com.digitalasset.canton.config.{
@@ -126,7 +127,7 @@ class SyncEphemeralStateFactoryImpl(
         synchronizerHandle.sequencerClient,
         persistentState.acsCommitmentSenderWatermarkStore,
         clock,
-        ledgerApiIndexer.map(_.ledgerApiStore.stringInterningView),
+        ledgerApiIndexer.map(_.ledgerApiStore.stringInterning),
         metrics.commitments.sender,
         persistentState.psid,
         participantId,
@@ -274,23 +275,31 @@ object SyncEphemeralStateFactory {
           impossible (all sequencing time on the synchronizer are strictly bigger than upgrade time.
            */
 
-          loggingContext.info("Using LSU genesis starting points")
-          val messageProcessingStartingPoint = MessageProcessingStartingPoint(
-            nextRequestCounter = RequestCounter.Genesis,
-            nextSequencerCounter = SequencerCounter.Genesis,
-            lastSequencerTimestamp = synchronizerPredecessor.upgradeTime,
-            currentRecordTime = synchronizerPredecessor.upgradeTime.immediateSuccessor,
-            nextRepairCounter = nextRepairCounter(synchronizerIndexO),
-          )
+          ErrorUtil
+            .invalidStateOnLeftAsyncShutdown(
+              synchronizerPredecessor.upgradeTime.safeImmediateSuccessor
+            )(
+              "Cannot determine the record time after the upgrade time"
+            )
+            .map { recordTimeAfterUpgrade =>
+              loggingContext.info("Using LSU genesis starting points")
+              val messageProcessingStartingPoint = MessageProcessingStartingPoint(
+                nextRequestCounter = RequestCounter.Genesis,
+                nextSequencerCounter = SequencerCounter.Genesis,
+                lastSequencerTimestamp = synchronizerPredecessor.upgradeTime,
+                currentRecordTime = recordTimeAfterUpgrade,
+                nextRepairCounter = nextRepairCounter(synchronizerIndexO),
+              )
 
-          val noCleanReplay = messageProcessingStartingPoint.toMessageCleanReplayStartingPoint
+              val noCleanReplay = messageProcessingStartingPoint.toMessageCleanReplayStartingPoint
 
-          val startingPoints = ProcessingStartingPoints.tryCreate(
-            noCleanReplay,
-            messageProcessingStartingPoint,
-          )
+              val startingPoints = ProcessingStartingPoints.tryCreate(
+                noCleanReplay,
+                messageProcessingStartingPoint,
+              )
 
-          FutureUnlessShutdown.pure(startingPoints)
+              startingPoints
+            }
         }
 
       case _ =>
@@ -345,7 +354,7 @@ object SyncEphemeralStateFactory {
           // commits at CantonTimestamp.MinValue, i.e., its commit time cannot be after the prenext timestamp.
           sequencedEventStore
             .find(ByTimestamp(replay.requestTimestamp))
-            .fold(
+            .foldF(
               err =>
                 ErrorUtil.internalError(
                   new IllegalStateException(
@@ -353,11 +362,19 @@ object SyncEphemeralStateFactory {
                   )
                 ),
               event =>
-                MessageCleanReplayStartingPoint(
-                  nextRequestCounter = replay.rc,
-                  nextSequencerCounter = event.counter,
-                  prenextTimestamp = replay.requestTimestamp.immediatePredecessor,
-                ),
+                ErrorUtil
+                  .invalidStateOnLeftAsyncShutdown(
+                    replay.requestTimestamp.safeImmediatePredecessor
+                  )(
+                    s"Cannot determine the time before request ${replay.rc}"
+                  )
+                  .map(prenextTimestamp =>
+                    MessageCleanReplayStartingPoint(
+                      nextRequestCounter = replay.rc,
+                      nextSequencerCounter = event.counter,
+                      prenextTimestamp = prenextTimestamp,
+                    )
+                  ),
             )
         )
         .getOrElse(
@@ -421,7 +438,7 @@ object SyncEphemeralStateFactory {
       .map { si =>
         val recordTime = si.recordTime
         val repairCounterO = si.repairIndex
-          .filter(ri => ri.timestamp == recordTime)
+          .filter(ri => ri.timestamp === recordTime)
           .map(_.counter)
         TimeOfChange(recordTime, repairCounterO)
       }
@@ -433,7 +450,7 @@ object SyncEphemeralStateFactory {
         si.repairIndex.collect {
           // Filter out repairs that are not at the record time, as the repair counter
           // is relative to its associated timestamp and restarts are genesis on new timestamps.
-          case ri if ri.timestamp == si.recordTime => ri.counter + 1
+          case ri if ri.timestamp === si.recordTime => ri.counter + 1
         }
       )
       .getOrElse(RepairCounter.Genesis)
@@ -447,19 +464,22 @@ object SyncEphemeralStateFactory {
   ): FutureUnlessShutdown[Unit] = {
     implicit val traceContext: TraceContext = loggingContext.traceContext
     val logger = loggingContext.logger
-    val nextSequencerTimestamp = lastSequencerTimestampO(synchronizerIndexO)
-      .map(_.immediateSuccessor)
-      .getOrElse(CantonTimestamp.MinValue)
     val nextTimeOfChange = TimeOfChange(
       ts = currentRecordTime(synchronizerIndexO),
       counterO = Some(nextRepairCounter(synchronizerIndexO)),
     )
 
-    logger.info(
-      s"Cleaning up persistent state since sequencer timestamp $nextSequencerTimestamp and ACS watermark $nextTimeOfChange"
-    )
-
     for {
+      nextSequencerTimestamp <- lastSequencerTimestampO(synchronizerIndexO).fold(
+        FutureUnlessShutdown.pure(CantonTimestamp.MinValue)
+      )(last =>
+        ErrorUtil.invalidStateOnLeftAsyncShutdown(last.safeImmediateSuccessor)(
+          "Cannot determine the next sequencer timestamp"
+        )
+      )
+      _ = logger.info(
+        s"Cleaning up persistent state since sequencer timestamp $nextSequencerTimestamp and ACS watermark $nextTimeOfChange"
+      )
       _ <- persistentState.requestJournalStore.deleteSinceRequestTimestamp(
         // The nextSequencerTimestamp is a lower bound (smaller or equal than to) for the requestTimestamp for the nextSequencerCounter
         nextSequencerTimestamp

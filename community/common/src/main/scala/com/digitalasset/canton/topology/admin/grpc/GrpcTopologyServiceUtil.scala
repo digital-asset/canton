@@ -4,6 +4,7 @@
 package com.digitalasset.canton.topology.admin.grpc
 
 import cats.syntax.bifunctor.*
+import cats.syntax.eq.*
 import cats.syntax.traverse.*
 import com.digitalasset.base.error.RpcError
 import com.digitalasset.canton.logging.ErrorLoggingContext
@@ -46,7 +47,7 @@ object GrpcTopologyServiceUtil {
     filteredStoreIds.flatMap(
       _.traverse(requestedStoreId =>
         allStores
-          .find(_.storeId == requestedStoreId)
+          .find(s => requestedStoreId === s.storeId)
           .toRight(TopologyManagerError.TopologyStoreUnknown.Failure(requestedStoreId))
           .flatMap(_.toEither)
           .leftWiden[RpcError]

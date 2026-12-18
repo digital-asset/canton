@@ -131,7 +131,7 @@ class InvalidUnassignmentRequestIntegrationTest
       sourceSynchronizer = Source(daId),
       targetSynchronizer = Target(acmeId),
       pureCrypto = pureCrypto,
-      targetTimestamp = Target(environment.clock.now),
+      submitterTargetTimestamp = Target(environment.clock.now),
     )
 
     val uuid = new UUID(10L, index)

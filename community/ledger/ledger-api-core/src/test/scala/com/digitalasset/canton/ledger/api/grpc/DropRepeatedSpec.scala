@@ -3,29 +3,30 @@
 
 package com.digitalasset.canton.ledger.api.grpc
 
+import com.digitalasset.canton.{BaseTest, HasExecutionContext}
 import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.pattern.pipe
 import org.apache.pekko.stream.Materializer
 import org.apache.pekko.stream.scaladsl.{Sink, Source}
 import org.apache.pekko.testkit.{TestKit, TestProbe}
 import org.scalatest.BeforeAndAfterAll
-import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpecLike
 
 import scala.collection.immutable
-import scala.concurrent.ExecutionContext
 
 final class DropRepeatedSpec
     extends TestKit(ActorSystem(classOf[DropRepeatedSpec].getSimpleName))
     with AnyWordSpecLike
-    with Matchers
-    with BeforeAndAfterAll {
+    with BaseTest
+    with BeforeAndAfterAll
+    with HasExecutionContext {
 
   private[this] implicit val materializer: Materializer = Materializer(system)
-  private[this] implicit val executionContext: ExecutionContext = materializer.executionContext
 
-  override def afterAll(): Unit =
+  override def afterAll(): Unit = {
     TestKit.shutdownActorSystem(system)
+    super.afterAll()
+  }
 
   "DropRepeated" should {
     "drop repeated elements" in {

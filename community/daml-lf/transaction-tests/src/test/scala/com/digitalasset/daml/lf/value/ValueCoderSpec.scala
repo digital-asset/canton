@@ -14,6 +14,9 @@ import org.scalatest.wordspec.AnyWordSpec
 import org.scalatest.{Assertion, Inside}
 import org.scalatestplus.scalacheck.ScalaCheckPropertyChecks
 
+import scala.annotation.nowarn
+
+@nowarn("msg=match may not be exhaustive")
 class ValueCoderSpec
     extends AnyWordSpec
     with Matchers

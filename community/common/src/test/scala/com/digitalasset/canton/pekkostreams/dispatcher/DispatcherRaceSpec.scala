@@ -4,12 +4,12 @@
 package com.digitalasset.canton.pekkostreams.dispatcher
 
 import com.daml.testing.utils.PekkoBeforeAndAfterAll
-import com.digitalasset.canton.BaseTest
 import com.digitalasset.canton.concurrent.DirectExecutionContext.directExecutionContext
 import com.digitalasset.canton.concurrent.Threading
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.pekkostreams.dispatcher.DispatcherImpl.Incrementable
 import com.digitalasset.canton.pekkostreams.dispatcher.SubSource.RangeSource
+import com.digitalasset.canton.{BaseTest, HasExecutionContext}
 import org.apache.pekko.NotUsed
 import org.apache.pekko.stream.scaladsl.{Keep, Sink, Source}
 import org.scalatest.concurrent.ScalaFutures
@@ -18,7 +18,7 @@ import org.scalatest.time.{Milliseconds, Seconds, Span}
 import org.scalatest.wordspec.AnyWordSpec
 
 import java.util.concurrent.atomic.AtomicReference
-import scala.concurrent.{ExecutionContextExecutor, Future, blocking}
+import scala.concurrent.{Future, blocking}
 
 // Consider merging/reviewing the tests we have around the Dispatcher!
 class DispatcherRaceSpec
@@ -26,7 +26,8 @@ class DispatcherRaceSpec
     with PekkoBeforeAndAfterAll
     with Matchers
     with ScalaFutures
-    with BaseTest {
+    with BaseTest
+    with HasExecutionContext {
 
   case class Index(value: Int) extends Incrementable[Index] with Ordered[Index] {
     def increment: Index = Index(value + 1)
@@ -40,8 +41,6 @@ class DispatcherRaceSpec
     "not race when creating new subscriptions" in {
       // The test setup here is a little different from the above tests,
       // because we wanted to be specific about emitted pairs and use of Thread.sleep.
-
-      implicit val ec: ExecutionContextExecutor = materializer.executionContext
 
       val elements = new AtomicReference(Map.empty[Int, Int])
       def readElement(i: Index): Future[Index] = Future {

@@ -5,6 +5,7 @@ package com.digitalasset.canton.participant.sync
 
 import cats.data.{EitherT, Nested}
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.functor.*
 import cats.syntax.parallel.*
 import cats.{Eval, Monad}
@@ -755,7 +756,7 @@ class ConnectedSynchronizer(
         ephemeral.startingPoints.processing.lastSequencerTimestamp
       // note: we need the optional here, since it changes the behavior inside (subscribing from Some(CantonTimestamp.MinValue) would result in timeouts at requesting topology snapshot ... has not completed after...)
       val cleanProcessingTsO = Some(cleanProcessingTs)
-        .filterNot(_ == CantonTimestamp.MinValue)
+        .filterNot(_ === CantonTimestamp.MinValue)
       val subscriptionPriorTs = {
         val cleanReplayTs = ephemeral.startingPoints.cleanReplay.prenextTimestamp
         Ordering[CantonTimestamp].min(cleanReplayTs, cleanProcessingTs)
@@ -1072,10 +1073,11 @@ class ConnectedSynchronizer(
                 reassignmentCoordination,
                 data.contractsBatch.stakeholders.all,
                 participantId,
-                data.targetTimestamp,
+                data.submitterTargetTimestamp,
                 data.unassignmentTs,
                 parameters.reassignmentsConfig,
                 clock,
+                Target(closeContext),
               )
             )
             eitherF.leftMap(err => data.reassignmentId -> err).value
@@ -1141,8 +1143,10 @@ class ConnectedSynchronizer(
       f: => EitherT[FutureUnlessShutdown, ERROR, FutureUnlessShutdown[RESULT]]
   )(implicit
       traceContext: TraceContext
-  ): EitherT[Future, ERROR, FutureUnlessShutdown[RESULT]] =
-    synchronizeWithClosing(name)(Nested(f)).value.onShutdown(Left(onClosing))
+  ): EitherT[FutureUnlessShutdown, ERROR, FutureUnlessShutdown[RESULT]] =
+    EitherT(
+      synchronizeWithClosing(name)(Nested(f)).value.value.transformOnShutdown(Left(onClosing))
+    )
 
   /** @param reassignContracts
     *   Reassigns the input contracts of the transaction to this synchronizer.
@@ -1160,7 +1164,7 @@ class ConnectedSynchronizer(
       reassignContracts: () => EitherT[FutureUnlessShutdown, TransactionRoutingError, Unit],
   )(implicit
       traceContext: TraceContext
-  ): EitherT[Future, TransactionSubmissionError, FutureUnlessShutdown[
+  ): EitherT[FutureUnlessShutdown, TransactionSubmissionError, FutureUnlessShutdown[
     TransactionSubmissionResult
   ]] =
     synchronizeSubmissionWithClosing[
@@ -1188,7 +1192,7 @@ class ConnectedSynchronizer(
       accounting: SubmissionAccounting,
   )(implicit
       traceContext: TraceContext
-  ): EitherT[Future, ReassignmentProcessorError, FutureUnlessShutdown[
+  ): EitherT[FutureUnlessShutdown, ReassignmentProcessorError, FutureUnlessShutdown[
     UnassignmentProcessingSteps.SubmissionResult
   ]] = submitUnassignmentsInternal(
     submissionInfo,
@@ -1217,7 +1221,7 @@ class ConnectedSynchronizer(
       accounting: SubmissionAccounting,
   )(implicit
       traceContext: TraceContext
-  ): EitherT[Future, ReassignmentProcessorError, FutureUnlessShutdown[
+  ): EitherT[FutureUnlessShutdown, ReassignmentProcessorError, FutureUnlessShutdown[
     UnassignmentProcessingSteps.SubmissionResult
   ]] = submitUnassignmentsInternal(
     submissionInfo,
@@ -1247,7 +1251,7 @@ class ConnectedSynchronizer(
       changeIdHash: ChangeIdHash,
   )(implicit
       traceContext: TraceContext
-  ): EitherT[Future, ReassignmentProcessorError, FutureUnlessShutdown[
+  ): EitherT[FutureUnlessShutdown, ReassignmentProcessorError, FutureUnlessShutdown[
     UnassignmentProcessingSteps.SubmissionResult
   ]] =
     synchronizeSubmissionWithClosing[
@@ -1290,7 +1294,7 @@ class ConnectedSynchronizer(
       accounting: SubmissionAccounting,
   )(implicit
       traceContext: TraceContext
-  ): EitherT[Future, ReassignmentProcessorError, FutureUnlessShutdown[
+  ): EitherT[FutureUnlessShutdown, ReassignmentProcessorError, FutureUnlessShutdown[
     AssignmentProcessingSteps.SubmissionResult
   ]] =
     synchronizeSubmissionWithClosing[
@@ -1527,8 +1531,7 @@ object ConnectedSynchronizer {
               commitmentProcessorNrAcsChangesBehindToTriggerCatchUp =
                 parameters.commitmentProcessorNrAcsChangesBehindToTriggerCatchUp,
               commitmentReduceParallelism = parameters.commitmentReduceParallelism,
-              stringInterning =
-                participantNodePersistentState.value.ledgerApiStore.stringInterningView,
+              stringInterning = participantNodePersistentState.value.ledgerApiStore.stringInterning,
             ).map(Some(_))
           else FutureUnlessShutdown.pure(None)
         topologyProcessor <- topologyProcessorFactory.create(

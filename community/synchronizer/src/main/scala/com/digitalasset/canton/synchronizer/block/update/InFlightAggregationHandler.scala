@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.block.update
 
+import cats.Eq
 import cats.data.{Chain, EitherT}
 import cats.syntax.either.*
 import cats.syntax.foldable.*
@@ -82,6 +83,8 @@ final case class InFlightAggregations(
 }
 
 object InFlightAggregations {
+  implicit val eqInFlightAggregations: Eq[InFlightAggregations] = Eq.fromUniversalEquals
+
   implicit val expiryOrdering: Ordering[(CantonTimestamp, AggregationId)] =
     Ordering.by { case (ts, id) => (ts, id.id) }
   def empty: InFlightAggregations =
@@ -162,18 +165,19 @@ class InFlightAggregationHandler(
               ),
             )
           )
-        maxSequencingTimeUpperBound = sequencingTimestamp.toInstant.plus(
-          synchronizerParameters.parameters.sequencerAggregateSubmissionTimeout.duration
-        )
+        // an upper bound beyond the timestamp range allows every max sequencing time
+        maxSequencingTimeUpperBoundO = sequencingTimestamp
+          .safeAdd(synchronizerParameters.parameters.sequencerAggregateSubmissionTimeout.duration)
+          .toOption
         _ <- EitherTUtil.condUnitET[FutureUnlessShutdown](
-          submissionRequest.maxSequencingTime.toInstant.isBefore(maxSequencingTimeUpperBound),
+          maxSequencingTimeUpperBoundO.forall(submissionRequest.maxSequencingTime < _),
           SubmissionOutcome.Reject.logAndCreate(
             submissionRequest,
             sequencingTimestamp,
             SequencerErrors.MaxSequencingTimeTooFar(
               submissionRequest.messageId,
               submissionRequest.maxSequencingTime,
-              maxSequencingTimeUpperBound,
+              maxSequencingTimeUpperBoundO.getOrElse(CantonTimestamp.MaxValue).toInstant,
             ),
           ): SubmissionOutcome,
         )

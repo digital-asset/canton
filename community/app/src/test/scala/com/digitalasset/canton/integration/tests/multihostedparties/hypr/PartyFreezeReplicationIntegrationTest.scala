@@ -25,10 +25,12 @@ import com.digitalasset.canton.participant.protocol.party.{
 import com.digitalasset.canton.synchronizer.sequencer.HasProgrammableSequencer
 import com.digitalasset.canton.topology.transaction.HostingParticipant.HostingState
 import com.digitalasset.canton.topology.transaction.ParticipantPermission.Confirmation
+import com.digitalasset.canton.util.TryUtil.ForFailedOps
 import com.digitalasset.canton.version.ProtocolVersion
 import org.slf4j.event.Level
 
 import java.time.Duration
+import scala.util.Try
 
 /** Test scenario: a party hosted on SP nominates DA and Beta and raises its threshold from 1 to 2.
   * The targets replicate the party one after the other or in parallel: each freezes the party,
@@ -242,64 +244,76 @@ final class PartyFreezeReplicationIntegrationTest
         // The recovery point of the replication: DA is disconnected and has processed the freeze
         val backup = tempDirectory.toTempFile("party-freeze-b1-da.tar")
         da.synchronizers.disconnect_all()
-        postgresDumpRestore.saveDump(da, backup).futureValue
-        scenario.importPartyAcs(da, snapshot)(whileDisconnected = ())
-        expectOnboardedAndActivated(scenario, da)
-        replace(sp, scenario.party, daId, replaced)
-        val serialBeforeRestore = scenario.nextSerial
+        try {
+          postgresDumpRestore.saveDump(da, backup).futureValue
+          scenario.importPartyAcs(da, snapshot)(whileDisconnected = ())
+          expectOnboardedAndActivated(scenario, da)
+          replace(sp, scenario.party, daId, replaced)
+          val serialBeforeRestore = scenario.nextSerial
 
-        da.stop()
-        postgresDumpRestore.restoreDump(da, backup.path).futureValue
-        da.start()
-        // Time passes during a restore. DA's moves wait until DA has caught up to the current time.
-        environment.simClock.value.advance(Duration.ofSeconds(10))
-        clue("The restored DA is Freezing, without the party's contracts") {
-          da.topology.party_to_participant_mappings
-            .list(daId, filterParty = scenario.party.filterString)
-            .loneElement
-            .item
-            .participants
-            .find(_.participantId == da.id)
-            .value
-            .state shouldBe HostingState.Freezing
-          da.ledger_api.state.acs.of_party(scenario.party) shouldBe empty
-        }
-        da.parties.import_party_acs(daId.logical, Some(scenario.party.partyId), snapshot.path)
-        loggerFactory.assertLogsSeq(
-          SuppressionRule.LevelAndAbove(Level.WARN) ||
-            (SuppressionRule.LoggerNameContains("TopologyStateProcessor") &&
-              SuppressionRule.Level(Level.INFO))
-        )(
-          {
-            da.synchronizers.reconnect_all()
-            scenario.awaitCaughtUpAfterRestore(da)
-          },
-          { entries =>
-            val (warnings, topologyProcessing) = entries.partition(_.level == Level.WARN)
-            // The restored DA processes the requests since the backup as new ones, so it responds
-            // to those it confirmed in the original run after their deadline
-            forAll(warnings)(
-              _.warningMessage should include regex "Response message for request \\[.*\\] timed out at"
-            )
-            // DA does not propose its move to Onboarding again. Its clearance may propose the move
-            // to Active again before processing it; that proposal is identical and merged.
-            withClue("None of DA's proposals is rejected: ") {
-              forAll(topologyProcessing)(_.message should not include "Rejected transaction")
-            }
-          },
-        )
-
-        clue(
-          "DA has caught up to its moves to Onboarding and Active, without a new serial"
-        ) {
-          scenario.nextSerial shouldBe serialBeforeRestore
-          scenario.expectStep(
-            Hosting.Hosted(PositiveInt.one, Set(sp.id, da.id)),
-            events = Set.empty,
-            Request.ApprovedBy(Set(sp.id, da.id)),
+          da.stop()
+          postgresDumpRestore.restoreDump(da, backup.path).futureValue
+          da.start()
+          // Time passes during a restore. DA's moves wait until DA has caught up to the current time.
+          environment.simClock.value.advance(Duration.ofSeconds(10))
+          clue("The restored DA is Freezing, without the party's contracts") {
+            da.topology.party_to_participant_mappings
+              .list(daId, filterParty = scenario.party.filterString)
+              .loneElement
+              .item
+              .participants
+              .find(_.participantId == da.id)
+              .value
+              .state shouldBe HostingState.Freezing
+            da.ledger_api.state.acs.of_party(scenario.party) shouldBe empty
+          }
+          da.parties.import_party_acs(daId.logical, Some(scenario.party.partyId), snapshot.path)
+          loggerFactory.assertLogsSeq(
+            SuppressionRule.LevelAndAbove(Level.WARN) ||
+              (SuppressionRule.LoggerNameContains("TopologyStateProcessor") &&
+                SuppressionRule.Level(Level.INFO))
+          )(
+            {
+              da.synchronizers.reconnect_all()
+              scenario.awaitCaughtUpAfterRestore(da)
+            },
+            { entries =>
+              val (warnings, topologyProcessing) = entries.partition(_.level == Level.WARN)
+              // The restored DA processes the requests since the backup as new ones, so it responds
+              // to those it confirmed in the original run after their deadline
+              forAll(warnings)(
+                _.warningMessage should include regex "Response message for request \\[.*\\] timed out at"
+              )
+              // DA does not propose its move to Onboarding again. Its clearance may propose the move
+              // to Active again before processing it; that proposal is identical and merged.
+              withClue("None of DA's proposals is rejected: ") {
+                forAll(topologyProcessing)(_.message should not include "Rejected transaction")
+              }
+            },
           )
+
+          clue(
+            "DA has caught up to its moves to Onboarding and Active, without a new serial"
+          ) {
+            scenario.nextSerial shouldBe serialBeforeRestore
+            scenario.expectStep(
+              Hosting.Hosted(PositiveInt.one, Set(sp.id, da.id)),
+              events = Set.empty,
+              Request.ApprovedBy(Set(sp.id, da.id)),
+            )
+          }
+          scenario.assertCommitmentsMatchAmongHosts()
+        } finally {
+          // The next tests share the environment and expect DA running and connected: a failure
+          // between the disconnect and the reconnect must not make them fail too. Best effort, so
+          // that a failure here does not hide the test's own.
+          Try {
+            if (!da.is_running) da.start()
+            // DA is connected to both synchronizers: reconnect if either is down
+            if (!Seq(daName, acmeName).forall(da.synchronizers.is_connected(_)))
+              da.synchronizers.reconnect_all()
+          }.forFailed(e => noTracingLogger.info(s"Could not reconnect DA after B1: $e"))
         }
-        scenario.assertCommitmentsMatchAmongHosts()
     }
   }
 

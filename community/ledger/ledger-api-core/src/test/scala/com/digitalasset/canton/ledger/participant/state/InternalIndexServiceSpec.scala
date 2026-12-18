@@ -13,7 +13,12 @@ import com.digitalasset.canton.ledger.api.messages.state.{
   AcsContinuationPointerActiveContracts,
   AcsRangeInfo,
 }
-import com.digitalasset.canton.ledger.api.{EventFormat, UpdateFormat}
+import com.digitalasset.canton.ledger.api.{
+  EventFormat,
+  FilterType,
+  TemplatePartyFilter,
+  UpdateFormat,
+}
 import com.digitalasset.canton.ledger.error.IndexErrors
 import com.digitalasset.canton.ledger.participant.state.index.IndexService
 import com.digitalasset.canton.ledger.participant.state.index.IndexUpdateService.{
@@ -74,7 +79,7 @@ class InternalIndexServiceSpec
     val mockIndexService = mock[IndexService]
     when(
       mockIndexService.getActiveContracts(
-        eventFormat = any[EventFormat],
+        eventFormat = any[EventFormat[TemplatePartyFilter]],
         activeAt = eqTo(Some(Offset.tryFromLong(10))),
         rangeInfo = eqTo(AcsRangeInfo.empty),
         configOverrides = any[Option[ActiveContractsServiceStreamsConfigOverrides]],
@@ -99,7 +104,7 @@ class InternalIndexServiceSpec
     val mockIndexService = mock[IndexService]
     when(
       mockIndexService.getActiveContracts(
-        eventFormat = any[EventFormat],
+        eventFormat = any[EventFormat[TemplatePartyFilter]],
         activeAt = eqTo(Some(Offset.tryFromLong(10))),
         rangeInfo = eqTo(AcsRangeInfo.empty),
         configOverrides = any[Option[ActiveContractsServiceStreamsConfigOverrides]],
@@ -115,7 +120,7 @@ class InternalIndexServiceSpec
     )
     when(
       mockIndexService.getActiveContracts(
-        eventFormat = any[EventFormat],
+        eventFormat = any[EventFormat[TemplatePartyFilter]],
         activeAt = eqTo(Some(Offset.tryFromLong(10))),
         rangeInfo = eqTo(
           AcsRangeInfo.empty.copy(continuationPointer =
@@ -146,7 +151,7 @@ class InternalIndexServiceSpec
     val mockIndexService = mock[IndexService]
     when(
       mockIndexService.getActiveContracts(
-        eventFormat = any[EventFormat],
+        eventFormat = any[EventFormat[TemplatePartyFilter]],
         activeAt = eqTo(Some(Offset.tryFromLong(10))),
         rangeInfo = eqTo(AcsRangeInfo.empty),
         configOverrides = any[Option[ActiveContractsServiceStreamsConfigOverrides]],
@@ -201,7 +206,7 @@ class InternalIndexServiceSpec
       mockIndexService.updates(
         begin = eqTo(Some(Offset.tryFromLong(10))),
         endAt = eqTo(None),
-        updateFormat = any[UpdateFormat],
+        updateFormat = any[UpdateFormat[FilterType]],
         descendingOrder = any[Boolean],
         skipPruningChecks = any[Boolean],
       )(any[LoggingContextWithTrace])
@@ -226,7 +231,7 @@ class InternalIndexServiceSpec
       mockIndexService.updates(
         begin = eqTo(Some(Offset.tryFromLong(10))),
         endAt = eqTo(None),
-        updateFormat = any[UpdateFormat],
+        updateFormat = any[UpdateFormat[FilterType]],
         descendingOrder = any[Boolean],
         skipPruningChecks = any[Boolean],
       )(any[LoggingContextWithTrace])
@@ -241,7 +246,7 @@ class InternalIndexServiceSpec
       mockIndexService.updates(
         begin = eqTo(Some(Offset.tryFromLong(16))),
         endAt = eqTo(None),
-        updateFormat = any[UpdateFormat],
+        updateFormat = any[UpdateFormat[FilterType]],
         descendingOrder = any[Boolean],
         skipPruningChecks = any[Boolean],
       )(any[LoggingContextWithTrace])
@@ -282,7 +287,7 @@ class InternalIndexServiceSpec
       mockIndexService.updates(
         begin = eqTo(Some(Offset.tryFromLong(10))),
         endAt = eqTo(None),
-        updateFormat = any[UpdateFormat],
+        updateFormat = any[UpdateFormat[FilterType]],
         descendingOrder = any[Boolean],
         skipPruningChecks = any[Boolean],
       )(any[LoggingContextWithTrace])
@@ -307,7 +312,7 @@ class InternalIndexServiceSpec
       mockIndexService.updates(
         begin = eqTo(Some(Offset.tryFromLong(10))),
         endAt = eqTo(None),
-        updateFormat = any[UpdateFormat],
+        updateFormat = any[UpdateFormat[FilterType]],
         descendingOrder = any[Boolean],
         skipPruningChecks = any[Boolean],
       )(any[LoggingContextWithTrace])
@@ -322,7 +327,7 @@ class InternalIndexServiceSpec
       mockIndexService.updates(
         begin = eqTo(Some(Offset.tryFromLong(16))),
         endAt = eqTo(None),
-        updateFormat = any[UpdateFormat],
+        updateFormat = any[UpdateFormat[FilterType]],
         descendingOrder = any[Boolean],
         skipPruningChecks = any[Boolean],
       )(any[LoggingContextWithTrace])

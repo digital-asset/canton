@@ -44,6 +44,7 @@ class ContractStateCachesSpec
       cacheInitializationEventSeqId,
       maxContractsCacheSize = 1L,
       maxKeyCacheSize = 1L,
+      invalidateArchivals = true,
       metrics = LedgerApiServerMetrics.ForTesting,
       loggerFactory,
     )
@@ -62,10 +63,9 @@ class ContractStateCachesSpec
 
     val batch = NonEmptyVector.of(create1, create2, archive1, archivedPrevious)
 
+    // By default, contract entries are invalidated on archive
     val expectedContractStateUpdates = Map(
-      create1.contractId -> ContractStateStatus.Archived,
-      create2.contractId -> ContractStateStatus.Active,
-      previousCreate.contractId -> ContractStateStatus.Archived,
+      create2.contractId -> ContractStateStatus.Active
     )
     val expectedKeyStateResults = Map[Key, Option[ContractKeyStateValue]](
       create2.globalKey.value -> Some(keyAssigned(create2)),
@@ -73,7 +73,11 @@ class ContractStateCachesSpec
     )
 
     contractStateCaches.push(batch, 4)
-    verify(contractStateCache).putBatch(4, expectedContractStateUpdates)
+    verify(contractStateCache).putBatch(
+      4,
+      expectedContractStateUpdates,
+      Set(create1.contractId, previousCreate.contractId),
+    )
 
     val (capturedValidAt, capturedKeys, capturedChange) = captureChange()
     capturedValidAt shouldBe 4L
@@ -93,7 +97,7 @@ class ContractStateCachesSpec
     val expectedContractStateUpdates = Map(create1.contractId -> ContractStateStatus.Active)
 
     contractStateCaches.push(batch, 2)
-    verify(contractStateCache).putBatch(2, expectedContractStateUpdates)
+    verify(contractStateCache).putBatch(2, expectedContractStateUpdates, Set.empty)
     val (capturedValidAt, capturedKeys, capturedChange) = captureChange()
     capturedValidAt shouldBe 2L
     capturedKeys shouldBe Set.empty[Key]
@@ -112,7 +116,11 @@ class ContractStateCachesSpec
     val expectedContractStateUpdates = Map(
       initialCreate.contractId -> ContractStateStatus.Active
     )
-    verify(contractStateCache).putBatch(validAtEventSeqId = 3, batch = expectedContractStateUpdates)
+    verify(contractStateCache).putBatch(
+      validAtEventSeqId = 3,
+      batch = expectedContractStateUpdates,
+      invalidations = Set.empty,
+    )
   }
 
   "push" should "only update contract state cache for Deactivated events with isFinal=true" in new TestScope {
@@ -125,11 +133,52 @@ class ContractStateCachesSpec
 
     contractStateCaches.push(batch, 4)
 
-    // Only the final archive should appear in contract state updates
-    val expectedContractStateUpdates = Map(
-      create2.contractId -> ContractStateStatus.Archived
+    // Only the final archive has an effect on the cache - invalidates the existing entry
+    verify(contractStateCache).putBatch(
+      4,
+      Map.empty[ContractId, ContractStateStatus],
+      Set(create2.contractId),
     )
-    verify(contractStateCache).putBatch(4, expectedContractStateUpdates)
+  }
+
+  "push" should "cache a contract as 'Archived' instead of invalidating on invalidateArchivals=false" in new TestScope {
+    override def invalidateArchivals: Boolean = false
+    val create1 = createEvent(withKey = false)
+
+    contractStateCaches.push(NonEmptyVector.of(archiveEvent(create1)), 4)
+
+    verify(contractStateCache).putBatch(
+      4,
+      Map(create1.contractId -> ContractStateStatus.Archived),
+      Set.empty,
+    )
+  }
+
+  "push" should "not cache a contract created and archived in the same batch" in new TestScope {
+    val create = createEvent(withKey = false)
+
+    contractStateCaches.push(NonEmptyVector.of(create, archiveEvent(create)), 4)
+
+    verify(contractStateCache).putBatch(
+      4,
+      Map.empty[ContractId, ContractStateStatus],
+      // We still invalidate the entry even if the contract appears transient
+      // since it might have been priorly populated by an out-of-order assign
+      Set(create.contractId),
+    )
+  }
+
+  "push" should "cache a contract created and archived in the same batch as Archived on invalidateArchivals=false" in new TestScope {
+    override def invalidateArchivals: Boolean = false
+    val create1 = createEvent(withKey = false)
+
+    contractStateCaches.push(NonEmptyVector.of(create1, archiveEvent(create1)), 4)
+
+    verify(contractStateCache).putBatch(
+      4,
+      Map(create1.contractId -> ContractStateStatus.Archived),
+      Set.empty,
+    )
   }
 
   "push" should "not touch the key state cache when no events carry a key" in new TestScope {
@@ -140,10 +189,11 @@ class ContractStateCachesSpec
     contractStateCaches.push(batch, lastEventSeqId = 7)
 
     // The contract state cache must still be updated.
-    val expectedContractStateUpdates = Map(
-      keyless1.contractId -> ContractStateStatus.Archived
+    verify(contractStateCache).putBatch(
+      7,
+      Map.empty[ContractId, ContractStateStatus],
+      Set(keyless1.contractId),
     )
-    verify(contractStateCache).putBatch(7, expectedContractStateUpdates)
 
     // The key state cache must observe an empty change for an empty key set.
     val (capturedValidAt, capturedKeys, capturedChange) = captureChange()
@@ -207,10 +257,9 @@ class ContractStateCachesSpec
     // Contract state cache: only initial activations (isInitial=true) and final
     // deactivations (isFinal=true) are forwarded.
     val expectedContractStateUpdates = Map(
-      create.contractId -> ContractStateStatus.Active,
-      archive.contractId -> ContractStateStatus.Archived,
+      create.contractId -> ContractStateStatus.Active
     )
-    verify(contractStateCache).putBatch(99, expectedContractStateUpdates)
+    verify(contractStateCache).putBatch(99, expectedContractStateUpdates, Set(archive.contractId))
 
     // Key state cache: receives the same lastEventSeqId.
     val (capturedValidAt, capturedKeys, _) = captureChange()
@@ -821,6 +870,7 @@ class ContractStateCachesSpec
   }
 
   private trait TestScope {
+    def invalidateArchivals: Boolean = true
     private val contractIdx: AtomicLong = new AtomicLong(0)
     private val keyIdx: AtomicLong = new AtomicLong(0)
 
@@ -832,6 +882,7 @@ class ContractStateCachesSpec
     val contractStateCaches = new ContractStateCaches(
       keyStateCache,
       contractStateCache,
+      invalidateArchivals,
       loggerFactory,
     )
 

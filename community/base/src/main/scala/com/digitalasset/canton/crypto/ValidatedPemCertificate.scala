@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.crypto
 
+import cats.Eq
 import cats.syntax.bifunctor.*
 import com.digitalasset.canton.ProtoDeserializationError
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
@@ -16,6 +17,8 @@ final case class ValidatedPemCertificate private (pem: ByteString) {
 }
 
 object ValidatedPemCertificate {
+  implicit val eqValidatedPemCertificate: Eq[ValidatedPemCertificate] = Eq.fromUniversalEquals
+
   def create(pem: ByteString): Either[String, ValidatedPemCertificate] = {
     lazy val errorMessage = s"Unable to parse $pem as a valid certificate"
 

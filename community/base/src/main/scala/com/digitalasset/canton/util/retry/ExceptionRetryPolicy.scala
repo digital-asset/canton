@@ -3,6 +3,8 @@
 
 package com.digitalasset.canton.util.retry
 
+import cats.Eq
+import cats.syntax.eq.*
 import com.digitalasset.canton.logging.{ErrorLoggingContext, TracedLogger}
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.LoggerUtil
@@ -85,6 +87,7 @@ sealed trait ErrorKind {
 }
 
 object ErrorKind {
+  implicit val eqErrorKind: Eq[ErrorKind] = Eq.fromUniversalEquals
 
   /** The outcome of the future was success, but the success predicate was false, we retry
     * indefinitely
@@ -114,7 +117,7 @@ object ErrorKind {
     */
   final case class TransientErrorKind(maxRetries: Int = Int.MaxValue) extends ErrorKind {
     private lazy val numRetriesString =
-      if (maxRetries == Int.MaxValue) "infinite" else maxRetries.toString
+      if (maxRetries === Int.MaxValue) "infinite" else maxRetries.toString
 
     override def toString: String = s"transient error (request $numRetriesString retries)"
   }

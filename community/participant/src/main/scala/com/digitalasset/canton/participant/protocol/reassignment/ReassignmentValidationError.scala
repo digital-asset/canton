@@ -89,6 +89,15 @@ object ReassignmentValidationError extends PrettyPrintingCompanion[ReassignmentV
       s"For `$reassignmentRef`: contract authentication failure for $contractId when authenticating against $representativePackageId: $reason"
   }
 
+  // TODO(i33170): Remove this workaround together with UpgradeFriendlyUnsafe.
+  final case class StoredContractMismatch(
+      reassignmentRef: ReassignmentRef,
+      contractId: LfContractId,
+  ) extends ReassignmentValidationError {
+    override def message: String =
+      s"For `$reassignmentRef`: contract $contractId in the request does not match the version in the contract store"
+  }
+
   final case class NotHostedOnParticipant(
       reference: ReassignmentRef,
       party: LfPartyId,

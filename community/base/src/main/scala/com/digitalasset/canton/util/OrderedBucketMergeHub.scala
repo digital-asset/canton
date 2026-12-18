@@ -3,6 +3,8 @@
 
 package com.digitalasset.canton.util
 
+import cats.Eq
+import cats.syntax.eq.*
 import com.daml.nameof.NameOf.qualifiedNameOfCurrentFunc
 import com.digitalasset.canton.concurrent.DirectExecutionContext.directExecutionContext
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
@@ -153,6 +155,9 @@ class OrderedBucketMergeHub[Name: Pretty, A, Config, Offset: Pretty, M](
     ]
     with NamedLogging {
   import OrderedBucketMergeHub.*
+
+  private implicit val eqName: Eq[Name] = Eq.fromUniversalEquals
+  private implicit val eqBucket: Eq[ops.Bucket] = Eq.fromUniversalEquals
 
   type ConfigAndMat = (Config, Option[M])
 
@@ -518,7 +523,7 @@ class OrderedBucketMergeHub[Name: Pretty, A, Config, Offset: Pretty, M](
           // we cannot really phrase the following conditions as an invariant check.
           if (enableInvariantCheck) {
             ErrorUtil.requireState(
-              source.name == name,
+              source.name === name,
               s"Name of the ordered source ${source.name} (id $id) differed from declared name $name in next-element signal",
             )
             ErrorUtil.requireState(
@@ -687,8 +692,8 @@ class OrderedBucketMergeHub[Name: Pretty, A, Config, Offset: Pretty, M](
         case DeadlockReportOption.WhenDroppedBelow(constraintO) =>
           // The unbucketed sources together with the currently largest accumulated bucket cannot reach the threshold anymore
           val droppedBelowThreshold =
-            activeUnbucketedSourceCount + maxBucketSize == currentThreshold - 1
-          droppedBelowThreshold && !constraintO.exists(bucket => maximalBuckets == Seq(bucket))
+            activeUnbucketedSourceCount + maxBucketSize === currentThreshold - 1
+          droppedBelowThreshold && !constraintO.exists(bucket => maximalBuckets === Seq(bucket))
       }
 
       if (reportDeadlock) {
@@ -871,7 +876,7 @@ class OrderedBucketMergeHub[Name: Pretty, A, Config, Offset: Pretty, M](
           )
           buckets
             .updateWith(bucket) {
-              case Some(elems) => NonEmpty.from(elems.filterNot(_.id == id))
+              case Some(elems) => NonEmpty.from(elems.filterNot(_.id === id))
               case None =>
                 import TraceContext.Implicits.Empty.*
                 ErrorUtil.invalidState(
@@ -905,6 +910,7 @@ class OrderedBucketMergeHub[Name: Pretty, A, Config, Offset: Pretty, M](
       implicit val prettyBucket: Pretty[ops.Bucket] = ops.prettyBucket
       // Must only be called from the main graph stage logic and not asynchronously!
 
+      @SuppressWarnings(Array("org.wartremover.warts.Equals"))
       def sourcesInBucketsConsistent(): Unit =
         buckets.foreach { case (bucket, elems) =>
           elems.foreach { elem =>
@@ -950,7 +956,7 @@ class OrderedBucketMergeHub[Name: Pretty, A, Config, Offset: Pretty, M](
             ),
           )
           ErrorUtil.requireState(
-            elems.exists(_.id == id),
+            elems.exists(_.id === id),
             s"[$context] Source $id's lastBucket $bucket does not contain an element from the source",
           )
         }
@@ -984,7 +990,7 @@ class OrderedBucketMergeHub[Name: Pretty, A, Config, Offset: Pretty, M](
         lastBucketQueuedForEmission.foreach { case OutputElement(elems) =>
           val buckets = elems.values.map(ops.bucketOf).toSeq
           ErrorUtil.requireState(
-            buckets.distinct.sizeIs == 1,
+            buckets.distinct.sizeCompare(1) === 0,
             s"[$context] Last bucket queued for emission contains elements from different buckets: $buckets",
           )
 
@@ -1001,7 +1007,7 @@ class OrderedBucketMergeHub[Name: Pretty, A, Config, Offset: Pretty, M](
           source.isActive && !source.isInBucket
         }
         ErrorUtil.requireState(
-          activeUnbucketedSources == activeUnbucketedSourceCount,
+          activeUnbucketedSources === activeUnbucketedSourceCount,
           s"[$context] Active unbucketed source count $activeUnbucketedSourceCount differs from the number $activeUnbucketedSources of actually active sources not in a bucket",
         )
       }

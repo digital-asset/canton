@@ -41,7 +41,7 @@ class BftSequencerPruningIntegrationTest extends SequencerPruningIntegrationTest
 
         // Enable traffic control so that we can assert that traffic data is also pruned
         val trafficControlParameters = TrafficControlParameters(
-          maxBaseTrafficAmount = NonNegativeNumeric.tryCreate(200 * 1000L),
+          maxBaseTrafficAmount = NonNegativeNumeric.tryCreate(600 * 1000L),
           readVsWriteScalingFactor = PositiveInt.one,
           maxBaseTrafficAccumulationDuration = config.PositiveFiniteDuration.ofSeconds(1L),
           setBalanceRequestSubmissionWindowSize = config.PositiveFiniteDuration.ofMinutes(5L),

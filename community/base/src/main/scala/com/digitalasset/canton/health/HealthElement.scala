@@ -3,7 +3,8 @@
 
 package com.digitalasset.canton.health
 
-import cats.Eval
+import cats.syntax.eq.*
+import cats.{Eq, Eval}
 import com.digitalasset.canton.lifecycle.{HasRunOnClosing, RunOnClosing}
 import com.digitalasset.canton.logging.pretty.Pretty
 import com.digitalasset.canton.logging.{ErrorLoggingContext, TracedLogger}
@@ -37,6 +38,8 @@ import scala.util.Try
 trait HealthElement {
   import HealthElement.*
   import HealthElement.RefreshingState.*
+
+  private implicit def eqState: Eq[State] = Eq.fromUniversalEquals
 
   /** Name of the health element. Used for logging. */
   def name: String
@@ -159,7 +162,7 @@ trait HealthElement {
     // This ensures that `closingState` is sticky.
     val newStateValue = if (associatedHasRunOnClosing.isClosing) closingState else newState.value
 
-    if (oldState != newStateValue)
+    if (oldState =!= newStateValue)
       logger.debug(s"Refreshing state of $name from $oldState to $newStateValue")
 
     val previous = internalState.getAndUpdate {
@@ -167,7 +170,7 @@ trait HealthElement {
       case InternalState(_, Refreshing) => InternalState(newStateValue, Idle)
       case InternalState(_, Poked(_)) => InternalState(newStateValue, Refreshing)
     }
-    if (previous.state != oldState) {
+    if (previous.state =!= oldState) {
       implicit val errorLoggingContext: ErrorLoggingContext =
         ErrorLoggingContext.fromTracedLogger(logger)
       ErrorUtil.internalError(
@@ -176,7 +179,7 @@ trait HealthElement {
         )
       )
     }
-    if (newStateValue != oldState) {
+    if (newStateValue =!= oldState) {
       logStateChange(oldState, newStateValue)
       notifyListeners
     }

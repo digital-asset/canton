@@ -36,9 +36,8 @@ import com.digitalasset.canton.topology.{
 }
 import com.digitalasset.canton.tracing.{TraceContext, TraceContextGrpc}
 import com.digitalasset.canton.util.{MonadUtil, OptionUtil}
-import com.digitalasset.canton.validation.ProtoValidation
+import com.digitalasset.canton.validation.{ProtoUnvalidatedTimestamp, ProtoValidation}
 import com.digitalasset.canton.version.{ProtocolVersionValidation, ReleaseVersion}
-import com.google.protobuf.timestamp.Timestamp as ProtoTimestamp
 
 import scala.concurrent.{ExecutionContext, Future}
 
@@ -69,14 +68,18 @@ class GrpcTopologyAggregationService(
 
   private def snapshots(
       requestedSynchronizerIds: Set[SynchronizerId],
-      asOf: Option[ProtoTimestamp],
+      asOf: Option[ProtoUnvalidatedTimestamp],
   )(implicit
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, RpcError, Seq[
     (PhysicalSynchronizerId, TopologySnapshotLoader)
   ]] =
     for {
-      asOfO <- wrapErrUS(asOf.traverse(CantonTimestamp.fromProtoTimestamp))
+      asOfO <- wrapErrUS(
+        asOf.traverse(
+          CantonTimestamp.fromProtoTimestamp(ProtocolVersionValidation.AlwaysValidation, "as_of", _)
+        )
+      )
 
       activeStores <- EitherT.fromEither[FutureUnlessShutdown](
         GrpcTopologyServiceUtil.collectActiveStores[SynchronizerStore](

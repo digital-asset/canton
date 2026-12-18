@@ -40,7 +40,7 @@ service PackageManagementService {
   // The operation has no effect on the state of the participant or the Canton ledger:
   // the DAR payload and its packages are not persisted neither are the packages vetted.
   //
-  // Required permissions: ``ledger:read``
+  // Required permissions: ``packages:write``
   rpc ValidateDarFile(ValidateDarFileRequest) returns (ValidateDarFileResponse);
 
   // Update the vetted packages of this participant

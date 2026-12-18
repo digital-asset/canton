@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block
 
+import cats.syntax.eq.*
 import com.daml.metrics.api.MetricsContext
 import com.daml.nameof.NameOf.functionFullName
 import com.digitalasset.canton.config.ProcessingTimeout
@@ -14,8 +15,12 @@ import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.sequencing.protocol.SubmissionRequestType
 import com.digitalasset.canton.synchronizer.block.{BlockEvents, LedgerBlockEvent}
 import com.digitalasset.canton.synchronizer.metrics.{SequencerMetrics, ThroughputCapMetrics}
+import com.digitalasset.canton.synchronizer.sequencer.BlockSequencerConfig.ThroughputCapByMessageTypeConfig.{
+  AnyRequestType,
+  requestTypeName,
+}
 import com.digitalasset.canton.synchronizer.sequencer.BlockSequencerConfig.{
-  IndividualThroughputCapConfig,
+  ThroughputCapByMessageTypeConfig,
   ThroughputCapConfig,
 }
 import com.digitalasset.canton.synchronizer.sequencer.block.BlockSequencerThroughputCap.{
@@ -23,7 +28,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.BlockSequencerThroug
   SubmissionRequestEntry,
 }
 import com.digitalasset.canton.time.Clock
-import com.digitalasset.canton.topology.{Member, SequencerId}
+import com.digitalasset.canton.topology.{Member, ParticipantId}
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.Mutex
 import com.digitalasset.nonempty.NonEmpty
@@ -71,57 +76,60 @@ class BlockSequencerThroughputCap(
 
   private val lock = new Mutex()
   private val closed = new AtomicBoolean(false)
-  private val perMessageTypeCaps = new AtomicReference(
-    Map[SubmissionRequestType, IndividualBlockSequencerThroughputCap](
-      SubmissionRequestType.ConfirmationRequest -> makeIndividualCap(
-        config.messages.confirmationRequest,
-        SubmissionRequestType.ConfirmationRequest,
-      ),
-      SubmissionRequestType.TopologyTransaction -> makeIndividualCap(
-        config.messages.topology,
-        SubmissionRequestType.TopologyTransaction,
-      ),
-      SubmissionRequestType.ConfirmationResponse -> makeIndividualCap(
-        config.messages.confirmationResponse,
-        SubmissionRequestType.ConfirmationResponse,
-      ),
-    )
+
+  private final class Caps(val byName: Map[String, IndividualBlockSequencerThroughputCap]) {
+    private val all: Seq[IndividualBlockSequencerThroughputCap] = byName.values.toSeq
+
+    /** The caps that count and limit a request of the given type */
+    def applicable(requestType: SubmissionRequestType): Seq[IndividualBlockSequencerThroughputCap] =
+      // `all` will be small, so we can afford to filter it on every request.
+      all.filter(_.config.requestType.forall(_ === requestType))
+  }
+
+  private val caps = new AtomicReference(
+    new Caps(config.messages.map { case (name, setting) =>
+      name -> makeIndividualCap(name, setting)
+    })
   )
 
   private def makeIndividualCap(
-      individualConfig: IndividualThroughputCapConfig,
-      requestType: SubmissionRequestType,
+      name: String,
+      individualConfig: ThroughputCapByMessageTypeConfig,
   ) =
     new IndividualBlockSequencerThroughputCap(
-      config.observationPeriodSeconds,
       config.strict,
-      config.delayedActivation,
       config.thresholds,
       config.updateEveryMs,
       individualConfig,
-      requestType,
+      name,
       clock,
       metrics,
       timeouts,
       loggerFactory,
     )
 
-  def getCap(requestType: SubmissionRequestType): Option[IndividualThroughputCapConfig] =
-    perMessageTypeCaps.get().get(requestType).map(_.config)
+  def getCap(name: String): Option[ThroughputCapByMessageTypeConfig] =
+    caps.get().byName.get(name).map(_.config)
+
+  def getCaps: Map[String, ThroughputCapByMessageTypeConfig] =
+    caps.get().byName.map { case (name, cap) => name -> cap.config }
 
   /** Hot-replace existing cap */
   def replaceCap(
-      requestType: SubmissionRequestType,
-      individualConfig: Option[IndividualThroughputCapConfig],
-  )(implicit traceContext: TraceContext): Unit = {
-    logger.info(s"Adjusting cap for $requestType to $individualConfig ")
-    perMessageTypeCaps
-      .getAndUpdate(current =>
-        individualConfig
-          .map(newConfig => current.updated(requestType, makeIndividualCap(newConfig, requestType)))
-          .getOrElse(current)
-      )
-      .get(requestType)
+      name: String,
+      individualConfig: Option[ThroughputCapByMessageTypeConfig],
+  )(implicit traceContext: TraceContext): Unit = lock.exclusive {
+    logger.info(s"Adjusting cap '$name' to $individualConfig")
+    val existing = individualConfig match {
+      case Some(newConfig) =>
+        caps.getAndUpdate(current =>
+          new Caps(current.byName.updated(name, makeIndividualCap(name, newConfig)))
+        )
+      case None =>
+        caps.getAndUpdate(current => new Caps(current.byName.removed(name)))
+    }
+    existing.byName
+      .get(name)
       .foreach(_.close())
   }
 
@@ -135,11 +143,12 @@ class BlockSequencerThroughputCap(
   ): Either[String, Unit] =
     if (!enabled.get()) Right(())
     else
-      perMessageTypeCaps
+      caps
         .get()
-        .get(requestType)
-        .map(_.shouldAllowTransaction(member, requestLevel))
-        .getOrElse(Right(()))
+        .applicable(requestType)
+        .foldLeft[Either[String, Unit]](Right(())) { (allowed, cap) =>
+          allowed.flatMap(_ => cap.shouldAllowTransaction(member, requestLevel))
+        }
 
   def addBlockUpdate(
       update: BlockEvents
@@ -172,9 +181,9 @@ class BlockSequencerThroughputCap(
   ): Unit = if (enabled.get())(lock.exclusive {
     cancellable.foreach(_.cancel().discard)
     submissions.foreach { submission =>
-      perMessageTypeCaps
+      caps
         .get()
-        .get(submission.requestType)
+        .applicable(submission.requestType)
         .foreach(
           _.addEvent(
             timestamp = submission.sequencingTime,
@@ -189,7 +198,7 @@ class BlockSequencerThroughputCap(
 
   private def advanceWindow(): Unit = if (!closed.get()) {
     lock.exclusive {
-      perMessageTypeCaps.get().values.foreach(_.advanceWindow())
+      caps.get().byName.values.foreach(_.advanceWindow())
       scheduleClockTick()
     }
   }
@@ -212,7 +221,7 @@ class BlockSequencerThroughputCap(
   override def close(): Unit = lock.exclusive {
     if (!closed.getAndSet(true)) {
       cancellable.foreach(_.cancel())
-      perMessageTypeCaps.getAndSet(Map.empty).foreach(_._2.close())
+      caps.getAndSet(new Caps(Map.empty)).byName.values.foreach(_.close())
     }
   }
 }
@@ -254,13 +263,11 @@ object BlockSequencerThroughputCap {
 
   @SuppressWarnings(Array("org.wartremover.warts.Var"))
   class IndividualBlockSequencerThroughputCap(
-      observationPeriodSeconds: Int,
       strict: Boolean,
-      delayedActivation: Boolean,
       thresholdsConfig: NonEmpty[Seq[PositiveDouble]],
       updateEveryMs: NonNegativeInt,
-      val config: IndividualThroughputCapConfig,
-      requestType: SubmissionRequestType,
+      val config: ThroughputCapByMessageTypeConfig,
+      name: String,
       clock: Clock,
       parentMetrics: SequencerMetrics,
       override protected val timeouts: ProcessingTimeout,
@@ -268,7 +275,9 @@ object BlockSequencerThroughputCap {
   ) extends NamedLogging
       with FlagCloseable {
 
-    private var initialized: Boolean = !delayedActivation
+    private val observationPeriodSeconds = config.observationPeriodSeconds.value
+    private val requestType = config.requestType
+    private val requestTypeDescription = requestType.fold(AnyRequestType)(_.toString)
 
     private val thresholds = thresholdsConfig.sorted.reverse.zipWithIndex
     private val maximumGlobalTransactionsPerObservationPeriod =
@@ -297,25 +306,21 @@ object BlockSequencerThroughputCap {
 
     private val metrics =
       new ThroughputCapMetrics(
-        requestType.name,
+        name,
         parentMetrics.prefix,
         parentMetrics.openTelemetryMetricsFactory,
       )
 
     def shouldAllowTransaction(member: Member, requestLevel: Int): Either[String, Unit] =
-      // Sequencers are exempt from rate limiting for topology transactions (because they broadcast them)
-      // See issue #29485
       member match {
-        case _: SequencerId if requestType == SubmissionRequestType.TopologyTransaction =>
-          Right(())
-        case _ =>
+        case _: ParticipantId =>
           val key = ThroughputCapKey(member)
-          if (!initialized) Right(())
-          else
-            for {
-              _ <- aboveMaxRate(key, requestLevel)
-              _ <- aboveThrottledRate(key)
-            } yield ()
+          for {
+            _ <- aboveMaxRate(key, requestLevel)
+            _ <- aboveThrottledRate(key)
+          } yield ()
+        case _ => // Exempt sequencers and mediators from rate limiting
+          Right(())
       }
 
     private def aboveMaxRate(key: ThroughputCapKey, requestLevel: Int): Either[String, Unit] = {
@@ -327,7 +332,7 @@ object BlockSequencerThroughputCap {
 
       def explain(criteria: String) =
         "You are experiencing backpressure because your validator is exceeding the rate limits for a single validator " +
-          s"as configured by the synchronizer operators for the request type '$requestType'. If you need more bandwidth, please reach out to the operators. " +
+          s"as configured by the synchronizer operators for the request type '$requestTypeDescription'. If you need more bandwidth, please reach out to the operators. " +
           "The limit enforced is: " + criteria
 
       val result = for {
@@ -381,7 +386,7 @@ object BlockSequencerThroughputCap {
 
         def explain(criteria: String, globalCap: Double, individualUse: Long) =
           "You are experiencing backpressure because the network is congested and exceeds the " +
-            s"configured global limits on the sequencer for the request type '$requestType'. Therefore, the sequencer is " +
+            s"configured global limits on the sequencer for the request type '$requestTypeDescription'. Therefore, the sequencer is " +
             s"allocating the same bandwidth of ${f"$globalCap%.1f"} $criteria over $observationPeriodSeconds seconds to all " +
             s"$vActive active validators until the global usage rate drops again below the enforcement level. " +
             s"Please wait a few seconds and retry, as your current rate is $individualUse $criteria over $observationPeriodSeconds seconds."
@@ -424,7 +429,6 @@ object BlockSequencerThroughputCap {
         totalWindowBytes += bytes
       }
       localTimeOfLatestEvent = clock.uniqueTime()
-
       memberUsage
         .updateWith(key) {
           case Some(value) => Some(ThroughputCapValue(value.bytes + bytes, value.count + 1))
@@ -455,11 +459,6 @@ object BlockSequencerThroughputCap {
                     .minusSeconds(observationPeriodSeconds.toLong)
                 ) < 0
               }
-
-              // Once the window advances and events are removed, the cap logic has been running
-              // for at least config.observationPeriodSeconds, and caps can be enforced
-              if (!initialized && removed.nonEmpty)
-                initialized = true
 
               // Update bookkeeping for events that no longer fall within the observation window
               removed.foreach { entry =>
@@ -547,9 +546,9 @@ object BlockSequencerThroughputCap {
         .find { case (threshold, _) => highestGlobalUtilization >= threshold.value }
         .map { case (_, level) => level }
         .getOrElse(thresholds.size)
-      if (newLevel != currentThresholdLevel) {
+      if (newLevel =!= currentThresholdLevel) {
         noTracingLogger.info(
-          s"Updating ${requestType.name} usage threshold from $currentThresholdLevel to $newLevel based on current use $highestGlobalUtilization"
+          s"Updating ${requestTypeName(requestType)} usage threshold from $currentThresholdLevel to $newLevel based on current use $highestGlobalUtilization"
         )
         currentThresholdLevel = newLevel
       }

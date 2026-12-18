@@ -6,6 +6,7 @@ package com.digitalasset.canton.synchronizer.mediator
 import cats.Eval
 import cats.data.{EitherT, OptionT}
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.daml.grpc.adapter.ExecutionSequencerFactory
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.admin.mediator.v30.MediatorStatusServiceGrpc.MediatorStatusService
@@ -257,19 +258,19 @@ class MediatorNodeBootstrap(
   ): Option[SynchronizerTopologyClient] =
     replicaManager.mediatorRuntime
       .map(_.mediator.topologyClient)
-      .filter(_.psid == psid)
+      .filter(_.psid === psid)
 
   override protected def lookupSynchronizerTimeTracker(
       psid: PhysicalSynchronizerId
   ): Option[SynchronizerTimeTracker] =
     replicaManager.mediatorRuntime
-      .flatMap(rt => Option.when(rt.mediator.topologyClient.psid == psid)(rt.mediator.timeTracker))
+      .flatMap(rt => Option.when(rt.mediator.topologyClient.psid === psid)(rt.mediator.timeTracker))
 
   override protected lazy val lookupActivePsid: PsidLookup =
     synchronizerId =>
       synchronizerTopologyManager
         .map(_.psid)
-        .filter(_.logical == synchronizerId)
+        .filter(_.logical === synchronizerId)
 
   private lazy val deferredSequencerClientHealth =
     MutableHealthComponent(loggerFactory, SequencerClient.healthName, timeouts)
@@ -753,7 +754,7 @@ class MediatorNodeBootstrap(
       )
       _ = topologyClient.setSynchronizerTimeTracker(timeTracker)
 
-      outboxQueue = new SynchronizerOutboxQueue(timeouts, loggerFactory)
+      outboxQueue = new SynchronizerOutboxQueueImpl(timeouts, loggerFactory)
 
       topologyManager = new SynchronizerTopologyManager(
         nodeId = mediatorId.uid,

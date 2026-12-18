@@ -4,6 +4,7 @@
 package com.digitalasset.canton.participant.admin.data
 
 import better.files.File
+import cats.syntax.eq.*
 import com.daml.ledger.api.v2.state_service.ActiveContract as LapiActiveContract
 import com.digitalasset.canton.admin.participant.v30
 import com.digitalasset.canton.serialization.ProtoConverter
@@ -63,7 +64,7 @@ object ActiveContract extends VersioningCompanion[ActiveContract] {
   ): ActiveContract = {
     val converters = ActiveContract.versioningTable.converters
     // Assumption: The probability that we need a second version is quite low
-    if (converters.sizeIs != 1) {
+    if (converters.size =!= 1) {
       throw new IllegalStateException("Only one protocol version is supported for ACS export")
     }
     val (_, protoCodec) = converters.headOption

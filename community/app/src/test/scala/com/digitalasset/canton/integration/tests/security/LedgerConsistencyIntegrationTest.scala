@@ -69,6 +69,7 @@ import org.slf4j.event.Level
 
 import java.util
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
+import scala.annotation.nowarn
 import scala.concurrent.duration.DurationInt
 import scala.jdk.CollectionConverters.*
 import scala.util.{Failure, Success}
@@ -93,6 +94,9 @@ import scala.util.{Failure, Success}
   *
   * In the future, the test will also check:
   *   - Well-defined behavior of ACS commitment processor
+  *
+  * The comments "Scenario row N" refer to the scenario tables of the design doc "Semantics for
+  * inconsistent transactions" (Appendix A), which enumerate prior state and request shape.
   *
   * TODO(i12904): Update description
   */
@@ -218,6 +222,16 @@ abstract sealed class LedgerConsistencyIntegrationTest
     ),
     "view reconstruction error",
   )
+  private def archiveBeforeCreation(
+      created: Int,
+      referenced: Int,
+  ): (LogEntry => Assertion, String) = (
+    _.shouldBeCantonError(
+      ModelConformance,
+      _ should fullyMatch regex raw"Rejected transaction due to a failed model conformance check: Contract id \S+ created in node NodeId\($created\) is referenced before in NodeId\($referenced\)",
+    ),
+    "model conformance check: contract referenced before its creation",
+  )
   private lazy val internalConsistencyFailure: (LogEntry => Assertion, String) = (
     _.shouldBeCantonError(
       ModelConformance,
@@ -249,6 +263,7 @@ abstract sealed class LedgerConsistencyIntegrationTest
 
   "A participant" when {
     "a contract is non-existent" can {
+      // Scenario row 1: archive of a non-existent contract
       "archive the contract" in { implicit env =>
         import env.*
 
@@ -265,10 +280,14 @@ abstract sealed class LedgerConsistencyIntegrationTest
         )
 
         events.assertStatusOk(participant1)
+        // FIXME(i29855): the contract was not active, so the archive should not be an ACS delta, and
+        //  the indexer should not warn about a missing activation. Instead,
+        //  exercisedIdOf(events, acsDelta = false) should succeed.
         exercisedIdOf(events) shouldBe instance.contractId
         assertInactive(instance.contractId)
       }
 
+      // Scenario row 9: unassign of a non-existent contract
       "unassign the contract" in { implicit env =>
         import env.*
 
@@ -299,9 +318,7 @@ abstract sealed class LedgerConsistencyIntegrationTest
         val (singleCreateTree, instance) = mkCreateData()
 
         // Duplicate root view in the transaction tree. The mediator will reject this due to non-unique view hashes.
-        val doubleCreateTree = GenTransactionTree.Optics.rootViewsUnsafe
-          .andThen(MerkleSeq.Optics.toSeq[TransactionView](pureCrypto, testedProtocolVersion))
-          .modify(seq => seq ++ seq)(singleCreateTree)
+        val doubleCreateTree = modifyRootViews { case views => views ++ views }(singleCreateTree)
 
         val (_, events1) = loggerFactory.assertLoggedWarningsAndErrorsSeq(
           trackingLedgerEvents(Seq(participant1), Seq.empty)(
@@ -323,15 +340,8 @@ abstract sealed class LedgerConsistencyIntegrationTest
 
         // Modify the salt of ViewParticipantData.
         // This would recover the uniqueness of view hashes, but it will fail the model conformance check.
-        val createTreeModifiedSalt = GenTransactionTree.Optics.rootViewsUnsafe
-          .andThen(MerkleSeq.Optics.toSeq[TransactionView](pureCrypto, testedProtocolVersion))
-          .andThen(MerkleTree.Optics.unblindedSeq[TransactionView])
-          .andThen(TransactionView.Optics.viewParticipantDataUnsafe)
-          .andThen(MerkleTree.Optics.unblinded[ViewParticipantData])
-          .andThen(GenLens[ViewParticipantData](_.salt))
-          .replace(Salt.tryDeriveSalt(SaltSeed.generate()(pureCrypto), 0, pureCrypto))(
-            singleCreateTree
-          )
+        val createTreeModifiedSalt =
+          modifyRootViews { case views => views.map(withFreshSalt) }(singleCreateTree)
 
         val (_, events2) = runMaliciously()(
           maliciousP1.submitTransactionTree(createTreeModifiedSalt),
@@ -343,6 +353,7 @@ abstract sealed class LedgerConsistencyIntegrationTest
         assertInactive(instance.contractId)
       }
 
+      // Scenario row 6: archive, then create, of a non-existent contract
       "archive a transient contract before its creation" in { implicit env =>
         import env.*
 
@@ -352,39 +363,15 @@ abstract sealed class LedgerConsistencyIntegrationTest
         // The dummy command is needed so that the transformation does not change the position of create in the tree,
         // because that would change contract ids as well.
 
-        val dummyCmd =
-          mgmtContract.id.exerciseTouch(new util.ArrayList[String]()).commands.asScala.toSeq
-        val createAndArchive = mkUniversalContract()
-          .createAnd()
-          .exerciseArchive()
-          .commands()
-          .asScala
-
-        val rawCmds = (dummyCmd ++ createAndArchive)
-          .map(c => Command.fromJavaProto(c.toProtoCommand))
-
-        val cmd =
-          CommandsWithMetadata(rawCmds, Seq(defaultMaintainer), ledgerTime = environment.now.toLf)
-
         val (_, events) = runMaliciously()(
           maliciousP1
             .submitCommand(
-              cmd,
-              transactionTreeInterceptor = GenTransactionTree.Optics.rootViewsUnsafe
-                .andThen(
-                  MerkleSeq.Optics.toSeq[TransactionView](pureCrypto, testedProtocolVersion)
-                )
-                .modify(_.reverse)(_),
+              commandsWithMetadata(dummyCommands ++ createAndArchiveCommands()),
+              transactionTreeInterceptor = modifyRootViews { case views => views.reverse },
             ),
           LogEntry.assertLogSeq(
             Seq(
-              (
-                _.shouldBeCantonError(
-                  ModelConformance,
-                  _ should fullyMatch regex raw"Rejected transaction due to a failed model conformance check: Contract id \S+ created in node NodeId\(1\) is referenced before in NodeId\(0\)",
-                ),
-                "model conformance check",
-              ),
+              archiveBeforeCreation(created = 1, referenced = 0),
               (
                 // FIXME(i29855): the contract was not active before, so the archival should not be an
                 //  ACS delta and this warning should not occur.
@@ -415,40 +402,19 @@ abstract sealed class LedgerConsistencyIntegrationTest
         assertActive(cid)
       }
 
+      // Scenario row 1, via a dropped view: the create's view fails conformance, the archive is committed
       "rollback creation and commit archival of a transient contract" in { implicit env =>
         import env.*
-
-        val createAndArchive = mkUniversalContract()
-          .createAnd()
-          .exerciseArchive()
-          .commands()
-          .asScala
-          .toSeq
-          .map(c => Command.fromJavaProto(c.toProtoCommand))
-
-        val createAndArchiveCmd =
-          CommandsWithMetadata(
-            createAndArchive,
-            Seq(defaultMaintainer),
-            ledgerTime = environment.now.toLf,
-          )
 
         val (_, events) = runMaliciously()(
           maliciousP1
             .submitCommand(
-              createAndArchiveCmd,
+              commandsWithMetadata(createAndArchiveCommands()),
               // Replace the ViewParticipantData salt of view 0, the view that creates the contract
               // in order to cause a model conformance error.
-              transactionTreeInterceptor = GenTransactionTree.Optics.rootViewsUnsafe
-                .andThen(
-                  MerkleSeq.Optics.toSeq[TransactionView](pureCrypto, testedProtocolVersion)
-                )
-                .index(0)
-                .andThen(MerkleTree.Optics.unblinded[TransactionView])
-                .andThen(TransactionView.Optics.viewParticipantDataUnsafe)
-                .andThen(MerkleTree.Optics.unblinded[ViewParticipantData])
-                .andThen(GenLens[ViewParticipantData](_.salt))
-                .replace(Salt.tryDeriveSalt(SaltSeed.generate()(pureCrypto), 0, pureCrypto)),
+              transactionTreeInterceptor = modifyRootViews { case create +: rest =>
+                withFreshSalt(create) +: rest
+              },
             ),
           LogEntry.assertLogSeq(
             Seq(viewReconstructionFailure, unexpectedMediatorApproval, indexerWarnings)
@@ -456,8 +422,144 @@ abstract sealed class LedgerConsistencyIntegrationTest
         )
 
         events.assertStatusOk(participant1)
+        // FIXME(i29855): the contract was not active (its create was in the dropped view), so the
+        //  archive should not be an ACS delta, and the indexer should not warn about a missing
+        //  activation. Instead, exercisedIdOf(events, acsDelta = false) should succeed.
         val cid = exercisedIdOf(events)
         assertInactive(cid)
+      }
+
+      // Scenario row 2: archive, archive of a non-existent contract
+      "archive the contract twice within the same transaction" in { implicit env =>
+        import env.*
+
+        val (_, instance) = mkCreateData()
+
+        val (_, events) = runMaliciously()(
+          maliciousP1.submitCommand(
+            archiveCmdsWithMetadata(
+              instance.contractId,
+              // the participant never had the contract, so we need to disclose it for
+              // the engine to be able to interpret the archival commands
+              disclosedContracts = Map(instance.contractId -> instance),
+            ),
+            transactionInterceptor = appendCopyOfLastRoot,
+          ),
+          LogEntry.assertLogSeq(
+            Seq(
+              failedActivenessCheckApproved,
+              internalConsistencyFailure,
+              unexpectedMediatorApproval,
+              indexerWarnings,
+            )
+          ),
+        )
+
+        events.assertStatusOk(participant1)
+        inside(events.awaitTransactions(participant1).loneElement.events) { case Seq(ev1, ev2) =>
+          // FIXME(i29855): the contract was not active, so neither archive should be an ACS delta,
+          //  and the indexer should not warn about missing activations. Instead,
+          //  exercisedIdOfEvent(ev1, acsDelta = false) shouldBe instance.contractId and
+          //  exercisedIdOfEvent(ev2, acsDelta = false) shouldBe instance.contractId should succeed.
+          exercisedIdOfEvent(ev1) shouldBe instance.contractId
+          exercisedIdOfEvent(ev2) shouldBe instance.contractId
+        }
+        assertInactive(instance.contractId)
+      }
+
+      // Scenario row 5: create, archive, archive of a non-existent contract
+      "create the contract and archive it twice within the same transaction" in { implicit env =>
+        import env.*
+
+        val (_, events) = runMaliciously()(
+          maliciousP1.submitCommand(
+            commandsWithMetadata(createAndArchiveCommands()),
+            transactionInterceptor = appendCopyOfLastRoot,
+          ),
+          LogEntry.assertLogSeq(Seq(internalConsistencyFailure, unexpectedMediatorApproval)),
+        )
+
+        events.assertStatusOk(participant1)
+        inside(events.awaitTransactions(participant1).loneElement.events) {
+          case Seq(create, archive1, archive2) =>
+            val cid = createdIdOfEvent(create, acsDelta = false)
+            exercisedIdOfEvent(archive1, acsDelta = false) shouldBe cid
+            exercisedIdOfEvent(archive2, acsDelta = false) shouldBe cid
+            assertInactive(cid)
+        }
+      }
+
+      // Scenario row 7: archive, create, archive of a non-existent contract
+      "archive the contract, create it and archive it again" in { implicit env =>
+        import env.*
+
+        // Overall strategy: submit dummy; create; archive, append a copy of the archive
+        // (dummy; create; archive; archive), and swap the first and the last view
+        // (archive; create; archive; dummy). The create keeps its position in the tree, so that its
+        // contract id does not change.
+        val (_, events) = runMaliciously()(
+          maliciousP1.submitCommand(
+            commandsWithMetadata(dummyCommands ++ createAndArchiveCommands()),
+            transactionInterceptor = appendCopyOfLastRoot,
+            transactionTreeInterceptor = modifyRootViews { case Seq(dummy, create, a1, a2) =>
+              Seq(a2, create, a1, dummy)
+            },
+          ),
+          LogEntry.assertLogSeq(
+            Seq(archiveBeforeCreation(created = 1, referenced = 0), unexpectedMediatorApproval)
+          ),
+        )
+
+        events.assertStatusOk(participant1)
+        inside(events.awaitTransactions(participant1).loneElement.events) {
+          case Seq(archive1, create, archive2, dummy) =>
+            val cid = createdIdOfEvent(create, acsDelta = false)
+            exercisedIdOfEvent(archive1, acsDelta = false) shouldBe cid
+            exercisedIdOfEvent(archive2, acsDelta = false) shouldBe cid
+            exercisedIdOfEvent(dummy, consuming = false).coid shouldBe mgmtContract.id.contractId
+            assertInactive(cid)
+        }
+      }
+
+      // Scenario row 8: archive, archive, create of a non-existent contract
+      "archive the contract twice and then create it" in { implicit env =>
+        import env.*
+
+        // Overall strategy: submit dummy; dummy; create; archive, append a copy of the archive, and
+        // move both archives to the front (archive; archive; create; dummy; dummy). The create keeps
+        // its position in the tree, so that its contract id does not change.
+        val (_, events) = runMaliciously()(
+          maliciousP1.submitCommand(
+            commandsWithMetadata(dummyCommands ++ dummyCommands ++ createAndArchiveCommands()),
+            transactionInterceptor = appendCopyOfLastRoot,
+            transactionTreeInterceptor = modifyRootViews { case Seq(d1, d2, create, a1, a2) =>
+              Seq(a1, a2, create, d1, d2)
+            },
+          ),
+          LogEntry.assertLogSeq(
+            Seq(
+              archiveBeforeCreation(created = 2, referenced = 1),
+              unexpectedMediatorApproval,
+              indexerWarnings,
+            )
+          ),
+        )
+
+        events.assertStatusOk(participant1)
+        inside(events.awaitTransactions(participant1).loneElement.events) {
+          case Seq(archive1, archive2, create, dummy1, dummy2) =>
+            val cid = createdIdOfEvent(create)
+            // FIXME(i29855): the contract was not active, so neither archive should be an ACS delta,
+            //  and the indexer should not warn about missing activations. Instead,
+            //  exercisedIdOfEvent(archive1, acsDelta = false) shouldBe cid and
+            //  exercisedIdOfEvent(archive2, acsDelta = false) shouldBe cid should succeed.
+            exercisedIdOfEvent(archive1) shouldBe cid
+            exercisedIdOfEvent(archive2) shouldBe cid
+            forEvery(Seq(dummy1, dummy2)) {
+              exercisedIdOfEvent(_, consuming = false).coid shouldBe mgmtContract.id.contractId
+            }
+            assertActive(cid)
+        }
       }
 
       "query the contract by key" in { implicit env =>
@@ -490,7 +592,9 @@ abstract sealed class LedgerConsistencyIntegrationTest
       }
     }
 
+    // Setup: scenario row 11 (archive of an active contract, consistent)
     "a contract is archived" can {
+      // Scenario row 22: create of an archived contract
       "create the contract" in { implicit env =>
         import env.*
 
@@ -510,6 +614,7 @@ abstract sealed class LedgerConsistencyIntegrationTest
         assertActive(cid, assignedCount = 1)
       }
 
+      // Scenario row 20: archive of an archived contract
       "archive the contract again" in { implicit env =>
         import env.*
 
@@ -591,6 +696,7 @@ abstract sealed class LedgerConsistencyIntegrationTest
         assertActive(instance.contractId, assignedCount = 1)
       }
 
+      // Scenario row 28: assign of an archived contract
       "assign the contract" in { implicit env =>
         import env.*
 
@@ -610,6 +716,7 @@ abstract sealed class LedgerConsistencyIntegrationTest
         assertActive(instance.contractId, assignedCount = 1)
       }
 
+      // Scenario row 27: unassign of an archived contract
       "unassign the contract" in { implicit env =>
         import env.*
 
@@ -662,7 +769,9 @@ abstract sealed class LedgerConsistencyIntegrationTest
       }
     }
 
+    // Setup: scenario row 18 (unassign of an active contract, consistent)
     "a contract has been unassigned" can {
+      // Scenario row 22: create of an unassigned contract
       "create the contract" in { implicit env =>
         import env.*
 
@@ -681,6 +790,7 @@ abstract sealed class LedgerConsistencyIntegrationTest
         assertActive(instance.contractId, unassignedCount = 1, assignedCount = 1)
       }
 
+      // Scenario row 20: archive of an unassigned contract
       "archive the contract" in { implicit env =>
         import env.*
 
@@ -711,6 +821,7 @@ abstract sealed class LedgerConsistencyIntegrationTest
         assertActive(instance.contractId, unassignedCount = 1, assignedCount = 2)
       }
 
+      // Scenario row 27: unassign of an unassigned contract
       "unassign the contract again" in { implicit env =>
         import env.*
 
@@ -771,6 +882,7 @@ abstract sealed class LedgerConsistencyIntegrationTest
     }
 
     "a contract has been created" can {
+      // Scenario row 13 (create of an active contract), stopped by deduplication; see the assigned case
       "not create the contract again" in { implicit env =>
         import env.*
 
@@ -803,6 +915,7 @@ abstract sealed class LedgerConsistencyIntegrationTest
         assertActive(instance.contractId)
       }
 
+      // Scenario row 19: assign of an active contract
       "assign the contract" in { implicit env =>
         import env.*
 
@@ -837,6 +950,7 @@ abstract sealed class LedgerConsistencyIntegrationTest
         lookupActiveContractInstances(instance.contractId.coid) shouldBe empty
       }
 
+      // Scenario row 12: archive, archive of an active contract
       "archive the contract twice within the same transaction" in { implicit env =>
         import env.*
 
@@ -845,23 +959,7 @@ abstract sealed class LedgerConsistencyIntegrationTest
         val (_, events) = runMaliciously()(
           maliciousP1.submitCommand(
             archiveCmdsWithMetadata(instance.contractId),
-            transactionInterceptor = (tx, metadata) => {
-              val (nodeId, node) = tx.nodes.loneElement
-              val nextNodeId = LfNodeId(nodeId.index + 1)
-              val newTx = LfSubmittedTransaction(
-                LfVersionedTransaction(
-                  tx.version,
-                  Map(nodeId -> node, nextNodeId -> node),
-                  ImmArray(nodeId, nextNodeId),
-                )
-              )
-              val newMetadata = metadata
-                .focus(_.nodeSeeds)
-                .modify(
-                  _.slowAppend(ImmArray(nextNodeId -> Hash.fromString("deadbeef" * 8).value))
-                )
-              newTx -> newMetadata
-            },
+            transactionInterceptor = appendCopyOfLastRoot,
           ),
           LogEntry.assertLogSeq(Seq(internalConsistencyFailure, unexpectedMediatorApproval)),
         )
@@ -888,17 +986,14 @@ abstract sealed class LedgerConsistencyIntegrationTest
         assertActive(instance.contractId, assignedCount = 1)
       }
 
+      // Scenario row 11: archive of an active contract (consistent), then a key lookup
       "archive and then query the contract by key" in { implicit env =>
         import env.*
 
         val instance = create(keyText = "myKey")
 
-        val cmds = CommandsWithMetadata(
-          (archiveCommands(instance.contractId) ++ queryByKeyCommands("myKey"))
-            .map(c => Command.fromJavaProto(c.toProtoCommand)),
-          Seq(defaultMaintainer),
-          ledgerTime = environment.now.toLf,
-        )
+        val cmds =
+          commandsWithMetadata(archiveCommands(instance.contractId) ++ queryByKeyCommands("myKey"))
 
         val (_, events) =
           runMaliciously()(
@@ -966,12 +1061,8 @@ abstract sealed class LedgerConsistencyIntegrationTest
         val instance = create(keyText = "myKey")
 
         // First create a contract and then query it in the same transaction.
-        val cmds = CommandsWithMetadata(
-          (createCommands(keyText = "myKey") ++ queryByKeyCommands("myKey"))
-            .map(c => Command.fromJavaProto(c.toProtoCommand)),
-          Seq(defaultMaintainer),
-          ledgerTime = environment.now.toLf,
-        )
+        val cmds =
+          commandsWithMetadata(createCommands(keyText = "myKey") ++ queryByKeyCommands("myKey"))
 
         val (_, events) = runMaliciously()(
           maliciousP1.submitCommand(
@@ -1003,12 +1094,7 @@ abstract sealed class LedgerConsistencyIntegrationTest
         val instance2 = create(keyText = "myKey")
 
         // Query a key twice
-        val cmds = CommandsWithMetadata(
-          (queryByKeyCommands("myKey") ++ queryByKeyCommands("myKey"))
-            .map(c => Command.fromJavaProto(c.toProtoCommand)),
-          Seq(defaultMaintainer),
-          ledgerTime = environment.now.toLf,
-        )
+        val cmds = commandsWithMetadata(queryByKeyCommands("myKey") ++ queryByKeyCommands("myKey"))
 
         val reverse = new AtomicBoolean(false)
 
@@ -1040,7 +1126,9 @@ abstract sealed class LedgerConsistencyIntegrationTest
       }
     }
 
+    // Setup: scenario row 10 (assign of a non-existent contract, consistent)
     "a contract has been assigned" can {
+      // Scenario row 13: create of an active contract
       "create the contract" in { implicit env =>
         import env.*
 
@@ -1096,6 +1184,7 @@ abstract sealed class LedgerConsistencyIntegrationTest
         lookupActiveContractInstances(instance.contractId.coid) shouldBe empty
       }
 
+      // Scenario row 19: assign of an active contract
       "assign the contract again" in { implicit env =>
         import env.*
 
@@ -1136,6 +1225,7 @@ abstract sealed class LedgerConsistencyIntegrationTest
         lookupActiveContractInstances(instance.contractId.coid) shouldBe empty
       }
 
+      // Scenario row 15: archive, then create, of an active contract
       "archive the contract and create it again" in { implicit env =>
         import env.*
 
@@ -1147,33 +1237,18 @@ abstract sealed class LedgerConsistencyIntegrationTest
         // The dummy command is needed so that the transformation does not change the position of create in the tree,
         // because that would change contract ids as well.
 
-        val dummyCmd =
-          mgmtContract.id.exerciseTouch(new util.ArrayList[String]()).commands.asScala.toSeq
-        val createAndArchive = mkUniversalContract()
-          .createAnd()
-          .exerciseArchive()
-          .commands()
-          .asScala
-
         val (transactionTree, instance, _) =
-          assignNonExistentContract(mkCreateCmds = _ => dummyCmd ++ createAndArchive)
+          assignNonExistentContract(mkCreateCmds = _ => dummyCommands ++ createAndArchiveCommands())
 
-        val revertedTransactionTree = GenTransactionTree.Optics.rootViewsUnsafe
-          .andThen(MerkleSeq.Optics.toSeq[TransactionView](pureCrypto, testedProtocolVersion))
-          .modify(_.reverse)(transactionTree)
+        val revertedTransactionTree =
+          modifyRootViews { case views => views.reverse }(transactionTree)
 
         val (_, events) = runMaliciously()(
           maliciousP1
             .submitTransactionTree(revertedTransactionTree),
           LogEntry.assertLogSeq(
             Seq(
-              (
-                _.shouldBeCantonError(
-                  ModelConformance,
-                  _ should fullyMatch regex raw"Rejected transaction due to a failed model conformance check: Contract id \S+ created in node NodeId\(1\) is referenced before in NodeId\(0\)",
-                ),
-                "model conformance check",
-              ),
+              archiveBeforeCreation(created = 1, referenced = 0),
               duplicateCreate,
               failedActivenessCheckApproved,
               unexpectedMediatorApproval,
@@ -1199,6 +1274,109 @@ abstract sealed class LedgerConsistencyIntegrationTest
         assertActive(instance.contractId, assignedCount = 1)
       }
 
+      // Scenario row 16: archive, create, archive of an active contract
+      "archive the contract, create it and archive it again" in { implicit env =>
+        import env.*
+
+        // Overall strategy, in two requests:
+        // 1. Make the contract active: build (but don't submit) the transaction tree of
+        //    dummy; create; archive, a copy of the archive; assign that contract in a separate request.
+        // 2. Submit the tree, with the first and the last view swapped:
+        //    archive; create; archive; dummy. The create keeps its position in the tree, so the
+        //    contract id does not change.
+        val (transactionTree, instance, _) = assignNonExistentContract(
+          mkCreateCmds = _ => dummyCommands ++ createAndArchiveCommands(),
+          transactionInterceptor = appendCopyOfLastRoot,
+        )
+
+        val (_, events) = runMaliciously()(
+          maliciousP1.submitTransactionTree(
+            modifyRootViews { case Seq(dummy, create, a1, a2) => Seq(a2, create, a1, dummy) }(
+              transactionTree
+            )
+          ),
+          LogEntry.assertLogSeq(
+            Seq(
+              archiveBeforeCreation(created = 1, referenced = 0),
+              duplicateCreate,
+              failedActivenessCheckApproved,
+              unexpectedMediatorApproval,
+            )
+          ),
+        )
+
+        events.assertStatusOk(participant1)
+        inside(events.awaitTransactions(participant1).loneElement.events) {
+          case Seq(archive1, create, archive2, dummy) =>
+            // FIXME(i29855): the contract was active, so the first archive should be an ACS delta.
+            //  Instead, exercisedIdOfEvent(archive1) shouldBe instance.contractId should succeed.
+            exercisedIdOfEvent(archive1, acsDelta = false) shouldBe instance.contractId
+            createdIdOfEvent(create, acsDelta = false) shouldBe instance.contractId
+            exercisedIdOfEvent(archive2, acsDelta = false) shouldBe instance.contractId
+            exercisedIdOfEvent(dummy, consuming = false).coid shouldBe mgmtContract.id.contractId
+        }
+        // FIXME(i29855):  today no archive is an ACS delta (see above), so the assigned contract stays
+        //  active on the ledger API. Once the first archive is a delta, it closes that activation,
+        //  and assertInactive(instance.contractId, assignedCount = 1) should succeed instead.
+        assertLedgerAcsEntries(
+          instance.contractId,
+          activeCount = 1,
+          unassignedCount = 0,
+          assignedCount = 1,
+        )
+        lookupActiveContractInstances(instance.contractId.coid) shouldBe empty
+      }
+
+      // Scenario row 17: archive, archive, create of an active contract
+      "archive the contract twice and then create it" in { implicit env =>
+        import env.*
+
+        // Overall strategy, in two requests:
+        // 1. Make the contract active: build the transaction tree of
+        //    dummy; dummy; create; archive, a copy of the archive; assign that contract in a
+        //    separate request.
+        // 2. Submit the tree, with both archives moved to the front:
+        //    archive; archive; create; dummy; dummy. The create keeps its position in the tree, so
+        //    the contract id does not change.
+        val (transactionTree, instance, _) = assignNonExistentContract(
+          mkCreateCmds = _ => dummyCommands ++ dummyCommands ++ createAndArchiveCommands(),
+          transactionInterceptor = appendCopyOfLastRoot,
+        )
+
+        val (_, events) = runMaliciously()(
+          maliciousP1.submitTransactionTree(
+            modifyRootViews { case Seq(d1, d2, create, a1, a2) => Seq(a1, a2, create, d1, d2) }(
+              transactionTree
+            )
+          ),
+          LogEntry.assertLogSeq(
+            Seq(
+              archiveBeforeCreation(created = 2, referenced = 1),
+              duplicateCreate,
+              failedActivenessCheckApproved,
+              unexpectedMediatorApproval,
+            )
+          ),
+        )
+
+        events.assertStatusOk(participant1)
+        inside(events.awaitTransactions(participant1).loneElement.events) {
+          case Seq(archive1, archive2, create, dummy1, dummy2) =>
+            exercisedIdOfEvent(archive1) shouldBe instance.contractId
+            // FIXME(i29855): the first archive already closed the activation, so the second archive
+            //  should not be an ACS delta. Instead,
+            //  exercisedIdOfEvent(archive2, acsDelta = false) shouldBe instance.contractId should
+            //  succeed.
+            exercisedIdOfEvent(archive2) shouldBe instance.contractId
+            createdIdOfEvent(create) shouldBe instance.contractId
+            forEvery(Seq(dummy1, dummy2)) {
+              exercisedIdOfEvent(_, consuming = false).coid shouldBe mgmtContract.id.contractId
+            }
+        }
+        assertActive(instance.contractId, assignedCount = 1)
+      }
+
+      // Scenario row 14: create, then archive, of an active contract
       "create and archive the contract within the same transaction" in { implicit env =>
         import env.*
 
@@ -1206,15 +1384,8 @@ abstract sealed class LedgerConsistencyIntegrationTest
         // Firstly, assign the contract.
         // Then, submit the command sequence create; archive.
 
-        val createAndArchive = mkUniversalContract()
-          .createAnd()
-          .exerciseArchive()
-          .commands()
-          .asScala
-          .toSeq
-
         val (transactionTree, instance, _) =
-          assignNonExistentContract(mkCreateCmds = _ => createAndArchive)
+          assignNonExistentContract(mkCreateCmds = _ => createAndArchiveCommands())
 
         val (_, events) = runMaliciously()(
           maliciousP1.submitTransactionTree(transactionTree),
@@ -1296,23 +1467,23 @@ abstract sealed class LedgerConsistencyIntegrationTest
       keyText: String = "dummyKey",
       mkCreateCmds: String => Seq[data.Command] =
         createCommands(defaultMaintainer, defaultObserver, _),
+      transactionInterceptor: (LfSubmittedTransaction, Transaction.Metadata) => (
+          LfSubmittedTransaction,
+          Transaction.Metadata,
+      ) = (tx, metadata) => tx -> metadata,
   )(implicit
       env: TestConsoleEnvironment
   ): (GenTransactionTree, ContractInstance) = {
     import env.*
 
-    val createCmd =
-      CommandsWithMetadata(
-        mkCreateCmds(keyText).map(c => Command.fromJavaProto(c.toProtoCommand)),
-        Seq(maintainer),
-        ledgerTime = environment.now.toLf,
-      )
+    val createCmd = commandsWithMetadata(mkCreateCmds(keyText), actAs = maintainer)
 
     // Run Phase 1, make it fail with an exception, use the exception to extract the transaction tree
     case class InterceptException(tree: GenTransactionTree) extends RuntimeException
     val InterceptException(tree) = maliciousP1
       .submitCommand(
         createCmd,
+        transactionInterceptor = transactionInterceptor,
         transactionTreeInterceptor = tree => throw InterceptException(tree),
       )
       .value
@@ -1357,14 +1528,70 @@ abstract sealed class LedgerConsistencyIntegrationTest
       disclosedContracts: Map[LfContractId, GenContractInstance] = Map.empty,
   )(implicit
       env: TestConsoleEnvironment
-  ): CommandsWithMetadata = {
+  ): CommandsWithMetadata =
+    commandsWithMetadata(archiveCommands(cid), actAs = maintainer, disclosedContracts)
+
+  private def dummyCommands: Seq[data.Command] =
+    mgmtContract.id.exerciseTouch(new util.ArrayList[String]()).commands.asScala.toSeq
+
+  private def createAndArchiveCommands(): Seq[data.Command] =
+    mkUniversalContract().createAnd().exerciseArchive().commands().asScala.toSeq
+
+  private def commandsWithMetadata(
+      commands: Seq[data.Command],
+      actAs: PartyId = defaultMaintainer,
+      disclosedContracts: Map[LfContractId, GenContractInstance] = Map.empty,
+  )(implicit env: TestConsoleEnvironment): CommandsWithMetadata = {
     import env.*
     CommandsWithMetadata(
-      archiveCommands(cid).map(c => Command.fromJavaProto(c.toProtoCommand)),
-      Seq(maintainer),
+      commands.map(c => Command.fromJavaProto(c.toProtoCommand)),
+      Seq(actAs),
       disclosedContracts = disclosedContracts,
       ledgerTime = environment.now.toLf,
     )
+  }
+
+  /** Rewrites the root views of a transaction tree. */
+  private def modifyRootViews(
+      f: PartialFunction[Seq[MerkleTree[TransactionView]], Seq[MerkleTree[TransactionView]]]
+  )(
+      tree: GenTransactionTree
+  ): GenTransactionTree =
+    GenTransactionTree.Optics.rootViewsUnsafe
+      .andThen(MerkleSeq.Optics.toSeq[TransactionView](pureCrypto, testedProtocolVersion))
+      .modify(f)(tree)
+
+  /** Replaces the salt of a view's participant data. The view then no longer matches what its
+    * informees reconstruct, so it fails their model conformance check.
+    */
+  private def withFreshSalt(view: MerkleTree[TransactionView]): MerkleTree[TransactionView] =
+    MerkleTree.Optics
+      .unblinded[TransactionView]
+      .andThen(TransactionView.Optics.viewParticipantDataUnsafe)
+      .andThen(MerkleTree.Optics.unblinded[ViewParticipantData])
+      .andThen(GenLens[ViewParticipantData](_.salt))
+      .replace(Salt.tryDeriveSalt(SaltSeed.generate()(pureCrypto), 0, pureCrypto))(view)
+
+  /** Appends a copy of the transaction's last root node, with a fresh node id and node seed. Used
+    * to archive the same contract once more in the same transaction.
+    */
+  private def appendCopyOfLastRoot(
+      tx: LfSubmittedTransaction,
+      metadata: Transaction.Metadata,
+  ): (LfSubmittedTransaction, Transaction.Metadata) = {
+    val lastRoot = tx.roots.toSeq.lastOption.value
+    val copyId = LfNodeId(tx.nodes.keys.map(_.index).maxOption.value + 1)
+    val newTx = LfSubmittedTransaction(
+      LfVersionedTransaction(
+        tx.version,
+        tx.nodes + (copyId -> tx.nodes.get(lastRoot).value),
+        tx.roots.slowAppend(ImmArray(copyId)),
+      )
+    )
+    val newMetadata = metadata
+      .focus(_.nodeSeeds)
+      .modify(_.slowAppend(ImmArray(copyId -> Hash.fromString("deadbeef" * 8).value)))
+    newTx -> newMetadata
   }
 
   private def archiveCommands(cid: LfContractId): Seq[data.Command] =
@@ -1379,19 +1606,8 @@ abstract sealed class LedgerConsistencyIntegrationTest
       disclosedContracts: Map[LfContractId, GenContractInstance] = Map.empty,
   )(implicit
       env: TestConsoleEnvironment
-  ): CommandsWithMetadata = {
-    import env.*
-
-    val cmdsRaw = queryByKeyCommands(keyText)
-      .map(c => Command.fromJavaProto(c.toProtoCommand))
-
-    CommandsWithMetadata(
-      cmdsRaw,
-      Seq(defaultMaintainer),
-      disclosedContracts = disclosedContracts,
-      ledgerTime = environment.now.toLf,
-    )
-  }
+  ): CommandsWithMetadata =
+    commandsWithMetadata(queryByKeyCommands(keyText), disclosedContracts = disclosedContracts)
 
   private def queryByKeyCommands(keyText: String): Seq[data.Command] =
     mgmtContract.id
@@ -1423,18 +1639,24 @@ abstract sealed class LedgerConsistencyIntegrationTest
     ) -> metadata
   }
 
+  @nowarn("msg=Marked as deprecated in proto file")
   private def assignNonExistentContract(
       maintainer: PartyId = defaultMaintainer,
       keyText: String = "dummyKey",
       mkCreateCmds: String => Seq[data.Command] =
         createCommands(defaultMaintainer, defaultObserver, _),
+      transactionInterceptor: (LfSubmittedTransaction, Transaction.Metadata) => (
+          LfSubmittedTransaction,
+          Transaction.Metadata,
+      ) = (tx, metadata) => tx -> metadata,
   )(implicit
       env: TestConsoleEnvironment
   ): (GenTransactionTree, ContractInstance, Long) = {
     import env.*
 
     // Create a contract
-    val (transactionTree, instance) = mkCreateData(maintainer, keyText, mkCreateCmds)
+    val (transactionTree, instance) =
+      mkCreateData(maintainer, keyText, mkCreateCmds, transactionInterceptor)
     assertInactive(instance.contractId)
 
     // Assign
@@ -1482,8 +1704,8 @@ abstract sealed class LedgerConsistencyIntegrationTest
         reassignmentCounter,
       ),
       Set(participant1.id),
-      Source(acmeId),
-      Target(daId),
+      Source(acmeId.opaque),
+      Target(daId.opaque),
       Target(participant1.testing.fetch_synchronizer_time(daId)),
       participant1.testing.fetch_synchronizer_time(acmeId),
     )(UnassignmentData.protocolVersionRepresentativeFor(testedProtocolVersion))
@@ -1527,7 +1749,7 @@ abstract sealed class LedgerConsistencyIntegrationTest
       sourceSynchronizer = Source(daId),
       targetSynchronizer = Target(acmeId),
       pureCrypto = pureCrypto,
-      targetTimestamp = Target(participant1.testing.fetch_synchronizer_time(acmeId)),
+      submitterTargetTimestamp = Target(participant1.testing.fetch_synchronizer_time(acmeId)),
     )
     val tree = helpers
       .fullUnassignmentTree(

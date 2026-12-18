@@ -6,6 +6,16 @@ on:
         description: GitHub Actions runner label
         required: true
         type: string
+      job_name:
+        description: Optional job name for test reporting and artifacts.
+        required: false
+        type: string
+        default: protocol_continuity_test_all
+      failed_only_rerun:
+        description: Whether to rerun failed test classes once on refs where the rerun policy allows it.
+        required: false
+        type: boolean
+        default: true
     secrets:
       DATADOG_API_KEY:
         required: true
@@ -44,7 +54,7 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/utils/resolve_previous_artifact_run
         with:
-          artifact-name: protocol_continuity_test_all-timings-latest
+          artifact-name: ${{ inputs.job_name }}-timings-latest
 
   protocol_continuity_test_all:
     name: Protocol Continuity Test All (shard ${{ matrix.shard }})
@@ -59,16 +69,20 @@ jobs:
     timeout-minutes: 60
     env:
       DATADOG_API_KEY: ${{ secrets.DATADOG_API_KEY }}
+      # Upload JUnit results to Datadog Test Optimization (see cleanup_test_job), but only
+      # when the nightly calls this workflow. github.workflow is the caller's name.
+      DATADOG_TEST_OPTIMIZATION: ${{ github.workflow == 'Canton Nightly Workflow' }}
       # Slack creds for the flaky consecutive-failure alert (alert_slack.py), set at job level so they reach the nix child process.
       SLACK_BOT_QA_NOTIFICATIONS: ${{ secrets.SLACK_BOT_QA_NOTIFICATIONS }}
       SLACK_CHANNEL_ID_TEAM_CANTON_NOTIFICATIONS: ${{ vars.SLACK_CHANNEL_ID_TEAM_CANTON_NOTIFICATIONS }}
       # Sheet key the alert's rota mention needs (select_rota.py), same job-level reason.
       GCLOUD_SHEETS_SA_KEY: ${{ secrets.GCLOUD_SHEETS_SA_KEY }}
       EXECUTOR_JVM_HEAP_SIZE: 14000M
+      CANTON_CI_JOB_NAME: ${{ inputs.job_name }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
-        with: {fetch-depth: 0}
+        with: {fetch-depth: 1}
 
       - name: Start Postgres container
         id: postgres
@@ -79,8 +93,8 @@ jobs:
       - name: Prepare test inputs and timings
         uses: ./.github/actions/test/prepare_test_inputs_with_timings
         with:
-          timings-artifact-name: ${{ github.job }}-timings-latest
-          timings-path: ${{ github.job }}/.timings
+          timings-artifact-name: ${{ inputs.job_name }}-timings-latest
+          timings-path: ${{ inputs.job_name }}/.timings
           github-token: ${{ github.token }}
           previous-timings-run-id: ${{ needs.resolve_timings.outputs.run-id }}
           previous-timings-resolved: "true"
@@ -93,14 +107,16 @@ jobs:
         with:
           command: dumpClassPath "$RUN_SPLITTED_TESTS_CMD -- -l UnstableTest -l com.digitalasset.canton.annotations.UnstableTest" checkErrors
           execution_context_size: "8"
+          failed_only_rerun: ${{ inputs.failed_only_rerun }}
           include_patterns: '^com\.digitalasset\.canton\.integration\.tests\.continuity(?!\.latest(?:\.|$))(?:\.|$)'
+          job_name: ${{ inputs.job_name }}
           num_parallel_tasks: "1"
           num_test_buckets: "12"
           setup_gcp_kms: "false"
           shard_index: ${{ matrix.shard }}
           timeout: '40m'
           test_file: test-full-class-names.log
-          timings_file: ${{ github.job }}/.timings/timings.json
+          timings_file: ${{ inputs.job_name }}/.timings/timings.json
 
       - name: Stop Postgres container
         if: always()
@@ -114,7 +130,8 @@ jobs:
     if: always()
     uses: ./.github/workflows/_aggregate_test_shard_outputs.yml
     with:
+      datadog_test_optimization: ${{ github.workflow == 'Canton Nightly Workflow' }}
       caller_job: protocol_continuity_test_all
+      job_name: ${{ inputs.job_name }}
       shard_job_result: ${{ needs.protocol_continuity_test_all.result }}
-      runner: ${{ inputs.runner }}
       protocol_version: ""

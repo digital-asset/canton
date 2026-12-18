@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.topology.client
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
@@ -145,7 +146,7 @@ class StoreBasedTopologySnapshot(
           .collect {
             case (owner, seq)
                 if owner.filterString.startsWith(filterOwner) &&
-                  filterOwnerType.forall(_ == owner.code) =>
+                  filterOwnerType.forall(_ === owner.code) =>
               val keys = KeyCollection(Seq(), Seq())
               val okm =
                 collectLatestMapping(
@@ -220,7 +221,7 @@ class StoreBasedTopologySnapshot(
     ).map(
       _.collectOfMapping[LsuSequencerConnectionSuccessor].result.view
         .collect {
-          case storedTx if storedTx.mapping.successorPsid == successorPsid =>
+          case storedTx if storedTx.mapping.successorPsid === successorPsid =>
             storedTx.mapping.sequencerId -> storedTx.transaction.transaction
         }
         .toMap

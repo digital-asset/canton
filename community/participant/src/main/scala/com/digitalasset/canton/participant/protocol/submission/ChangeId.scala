@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.protocol.submission
 
+import cats.Eq
 import com.digitalasset.canton.ledger.participant.state.ChangeId
 import com.digitalasset.canton.logging.pretty.{
   Pretty,
@@ -21,6 +22,9 @@ final case class ChangeIdHash(hash: LfHash) extends PrettyPrintingFromCompanion 
 }
 
 object ChangeIdHash extends PrettyPrintingCompanion[ChangeIdHash] {
+
+  implicit val eqChangeIdHash: Eq[ChangeIdHash] = Eq.fromUniversalEquals
+
   def apply(changeId: ChangeId): ChangeIdHash = ChangeIdHash(changeId.hash)
 
   def routedUnassignment(

@@ -14,8 +14,8 @@ import com.daml.ledger.api.v2.transaction_filter.{
   UpdateFormat as ProtoUpdateFormat,
 }
 import com.daml.ledger.api.v2.value.Identifier
-import com.digitalasset.canton.ledger.api.UpdateFormat
 import com.digitalasset.canton.ledger.api.validation.{FormatValidator, LedgerApiSizeLimitsConfig}
+import com.digitalasset.canton.ledger.api.{FilterType, TemplatePartyFilter, UpdateFormat}
 import com.digitalasset.canton.ledger.participant.state.index.IndexUpdateService.UpdatesResponse
 import com.digitalasset.canton.logging.NoLogging
 import com.digitalasset.canton.platform.component.IndexComponentTest.WithPostgres
@@ -34,7 +34,7 @@ abstract class ParticipantEventsIndexComponentTest(cacheSize: Int = 0)
         indexServiceConfig = IndexServiceConfig(maxTransactionsInMemoryFanOutBufferSize = cacheSize)
       )
 
-  def validated(protoFormat: ProtoUpdateFormat): UpdateFormat =
+  def validated(protoFormat: ProtoUpdateFormat): UpdateFormat[TemplatePartyFilter] =
     FormatValidator
       .validate(protoFormat, FormatValidator.RejectContractIdFilters)(
         NoLogging,
@@ -64,7 +64,7 @@ abstract class ParticipantEventsIndexComponentTest(cacheSize: Int = 0)
         ),
         filtersForAnyParty = None,
         verbose = false,
-        filtersByContractId = Seq.empty,
+        filtersByContractId = None,
       )
 
     val transactionFormat = ProtoTransactionFormat(
@@ -128,7 +128,7 @@ abstract class ParticipantEventsIndexComponentTest(cacheSize: Int = 0)
         transactionAcsImportWithTemplateId2,
       )
 
-      def updatesFor(updateFormat: UpdateFormat) =
+      def updatesFor(updateFormat: UpdateFormat[FilterType]) =
         index
           .updates(
             begin = rangeStart,

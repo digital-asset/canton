@@ -26,7 +26,10 @@ import com.digitalasset.canton.logging.{ErrorLoggingContext, NamedLoggerFactory,
 import com.digitalasset.canton.networking.grpc.CantonGrpcUtil
 import com.digitalasset.canton.networking.grpc.CantonGrpcUtil.GrpcErrors.AbortedDueToShutdown
 import com.digitalasset.canton.participant.admin.data.ManualLsuRequest
-import com.digitalasset.canton.participant.store.SynchronizerConnectionConfigStore
+import com.digitalasset.canton.participant.store.{
+  StoredSynchronizerConnectionConfig,
+  SynchronizerConnectionConfigStore,
+}
 import com.digitalasset.canton.participant.sync.SyncServiceError.SyncServiceInternalError.{
   PhysicalSynchronizerIdNotConfigured,
   SynchronizerIsMissingInternally,
@@ -40,7 +43,7 @@ import com.digitalasset.canton.participant.synchronizer.{
   SynchronizerRegistryError,
   SynchronizerRegistryHelpers,
 }
-import com.digitalasset.canton.protocol.TopologyLimits
+import com.digitalasset.canton.protocol.TopologyLimitsView
 import com.digitalasset.canton.sequencing.SequencerConnectionValidation
 import com.digitalasset.canton.serialization.ProtoConverter
 import com.digitalasset.canton.topology.transaction.{
@@ -246,6 +249,18 @@ class GrpcSynchronizerConnectivityService(
           physicalSynchronizerId = synchronizerId.toProtoPrimitive,
           synchronizerId = synchronizerId.logical.toProtoPrimitive,
           healthy = healthy.unwrap,
+          sequencerConnections = sync.registeredSynchronizers
+            .collectFirst {
+              case StoredSynchronizerConnectionConfig(
+                    syncConnectionConfig,
+                    _,
+                    KnownPhysicalSynchronizerId(psid),
+                    _,
+                  )
+                  if syncConnectionConfig.synchronizerAlias == alias &&
+                    synchronizerId == psid =>
+                syncConnectionConfig.sequencerConnections.toProtoV30
+            },
         )
     }.toSeq))
 
@@ -324,7 +339,7 @@ class GrpcSynchronizerConnectivityService(
           .traverse(
             SignedTopologyTransaction.fromByteString(
               expectedProtocolVersion,
-              TopologyTransactionDeserializationContext(TopologyLimits.default),
+              TopologyTransactionDeserializationContext(TopologyLimitsView.default),
               _,
             )
           )
@@ -382,7 +397,7 @@ class GrpcSynchronizerConnectivityService(
             .traverse(
               SignedTopologyTransaction.fromByteString(
                 protocolVersionValidation,
-                TopologyTransactionDeserializationContext(TopologyLimits.default),
+                TopologyTransactionDeserializationContext(TopologyLimitsView.default),
                 _,
               )
             )

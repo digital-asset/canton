@@ -4,6 +4,7 @@
 package com.digitalasset.canton
 
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.config.CantonRequireTypes.{
   LengthLimitedStringWrapper,
   LengthLimitedStringWrapperCompanion,
@@ -61,7 +62,7 @@ final case class SequencerAlias private (protected val str: String255)
   override def prettyCompanion: PrettyPrintingCompanion[SequencerAlias] = SequencerAlias
 
   override def toProtoPrimitive: String =
-    if (this == SequencerAlias.Default) "" else str.toProtoPrimitive
+    if (this === SequencerAlias.Default) "" else str.toProtoPrimitive
 }
 
 object SequencerAlias

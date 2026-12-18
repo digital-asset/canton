@@ -3,11 +3,8 @@
 
 package com.digitalasset.canton.tea
 
-import cats.data.EitherT
-import cats.syntax.either.*
 import com.digitalasset.canton.ledger.api.grpc.GrpcApiService
-import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
-import com.digitalasset.canton.networking.grpc.CantonGrpcUtil.*
+import com.digitalasset.canton.logging.NamedLoggerFactory
 import com.digitalasset.canton.tea.v1.TrafficServiceGrpc.TrafficService
 import com.digitalasset.canton.tea.v1.{
   GetAccountRequest,
@@ -22,7 +19,6 @@ import com.digitalasset.canton.tea.v1.{
   UpdateAccountRequest,
   UpdateAccountResponse,
 }
-import com.digitalasset.canton.tracing.{TraceContext, TraceContextGrpc}
 import io.grpc.{ServerServiceDefinition, Status}
 
 import scala.concurrent.{ExecutionContext, Future}
@@ -35,43 +31,19 @@ class TrafficEnforcementServiceGrpc(
 )(implicit executionContext: ExecutionContext)
     extends TrafficService
     with GrpcApiService
-    with NamedLogging {
+    with TeaGrpcService {
 
-  override def getAccount(
-      request: GetAccountRequest
-  ): Future[GetAccountResponse] = {
-    implicit val traceContext: TraceContext = TraceContextGrpc.fromGrpcContext
-    EitherT(
-      service
-        .getAccount(request)
-        .map(_.leftMap(_.asGrpcError))
-    ).asGrpcResponse
-  }
+  override def getAccount(request: GetAccountRequest): Future[GetAccountResponse] =
+    toGrpcResponse(service.getAccount(request)(_))
 
-  override def updateAccount(
-      request: UpdateAccountRequest
-  ): Future[UpdateAccountResponse] = {
-    implicit val traceContext: TraceContext = TraceContextGrpc.fromGrpcContext
-    EitherT(
-      service
-        .updateAccount(request)
-        .map(_.leftMap(_.asGrpcError))
-    ).asGrpcResponse
-  }
+  override def updateAccount(request: UpdateAccountRequest): Future[UpdateAccountResponse] =
+    toGrpcResponse(service.updateAccount(request)(_))
 
-  override def listAccounts(request: ListAccountsRequest): Future[ListAccountsResponse] = {
-    implicit val traceContext: TraceContext = TraceContextGrpc.fromGrpcContext
-    EitherT(service.listAccounts(request).map(_.leftMap(_.asGrpcError))).asGrpcResponse
-  }
+  override def listAccounts(request: ListAccountsRequest): Future[ListAccountsResponse] =
+    toGrpcResponse(service.listAccounts(request)(_))
 
-  override def prune(request: PruneRequest): Future[PruneResponse] = {
-    implicit val traceContext: TraceContext = TraceContextGrpc.fromGrpcContext
-    EitherT(
-      service
-        .prune(request)
-        .map(_.leftMap(_.asGrpcError))
-    ).asGrpcResponse
-  }
+  override def prune(request: PruneRequest): Future[PruneResponse] =
+    toGrpcResponse(service.prune(request)(_))
 
   // The participant serves PruneEvents by calling Prune, so this server never receives it.
   override def pruneEvents(request: PruneEventsRequest): Future[PruneEventsResponse] =

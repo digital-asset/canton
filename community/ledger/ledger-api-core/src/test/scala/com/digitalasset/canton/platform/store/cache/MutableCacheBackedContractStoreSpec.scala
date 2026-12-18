@@ -82,6 +82,44 @@ class MutableCacheBackedContractStoreSpec
 
       succeed
     }
+
+    Seq(true, false).foreach { invalidateArchivals =>
+      s"resolve a contract created and archived in the same batch as archived (invalidateArchivals = $invalidateArchivals)" in {
+        val spyContractsReader = spy(ContractsReaderFixture())
+        for {
+          store <- contractStore(
+            cachesSize = 10L,
+            loggerFactory = loggerFactory,
+            spyContractsReader,
+            invalidateArchivals = invalidateArchivals,
+          ).asFuture
+          _ = store.contractStateCaches.push(
+            NonEmptyVector.of(
+              ContractStateEvent.Activated(
+                contractId = cId_1,
+                globalKey = None,
+                eventSequentialId = eventSeqId0,
+                isInitial = true,
+              ),
+              ContractStateEvent.Deactivated(
+                contractId = cId_1,
+                globalKey = None,
+                deactivatedEventSequentialId = eventSeqId1,
+                isFinal = true,
+              ),
+            ),
+            eventSeqId1,
+          )
+          lookupResult <- store.lookupContractState(cId_1)
+        } yield {
+          lookupResult shouldBe ContractState.Archived
+          // Invalidation leaves the cache empty, so the lookup reads through
+          verify(spyContractsReader, times(if (invalidateArchivals) 1 else 0))
+            .lookupContractState(cId_1, eventSeqId1)
+          succeed
+        }
+      }
+    }
   }
 
   "lookupContractKey" should {
@@ -162,6 +200,7 @@ class MutableCacheBackedContractStoreSpec
         _ = store.contractStateCaches.keyState.putBatch(
           eventSeqId2,
           Map(someKey -> ContractKeyStateValue.Empty),
+          Set.empty,
         )
         result <- store.lookupContractKey(Set(alice), someKey, pageToken = None, limit = 1)
         resultLimit10 <- store.lookupContractKey(
@@ -184,6 +223,7 @@ class MutableCacheBackedContractStoreSpec
           Map(
             someKey -> ContractKeyStateValue.Last(cId_1, eventSeqId1, thereMightBeMore = false)
           ),
+          Set.empty,
         )
         result <- store.lookupContractKey(Set(alice), someKey, pageToken = None, limit = 1)
         resultLimit10 <- store.lookupContractKey(
@@ -208,6 +248,7 @@ class MutableCacheBackedContractStoreSpec
           Map(
             someKey -> ContractKeyStateValue.Last(cId_1, eventSeqId1, thereMightBeMore = false)
           ),
+          Set.empty,
         )
         result <- store.lookupContractKey(
           Set(alice),
@@ -230,6 +271,7 @@ class MutableCacheBackedContractStoreSpec
           Map(
             someKey -> ContractKeyStateValue.Last(cId_1, eventSeqId2, thereMightBeMore = false)
           ),
+          Set.empty,
         )
         result <- store.lookupContractKey(
           Set(alice),
@@ -263,6 +305,7 @@ class MutableCacheBackedContractStoreSpec
           Map(
             nuckKey -> ContractKeyStateValue.Last(cId_1, eventSeqId1, thereMightBeMore = true)
           ),
+          Set.empty,
         )
         result <- store.lookupContractKey(Set(alice), nuckKey, pageToken = None, limit = 1)
       } yield {
@@ -291,6 +334,7 @@ class MutableCacheBackedContractStoreSpec
           Map(
             nuckKey -> ContractKeyStateValue.Last(cId_1, eventSeqId1, thereMightBeMore = true)
           ),
+          Set.empty,
         )
         result <- store.lookupContractKey(
           Set(alice),
@@ -324,6 +368,7 @@ class MutableCacheBackedContractStoreSpec
           Map(
             nuckKey -> ContractKeyStateValue.Last(cId_1, eventSeqId2, thereMightBeMore = true)
           ),
+          Set.empty,
         )
         result <- store.lookupContractKey(
           Set(alice),
@@ -804,6 +849,7 @@ class MutableCacheBackedContractStoreSpec
             // Populate the cache with an archived contract
             cId_5 -> ContractStateStatus.Archived,
           ),
+          Set.empty,
         )
         activeContractLookupResult <- store.lookupContractState(cId_4)
         archivedContractLookupResult <- store.lookupContractState(cId_5)
@@ -870,13 +916,21 @@ object MutableCacheBackedContractStoreSpec {
       cachesSize: Long,
       loggerFactory: NamedLoggerFactory,
       readerFixture: LedgerDaoContractsReader = ContractsReaderFixture(),
+      invalidateArchivals: Boolean = true,
   )(implicit ec: ExecutionContext, traceContext: TraceContext) = {
     val metrics = LedgerApiServerMetrics.ForTesting
     val startIndexExclusive = eventSeqId0
     val contractStore = new MutableCacheBackedContractStore(
       readerFixture,
       contractStateCaches = ContractStateCaches
-        .build(startIndexExclusive, cachesSize, cachesSize, metrics, loggerFactory),
+        .build(
+          initialCacheEventSeqIdIndex = startIndexExclusive,
+          maxContractsCacheSize = cachesSize,
+          maxKeyCacheSize = cachesSize,
+          invalidateArchivals = invalidateArchivals,
+          metrics = metrics,
+          loggerFactory = loggerFactory,
+        ),
       loggerFactory = loggerFactory,
       contractStore = inMemoryContractStore(loggerFactory),
       ledgerEndCache = MutableLedgerEndCache(),

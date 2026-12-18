@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.user
 
+import cats.Eq
 import com.digitalasset.daml.lf.data.Ref
 
 sealed trait IdentityProviderId {
@@ -12,6 +13,8 @@ sealed trait IdentityProviderId {
 }
 
 object IdentityProviderId {
+  implicit val eqIdentityProviderId: Eq[IdentityProviderId] = Eq.fromUniversalEquals
+
   final case object Default extends IdentityProviderId {
     override def toRequestString: String = ""
 

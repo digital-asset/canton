@@ -9,24 +9,22 @@ import com.digitalasset.canton.console.CommandFailure
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.integration.plugins.{
   UseBftSequencer,
-  UseH2,
   UsePostgres,
   UseProgrammableSequencer,
 }
 import com.digitalasset.canton.integration.tests.examples.IouSyntax
 import com.digitalasset.canton.integration.{
   CommunityIntegrationTest,
-  ConfigTransforms,
   EnvironmentDefinition,
   SharedEnvironment,
   TestConsoleEnvironment,
 }
+import com.digitalasset.canton.participant.admin.data.AcsSnapshotFormat
 import com.digitalasset.canton.participant.admin.party.PartyManagementServiceError
 import com.digitalasset.canton.participant.admin.party.PartyManagementServiceError.{
   GetRemoteAcsFailed,
   PartyNotInFreezingHostingState,
 }
-import com.digitalasset.canton.participant.admin.party.acsreplication.ReplicateAcsError
 import com.digitalasset.canton.topology.transaction.HostingParticipant.HostingState
 import com.digitalasset.canton.topology.transaction.ParticipantPermission
 import com.digitalasset.canton.topology.{ExternalParty, PartyId}
@@ -35,16 +33,20 @@ import com.digitalasset.canton.version.ProtocolVersion
 import scala.collection.mutable.ListBuffer
 
 /** Objective: Test get_remote_acs remote read on behalf of an external party. Verify correctness of
-  * the returned ACS snapshot by comparing the result against what export_party-acs returns.
+  * the returned ACS snapshot by comparing the result against what export_party-acs returns. Below
+  * protocol version 38, verify that the remote read is unavailable.
   *
   * Setup:
   *   - 2 participants: participant1 hosts an external party to remote read by participant2
   *   - 1 mediator/sequencer each
   */
-sealed trait GetRemoteAcsIntegrationTest extends CommunityIntegrationTest with SharedEnvironment {
+final class GetRemoteAcsIntegrationTestPostgres
+    extends CommunityIntegrationTest
+    with SharedEnvironment {
 
   registerPlugin(new UseBftSequencer(loggerFactory))
   registerPlugin(new UseProgrammableSequencer(this.getClass.toString, loggerFactory))
+  registerPlugin(new UsePostgres(loggerFactory))
 
   private var aliceE: ExternalParty = _
   private var bob: PartyId = _
@@ -61,7 +63,6 @@ sealed trait GetRemoteAcsIntegrationTest extends CommunityIntegrationTest with S
 
   override lazy val environmentDefinition: EnvironmentDefinition =
     EnvironmentDefinition.P2_S1M1
-      .addConfigTransforms(ConfigTransforms.enableAlphaAcsReplicationSupport()*)
       .withSetup { implicit env =>
         import env.*
 
@@ -103,7 +104,7 @@ sealed trait GetRemoteAcsIntegrationTest extends CommunityIntegrationTest with S
     }
   }
 
-  "Create external party with contracts" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel in {
+  "Create external party with contracts" onlyRunWithOrGreaterThan ProtocolVersion.v38 in {
     implicit env =>
       import env.*
 
@@ -163,26 +164,25 @@ sealed trait GetRemoteAcsIntegrationTest extends CommunityIntegrationTest with S
       }
   }
 
-  "get_remote_acs on P2" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel in {
-    implicit env =>
-      import env.*
+  "get_remote_acs on P2" onlyRunWithOrGreaterThan ProtocolVersion.v38 in { implicit env =>
+    import env.*
 
-      val asOf = clue("Read Alice P2 freezing time") {
-        participant2.parties.get_party_freezing_time(aliceE, daId)
-      }
+    val asOf = clue("Read Alice P2 freezing time") {
+      participant2.parties.get_party_freezing_time(aliceE, daId)
+    }
 
-      clue("P2 remote-reads from P1") {
-        participant2.parties.get_remote_acs(
-          Seq(aliceE),
-          daId,
-          participant1,
-          asOf,
-          getRemoteAcsFilePath = remoteReadFileName,
-        )
-      }
+    clue("P2 remote-reads from P1") {
+      participant2.parties.get_remote_acs(
+        Seq(aliceE),
+        daId,
+        participant1,
+        asOf,
+        getRemoteAcsFilePath = remoteReadFileName,
+      )
+    }
   }
 
-  "Invoke export_party_acs on P1 for comparison" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel in {
+  "Invoke export_party_acs on P1 for comparison" onlyRunWithOrGreaterThan ProtocolVersion.v38 in {
     implicit env =>
       import env.*
 
@@ -226,26 +226,22 @@ sealed trait GetRemoteAcsIntegrationTest extends CommunityIntegrationTest with S
       }
   }
 
-  "Result of P2.get_remote_acs(P1) matches P1.export_party_acs" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel in {
-    _ =>
-      import better.files.File
-
-      val remoteReadFile = File.apply(remoteReadFileName)
-      val exportAcsFile = File.apply(exportAcsFileName)
-
-      assert(
-        remoteReadFile.isSameContentAs(exportAcsFile),
-        s"get_remote_acs file $remoteReadFileName unexpectedly differs from export_party_acs file $exportAcsFileName",
-      )
+  "Result of P2.get_remote_acs(P1) matches P1.export_party_acs" onlyRunWithOrGreaterThan ProtocolVersion.v38 in {
+    implicit env =>
+      import env.*
+      val exported = repair.acs.read_from_file(exportAcsFileName)
+      exported should not be empty
+      repair.acs.read_from_file(remoteReadFileName) shouldBe
+        exported.map(AcsSnapshotFormat.Compact.render)
   }
 
-  "Not allowed to read ACS when party only nominated" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel in {
+  "Not allowed to read ACS when party only nominated" onlyRunWithOrGreaterThan ProtocolVersion.v38 in {
     implicit env =>
       import env.*
       val msg = "is still nominated on target participant"
 
       clue("Not authorized to read Alice's ACS while in the nominating state") {
-        loggerFactory.assertThrowsAndLogsUnordered[CommandFailure](
+        loggerFactory.assertThrowsAndLogs[CommandFailure](
           participant2.parties.get_remote_acs(
             Seq(aliceE),
             daId,
@@ -254,13 +250,7 @@ sealed trait GetRemoteAcsIntegrationTest extends CommunityIntegrationTest with S
             getRemoteAcsFilePath =
               s"canton-remote-acs-${this.getClass.getSimpleName}-still-nominated.gz",
           ),
-          // AcsReplicator logs "Other" error and warning as part of its background processing.
-          entry => {
-            entry shouldBeCantonErrorCode ReplicateAcsError.Other
-            entry.errorMessage should include(msg)
-          },
-          _.warningMessage should include(msg),
-          // The get_remote_acs logs the error as GetRemoteAcsFailed
+          // The nominated target is rejected before the ACS replication starts.
           entry => {
             entry shouldBeCantonErrorCode GetRemoteAcsFailed
             entry.errorMessage should include(
@@ -272,7 +262,7 @@ sealed trait GetRemoteAcsIntegrationTest extends CommunityIntegrationTest with S
       }
   }
 
-  "get_remote_acs does not accept party lists of size other than one" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel in {
+  "get_remote_acs does not accept party lists of size other than one" onlyRunWithOrGreaterThan ProtocolVersion.v38 in {
     implicit env =>
       import env.*
       loggerFactory.assertThrowsAndLogs[CommandFailure](
@@ -305,12 +295,26 @@ sealed trait GetRemoteAcsIntegrationTest extends CommunityIntegrationTest with S
         },
       )
   }
-}
 
-class GetRemoteAcsIntegrationTestH2 extends GetRemoteAcsIntegrationTest {
-  registerPlugin(new UseH2(loggerFactory))
-}
+  "Remote read is unavailable below protocol version 38" onlyRunLessThan ProtocolVersion.v38 in {
+    implicit env =>
+      import env.*
+      Seq(participant1, participant2).foreach(
+        _.testing.state_inspection.getSequencerChannelClient(daId) shouldBe None
+      )
 
-class GetRemoteAcsIntegrationTestPostgres extends GetRemoteAcsIntegrationTest {
-  registerPlugin(new UsePostgres(loggerFactory))
+      loggerFactory.assertThrowsAndLogs[CommandFailure](
+        participant2.parties.get_remote_acs(
+          Seq(aliceE),
+          daId,
+          participant1,
+          CantonTimestamp.Epoch,
+          getRemoteAcsFilePath = s"canton-remote-acs-${this.getClass.getSimpleName}-below-pv38.gz",
+        ),
+        entry => {
+          entry shouldBeCantonErrorCode PartyManagementServiceError.InvalidState
+          entry.errorMessage should include("requires protocol version 38 or higher")
+        },
+      )
+  }
 }

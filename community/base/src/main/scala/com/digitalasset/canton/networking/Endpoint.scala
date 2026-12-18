@@ -3,7 +3,9 @@
 
 package com.digitalasset.canton.networking
 
+import cats.Eq
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.reducible.*
 import cats.syntax.traverse.*
 import com.digitalasset.canton.config.RequireTypes.Port
@@ -20,6 +22,8 @@ final case class Endpoint(host: String, port: Port) {
 }
 
 object Endpoint {
+
+  implicit val eqEndpoint: Eq[Endpoint] = Eq.fromUniversalEquals
 
   implicit val endpointOrdering: Ordering[Endpoint] =
     Ordering.by(_.toString)
@@ -44,7 +48,7 @@ object Endpoint {
       // check that they all are using TLS, or all aren't
       useTls <- tlsFlags.toNEF.reduceLeftM(Right(_): Either[String, Boolean])((a, b) =>
         Either.cond[String, Boolean](
-          a == b,
+          a === b,
           b,
           s"All synchronizer connections must either use TLS or all not use TLS",
         )

@@ -61,8 +61,17 @@ message GetAccountResponse {
   // Required
   string account_id = 1;
 
+  // The account's credits minus its debits. It doesn't subtract `reserved`.
+  //
   // Required
   int64 balance = 2;
+
+  // Traffic held for the account's submissions in flight, until each one is charged, released or
+  // expires. Balance checks compare a new submission's cost with `balance - reserved`.
+  // The value is a snapshot: nothing is held for the caller, and it can change at any time.
+  //
+  // Required
+  int64 reserved = 3;
 }
 
 message UpdateAccountRequest {

@@ -43,7 +43,7 @@ case class TypedSignedProtocolMessageContent[+M <: SignedProtocolMessageContent]
   ): TypedSignedProtocolMessageContent[MM] =
     new TypedSignedProtocolMessageContent(content)(None)(representativeProtocolVersion)
 
-  @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
+  @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf", "org.wartremover.warts.Equals"))
   private[messages] def traverse[F[_], MM <: SignedProtocolMessageContent](
       f: M => F[MM]
   )(implicit F: Functor[F]): F[TypedSignedProtocolMessageContent[MM]] =

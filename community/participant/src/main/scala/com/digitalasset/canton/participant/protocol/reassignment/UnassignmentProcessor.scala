@@ -9,6 +9,7 @@ import com.digitalasset.base.error.RpcError
 import com.digitalasset.canton.concurrent.FutureSupervisor
 import com.digitalasset.canton.config.{ProcessingTimeout, TestingConfigInternal}
 import com.digitalasset.canton.crypto.{SynchronizerCryptoClient, SynchronizerSnapshotSyncCryptoApi}
+import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.data.ViewType.UnassignmentViewType
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.lifecycle.{FutureUnlessShutdown, PromiseUnlessShutdownFactory}
@@ -21,6 +22,7 @@ import com.digitalasset.canton.participant.protocol.submission.{
   InFlightSubmissionSynchronizerTracker,
   SeedGenerator,
 }
+import com.digitalasset.canton.participant.protocol.validation.LegacyContractV11StoreCheck
 import com.digitalasset.canton.participant.store.memory.PackageMetadataView
 import com.digitalasset.canton.participant.sync.SyncEphemeralState
 import com.digitalasset.canton.platform.apiserver.services.command.TrafficEnforcementBackend
@@ -76,6 +78,7 @@ class UnassignmentProcessor private (
         seedGenerator,
         staticSynchronizerParameters,
         contractValidator,
+        LegacyContractV11StoreCheck(ephemeral.contractStore, participantNodeParameters),
         clock,
         sourceProtocolVersion,
         reassignmentMetrics,
@@ -123,6 +126,7 @@ class UnassignmentProcessor private (
       seedGenerator,
       staticSynchronizerParameters,
       contractValidator,
+      LegacyContractV11StoreCheck(ephemeral.contractStore, participantNodeParameters),
       clock,
       sourceProtocolVersion,
       reassignmentMetrics,
@@ -164,6 +168,7 @@ class UnassignmentProcessor private (
   override protected def registerTrafficCost(
       submissionParam: UnassignmentProcessingSteps.SubmissionParam,
       trafficCost: Long,
+      maxSequencingTime: CantonTimestamp,
   )(implicit
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, RpcError, Option[TrafficRegistration]] =
@@ -172,6 +177,7 @@ class UnassignmentProcessor private (
       submissionParam.submissionInfo,
       submissionParam.accounting,
       trafficCost,
+      maxSequencingTime,
       logger,
     )
 
@@ -182,7 +188,7 @@ class UnassignmentProcessor private (
       _.releaseSubmission(
         registration.changeId,
         registration.submissionId,
-        registration.registeredAt,
+        registration.registrationId,
       )
     )
 

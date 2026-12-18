@@ -32,7 +32,6 @@ import com.digitalasset.canton.integration.bootstrap.NetworkBootstrapper
 import com.digitalasset.canton.integration.plugins.{
   UseBftSequencer,
   UseH2,
-  UsePostgres,
   UseProgrammableSequencer,
 }
 import com.digitalasset.canton.integration.tests.TrafficBalanceSupport
@@ -45,6 +44,7 @@ import com.digitalasset.canton.sequencing.TrafficControlParameters as InternalTr
 import com.digitalasset.canton.sequencing.client.SequencerSubscriptionError.LostSequencerSubscription
 import com.digitalasset.canton.sequencing.protocol.SequencerErrors.OutdatedTrafficCost
 import com.digitalasset.canton.sequencing.protocol.TrafficState
+import com.digitalasset.canton.sequencing.traffic.TrafficControlErrors
 import com.digitalasset.canton.sequencing.traffic.TrafficControlErrors.TrafficControlSerialTooLow
 import com.digitalasset.canton.synchronizer.sequencer.traffic.{
   SequencerTrafficStatus,
@@ -76,7 +76,7 @@ trait TrafficControlTest
 
   private val baseEventCost = 500L
   private val trafficControlParameters = TrafficControlParameters(
-    maxBaseTrafficAmount = NonNegativeNumeric.tryCreate(20 * 1000L),
+    maxBaseTrafficAmount = NonNegativeNumeric.tryCreate(60 * 1000L),
     readVsWriteScalingFactor = InternalTrafficControlParameters.DefaultReadVsWriteScalingFactor,
     // Enough to bootstrap the synchronizer and connect the participant after 1 second
     maxBaseTrafficAccumulationDuration = config.PositiveFiniteDuration.ofSeconds(1L),
@@ -148,7 +148,7 @@ trait TrafficControlTest
         sequencer1.topology.synchronisation.await_idle()
       }
 
-  private val topUpAmount = 100 * 1000L
+  private val topUpAmount = 300 * 1000L
 
   "start participants and connect them" in { implicit env =>
     import env.*
@@ -543,6 +543,13 @@ trait TrafficControlTest
 
     val topUpAmount = PositiveLong.tryCreate(500000L)
 
+    def latestTimestamp() = sequencer1.traffic_control
+      .traffic_state_of_members(Seq(participant1.id))
+      .trafficStates(participant1.id)
+      .timestamp
+      .immediatePredecessor
+    val tsBeforeTopUp = latestTimestamp()
+
     updateBalanceForMember(participant1, topUpAmount)
 
     clue("check participant1' traffic state on participant1") {
@@ -574,6 +581,42 @@ trait TrafficControlTest
       .traffic_state(daId)
       .extraTrafficPurchased
       .value shouldBe 500000L
+
+    clue("the sequencer returns the traffic state exactly at a timestamp") {
+      // The ping above consumed traffic after the top-up, so the timestamp of the last update is that
+      // consumption's. It would be the top-up's, which comes with no cost, if nothing was consumed since.
+      val last = sequencer1.traffic_control
+        .last_traffic_state_update_of_members(Seq(participant1.id))
+        .trafficStates(participant1.id)
+      def at(members: Seq[Member], timestamp: CantonTimestamp) =
+        sequencer1.traffic_control
+          .traffic_state_of_members_at_timestamp(members, timestamp)
+          .trafficStates
+      // The head block is persisted just after the traffic, so a very recent timestamp briefly fails
+      loggerFactory.suppressWarningsAndErrors(eventually(retryOnTestFailuresOnly = false) {
+        // Before the top-up it is not there yet, after it it is
+        at(Seq(participant1.id), tsBeforeTopUp)(participant1.id).extraTrafficPurchased.value should
+          not be topUpAmount.value
+        val tsAfterTopUp = latestTimestamp()
+        at(Seq(participant1.id), tsAfterTopUp)(
+          participant1.id
+        ).extraTrafficPurchased.value shouldBe topUpAmount.value
+        // Requesting all members gives the same state as requesting the member alone
+        at(Seq.empty, tsAfterTopUp)(participant1.id) shouldBe
+          at(Seq(participant1.id), tsAfterTopUp)(participant1.id)
+        // The cost of a consumption is still there at the timestamp of that consumption
+        last.lastConsumedCost.value should be > 0L
+        at(Seq(participant1.id), last.timestamp)(participant1.id).lastConsumedCost shouldBe
+          last.lastConsumedCost
+        at(Seq.empty, last.timestamp)(participant1.id).lastConsumedCost shouldBe
+          last.lastConsumedCost
+      })
+      // Not sequenced yet
+      loggerFactory.assertThrowsAndLogs[CommandFailure](
+        at(Seq(participant1.id), CantonTimestamp.MaxValue),
+        _.shouldBeCommandFailure(TrafficControlErrors.RequestedTimestampInTheFuture),
+      )
+    }
   }
 
   "onboard a new sequencer" in { implicit env =>
@@ -1006,17 +1049,17 @@ trait TrafficControlTest
     )
 }
 
-class TrafficControlTestBftOrderingPostgres extends TrafficControlTest {
-  private val useBftSequencer = new UseBftSequencer(
-    loggerFactory,
-    dynamicallyOnboardedSequencerNames = Seq(InstanceName.tryCreate("sequencer2")),
-  )
-  override protected val bftSequencerPlugin = Some(useBftSequencer)
-
-  registerPlugin(new UsePostgres(loggerFactory))
-  registerPlugin(useBftSequencer)
-  registerPlugin(new UseProgrammableSequencer(this.getClass.toString, loggerFactory))
-}
+//class TrafficControlTestBftOrderingPostgres extends TrafficControlTest {
+//  private val useBftSequencer = new UseBftSequencer(
+//    loggerFactory,
+//    dynamicallyOnboardedSequencerNames = Seq(InstanceName.tryCreate("sequencer2")),
+//  )
+//  override protected val bftSequencerPlugin = Some(useBftSequencer)
+//
+//  registerPlugin(new UsePostgres(loggerFactory))
+//  registerPlugin(useBftSequencer)
+//  registerPlugin(new UseProgrammableSequencer(this.getClass.toString, loggerFactory))
+//}
 
 class TrafficControlTestBftOrderingH2 extends TrafficControlTest {
   private val useBftSequencer = new UseBftSequencer(

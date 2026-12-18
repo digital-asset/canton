@@ -3,7 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.availability
 
-import com.digitalasset.canton.crypto.Signature
+import com.digitalasset.canton.crypto.TestSignatures
 import com.digitalasset.canton.logging.SuppressionRule
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.BftSequencerBaseTest.FakeSigner
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.integration.canton.crypto.CryptoProvider
@@ -127,7 +127,14 @@ class AvailabilityModuleDisseminationTest
           ctx.runPipedMessagesAndReceiveOnModule(availability) // Perform signing
 
           verify(cryptoProvider).signHash(
-            AvailabilityAck.hashFor(ABatchId, anEpochNumber, Node0, metrics),
+            AvailabilityAck.hashFor(
+              ABatchId,
+              anEpochNumber,
+              Node0,
+              metrics,
+              testPsid,
+              synchronizerProtocolVersion,
+            ),
             operationId = "availability-sign-local-batchId",
           )
 
@@ -183,7 +190,14 @@ class AvailabilityModuleDisseminationTest
         ctx.runPipedMessagesAndReceiveOnModule(availability) // Perform signing
 
         verify(cryptoProvider).signHash(
-          AvailabilityAck.hashFor(ABatchId, anEpochNumber, Node0, metrics),
+          AvailabilityAck.hashFor(
+            ABatchId,
+            anEpochNumber,
+            Node0,
+            metrics,
+            testPsid,
+            synchronizerProtocolVersion,
+          ),
           operationId = "availability-sign-local-batchId",
         )
 
@@ -221,7 +235,8 @@ class AvailabilityModuleDisseminationTest
         ctx.runPipedMessagesAndReceiveOnModule(availability) // Perform signing
 
         verify(cryptoProvider).signHash(
-          AvailabilityAck.hashFor(ABatchId, anEpochNumber, me, metrics),
+          AvailabilityAck
+            .hashFor(ABatchId, anEpochNumber, me, metrics, testPsid, synchronizerProtocolVersion),
           operationId = "availability-sign-local-batchId",
         )
 
@@ -267,7 +282,8 @@ class AvailabilityModuleDisseminationTest
           )
 
           verify(cryptoProvider).signHash(
-            AvailabilityAck.hashFor(ABatchId, anEpochNumber, me, metrics),
+            AvailabilityAck
+              .hashFor(ABatchId, anEpochNumber, me, metrics, testPsid, synchronizerProtocolVersion),
             operationId = "availability-sign-local-batchId",
           )
 
@@ -278,7 +294,7 @@ class AvailabilityModuleDisseminationTest
                   Traced(ABatchId),
                   ABatch,
                   membership,
-                  Some(Signature.noSignature),
+                  Some(TestSignatures.noSignature),
                 )
               )
             )
@@ -341,7 +357,8 @@ class AvailabilityModuleDisseminationTest
           )
 
           verify(cryptoProvider).signHash(
-            AvailabilityAck.hashFor(ABatchId, anEpochNumber, me, metrics),
+            AvailabilityAck
+              .hashFor(ABatchId, anEpochNumber, me, metrics, testPsid, synchronizerProtocolVersion),
             operationId = "availability-sign-local-batchId",
           )
 
@@ -352,7 +369,7 @@ class AvailabilityModuleDisseminationTest
                   Traced(ABatchId),
                   ABatch,
                   membership,
-                  Some(Signature.noSignature),
+                  Some(TestSignatures.noSignature),
                 )
               )
             )
@@ -555,6 +572,40 @@ class AvailabilityModuleDisseminationTest
           log.level shouldBe Level.INFO
           log.message should include regex
             """Batch BatchId\([^)]+\) from 'node1' contains a batch whose epoch number 1501 is too far in the future compared to last known epoch 501, skipping"""
+        },
+      )
+
+      disseminationProtocolState.disseminationProgress should be(empty)
+      disseminationProtocolState.nextToBeProvidedToConsensus.maxBatchesPerProposal shouldBe None
+      verifyZeroInteractions(availabilityStore)
+    }
+
+    "not store if batch epoch number is below the bootstrap epoch number" in {
+      val disseminationProtocolState = new DisseminationProtocolState()
+
+      val availabilityStore = spy(new FakeAvailabilityStore[IgnoringUnitTestEnv])
+      // Close to genesis, so a negative epoch number would pass the expiry check
+      val availability =
+        createAndStartAvailability[IgnoringUnitTestEnv](
+          availabilityStore = availabilityStore,
+          disseminationProtocolState = disseminationProtocolState,
+          initialEpochNumber = EpochNumber.First,
+        )
+
+      val negativeEpochBatch = OrderingRequestBatch.create(Seq(anOrderingRequest), EpochNumber(-2L))
+
+      loggerFactory.assertLogs(
+        availability.receive(
+          RemoteDissemination.RemoteBatch.create(
+            BatchId.from(negativeEpochBatch, logger),
+            negativeEpochBatch,
+            from = Node1,
+          )
+        ),
+        log => {
+          log.level shouldBe Level.WARN
+          log.message should include regex
+            """Batch BatchId\([^)]+\) from 'node1' has epoch number -2 below the bootstrap epoch number -1, skipping"""
         },
       )
 
@@ -787,6 +838,7 @@ class AvailabilityModuleDisseminationTest
     "just acknowledge the originating node" in {
       val disseminationProtocolState = new DisseminationProtocolState()
       val cryptoProvider = mock[CryptoProvider[IgnoringUnitTestEnv]]
+      when(cryptoProvider.psid).thenReturn(testPsid)
 
       val myId = Node0
       val availability =
@@ -807,7 +859,8 @@ class AvailabilityModuleDisseminationTest
       disseminationProtocolState.disseminationProgress should be(empty)
       disseminationProtocolState.nextToBeProvidedToConsensus.maxBatchesPerProposal shouldBe None
       verify(cryptoProvider).signHash(
-        AvailabilityAck.hashFor(ABatchId, anEpochNumber, myId, metrics),
+        AvailabilityAck
+          .hashFor(ABatchId, anEpochNumber, myId, metrics, testPsid, synchronizerProtocolVersion),
         operationId = "availability-sign-remote-batchId",
       )
     }
@@ -828,7 +881,7 @@ class AvailabilityModuleDisseminationTest
           disseminationProtocolState = disseminationProtocolState,
           cryptoProvider = ProgrammableUnitTestEnv.noSignatureCryptoProvider,
         )
-      val signature = Signature.noSignature
+      val signature = TestSignatures.noSignature
       availability.receive(
         LocalDissemination.RemoteBatchStoredSigned(ABatchId, from = Node1, signature)
       )
@@ -857,6 +910,7 @@ class AvailabilityModuleDisseminationTest
         val disseminationProtocolState = new DisseminationProtocolState()
 
         val cryptoProvider = mock[CryptoProvider[IgnoringUnitTestEnv]]
+        when(cryptoProvider.psid).thenReturn(testPsid)
         val availability =
           createAndStartAvailability[IgnoringUnitTestEnv](
             cryptoProvider = cryptoProvider,
@@ -883,6 +937,7 @@ class AvailabilityModuleDisseminationTest
           ABatchDisseminationProgressNode0And1WithNode0Vote
         )
         val cryptoProvider = mock[CryptoProvider[IgnoringUnitTestEnv]]
+        when(cryptoProvider.psid).thenReturn(testPsid)
         val availability =
           createAndStartAvailability[IgnoringUnitTestEnv](
             otherNodes = Set(Node1),
@@ -893,7 +948,14 @@ class AvailabilityModuleDisseminationTest
         availability.receive(msg)
 
         verify(cryptoProvider).verifySignature(
-          AvailabilityAck.hashFor(msg.batchId, anEpochNumber, msg.from, metrics),
+          AvailabilityAck.hashFor(
+            msg.batchId,
+            anEpochNumber,
+            msg.from,
+            metrics,
+            testPsid,
+            synchronizerProtocolVersion,
+          ),
           msg.from,
           msg.signature,
           operationId = "availability-signature-verify-ack",
@@ -941,6 +1003,7 @@ class AvailabilityModuleDisseminationTest
             ABatchDisseminationProgressNode0To3WithNode0Vote
           )
           val cryptoProvider = mock[CryptoProvider[IgnoringUnitTestEnv]]
+          when(cryptoProvider.psid).thenReturn(testPsid)
           val availability =
             createAndStartAvailability[IgnoringUnitTestEnv](
               otherNodes = Node1To3,
@@ -950,7 +1013,14 @@ class AvailabilityModuleDisseminationTest
           QuorumAcksForNode0To3.tail.foreach { quorumAck =>
             availability.receive(quorumAck)
             verify(cryptoProvider).verifySignature(
-              AvailabilityAck.hashFor(quorumAck.batchId, anEpochNumber, quorumAck.from, metrics),
+              AvailabilityAck.hashFor(
+                quorumAck.batchId,
+                anEpochNumber,
+                quorumAck.from,
+                metrics,
+                testPsid,
+                synchronizerProtocolVersion,
+              ),
               quorumAck.from,
               quorumAck.signature,
               operationId = "availability-signature-verify-ack",
@@ -1006,6 +1076,7 @@ class AvailabilityModuleDisseminationTest
           ABatchDisseminationProgressNode0To6WithNode0Vote._1 -> ABatchDisseminationProgressNode0To6WithNode0Vote._2
         )
         val cryptoProvider = mock[CryptoProvider[IgnoringUnitTestEnv]]
+        when(cryptoProvider.psid).thenReturn(testPsid)
         val availability =
           createAndStartAvailability[IgnoringUnitTestEnv](
             otherNodes = Node1To6,
@@ -1016,7 +1087,14 @@ class AvailabilityModuleDisseminationTest
         availability.receive(node1Ack)
 
         verify(cryptoProvider).verifySignature(
-          AvailabilityAck.hashFor(node1Ack.batchId, anEpochNumber, node1Ack.from, metrics),
+          AvailabilityAck.hashFor(
+            node1Ack.batchId,
+            anEpochNumber,
+            node1Ack.from,
+            metrics,
+            testPsid,
+            synchronizerProtocolVersion,
+          ),
           node1Ack.from,
           node1Ack.signature,
           operationId = "availability-signature-verify-ack",
@@ -1060,6 +1138,7 @@ class AvailabilityModuleDisseminationTest
           disseminationProtocolState.nextToBeProvidedToConsensus = ANextToBeProvidedToConsensus
           val consensusCell = new AtomicReference[Option[Consensus.ProtocolMessage]](None)
           val cryptoProvider = mock[CryptoProvider[IgnoringUnitTestEnv]]
+          when(cryptoProvider.psid).thenReturn(testPsid)
           val availability =
             createAndStartAvailability[IgnoringUnitTestEnv](
               otherNodes = Set(Node1),
@@ -1071,7 +1150,14 @@ class AvailabilityModuleDisseminationTest
           availability.receive(msg)
 
           verify(cryptoProvider).verifySignature(
-            AvailabilityAck.hashFor(msg.batchId, anEpochNumber, msg.from, metrics),
+            AvailabilityAck.hashFor(
+              msg.batchId,
+              anEpochNumber,
+              msg.from,
+              metrics,
+              testPsid,
+              synchronizerProtocolVersion,
+            ),
             msg.from,
             msg.signature,
             operationId = "availability-signature-verify-ack",
@@ -1105,6 +1191,7 @@ class AvailabilityModuleDisseminationTest
           disseminationProtocolState.nextToBeProvidedToConsensus = ANextToBeProvidedToConsensus
           val consensusCell = new AtomicReference[Option[Consensus.ProtocolMessage]](None)
           val cryptoProvider = mock[CryptoProvider[IgnoringUnitTestEnv]]
+          when(cryptoProvider.psid).thenReturn(testPsid)
           val availability =
             createAndStartAvailability[IgnoringUnitTestEnv](
               otherNodes = Node1To3,
@@ -1116,7 +1203,14 @@ class AvailabilityModuleDisseminationTest
             availability.receive(quorumAck)
 
             verify(cryptoProvider).verifySignature(
-              AvailabilityAck.hashFor(quorumAck.batchId, anEpochNumber, quorumAck.from, metrics),
+              AvailabilityAck.hashFor(
+                quorumAck.batchId,
+                anEpochNumber,
+                quorumAck.from,
+                metrics,
+                testPsid,
+                synchronizerProtocolVersion,
+              ),
               quorumAck.from,
               quorumAck.signature,
               operationId = "availability-signature-verify-ack",
@@ -1153,6 +1247,7 @@ class AvailabilityModuleDisseminationTest
         )
         disseminationProtocolState.nextToBeProvidedToConsensus = ANextToBeProvidedToConsensus
         val cryptoProvider = mock[CryptoProvider[IgnoringUnitTestEnv]]
+        when(cryptoProvider.psid).thenReturn(testPsid)
         val availability =
           createAndStartAvailability[IgnoringUnitTestEnv](
             otherNodes = Node1To6,
@@ -1163,7 +1258,14 @@ class AvailabilityModuleDisseminationTest
         availability.receive(node1Ack)
 
         verify(cryptoProvider).verifySignature(
-          AvailabilityAck.hashFor(node1Ack.batchId, anEpochNumber, node1Ack.from, metrics),
+          AvailabilityAck.hashFor(
+            node1Ack.batchId,
+            anEpochNumber,
+            node1Ack.from,
+            metrics,
+            testPsid,
+            synchronizerProtocolVersion,
+          ),
           node1Ack.from,
           node1Ack.signature,
           operationId = "availability-signature-verify-ack",
@@ -1207,6 +1309,7 @@ class AvailabilityModuleDisseminationTest
         )
         disseminationProtocolState.nextToBeProvidedToConsensus = ANextToBeProvidedToConsensus
         val cryptoProvider = mock[CryptoProvider[IgnoringUnitTestEnv]]
+        when(cryptoProvider.psid).thenReturn(testPsid)
         val availability =
           createAndStartAvailability[IgnoringUnitTestEnv](
             otherNodes = Node1To6,
@@ -1222,7 +1325,14 @@ class AvailabilityModuleDisseminationTest
         availability.receive(node1Ack)
 
         verify(cryptoProvider, times(1)).verifySignature(
-          AvailabilityAck.hashFor(node1Ack.batchId, anEpochNumber, node1Ack.from, metrics),
+          AvailabilityAck.hashFor(
+            node1Ack.batchId,
+            anEpochNumber,
+            node1Ack.from,
+            metrics,
+            testPsid,
+            synchronizerProtocolVersion,
+          ),
           node1Ack.from,
           node1Ack.signature,
           operationId = "availability-signature-verify-ack",
@@ -1255,6 +1365,8 @@ class AvailabilityModuleDisseminationTest
         // Second time receiving node1Ack: deduplicated before cryptoProvider.verify
         availability.receive(node1Ack)
 
+        if (synchronizerProtocolVersion > com.digitalasset.canton.version.ProtocolVersion.v37)
+          verify(cryptoProvider).psid
         verifyNoMoreInteractions(cryptoProvider)
         disseminationProtocolState.disseminationProgress should contain only expectedDisseminationProgress
         disseminationProtocolState.nextToBeProvidedToConsensus shouldBe ANextToBeProvidedToConsensus

@@ -38,8 +38,8 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
       state.connections should contain only Some(APeerP2PEndpoint.id) -> Some(APeerBftNodeId)
       state.isDefined(APeerP2PEndpoint.id) shouldBe true
       state.isOutgoing(APeerP2PEndpoint.id) shouldBe false
-      state.isConnected(Left(APeerP2PEndpoint.id)) shouldBe false
-      state.isConnected(Right(APeerBftNodeId)) shouldBe false
+      state.hasSender(Left(APeerP2PEndpoint.id)) shouldBe false
+      state.hasSender(Right(APeerBftNodeId)) shouldBe false
 
       state.associateP2PEndpointIdToBftNodeId(AnotherPeerP2PEndpoint.id, APeerBftNodeId)
 
@@ -51,8 +51,8 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
       state.isOutgoing(APeerP2PEndpoint.id) shouldBe false
       state.isDefined(AnotherPeerP2PEndpoint.id) shouldBe true
       state.isOutgoing(AnotherPeerP2PEndpoint.id) shouldBe false
-      state.isConnected(Left(AnotherPeerP2PEndpoint.id)) shouldBe false
-      state.isConnected(Right(APeerBftNodeId)) shouldBe false
+      state.hasSender(Left(AnotherPeerP2PEndpoint.id)) shouldBe false
+      state.hasSender(Right(APeerBftNodeId)) shouldBe false
     }
 
     "reject associating a P2P endpoint ID to the self BFT node ID" in {
@@ -72,15 +72,14 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
       state.connections shouldBe empty
       state.isDefined(APeerP2PEndpoint.id) shouldBe false
       state.isOutgoing(APeerP2PEndpoint.id) shouldBe false
-      state.isConnected(Left(APeerP2PEndpoint.id)) shouldBe false
+      state.hasSender(Left(APeerP2PEndpoint.id)) shouldBe false
     }
 
     "reject associating a P2P endpoint ID to the self BFT node ID " +
       "even if it is already associated with a peer BFT node ID" in {
         val state = new P2PGrpcConnectionState(SelfBftNodeId, loggerFactory)
 
-        // E.g., the association was restored from the P2P endpoints store at startup, or the
-        //  endpoint was moved to this node after having been associated with a peer.
+        // The endpoint may have moved to this node after being associated with a peer.
         state.associateP2PEndpointIdToBftNodeId(APeerP2PEndpoint.id, APeerBftNodeId) shouldBe Right(
           ()
         )
@@ -97,27 +96,127 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
         //  state consistently by node ID.
         state.getBftNodeId(APeerP2PEndpoint.id) shouldBe Some(APeerBftNodeId)
         state.connections should contain only Some(APeerP2PEndpoint.id) -> Some(APeerBftNodeId)
-        state.isConnected(Left(APeerP2PEndpoint.id)) shouldBe false
+        state.hasSender(Left(APeerP2PEndpoint.id)) shouldBe false
       }
+
+    "protect endpoint identities with and without a live sender" in {
+      Table("outgoing sender", false, true).forEvery { outgoing =>
+        val state = new P2PGrpcConnectionState(SelfBftNodeId, loggerFactory)
+        val ref = newNetworkRef()
+        val sender = mock[PeerSender]
+        when(sender.isOutgoingConnection).thenReturn(outgoing)
+        state.addNetworkRefIfMissing(APeerP2PEndpointAddressId)(() => fail())(() => ref)
+        state.associateP2PEndpointIdToBftNodeId(APeerP2PEndpoint.id, APeerBftNodeId) shouldBe Right(
+          ()
+        )
+        state.addSenderIfMissing(APeerBftNodeId, sender) shouldBe true
+        val otherRef = newNetworkRef()
+        state.addNetworkRefIfMissing(AnotherPeerP2PNodeAddressId)(() => fail())(() => otherRef)
+        val conflict = Left(
+          P2PConnectionState.Error.P2PEndpointIdAlreadyAssociated(
+            APeerP2PEndpoint.id,
+            APeerBftNodeId,
+            AnotherPeerBftNodeId,
+          )
+        )
+
+        def checkConflict(): Unit = {
+          state.associateP2PEndpointIdToBftNodeId(
+            APeerP2PEndpoint.id,
+            AnotherPeerBftNodeId,
+          ) shouldBe conflict
+          state.associateP2PEndpointIdToBftNodeId(
+            P2PAddress.NodeId(AnotherPeerBftNodeId, Some(APeerP2PEndpoint)),
+            otherRef,
+          ) shouldBe Some(conflict)
+          state.getBftNodeId(APeerP2PEndpoint.id) shouldBe Some(APeerBftNodeId)
+          state.getNetworkRef(APeerBftNodeId) shouldBe Some(ref)
+          verify(ref, never).close()
+          verify(otherRef, never).close()
+        }
+
+        // A duplicate association is harmless; a conflicting one cannot change the live peer.
+        state.associateP2PEndpointIdToBftNodeId(APeerP2PEndpoint.id, APeerBftNodeId) shouldBe Right(
+          ()
+        )
+        checkConflict()
+        // Removing the sender does not release the binding or the ref.
+        state.unassociateSenderAndReturnEndpointIds(sender) should contain only APeerP2PEndpoint.id
+        checkConflict()
+      }
+    }
+
+    "allow reassociation, with or without a live sender, when endpoint identity protection is disabled" in {
+      Table("incoming cleanup first", false, true).forEvery { cleanupFirst =>
+        val state = new P2PGrpcConnectionState(
+          SelfBftNodeId,
+          loggerFactory,
+          rejectConflictingEndpointAssociations = false,
+        )
+        state.associateP2PEndpointIdToBftNodeId(APeerP2PEndpoint.id, APeerBftNodeId) shouldBe Right(
+          ()
+        )
+        state.addSenderIfMissing(APeerBftNodeId, ASender) shouldBe true
+        if (cleanupFirst)
+          state.shutdownAndCleanupActiveConnectionAndReturnEndpointIds(ASender) should contain only
+            APeerP2PEndpoint.id
+        state.associateP2PEndpointIdToBftNodeId(
+          APeerP2PEndpoint.id,
+          AnotherPeerBftNodeId,
+        ) shouldBe Right(())
+        state.getBftNodeId(APeerP2PEndpoint.id) shouldBe Some(AnotherPeerBftNodeId)
+      }
+    }
+
+    "keep a senderless binding until explicit removal" in {
+      val state = new P2PGrpcConnectionState(SelfBftNodeId, loggerFactory)
+      state.associateP2PEndpointIdToBftNodeId(APeerP2PEndpoint.id, APeerBftNodeId) shouldBe Right(
+        ()
+      )
+      state.hasAuthenticatedSender(Some(APeerP2PEndpoint.id), APeerBftNodeId) shouldBe false
+      state.associateP2PEndpointIdToBftNodeId(
+        APeerP2PEndpoint.id,
+        AnotherPeerBftNodeId,
+      ) shouldBe Left(
+        P2PConnectionState.Error.P2PEndpointIdAlreadyAssociated(
+          APeerP2PEndpoint.id,
+          APeerBftNodeId,
+          AnotherPeerBftNodeId,
+        )
+      )
+      state.addSenderIfMissing(APeerBftNodeId, ASender) shouldBe true
+      state.hasAuthenticatedSender(Some(APeerP2PEndpoint.id), APeerBftNodeId) shouldBe true
+      state.hasAuthenticatedSender(Some(AnotherPeerP2PEndpoint.id), APeerBftNodeId) shouldBe false
+      state.shutdownAndCleanupActiveConnectionAndReturnEndpointIds(ASender) should contain only
+        APeerP2PEndpoint.id
+      state.hasAuthenticatedSender(Some(APeerP2PEndpoint.id), APeerBftNodeId) shouldBe false
+      state.getBftNodeId(APeerP2PEndpoint.id) shouldBe Some(APeerBftNodeId)
+      // Operator removal works even though neither a ref nor a sender remains.
+      removeByOperator(state, APeerP2PEndpointAddressId)
+      state.associateP2PEndpointIdToBftNodeId(
+        APeerP2PEndpoint.id,
+        AnotherPeerBftNodeId,
+      ) shouldBe Right(())
+    }
 
     "associate a gRPC streaming sender with a BFT node ID only if missing" in {
       val state = new P2PGrpcConnectionState(SelfBftNodeId, loggerFactory)
 
       state.getSender(APeerP2PNodeAddressId) shouldBe None
 
-      state.isConnected(APeerP2PNodeAddressId) shouldBe false
+      state.hasSender(APeerP2PNodeAddressId) shouldBe false
 
       state.addSenderIfMissing(APeerBftNodeId, ASender) shouldBe true
 
       state.getSender(APeerP2PNodeAddressId) shouldBe Some(ASender)
 
-      state.isConnected(APeerP2PNodeAddressId) shouldBe true
+      state.hasSender(APeerP2PNodeAddressId) shouldBe true
 
       state.addSenderIfMissing(APeerBftNodeId, AnotherSender) shouldBe false
 
       state.getSender(APeerP2PNodeAddressId) shouldBe Some(ASender)
 
-      state.isConnected(APeerP2PNodeAddressId) shouldBe true
+      state.hasSender(APeerP2PNodeAddressId) shouldBe true
     }
 
     "report the winning sender's direction independently of the network ref" in {
@@ -176,15 +275,12 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
         APeerP2PNodeAddressId,
         clearNetworkRefAssociations = false,
         closeNetworkRef = false,
+        clearEndpointAssociations = true,
       )
       state.getNetworkRef(APeerBftNodeId) shouldBe Some(ref)
       state.isOutgoing(APeerP2PEndpoint.id) shouldBe true
 
-      state.shutdownConnectionAndReturnPeerSender(
-        APeerP2PNodeAddressId,
-        clearNetworkRefAssociations = true,
-        closeNetworkRef = true,
-      )
+      removeByOperator(state, APeerP2PNodeAddressId)
       state.isOutgoing(APeerP2PEndpoint.id) shouldBe false
       verify(ref).close()
     }
@@ -224,7 +320,7 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
         alreadyPresent shouldBe false
         maybeRef1 should not be None
         checkP2PAddressState(isEndpointPresent = true, maybeRef1)
-        state.isConnected(addressId) shouldBe false
+        state.hasSender(addressId) shouldBe false
 
         state.addNetworkRefIfMissing(addressId) { () =>
           raiseAlreadyPresent()
@@ -237,7 +333,7 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
         alreadyPresent shouldBe true
         maybeRef2 shouldBe None
         checkP2PAddressState(isEndpointPresent = true, maybeRef1)
-        state.isConnected(addressId) shouldBe false
+        state.hasSender(addressId) shouldBe false
       }
     }
 
@@ -272,15 +368,15 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
         state.isDefined(APeerP2PEndpoint.id) shouldBe true
         // Without a registered sender, ref presence is reported as an outgoing attempt.
         state.isOutgoing(APeerP2PEndpoint.id) shouldBe true
-        state.isConnected(Left(APeerP2PEndpoint.id)) shouldBe false
-        state.isConnected(Right(APeerBftNodeId)) shouldBe false
+        state.hasSender(Left(APeerP2PEndpoint.id)) shouldBe false
+        state.hasSender(Right(APeerBftNodeId)) shouldBe false
 
         // Unrelated connection is unaffected
         state.getNetworkRef(AnotherPeerBftNodeId) shouldBe None
         state.isDefined(AnotherPeerP2PEndpoint.id) shouldBe true
         state.isOutgoing(AnotherPeerP2PEndpoint.id) shouldBe true
-        state.isConnected(Left(APeerP2PEndpoint.id)) shouldBe false
-        state.isConnected(Right(APeerBftNodeId)) shouldBe false
+        state.hasSender(Left(APeerP2PEndpoint.id)) shouldBe false
+        state.hasSender(Right(APeerBftNodeId)) shouldBe false
       }
 
       "only an outgoing connection exists" in {
@@ -311,15 +407,15 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
         state.getNetworkRef(APeerBftNodeId) shouldBe Some(ref1)
         state.isDefined(APeerP2PEndpoint.id) shouldBe true
         state.isOutgoing(APeerP2PEndpoint.id) shouldBe true
-        state.isConnected(Left(APeerP2PEndpoint.id)) shouldBe false
-        state.isConnected(Right(APeerBftNodeId)) shouldBe false
+        state.hasSender(Left(APeerP2PEndpoint.id)) shouldBe false
+        state.hasSender(Right(APeerBftNodeId)) shouldBe false
 
         // Unrelated connection is unaffected
         state.getNetworkRef(AnotherPeerBftNodeId) shouldBe None
         state.isDefined(AnotherPeerP2PEndpoint.id) shouldBe true
         state.isOutgoing(AnotherPeerP2PEndpoint.id) shouldBe true
-        state.isConnected(Left(AnotherPeerP2PEndpoint.id)) shouldBe false
-        state.isConnected(Right(AnotherPeerBftNodeId)) shouldBe false
+        state.hasSender(Left(AnotherPeerP2PEndpoint.id)) shouldBe false
+        state.hasSender(Right(AnotherPeerBftNodeId)) shouldBe false
       }
 
       "an incoming connection exists first" in {
@@ -356,15 +452,15 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
         state.isDefined(APeerP2PEndpoint.id) shouldBe true
         // Without a registered sender, ref presence is reported as an outgoing attempt.
         state.isOutgoing(APeerP2PEndpoint.id) shouldBe true
-        state.isConnected(Left(APeerP2PEndpoint.id)) shouldBe false
-        state.isConnected(Right(APeerBftNodeId)) shouldBe false
+        state.hasSender(Left(APeerP2PEndpoint.id)) shouldBe false
+        state.hasSender(Right(APeerBftNodeId)) shouldBe false
 
         // Unrelated connection is unaffected
         state.getNetworkRef(AnotherPeerBftNodeId) shouldBe None
         state.isDefined(AnotherPeerP2PEndpoint.id) shouldBe true
         state.isOutgoing(AnotherPeerP2PEndpoint.id) shouldBe true
-        state.isConnected(Left(AnotherPeerP2PEndpoint.id)) shouldBe false
-        state.isConnected(Right(AnotherPeerBftNodeId)) shouldBe false
+        state.hasSender(Left(AnotherPeerP2PEndpoint.id)) shouldBe false
+        state.hasSender(Right(AnotherPeerBftNodeId)) shouldBe false
       }
 
       "an outgoing connection exists first" in {
@@ -401,15 +497,15 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
         state.isDefined(APeerP2PEndpoint.id) shouldBe true
         // Without a registered sender, ref presence is reported as an outgoing attempt.
         state.isOutgoing(APeerP2PEndpoint.id) shouldBe true
-        state.isConnected(Left(APeerP2PEndpoint.id)) shouldBe false
-        state.isConnected(Right(APeerBftNodeId)) shouldBe false
+        state.hasSender(Left(APeerP2PEndpoint.id)) shouldBe false
+        state.hasSender(Right(APeerBftNodeId)) shouldBe false
 
         // Unrelated connection is unaffected
         state.getNetworkRef(AnotherPeerBftNodeId) shouldBe None
         state.isDefined(AnotherPeerP2PEndpoint.id) shouldBe true
         state.isOutgoing(AnotherPeerP2PEndpoint.id) shouldBe true
-        state.isConnected(Left(AnotherPeerP2PEndpoint.id)) shouldBe false
-        state.isConnected(Right(AnotherPeerBftNodeId)) shouldBe false
+        state.hasSender(Left(AnotherPeerP2PEndpoint.id)) shouldBe false
+        state.hasSender(Right(AnotherPeerBftNodeId)) shouldBe false
       }
     }
 
@@ -480,10 +576,11 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
                 addressId,
                 clearNetworkRefAssociations,
                 closeNetworkRefs,
+                clearEndpointAssociations = true,
               )
 
             state.getSender(addressId) shouldBe None
-            state.isConnected(addressId) shouldBe false
+            state.hasSender(addressId) shouldBe false
 
             addressId match {
               case Right(nodeId) =>
@@ -497,10 +594,9 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
 
                 state.getNetworkRef(nodeId) shouldBe (if (clearNetworkRefAssociations) None
                                                       else Some(ref))
-                // When associations are cleared, the endpoint-to-node mappings for this node
-                //  are also cleared, so a subsequent admin re-add can reconnect the endpoints.
+                // Node-addressed teardown does not explicitly remove any endpoint.
                 associatedEndpointIds.foreach { endpointId =>
-                  state.isDefined(endpointId) shouldBe !clearNetworkRefAssociations
+                  state.isDefined(endpointId) shouldBe true
                   // The sender is gone, so direction falls back to network ref presence,
                   // even if the removed sender was incoming.
                   state.isOutgoing(endpointId) shouldBe !clearNetworkRefAssociations
@@ -549,13 +645,10 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
             address,
             clearNetworkRefAssociations = false,
             closeNetworkRef = false,
+            clearEndpointAssociations = true,
           )
           // Concurrent teardown closes the old ref, whose actor has yet to process Close/PostStop.
-          state.shutdownConnectionAndReturnPeerSender(
-            APeerP2PEndpointAddressId,
-            clearNetworkRefAssociations = true,
-            closeNetworkRef = true,
-          )
+          removeByOperator(state, APeerP2PEndpointAddressId)
           verify(oldRef).close()
 
           val replacementRef = newNetworkRef()
@@ -573,6 +666,7 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
             clearNetworkRefAssociations = true,
             closeNetworkRef = false,
             expectedNetworkRefO = Some(oldRef),
+            clearEndpointAssociations = true,
           ) shouldBe (None -> Seq.empty)
           state.getNetworkRef(APeerBftNodeId) shouldBe Option.when(replacementAuthenticated)(
             replacementRef
@@ -582,11 +676,7 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
           verifyOnlyStarted(replacementRef)
 
           // Operator removal still finds and closes the replacement actor.
-          state.shutdownConnectionAndReturnPeerSender(
-            APeerP2PEndpointAddressId,
-            clearNetworkRefAssociations = true,
-            closeNetworkRef = true,
-          )
+          removeByOperator(state, APeerP2PEndpointAddressId)
           verify(replacementRef).close()
           state.connections shouldBe empty
         }
@@ -607,6 +697,7 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
             clearNetworkRefAssociations = true,
             closeNetworkRef = false,
             expectedNetworkRefO = Some(ref),
+            clearEndpointAssociations = true,
           )
           senderO shouldBe Option.when(authenticated)(ASender)
           endpoints shouldBe Seq(APeerP2PEndpoint.id)
@@ -618,6 +709,7 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
             clearNetworkRefAssociations = true,
             closeNetworkRef = false,
             expectedNetworkRefO = Some(ref),
+            clearEndpointAssociations = true,
           ) shouldBe (None -> Seq.empty)
         }
       }
@@ -625,7 +717,7 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
 
     "shutting down and cleaning up an active (incoming) connection by sender" should {
 
-      "remove the sender, close the network ref and clear its associations" in {
+      "remove the sender and ref while retaining the endpoint identity binding" in {
         val state = new P2PGrpcConnectionState(SelfBftNodeId, loggerFactory)
 
         // Incoming connection: a network ref, a sender and an endpoint ID are associated with the BFT node ID
@@ -634,20 +726,20 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
         state.addSenderIfMissing(APeerBftNodeId, ASender).discard
         state.associateP2PEndpointIdToBftNodeId(APeerP2PEndpoint.id, APeerBftNodeId)
 
-        state.isConnected(APeerP2PNodeAddressId) shouldBe true
+        state.hasSender(APeerP2PNodeAddressId) shouldBe true
         state.getNetworkRef(APeerBftNodeId) shouldBe Some(ref)
 
         state.shutdownAndCleanupActiveConnectionAndReturnEndpointIds(ASender)
 
         // The sender is removed and the connection is no longer active
         state.getSender(APeerP2PNodeAddressId) shouldBe None
-        state.isConnected(APeerP2PNodeAddressId) shouldBe false
+        state.hasSender(APeerP2PNodeAddressId) shouldBe false
 
-        // The network ref is closed and association is cleared
+        // The network ref is closed, but the identity binding remains.
         verify(ref, times(1)).close()
         state.getNetworkRef(APeerBftNodeId) shouldBe None
-        state.getBftNodeId(APeerP2PEndpoint.id) shouldBe None
-        state.connections shouldBe empty
+        state.getBftNodeId(APeerP2PEndpoint.id) shouldBe Some(APeerBftNodeId)
+        state.connections should contain only Some(APeerP2PEndpoint.id) -> Some(APeerBftNodeId)
       }
 
       "be a no-op for an unknown sender" in {
@@ -681,30 +773,87 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
         state.isOutgoing(APeerP2PEndpoint.id) shouldBe false
 
         // Simulate cleanup (both connections die and network ref associations are cleared)
-        state.shutdownConnectionAndReturnPeerSender(
-          APeerP2PNodeAddressId,
-          clearNetworkRefAssociations = true,
-          closeNetworkRef = true,
-        )
+        removeByOperator(state, APeerP2PNodeAddressId)
         verify(ref2, times(1)).close()
         state.getNetworkRef(APeerBftNodeId) shouldBe None
-        // The endpoint-to-node mapping was also cleared, so a subsequent retry re-authenticates
-        //  before the ref can be routed to the node.
-        state.getBftNodeId(APeerP2PEndpoint.id) shouldBe None
+        // Node-addressed cleanup retains the endpoint identity binding.
+        state.getBftNodeId(APeerP2PEndpoint.id) shouldBe Some(APeerBftNodeId)
 
-        // Retry: new outgoing connection via the same endpoint; the ref is keyed by the endpoint
-        //  until authentication re-establishes the endpoint-to-node association.
+        // Retry: the endpoint dials through its own ref, as the node is not authenticated yet.
         val ref3 = newNetworkRef()
         state.addNetworkRefIfMissing(APeerP2PEndpointAddressId)(() => fail())(() => ref3)
 
         state.getNetworkRef(APeerBftNodeId) shouldBe None
         state.isOutgoing(APeerP2PEndpoint.id) shouldBe true
 
-        // Re-authentication consolidates the ref onto the node ID.
+        // Re-authentication preserves that association.
         state.associateP2PEndpointIdToBftNodeId(APeerP2PEndpoint.id, APeerBftNodeId)
 
         state.getNetworkRef(APeerBftNodeId) shouldBe Some(ref3)
         state.isOutgoing(APeerP2PEndpoint.id) shouldBe true
+      }
+
+      "keep a pinned endpoint redialing across stale and live incoming connections (PV36/37)" in {
+        val state = new P2PGrpcConnectionState(SelfBftNodeId, loggerFactory)
+        state.associateP2PEndpointIdToBftNodeId(APeerP2PEndpoint.id, APeerBftNodeId)
+        val idleRef = newNetworkRef()
+        state.addNetworkRefIfMissing(APeerP2PEndpointAddressId)(() => fail())(() => idleRef)
+
+        // A stale authentication (no live sender) cannot install an endpointless node ref.
+        val staleRef = newNetworkRef()
+        state.addNetworkRefIfMissing(APeerP2PNodeAddressId, requireLiveSender = true)(() => ())(
+          () => staleRef
+        )
+        state.getNetworkRef(APeerBftNodeId) shouldBe None
+        verify(idleRef, never).close()
+        verify(staleRef, never).close()
+
+        // The sender disconnects before its authentication is processed: the idle ref is closed
+        //  so that a fresh dialing ref can be created.
+        state.addSenderIfMissing(APeerBftNodeId, ASender) shouldBe true
+        state.shutdownAndCleanupActiveConnectionAndReturnEndpointIds(ASender) should contain only
+          APeerP2PEndpoint.id
+        verify(idleRef).close()
+        val redialRef = newNetworkRef()
+        state.addNetworkRefIfMissing(APeerP2PEndpointAddressId)(() => fail())(() => redialRef)
+
+        // A live incoming connection wins and displaces the endpoint-local ref.
+        state.addSenderIfMissing(APeerBftNodeId, ASender) shouldBe true
+        val nodeRef = newNetworkRef()
+        state.addNetworkRefIfMissing(APeerP2PNodeAddressId, requireLiveSender = true)(() => fail())(
+          () => nodeRef
+        )
+        verify(redialRef).close()
+        verify(nodeRef, never).close()
+        state.getNetworkRef(APeerBftNodeId) shouldBe Some(nodeRef)
+      }
+    }
+
+    "recovering a peer whose incoming connection served several configured endpoints" should {
+      "dial every retained endpoint and consolidate on the one that authenticates" in {
+        val state = new P2PGrpcConnectionState(SelfBftNodeId, loggerFactory)
+        val endpoint1 = APeerP2PEndpoint.id
+        val endpoint2 = AnotherPeerP2PEndpoint.id
+        state.associateP2PEndpointIdToBftNodeId(endpoint1, APeerBftNodeId)
+        state.associateP2PEndpointIdToBftNodeId(endpoint2, APeerBftNodeId)
+
+        // Both endpoints dial independently, even though both are pinned to the same node.
+        val ref1 = newNetworkRef()
+        val ref2 = newNetworkRef()
+        state.addNetworkRefIfMissing(Left(endpoint1))(() => fail())(() => ref1)
+        state.addNetworkRefIfMissing(Left(endpoint2))(() => fail())(() => ref2)
+        state.getNetworkRef(APeerBftNodeId) shouldBe None
+        state.isOutgoing(endpoint1) shouldBe true
+        state.isOutgoing(endpoint2) shouldBe true
+
+        // The second endpoint authenticates (the first one is down): its ref wins.
+        val displaced = scala.collection.mutable.Buffer.empty[Seq[P2PEndpoint.Id]]
+        state.registerDisplacedEndpointRefsListener((ids, _) => displaced += ids)
+        state.associateP2PEndpointIdToBftNodeId(endpoint2, APeerBftNodeId)
+        state.getNetworkRef(APeerBftNodeId) shouldBe Some(ref2)
+        verify(ref1, times(1)).close()
+        verify(ref2, never).close()
+        displaced.toSeq shouldBe Seq(Seq(endpoint1))
       }
     }
 
@@ -724,11 +873,7 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
         state.isOutgoing(APeerP2PEndpoint.id) shouldBe false
 
         // Cleanup
-        state.shutdownConnectionAndReturnPeerSender(
-          APeerP2PNodeAddressId,
-          clearNetworkRefAssociations = true,
-          closeNetworkRef = true,
-        )
+        removeByOperator(state, APeerP2PNodeAddressId)
         verify(ref1, times(1)).close()
         state.getNetworkRef(APeerBftNodeId) shouldBe None
 
@@ -737,7 +882,8 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
         state.addNetworkRefIfMissing(APeerP2PNodeAddressId)(() => fail())(() => ref2)
 
         state.getNetworkRef(APeerBftNodeId) shouldBe Some(ref2)
-        state.isOutgoing(APeerP2PEndpoint.id) shouldBe false // No endpoint association yet
+        // Until the incoming sender is registered, direction falls back to the ref's presence.
+        state.isOutgoing(APeerP2PEndpoint.id) shouldBe true
         state.associateP2PEndpointIdToBftNodeId(APeerP2PEndpoint.id, APeerBftNodeId)
         state.addSenderIfMissing(APeerBftNodeId, AnotherSender) shouldBe true
         state.isOutgoing(APeerP2PEndpoint.id) shouldBe false
@@ -770,7 +916,7 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
         // Sender is registered for the incoming connection.
         state.addSenderIfMissing(APeerBftNodeId, ASender) shouldBe true
         state.isOutgoing(APeerP2PEndpoint.id) shouldBe false
-        state.isConnected(APeerP2PNodeAddressId) shouldBe true
+        state.hasSender(APeerP2PNodeAddressId) shouldBe true
 
         // The operator of node1 removes the endpoint of node2.
         // The connection is still active (incoming), but its outgoing endpoint entry is dropped.
@@ -779,11 +925,12 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
           APeerP2PEndpointAddressId,
           clearNetworkRefAssociations = true,
           closeNetworkRef = false,
+          clearEndpointAssociations = true,
         )
 
         // The incoming connection (by node ID) is also gone.
         state.getNetworkRef(APeerBftNodeId) shouldBe None
-        state.isConnected(APeerP2PNodeAddressId) shouldBe false
+        state.hasSender(APeerP2PNodeAddressId) shouldBe false
         // Since associations were cleared on shutdown, the endpoint-to-node mapping is gone too,
         //  so the endpoint is no longer known (consistently with removing the endpoint).
         state.isDefined(APeerP2PEndpoint.id) shouldBe false
@@ -800,17 +947,20 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
         // Sender is registered for the incoming connection.
         state.addSenderIfMissing(APeerBftNodeId, ASender) shouldBe true
         state.isOutgoing(APeerP2PEndpoint.id) shouldBe false
-        state.isConnected(APeerP2PNodeAddressId) shouldBe true
+        state.hasSender(APeerP2PNodeAddressId) shouldBe true
 
         // node2 is then shut down, which causes sender-driven cleanup on node1.
         state.shutdownAndCleanupActiveConnectionAndReturnEndpointIds(ASender)
         verify(incomingRefFromNode2b, times(1)).close()
         state.getSender(APeerP2PNodeAddressId) shouldBe None
-        state.isConnected(APeerP2PNodeAddressId) shouldBe false
+        state.hasSender(APeerP2PNodeAddressId) shouldBe false
         state.getNetworkRef(APeerBftNodeId) shouldBe None
-        // No lingering peer senders nor network refs for node2, and no endpoint entry.
-        state.connections shouldBe empty
-        state.isDefined(APeerP2PEndpoint.id) shouldBe false
+        // The sender and ref are gone, but the endpoint is still bound to node2.
+        state.connections should contain only Some(APeerP2PEndpoint.id) -> Some(APeerBftNodeId)
+        state.isDefined(APeerP2PEndpoint.id) shouldBe true
+
+        // Explicit removal releases the binding before node3 claims the endpoint.
+        removeByOperator(state, APeerP2PEndpointAddressId)
 
         // node3 connects to node1 (incoming) and communicates the same endpoint of node2
         // but with a different BFT node ID.
@@ -825,13 +975,13 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
         // node1 and node3 are connected.
         state.getNetworkRef(AnotherPeerBftNodeId) shouldBe Some(incomingRefFromNode3)
         state.getSender(AnotherPeerP2PNodeAddressId) shouldBe Some(AnotherSender)
-        state.isConnected(AnotherPeerP2PNodeAddressId) shouldBe true
+        state.hasSender(AnotherPeerP2PNodeAddressId) shouldBe true
         state.getBftNodeId(APeerP2PEndpoint.id) shouldBe Some(AnotherPeerBftNodeId)
 
         // node1 has no peer senders nor network refs to node2 anymore.
         state.getNetworkRef(APeerBftNodeId) shouldBe None
         state.getSender(APeerP2PNodeAddressId) shouldBe None
-        state.isConnected(APeerP2PNodeAddressId) shouldBe false
+        state.hasSender(APeerP2PNodeAddressId) shouldBe false
         // The only remaining connection entry maps the (previously node2's) endpoint to node3.
         state.connections should contain only Some(APeerP2PEndpoint.id) -> Some(
           AnotherPeerBftNodeId
@@ -889,17 +1039,17 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
         state.associateP2PEndpointIdToBftNodeId(AnotherPeerP2PEndpoint.id, APeerBftNodeId)
 
         state.addSenderIfMissing(APeerBftNodeId, ASender) shouldBe true
-        state.isConnected(APeerP2PNodeAddressId) shouldBe true
-        state.isConnected(Left(APeerP2PEndpoint.id)) shouldBe true
-        state.isConnected(Left(AnotherPeerP2PEndpoint.id)) shouldBe true
+        state.hasSender(APeerP2PNodeAddressId) shouldBe true
+        state.hasSender(Left(APeerP2PEndpoint.id)) shouldBe true
+        state.hasSender(Left(AnotherPeerP2PEndpoint.id)) shouldBe true
 
         state.unassociateSenderAndReturnEndpointIds(ASender) should contain theSameElementsAs Seq(
           APeerP2PEndpoint.id,
           AnotherPeerP2PEndpoint.id,
         )
-        state.isConnected(APeerP2PNodeAddressId) shouldBe false
-        state.isConnected(Left(APeerP2PEndpoint.id)) shouldBe false
-        state.isConnected(Left(AnotherPeerP2PEndpoint.id)) shouldBe false
+        state.hasSender(APeerP2PNodeAddressId) shouldBe false
+        state.hasSender(Left(APeerP2PEndpoint.id)) shouldBe false
+        state.hasSender(Left(AnotherPeerP2PEndpoint.id)) shouldBe false
       }
 
       "return empty for an unknown sender" in {
@@ -918,6 +1068,7 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
             AnotherPeerP2PEndpointAddressId,
             clearNetworkRefAssociations = true,
             closeNetworkRef = false,
+            clearEndpointAssociations = true,
           )
 
         peerSenderO shouldBe None
@@ -930,38 +1081,76 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
 
     "shutting down an endpoint sharing a sender with other endpoints" should {
       "report every endpoint associated with the underlying peer as affected " +
-        "and clear their endpoint-to-node mappings" in {
-          val state = new P2PGrpcConnectionState(SelfBftNodeId, loggerFactory)
+        "while clearing only the requested endpoint's binding" in {
+          Table("sender direction", "incoming", "outgoing", "no sender").forEvery { direction =>
+            val state = new P2PGrpcConnectionState(SelfBftNodeId, loggerFactory)
 
-          // Two endpoints resolving to the same peer, both associated with its BFT node ID.
-          state.associateP2PEndpointIdToBftNodeId(APeerP2PEndpoint.id, APeerBftNodeId)
-          state.associateP2PEndpointIdToBftNodeId(AnotherPeerP2PEndpoint.id, APeerBftNodeId)
-          val ref = newNetworkRef()
-          state.addNetworkRefIfMissing(APeerP2PNodeAddressId)(() => fail())(() => ref)
-          state.addSenderIfMissing(APeerBftNodeId, ASender).discard
+            // Two endpoints resolving to the same peer, both associated with its BFT node ID.
+            state.associateP2PEndpointIdToBftNodeId(APeerP2PEndpoint.id, APeerBftNodeId)
+            state.associateP2PEndpointIdToBftNodeId(AnotherPeerP2PEndpoint.id, APeerBftNodeId)
+            val ref = newNetworkRef()
+            state.addNetworkRefIfMissing(APeerP2PNodeAddressId)(() => fail())(() => ref)
+            val sender = mock[PeerSender]
+            when(sender.isOutgoingConnection).thenReturn(direction == "outgoing")
+            if (direction != "no sender")
+              state.addSenderIfMissing(APeerBftNodeId, sender) shouldBe true
 
-          // Shutting down via any single endpoint tears down the shared sender/ref and must report
-          //  every endpoint that shared it, so that `onDisconnect` can be notified for each of them.
-          val (peerSenderO, affectedP2PEndpointIds) =
-            state.shutdownConnectionAndReturnPeerSender(
-              Left(APeerP2PEndpoint.id),
-              clearNetworkRefAssociations = true,
-              closeNetworkRef = true,
+            // Shutting down via any single endpoint tears down the shared sender/ref and must report
+            //  every endpoint that shared it, so that `onDisconnect` can be notified for each of them.
+            val (peerSenderO, affectedP2PEndpointIds) =
+              removeByOperator(state, Left(APeerP2PEndpoint.id))
+
+            peerSenderO shouldBe Option.when(direction != "no sender")(sender)
+            affectedP2PEndpointIds should contain theSameElementsAs Seq(
+              APeerP2PEndpoint.id,
+              AnotherPeerP2PEndpoint.id,
             )
+            verify(ref, times(1)).close()
+            state.getNetworkRef(APeerBftNodeId) shouldBe None
+            // Removing one endpoint must not release another configured endpoint's pin.
+            state.getBftNodeId(APeerP2PEndpoint.id) shouldBe None
+            state.getBftNodeId(AnotherPeerP2PEndpoint.id) shouldBe Some(APeerBftNodeId)
+            state.isDefined(APeerP2PEndpoint.id) shouldBe false
+            state.isDefined(AnotherPeerP2PEndpoint.id) shouldBe true
+            state.hasAuthenticatedSender(
+              Some(AnotherPeerP2PEndpoint.id),
+              APeerBftNodeId,
+            ) shouldBe false
 
-          peerSenderO shouldBe Some(ASender)
-          affectedP2PEndpointIds should contain theSameElementsAs Seq(
-            APeerP2PEndpoint.id,
-            AnotherPeerP2PEndpoint.id,
-          )
-          verify(ref, times(1)).close()
-          state.getNetworkRef(APeerBftNodeId) shouldBe None
-          // The endpoint-to-node mappings must be cleared too, so a subsequent admin re-add of any
-          //  of these endpoints is not skipped due to a stale association.
-          state.getBftNodeId(APeerP2PEndpoint.id) shouldBe None
-          state.getBftNodeId(AnotherPeerP2PEndpoint.id) shouldBe None
-          state.isDefined(APeerP2PEndpoint.id) shouldBe false
-          state.isDefined(AnotherPeerP2PEndpoint.id) shouldBe false
+            state.associateP2PEndpointIdToBftNodeId(
+              AnotherPeerP2PEndpoint.id,
+              AnotherPeerBftNodeId,
+            ) shouldBe Left(
+              P2PConnectionState.Error.P2PEndpointIdAlreadyAssociated(
+                AnotherPeerP2PEndpoint.id,
+                APeerBftNodeId,
+                AnotherPeerBftNodeId,
+              )
+            )
+            state.associateP2PEndpointIdToBftNodeId(
+              APeerP2PEndpoint.id,
+              AnotherPeerBftNodeId,
+            ) shouldBe Right(())
+
+            // The retained binding permits the original peer to reconnect.
+            val replacementRef = newNetworkRef()
+            state.addNetworkRefIfMissing(AnotherPeerP2PEndpointAddressId)(() => fail())(() =>
+              replacementRef
+            )
+            state.associateP2PEndpointIdToBftNodeId(
+              AnotherPeerP2PEndpoint.id,
+              APeerBftNodeId,
+            ) shouldBe Right(())
+            state.getNetworkRef(APeerBftNodeId) shouldBe Some(replacementRef)
+
+            // Explicit removal of the remaining endpoint releases its own pin.
+            removeByOperator(state, AnotherPeerP2PEndpointAddressId)
+            verify(replacementRef).close()
+            state.associateP2PEndpointIdToBftNodeId(
+              AnotherPeerP2PEndpoint.id,
+              AnotherPeerBftNodeId,
+            ) shouldBe Right(())
+          }
         }
     }
 
@@ -990,6 +1179,14 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
       state.getNetworkRef(APeerBftNodeId) shouldBe Some(ref1)
     }
   }
+
+  private def removeByOperator(state: P2PGrpcConnectionState, addressId: P2PAddress.Id) =
+    state.shutdownConnectionAndReturnPeerSender(
+      addressId,
+      clearNetworkRefAssociations = true,
+      closeNetworkRef = true,
+      clearEndpointAssociations = true,
+    )
 
   // A network ref that has been successfully installed is started exactly once (two-phase start),
   //  after publication, and nothing else interacts with it (in particular it is not closed).

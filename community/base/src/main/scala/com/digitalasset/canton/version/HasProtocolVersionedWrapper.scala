@@ -4,6 +4,7 @@
 package com.digitalasset.canton.version
 
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.{Id, Monad}
 import com.digitalasset.canton.Errors.raiseCannotSerialize
 import com.digitalasset.canton.serialization.ProtocolVersionedMemoizedEvidence
@@ -49,7 +50,12 @@ trait HasRepresentativeProtocolVersion {
   */
 
 // In the versioning framework, such calls are legitimate
-@SuppressWarnings(Array("com.digitalasset.canton.ProtobufToByteString"))
+@SuppressWarnings(
+  Array(
+    "com.digitalasset.canton.ProtobufToByteString",
+    "com.digitalasset.canton.NoLiftedRepresentativeProtocolVersion",
+  )
+)
 trait HasProtocolVersionedWrapperF[F[_], ValueClass <: HasRepresentativeProtocolVersion]
     extends HasRepresentativeProtocolVersion
     with HasToByteStringF[F] {
@@ -61,12 +67,12 @@ trait HasProtocolVersionedWrapperF[F[_], ValueClass <: HasRepresentativeProtocol
   override protected val companionObj: BaseVersioningCompanionF[F, ValueClass, ?, ?, ?]
 
   def isEquivalentTo(protocolVersion: ProtocolVersion): Boolean =
-    companionObj.protocolVersionRepresentativeFor(protocolVersion) == representativeProtocolVersion
+    companionObj.protocolVersionRepresentativeFor(protocolVersion) === representativeProtocolVersion
 
   def isAdmissibleFor(protocolVersion: ProtocolVersion): Boolean =
     companionObj
-      .admissibleRpvs(companionObj.protocolVersionRepresentativeFor(protocolVersion).representative)
-      .contains(representativeProtocolVersion.representative)
+      .admissibleRpvs(companionObj.protocolVersionRepresentativeFor(protocolVersion))
+      .contains(representativeProtocolVersion)
 
   private def toProtoVersioned(
       serializer: ValueClass => F[ByteString],
@@ -167,7 +173,7 @@ trait HasProtocolVersionedWrapperF[F[_], ValueClass <: HasRepresentativeProtocol
   /** Casts this instance's representative protocol version to one for the target type. This only
     * succeeds if the versioning schemes are the same.
     */
-  @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
+  @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf", "org.wartremover.warts.Equals"))
   def castRepresentativeProtocolVersion[T <: BaseVersioningCompanionF[F, ?, ?, ?, ?]](
       target: T
   ): Either[String, RepresentativeProtocolVersion[T]] = {

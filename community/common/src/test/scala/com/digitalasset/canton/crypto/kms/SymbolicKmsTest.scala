@@ -27,6 +27,8 @@ import org.scalatest.wordspec.FixtureAsyncWordSpec
 class SymbolicKmsTest extends FixtureAsyncWordSpec with KmsTest {
   override type KmsType = SymbolicKms
 
+  override protected def reportsInvalidCiphertext: Boolean = false
+
   override protected def supportedSchemes: Kms.SupportedSchemes = new Kms.SupportedSchemes {
     override def supportedSigningKeySpecs = CryptoProvider.Jce.signingKeys.supported
     override def supportedSigningAlgoSpecs = CryptoProvider.Jce.signingAlgorithms.supported

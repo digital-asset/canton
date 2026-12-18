@@ -27,7 +27,7 @@ import com.digitalasset.canton.protocol.{
   ReassignmentId,
   RequestId,
 }
-import com.digitalasset.canton.topology.{PhysicalSynchronizerId, SynchronizerId}
+import com.digitalasset.canton.topology.{OpaquePhysicalSynchronizerId, SynchronizerId}
 import com.digitalasset.canton.util.ReassignmentTag.{Source, Target}
 import com.digitalasset.canton.util.SetsUtil.requireDisjoint
 import com.digitalasset.canton.{LfPartyId, ReassignmentCounter}
@@ -273,7 +273,7 @@ object CommitSet extends PrettyPrintingCompanion[CommitSet] {
     */
   def createForUnassignment(
       contracts: ContractsReassignmentBatch,
-      targetSynchronizer: Target[PhysicalSynchronizerId],
+      targetSynchronizer: Target[OpaquePhysicalSynchronizerId],
       stakeholders: Set[LfPartyId],
   ): CommitSet = CommitSet(
     archivals = Map.empty,

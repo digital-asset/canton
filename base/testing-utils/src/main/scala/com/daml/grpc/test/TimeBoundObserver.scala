@@ -3,53 +3,55 @@
 
 package com.daml.grpc.test
 
+import com.digitalasset.canton.util.Mutex
 import io.grpc.Context.CancellableContext
 import io.grpc.stub.StreamObserver
 
+import java.util.concurrent.atomic.AtomicBoolean
 import scala.concurrent.duration.FiniteDuration
 
+@SuppressWarnings(
+  Array("org.wartremover.warts.Null")
+)
 final class TimeBoundObserver[A](
     duration: FiniteDuration,
     delegate: StreamObserver[A],
     cancellableContext: CancellableContext,
 ) extends StreamObserver[A] {
 
-  private var done = false
+  private val done: AtomicBoolean = new AtomicBoolean(false)
+  private val lock: Mutex = new Mutex
 
   val timer = new java.util.Timer("testing-utils");
   timer.schedule(
     new java.util.TimerTask() {
-      def run(): Unit =
-        synchronized {
-          if (!done) {
-            done = true
-            delegate.onCompleted()
-            val _ = cancellableContext.cancel(null)
-            ()
-          }
+      def run(): Unit = lock.exclusive {
+        if (done.compareAndSet(false, true)) {
+          delegate.onCompleted()
+          val _ = cancellableContext.cancel(null)
+          ()
         }
+      }
     },
     duration.toMillis,
   )
 
-  override def onNext(value: A): Unit = synchronized {
-    if (!done) {
+  override def onNext(value: A): Unit = lock.exclusive {
+    if (!done.get()) {
       delegate.onNext(value)
     }
   }
 
-  override def onError(t: Throwable): Unit = synchronized {
-    if (!done) {
+  override def onError(t: Throwable): Unit = lock.exclusive {
+    if (done.compareAndSet(false, true)) {
       delegate.onError(t)
-      done = true
       val _ = cancellableContext.cancel(null)
     }
   }
 
-  override def onCompleted(): Unit = synchronized {
-    if (!done) {
+  override def onCompleted(): Unit = lock.exclusive {
+    if (done.compareAndSet(false, true)) {
       delegate.onCompleted()
-      done = true
       val _ = cancellableContext.cancel(null)
     }
   }

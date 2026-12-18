@@ -42,6 +42,7 @@ trait BasePerformanceIntegrationTest extends BasePerformanceIntegrationTestCommo
         .replace(NonNegativeDuration.tryFromDuration(1.minute)),
       // Consistency checks are slow, so we should not use them in performance tests
       _.focus(_.parameters.enableAdditionalConsistencyChecks).replace(false),
+      ConfigTransforms.toggleCantonAcsConsistencyChecks(false),
     )
 
   // Apply the storage queue size config transform after the storage plugin has modified the config
@@ -218,6 +219,7 @@ trait BasePerformanceIntegrationTestCommon
           // TODO(#11240) remove me once the issue is fixed (flaky fix for ChangeScenarioPerformanceIntegrationTest)
           "failed to allocate bystander party",
           "Test run orchestration initialisation failed. Retrying",
+          "This is very slow for large contract stores", // can appear when additional consistency checking is enabled
         ) ++ additional
         exists(Table("Expected message", valid*)) { (x: String) =>
           entry.message should include(x)

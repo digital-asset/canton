@@ -6,6 +6,7 @@ package com.digitalasset.canton.crypto.verifier
 import cats.data.EitherT
 import cats.implicits.{catsSyntaxAlternativeSeparate, catsSyntaxValidatedId}
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.daml.metrics.api.noop.NoOpMetricsFactory
 import com.daml.metrics.api.{HistogramInventory, MetricName, MetricsContext}
 import com.digitalasset.canton.config.CacheConfig
@@ -25,6 +26,7 @@ import com.digitalasset.canton.crypto.{
   Fingerprint,
   Hash,
   PbkdfScheme,
+  PublicKey,
   Signature,
   SignatureCheckError,
   SignatureDelegation,
@@ -47,6 +49,7 @@ import com.digitalasset.canton.topology.client.TopologySnapshot
 import com.digitalasset.canton.topology.{Member, PartyId, SynchronizerId}
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.{EitherTUtil, MonadUtil}
+import com.digitalasset.canton.version.ProtocolVersionValidation
 import com.digitalasset.nonempty.NonEmpty
 import com.github.blemale.scaffeine.{Cache, Scaffeine}
 import com.google.protobuf.ByteString
@@ -268,6 +271,15 @@ class SyncCryptoVerifier(
         doNotCacheAndWarn: Boolean,
     ): EitherT[FutureUnlessShutdown, SignatureCheckError, Unit] =
       for {
+        _ <- PublicKey
+          .validateNamedCurve(
+            ProtocolVersionValidation(staticSynchronizerParameters.protocolVersion),
+            sessionKey,
+          )
+          .leftMap[SignatureCheckError](err =>
+            SignatureCheckError.InvalidSignatureDelegation(err.message)
+          )
+          .toEitherT[FutureUnlessShutdown]
         // validate signature of delegation (key validity is tested below)
         delegationHash <- SignatureDelegation
           .generateHash(
@@ -329,13 +341,12 @@ class SyncCryptoVerifier(
       sessionKeysVerificationCache.getIfPresent(sessionKey.fingerprint).map { case (sD, _) => sD }
     for {
       _ <- EitherT.cond[FutureUnlessShutdown](
-        usage == SigningKeyUsage.ProtocolOnly,
+        usage === SigningKeyUsage.ProtocolOnly,
         (),
         SignatureCheckError.UnsupportedDelegationSignatureError(
           s"Session signing keys are not supposed to be used for non-protocol messages. Requested usage: $usage"
         ),
       )
-
       // get the current long-term valid keys
       validKeys <- validKeysO.fold(
         getValidKeys(topologySnapshot, signers, usage)
@@ -590,7 +601,7 @@ class SyncCryptoVerifier(
         )
       )
       _ <- EitherT.cond[FutureUnlessShutdown](
-        signingKeysWithThreshold.threshold == PositiveInt.one,
+        signingKeysWithThreshold.threshold === PositiveInt.one,
         (),
         SignatureCheckError.PartyKeysInvalidThreshold(
           partyId = signer,
@@ -599,17 +610,25 @@ class SyncCryptoVerifier(
         ): SignatureCheckError,
       )
       (errs, oks) = signingKeysWithThreshold.keys.toList.partitionMap { key =>
-        verifyPublicApiWithLongTermKeys.verifySignature(
-          bytes = bytes,
-          publicKey = key,
-          signature = Signature.fromExternalSigning(
-            format = signature.format,
-            signedBy = key.fingerprint,
-            signature = signature.signature,
-            signingAlgorithmSpec = signature.signingAlgorithmSpec,
-          ),
-          usage = usage,
-        )
+        if (key.keySpec != signature.expectedKeySpec)
+          Left(
+            SignatureCheckError.UnsupportedKeySpec(
+              signingKeySpec = key.keySpec,
+              supportedKeySpecs = Set(signature.expectedKeySpec),
+            )
+          )
+        else
+          verifyPublicApiWithLongTermKeys.verifySignature(
+            bytes = bytes,
+            publicKey = key,
+            signature = Signature.fromExternalSigning(
+              format = signature.format,
+              signedBy = key.fingerprint,
+              signature = signature.signature,
+              signingAlgorithmSpec = signature.signingAlgorithmSpec,
+            ),
+            usage = usage,
+          )
       }
       _ <- EitherT.cond[FutureUnlessShutdown](
         !oks.isEmpty,

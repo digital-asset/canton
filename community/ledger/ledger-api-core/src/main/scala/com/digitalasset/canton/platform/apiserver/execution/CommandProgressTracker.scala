@@ -19,7 +19,11 @@ import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.ledger.participant.state.Update
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.platform.store.interfaces.TransactionLogUpdate
 import com.digitalasset.canton.protocol.RootHash
 import com.digitalasset.canton.serialization.ProtoConverter
@@ -42,7 +46,7 @@ final case class CommandStatus(
     synchronizerId: Option[SynchronizerId],
     rootHash: Option[Hash],
     timings: Seq[(String, Int)],
-) extends PrettyPrinting {
+) extends PrettyPrintingFromCompanion {
   def toProto: ApiCommandStatus =
     ApiCommandStatus(
       started = Some(started.toProtoTimestamp),
@@ -56,17 +60,14 @@ final case class CommandStatus(
       timings = timings.reverse.map { case (desc, millis) => Timing(desc, millis) },
     )
 
-  override def pretty: Pretty[CommandStatus] = CommandStatus.pretty
+  override def prettyCompanion: PrettyPrintingCompanion[CommandStatus] = CommandStatus
 
   def decodedError: Option[DecodedCantonError] =
     completion.status.flatMap(s => DecodedCantonError.fromGrpcStatus(s).toOption)
 
 }
 
-object CommandStatus {
-
-  import com.digitalasset.canton.logging.pretty.PrettyUtil.*
-  import com.digitalasset.canton.util.ShowUtil.*
+object CommandStatus extends PrettyPrintingCompanion[CommandStatus] {
 
   private implicit val prettyRequestStats: Pretty[RequestStatistics] = prettyOfClass(
     param("requestSize", _.requestSize),
@@ -84,7 +85,7 @@ object CommandStatus {
   private def nonEmptyUpdate(update: CommandUpdates): Boolean =
     update.created.nonEmpty || update.archived.nonEmpty || update.exercised > 0 || update.fetched > 0 || update.lookedUpByKey > 0
 
-  private val pretty: Pretty[CommandStatus] = prettyOfClass(
+  override protected val pretty: Pretty[CommandStatus] = prettyOfClass(
     param("commandId", _.completion.commandId.singleQuoted),
     param("started", _.started),
     paramIfDefined("completed", _.completed),

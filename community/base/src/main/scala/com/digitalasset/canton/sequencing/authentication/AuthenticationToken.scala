@@ -3,7 +3,9 @@
 
 package com.digitalasset.canton.sequencing.authentication
 
+import cats.Eq
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.checked
 import com.digitalasset.canton.config.CantonRequireTypes.String300
 import com.digitalasset.canton.crypto.RandomOps
@@ -39,7 +41,7 @@ final case class AuthenticationToken private[authentication] (private val bytes:
           IterableUtil.zipAllOption(bytes.toByteArray.toSeq, otherBytes.toByteArray.toSeq)
 
         // runtime depends on length only, as foldLeft does not short-circuit
-        zipped.foldLeft(true) { case (r, (b, ob)) => r && b == ob }
+        zipped.foldLeft(true) { case (r, (b, ob)) => r && b === ob }
 
       case _: Any => false
     }
@@ -47,6 +49,7 @@ final case class AuthenticationToken private[authentication] (private val bytes:
 }
 
 object AuthenticationToken {
+  implicit val eqAuthenticationToken: Eq[AuthenticationToken] = Eq.fromUniversalEquals
 
   /** As of now, the database schemas can only handle authentication tokens up to a length of 150
     * bytes. Thus the length of an [[AuthenticationToken]] should never exceed that.
@@ -60,7 +63,7 @@ object AuthenticationToken {
       bytes: ByteString
   ): Either[DeserializationError, AuthenticationToken] =
     Either.cond(
-      bytes.size() == length,
+      bytes.size() === length,
       new AuthenticationToken(bytes),
       DefaultDeserializationError(s"Authentication token of wrong size: ${bytes.size()}"),
     )

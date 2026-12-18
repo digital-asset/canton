@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.crypto
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.checked
 import com.digitalasset.canton.discard.Implicits.*
 import com.digitalasset.canton.protocol.LfHash
@@ -141,7 +142,7 @@ trait HashBuilder {
       count += 1
       f(hb, elem)
     }
-    require(count == size, s"Iterator size mismatch: expected $size, counted $count")
+    require(count === size, s"Iterator size mismatch: expected $size, counted $count")
     hash
   }
 

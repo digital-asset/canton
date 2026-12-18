@@ -1055,7 +1055,7 @@ object UpgradingIT {
       ),
       filtersForAnyParty = None,
       verbose = true,
-      filtersByContractId = Seq.empty,
+      filtersByContractId = None,
     )
 
   // SubscriptionFilterWithExpectations

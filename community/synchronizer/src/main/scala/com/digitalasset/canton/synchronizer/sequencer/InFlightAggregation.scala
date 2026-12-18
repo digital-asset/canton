@@ -5,6 +5,7 @@ package com.digitalasset.canton.synchronizer.sequencer
 
 import cats.data.{Chain, EitherT}
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.crypto.{
   Signature,
   SyncCryptoApi,
@@ -185,7 +186,7 @@ final case class InFlightAggregation(
     aggregatedSenders.get(sender) match {
       case Some(current) =>
         require(
-          current == validAggregateSender.aggregation,
+          current === validAggregateSender.aggregation,
           s"aggregation for $sender already exists but is different than the new one",
         )
       case _ =>

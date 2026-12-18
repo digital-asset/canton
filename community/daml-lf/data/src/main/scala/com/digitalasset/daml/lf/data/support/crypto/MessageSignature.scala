@@ -4,8 +4,6 @@
 package com.digitalasset.daml.lf.data
 package support.crypto
 
-import com.daml.crypto.MessageSignaturePrototype
-
 import java.security.{InvalidKeyException, NoSuchProviderException, PublicKey, SignatureException}
 
 object MessageSignature {

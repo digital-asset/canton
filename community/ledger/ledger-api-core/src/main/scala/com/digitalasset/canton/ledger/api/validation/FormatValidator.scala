@@ -9,6 +9,7 @@ import com.daml.ledger.api.v2.transaction_filter.CumulativeFilter.IdentifierFilt
 import com.daml.ledger.api.v2.transaction_filter.{
   Filters,
   WildcardFilter,
+  ContractIdFilter as ProtoContractIdFilter,
   CumulativeFilter as ProtoCumulativeFilter,
   EventFormat as ProtoEventFormat,
   InterfaceFilter as ProtoInterfaceFilter,
@@ -20,14 +21,17 @@ import com.daml.ledger.api.v2.transaction_filter.{
   UpdateFormat as ProtoUpdateFormat,
 }
 import com.daml.ledger.api.v2.value.Identifier
+import com.digitalasset.canton.ledger.api
 import com.digitalasset.canton.ledger.api.validation.ValueValidator.*
 import com.digitalasset.canton.ledger.api.{
   ContractIdFilter,
+  ContractIdUpdateFormat,
   CumulativeFilter,
   EventFormat,
   InterfaceFilter,
   ParticipantAuthorizationFormat,
   TemplateFilter,
+  TemplatePartyUpdateFormat,
   TemplateWildcardFilter,
   TopologyFormat,
   TransactionFormat,
@@ -44,75 +48,14 @@ object FormatValidator {
   import FieldValidator.*
   import ValidationErrors.*
 
-  def validate(eventFormat: ProtoEventFormat, allowContractIdFilter: UseContractIdFilters)(implicit
+  def validate[F <: api.FilterType](
+      eventFormat: ProtoEventFormat,
+      allowContractIdFilter: UseContractIdFilters[F],
+  )(implicit
       errorLoggingContext: ErrorLoggingContext,
       sizeLimitsConfig: LedgerApiSizeLimitsConfig,
-  ): Either[StatusRuntimeException, EventFormat] =
-    if (
-      eventFormat.filtersByParty.isEmpty && eventFormat.filtersForAnyParty.isEmpty && eventFormat.filtersByContractId.isEmpty
-    ) {
-      Left(
-        invalidArgument(
-          "filtersByParty, filtersForAnyParty and filtersByContractId cannot be empty simultaneously"
-        )
-      )
-    } else {
-      for {
-        _ <- Either.cond(
-          eventFormat.filtersByContractId.isEmpty || (eventFormat.filtersByParty.isEmpty && eventFormat.filtersForAnyParty.isEmpty),
-          (),
-          invalidArgument("filtersByContractId cannot be used together with filtersByParty"),
-        )
-        _ <- validateCardinality(
-          values = eventFormat.filtersByParty,
-          fieldName = "filters_by_party",
-          limit = sizeLimitsConfig.publicLapiSizeConfig.eventFormat.filtersByPartySizeLimit,
-        )
-        _ <- validateCardinality(
-          values = eventFormat.filtersByContractId,
-          fieldName = "filters_by_contract_id",
-          limit = sizeLimitsConfig.publicLapiSizeConfig.eventFormat.filtersByContractIdSizeLimit,
-        )
-        _ <- validateTotalFiltersSize(numberOfFilters(eventFormat))
-        convertedFilters <- eventFormat.filtersByParty.toList.traverse { case (party, filters) =>
-          for {
-            key <- requireParty(party)
-            validatedFilters <- validateFilters(
-              filters
-            )
-          } yield key -> validatedFilters
-        }
-        contractIdFilters <- allowContractIdFilter match {
-          case RejectContractIdFilters =>
-            Either.cond(
-              eventFormat.filtersByContractId.isEmpty,
-              Seq.empty,
-              invalidArgument("filtersByContractId not allowed for this type of request"),
-            )
-          case AllowContractIdFilters(readAsParties) =>
-            eventFormat.filtersByContractId.traverse(contractIdFilter =>
-              for {
-                contractId <- requireContractId(contractIdFilter.contractId, "contract_id")
-                includeInterfaceViews <- contractIdFilter.includeInterfaceViews.traverse(
-                  validateNameTypeConRef
-                )
-              } yield ContractIdFilter(
-                contractId = contractId,
-                includeCreatedEventBlob = contractIdFilter.includeCreatedEventBlob,
-                includeInterfaceViews = includeInterfaceViews,
-              )
-            )
-        }
-        filtersForAnyParty <- eventFormat.filtersForAnyParty.toList
-          .traverse(validateFilters)
-          .map(_.headOption)
-      } yield EventFormat(
-        filtersByParty = convertedFilters.toMap,
-        filtersForAnyParty = filtersForAnyParty,
-        verbose = eventFormat.verbose,
-        filtersByContractId = contractIdFilters,
-      )
-    }
+  ): Either[StatusRuntimeException, EventFormat[F]] =
+    allowContractIdFilter.validateEventFormat(eventFormat)
 
   def validate(
       protoParticipantAuthorizationTopologyFormat: ProtoParticipantAuthorizationTopologyFormat
@@ -166,76 +109,34 @@ object FormatValidator {
       )
   }
 
-  def validate(
+  def validate[T <: api.FilterType](
       protoTransactionFormat: ProtoTransactionFormat,
-      allowContractIdFilter: UseContractIdFilters,
+      allowContractIdFilter: UseContractIdFilters[T],
   )(implicit
       errorLoggingContext: ErrorLoggingContext,
       sizeLimitsConfig: LedgerApiSizeLimitsConfig,
-  ): Either[StatusRuntimeException, TransactionFormat] =
+  ): Either[StatusRuntimeException, TransactionFormat[T]] =
     for {
       transactionShape <- validate(protoTransactionFormat.transactionShape)
       eventFormat <- requireOptional(protoTransactionFormat.eventFormat, "event_format")(
         validate(_, allowContractIdFilter)
       )
-      _ <- Either.cond(
-        eventFormat.filtersByContractId.isEmpty || transactionShape == TransactionShape.AcsDelta,
-        (),
-        invalidArgument("Contract id filter is supported only for ACS_DELTA transaction shape"),
-      )
+      _ <- eventFormat.filter match {
+        case _: ContractIdFilter if transactionShape != TransactionShape.AcsDelta =>
+          Left(
+            invalidArgument("Contract id filter is supported only for ACS_DELTA transaction shape")
+          )
+        case _ => Right(())
+      }
     } yield TransactionFormat(eventFormat, transactionShape)
 
-  private def eventFormatFilterType(eventFormat: ProtoEventFormat): Option[FilterType] =
-    if (
-      eventFormat.filtersByContractId.isEmpty && (eventFormat.filtersByParty.nonEmpty || eventFormat.filtersForAnyParty.nonEmpty)
-    )
-      Some(FilterType.PartyTemplate)
-    else if (
-      eventFormat.filtersByContractId.nonEmpty && eventFormat.filtersByParty.isEmpty && eventFormat.filtersForAnyParty.isEmpty
-    )
-      Some(FilterType.ContractId)
-    else if (
-      eventFormat.filtersByContractId.isEmpty && eventFormat.filtersByParty.isEmpty && eventFormat.filtersForAnyParty.isEmpty
-    )
-      None
-    else
-      Some(FilterType.Invalid)
-
-  private def validateTransactionsVsReassignmentsFilterType(
-      updateFormat: ProtoUpdateFormat
-  )(implicit errorLoggingContext: ErrorLoggingContext): Either[StatusRuntimeException, Unit] = {
-    val reassignmentsFilterType = updateFormat.includeReassignments.flatMap(eventFormatFilterType)
-    val transactionsFilterType =
-      updateFormat.includeTransactions.flatMap(_.eventFormat).flatMap(eventFormatFilterType)
-    (transactionsFilterType, reassignmentsFilterType).tupled.fold(
-      Either.right[StatusRuntimeException, Unit](())
-    )(types =>
-      types match {
-        case (FilterType.ContractId, FilterType.ContractId) => Right(())
-        case (FilterType.PartyTemplate, FilterType.PartyTemplate) => Right(())
-        case (FilterType.ContractId, _) =>
-          Left(
-            invalidArgument(
-              "If contract id filter is used in include_transaction, no other filter types are allowed in include_reassignments"
-            )
-          )
-        case (_, FilterType.ContractId) =>
-          Left(
-            invalidArgument(
-              "If contract id filter is used in include_reassignments, no other filter types are allowed in include_transactions"
-            )
-          )
-        case _ => Right(()) // This covers all Invalid combinations, that should be covered earlier
-      }
-    )
-
-  }
-
-  def validate(protoUpdateFormat: ProtoUpdateFormat, allowContractIdFilters: UseContractIdFilters)(
-      implicit
+  def validate[T <: api.FilterType](
+      protoUpdateFormat: ProtoUpdateFormat,
+      allowContractIdFilters: UseContractIdFilters[T],
+  )(implicit
       errorLoggingContext: ErrorLoggingContext,
       sizeLimitsConfig: LedgerApiSizeLimitsConfig,
-  ): Either[StatusRuntimeException, UpdateFormat] =
+  ): Either[StatusRuntimeException, UpdateFormat[T]] =
     for {
       _ <- Either.cond(
         !(protoUpdateFormat.includeTransactionsAndReassignments.isDefined &&
@@ -254,8 +155,6 @@ object FormatValidator {
         ),
       )
 
-      _ <- validateTransactionsVsReassignmentsFilterType(protoUpdateFormat)
-
       _ <- validateTotalFiltersSize(numberOfFilters(protoUpdateFormat))
       includeTransactionsAndReassignments <- validateOptional(
         protoUpdateFormat.includeTransactionsAndReassignments
@@ -273,13 +172,12 @@ object FormatValidator {
         .map(_.eventFormat)
         .orElse(explicitIncludeReassignments)
       includeTopologyEvents <- validateOptional(protoUpdateFormat.includeTopologyEvents)(validate)
-    } yield UpdateFormat(
-      includeTransactions = includeTransactions,
-      includeReassignments = includeReassignments,
-      includeTopologyEvents = includeTopologyEvents,
-      includeAcsCommitments = None,
-      includeAcsChanges = None,
-    )
+      updateFormat <- allowContractIdFilters.buildUpdateFormat(
+        includeTransactions = includeTransactions,
+        includeReassignments = includeReassignments,
+        includeTopologyEvents = includeTopologyEvents,
+      )
+    } yield updateFormat
 
   private def validateFilters(filters: Filters)(implicit
       errorLoggingContext: ErrorLoggingContext,
@@ -421,7 +319,7 @@ object FormatValidator {
   private[validation] def numberOfFilters(eventFormat: ProtoEventFormat): Int = {
     val filtersByParty = eventFormat.filtersByParty.valuesIterator.map(filtersSize).sum
     val wildcardFilters = eventFormat.filtersForAnyParty.fold(0)(filtersSize)
-    val contractIdFilters = eventFormat.filtersByContractId.size
+    val contractIdFilters = eventFormat.filtersByContractId.fold(0)(_.contractId.size)
     filtersByParty + wildcardFilters + contractIdFilters
   }
 
@@ -452,15 +350,230 @@ object FormatValidator {
         .asGrpcError,
     )
 
-  sealed trait UseContractIdFilters
-  case object RejectContractIdFilters extends UseContractIdFilters
-  final case class AllowContractIdFilters(readAsParties: Option[Seq[Party]])
-      extends UseContractIdFilters
+  private def validateContractIdFilterSize(contractIdFilter: ProtoContractIdFilter)(implicit
+      errorLoggingContext: ErrorLoggingContext,
+      sizeLimitsConfig: LedgerApiSizeLimitsConfig,
+  ): Either[StatusRuntimeException, Unit] = {
+    val limits = sizeLimitsConfig.publicLapiSizeConfig.contractIdFilter
+    for {
+      _ <- validateCardinality(
+        values = contractIdFilter.contractId,
+        fieldName = "contract_id",
+        limit = limits.contractIdSizeLimit,
+      )
+      _ <- validateCardinality(
+        values = contractIdFilter.includeInterfaceViews,
+        fieldName = "include_interface_views",
+        limit = limits.includeInterfaceViewsSizeLimit,
+      )
+    } yield ()
+  }
 
-  private sealed trait FilterType
-  private object FilterType {
-    object ContractId extends FilterType
-    object PartyTemplate extends FilterType
-    object Invalid extends FilterType
+  private def validateEventFormatCommon(eventFormat: ProtoEventFormat)(implicit
+      errorLoggingContext: ErrorLoggingContext,
+      sizeLimitsConfig: LedgerApiSizeLimitsConfig,
+  ): Either[StatusRuntimeException, Unit] =
+    for {
+      _ <- Either.cond(
+        !(eventFormat.filtersByParty.isEmpty && eventFormat.filtersForAnyParty.isEmpty && eventFormat.filtersByContractId.isEmpty),
+        (),
+        invalidArgument(
+          "filtersByParty, filtersForAnyParty and filtersByContractId cannot be empty simultaneously"
+        ),
+      )
+      _ <- Either.cond(
+        eventFormat.filtersByContractId.isEmpty || (eventFormat.filtersByParty.isEmpty && eventFormat.filtersForAnyParty.isEmpty),
+        (),
+        invalidArgument("filtersByContractId cannot be used together with filtersByParty"),
+      )
+      _ <- validateCardinality(
+        values = eventFormat.filtersByParty,
+        fieldName = "filters_by_party",
+        limit = sizeLimitsConfig.publicLapiSizeConfig.eventFormat.filtersByPartySizeLimit,
+      )
+      _ <- eventFormat.filtersByContractId.traverse_(validateContractIdFilterSize)
+      _ <- validateTotalFiltersSize(numberOfFilters(eventFormat))
+    } yield ()
+
+  private def validateTemplatePartyEventFormat(eventFormat: ProtoEventFormat)(implicit
+      errorLoggingContext: ErrorLoggingContext,
+      sizeLimitsConfig: LedgerApiSizeLimitsConfig,
+  ): Either[StatusRuntimeException, EventFormat[api.TemplatePartyFilter]] =
+    for {
+      convertedFilters <- eventFormat.filtersByParty.toList.traverse { case (party, filters) =>
+        for {
+          key <- requireParty(party)
+          validatedFilters <- validateFilters(filters)
+        } yield key -> validatedFilters
+      }
+      filtersForAnyParty <- eventFormat.filtersForAnyParty.toList
+        .traverse(validateFilters)
+        .map(_.headOption)
+    } yield EventFormat(
+      filter = api.TemplatePartyFilter(
+        filtersByParty = convertedFilters.toMap,
+        filtersForAnyParty = filtersForAnyParty,
+      ),
+      verbose = eventFormat.verbose,
+    )
+
+  sealed trait UseContractIdFilters[F <: api.FilterType] {
+    def validateEventFormat(protoEventFormat: ProtoEventFormat)(implicit
+        errorLoggingContext: ErrorLoggingContext,
+        sizeLimitsConfig: LedgerApiSizeLimitsConfig,
+    ): Either[StatusRuntimeException, EventFormat[F]]
+
+    private[validation] def buildUpdateFormat(
+        includeTransactions: Option[TransactionFormat[F]],
+        includeReassignments: Option[EventFormat[F]],
+        includeTopologyEvents: Option[TopologyFormat],
+    )(implicit
+        errorLoggingContext: ErrorLoggingContext
+    ): Either[StatusRuntimeException, UpdateFormat[F]]
+  }
+  case object RejectContractIdFilters extends UseContractIdFilters[api.TemplatePartyFilter] {
+    override def validateEventFormat(protoEventFormat: ProtoEventFormat)(implicit
+        errorLoggingContext: ErrorLoggingContext,
+        sizeLimitsConfig: LedgerApiSizeLimitsConfig,
+    ): Either[StatusRuntimeException, EventFormat[api.TemplatePartyFilter]] =
+      for {
+        _ <- validateEventFormatCommon(protoEventFormat)
+        _ <- Either.cond(
+          protoEventFormat.filtersByContractId.isEmpty,
+          (),
+          invalidArgument("filtersByContractId not allowed for this type of request"),
+        )
+        templatePartyEventFormat <- validateTemplatePartyEventFormat(protoEventFormat)
+      } yield templatePartyEventFormat
+
+    override private[validation] def buildUpdateFormat(
+        includeTransactions: Option[TransactionFormat[api.TemplatePartyFilter]],
+        includeReassignments: Option[EventFormat[api.TemplatePartyFilter]],
+        includeTopologyEvents: Option[TopologyFormat],
+    )(implicit
+        errorLoggingContext: ErrorLoggingContext
+    ): Either[StatusRuntimeException, UpdateFormat[api.TemplatePartyFilter]] =
+      Right(
+        TemplatePartyUpdateFormat(
+          includeTransactions = includeTransactions,
+          includeReassignments = includeReassignments,
+          includeTopologyEvents = includeTopologyEvents,
+          includeAcsCommitments = None,
+          includeAcsChanges = None,
+        )
+      )
+  }
+  final case class AllowContractIdFilters(readAsParties: Option[Seq[Party]])
+      extends UseContractIdFilters[api.FilterType] {
+    def validateEventFormat(eventFormat: ProtoEventFormat)(implicit
+        errorLoggingContext: ErrorLoggingContext,
+        sizeLimitsConfig: LedgerApiSizeLimitsConfig,
+    ): Either[StatusRuntimeException, EventFormat[api.FilterType]] =
+      for {
+        _ <- validateEventFormatCommon(eventFormat)
+        apiEventFormat <- eventFormat.filtersByContractId match {
+          case Some(contractIdFilter) =>
+            for {
+              contractIds <- requireNonEmpty(contractIdFilter.contractId, "contract_id")
+                .flatMap(_.traverse(requireContractId(_, "contract_id")))
+              includeInterfaceViews <- contractIdFilter.includeInterfaceViews.traverse(
+                validateNameTypeConRef
+              )
+            } yield {
+              EventFormat[api.FilterType](
+                filter = ContractIdFilter(
+                  readAsParty = readAsParties,
+                  contractIds = contractIds.toSet,
+                  includeCreatedEventBlob = contractIdFilter.includeCreatedEventBlob,
+                  includeInterfaceViews = includeInterfaceViews,
+                ),
+                verbose = true,
+              )
+            }
+          case None => validateTemplatePartyEventFormat(eventFormat)
+        }
+      } yield apiEventFormat
+
+    override private[validation] def buildUpdateFormat(
+        includeTransactions: Option[TransactionFormat[api.FilterType]],
+        includeReassignments: Option[EventFormat[api.FilterType]],
+        includeTopologyEvents: Option[TopologyFormat],
+    )(implicit
+        errorLoggingContext: ErrorLoggingContext
+    ): Either[StatusRuntimeException, UpdateFormat[api.FilterType]] = {
+      def templateParty(
+          transactions: Option[TransactionFormat[api.TemplatePartyFilter]],
+          reassignments: Option[EventFormat[api.TemplatePartyFilter]],
+      ): Either[StatusRuntimeException, UpdateFormat[api.FilterType]] = Right(
+        TemplatePartyUpdateFormat(
+          includeTransactions = transactions,
+          includeReassignments = reassignments,
+          includeTopologyEvents = includeTopologyEvents,
+          includeAcsCommitments = None,
+          includeAcsChanges = None,
+        )
+      )
+
+      def contractId(
+          transactions: Option[TransactionFormat[ContractIdFilter]],
+          reassignments: Option[EventFormat[ContractIdFilter]],
+      ): Either[StatusRuntimeException, UpdateFormat[api.FilterType]] = Right(
+        ContractIdUpdateFormat(
+          includeTransactions = transactions,
+          includeReassignments = reassignments,
+          includeTopologyEvents = includeTopologyEvents,
+          includeAcsCommitments = None,
+          includeAcsChanges = None,
+        )
+      )
+      // Same wording as in validateTransactionsVsReassignmentsFilterType
+      def contractIdInTransactions: Either[StatusRuntimeException, UpdateFormat[api.FilterType]] =
+        Left(
+          invalidArgument(
+            "If contract id filter is used in include_transaction, no other filter types are allowed in include_reassignments"
+          )
+        )
+      def contractIdInReassignments: Either[StatusRuntimeException, UpdateFormat[api.FilterType]] =
+        Left(
+          invalidArgument(
+            "If contract id filter is used in include_reassignments, no other filter types are allowed in include_transactions"
+          )
+        )
+
+      (includeTransactions, includeReassignments) match {
+        case (None, None) => templateParty(None, None)
+        case (None, Some(eventFormat)) =>
+          eventFormat.filter match {
+            case f: api.TemplatePartyFilter =>
+              templateParty(None, Some(eventFormat.copy(filter = f)))
+            case f: ContractIdFilter => contractId(None, Some(eventFormat.copy(filter = f)))
+          }
+        case (Some(tx), None) =>
+          tx.eventFormat.filter match {
+            case tf: api.TemplatePartyFilter =>
+              templateParty(
+                Some(tx.copy(eventFormat = tx.eventFormat.copy(filter = tf))),
+                None,
+              )
+            case tf: ContractIdFilter =>
+              contractId(Some(tx.copy(eventFormat = tx.eventFormat.copy(filter = tf))), None)
+          }
+        case (Some(tx), Some(ref)) =>
+          (tx.eventFormat.filter, ref.filter) match {
+            case (tf: api.TemplatePartyFilter, rf: api.TemplatePartyFilter) =>
+              templateParty(
+                Some(tx.copy(eventFormat = tx.eventFormat.copy(filter = tf))),
+                Some(ref.copy(filter = rf)),
+              )
+            case (tf: ContractIdFilter, rf: ContractIdFilter) =>
+              contractId(
+                Some(tx.copy(eventFormat = tx.eventFormat.copy(filter = tf))),
+                Some(ref.copy(filter = rf)),
+              )
+            case (_: ContractIdFilter, _: api.TemplatePartyFilter) => contractIdInTransactions
+            case (_: api.TemplatePartyFilter, _: ContractIdFilter) => contractIdInReassignments
+          }
+      }
+    }
   }
 }

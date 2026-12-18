@@ -13,7 +13,7 @@ import com.digitalasset.canton.integration.tests.security.kms.aws.AwsEncryptedCr
   * the test. Creating a new key costs a small fee so this test is only run nightly.
   */
 @RequiresExternalKms
-class AwsEncryptedCryptoPrivateStoreNoPreDefinedKeyReferenceIntegrationTestPostgres
+class AwsEncryptedCryptoPrivateStoreNoPreDefinedKeyIntegrationTestPostgres
     extends EncryptedCryptoPrivateStoreIntegrationTest
     with AwsEncryptedCryptoPrivateStoreTestBase {
 
@@ -30,7 +30,7 @@ class AwsEncryptedCryptoPrivateStoreNoPreDefinedKeyReferenceIntegrationTestPostg
   * test.
   */
 @RequiresExternalKms
-class AwsEncryptedCryptoPrivateStoreNoPreDefinedKeyMultiRegionReferenceIntegrationTestPostgres
+class AwsEncryptedCryptoPrivateStoreNoPreDefinedKeyMultiRegionIntegrationTestPostgres
     extends EncryptedCryptoPrivateStoreIntegrationTest
     with AwsEncryptedCryptoPrivateStoreTestBase {
 

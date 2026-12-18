@@ -5,6 +5,7 @@ package com.digitalasset.canton.participant.store
 
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.concurrent.FutureSupervisor
 import com.digitalasset.canton.config.CantonRequireTypes.NonEmptyString
 import com.digitalasset.canton.config.ProcessingTimeout
@@ -126,7 +127,7 @@ final class PartyReplicationStateManager(
             s"Party replication ${status.params.requestId} already exists: $alreadyExists"
           )
       )
-      _ <- EitherTUtil.ifThenET(participantId == status.params.targetParticipantId)(
+      _ <- EitherTUtil.ifThenET(participantId === status.params.targetParticipantId)(
         targetParticipantStore
           .insert(pendingDbOperationFromStatus(status))
           .leftMap(alreadyExists =>
@@ -161,10 +162,10 @@ final class PartyReplicationStateManager(
       )
       updatedStatus = modify(prevStatus)
       _ <- EitherTUtil.condUnitET[FutureUnlessShutdown](
-        prevStatus.params == updatedStatus.params,
+        prevStatus.params === updatedStatus.params,
         s"Party replication $requestId parameters ${prevStatus.params} not allowed to change ${updatedStatus.params}",
       )
-      _ <- EitherTUtil.ifThenET(participantId == prevStatus.params.targetParticipantId)(
+      _ <- EitherTUtil.ifThenET(participantId === prevStatus.params.targetParticipantId)(
         EitherT.right[String](
           targetParticipantStore.updateOperation(
             updatedStatus,

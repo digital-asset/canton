@@ -5,6 +5,7 @@ package com.digitalasset.canton.participant
 
 import cats.Eval
 import cats.data.EitherT
+import cats.syntax.eq.*
 import cats.syntax.option.*
 import cats.syntax.traverse.*
 import com.daml.grpc.adapter.ExecutionSequencerFactory
@@ -16,6 +17,7 @@ import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.connection.GrpcApiInfoService
 import com.digitalasset.canton.connection.v30.ApiInfoServiceGrpc
 import com.digitalasset.canton.crypto.{
+  BaseCrypto,
   Crypto,
   CryptoPureApi,
   SyncCryptoApiParticipantProvider,
@@ -38,6 +40,10 @@ import com.digitalasset.canton.networking.grpc.{CantonGrpcUtil, CantonMutableHan
 import com.digitalasset.canton.participant.ParticipantNodeBootstrap.ParticipantServices
 import com.digitalasset.canton.participant.admin.*
 import com.digitalasset.canton.participant.admin.grpc.*
+import com.digitalasset.canton.participant.admin.inspection.{
+  CommitmentInspection,
+  SynchronizerOffsetStoreImpl,
+}
 import com.digitalasset.canton.participant.admin.party.acsreplication.AcsReplicator
 import com.digitalasset.canton.participant.admin.party.{PartyReplicationEndpoints, PartyReplicator}
 import com.digitalasset.canton.participant.commitment.*
@@ -94,8 +100,8 @@ import com.digitalasset.canton.topology.admin.grpc.TopologyStoreInitializationSt
 }
 import com.digitalasset.canton.topology.admin.grpc.{PsidLookupAt, TopologyStoreInitializationStatus}
 import com.digitalasset.canton.topology.client.SynchronizerTopologyClient
-import com.digitalasset.canton.topology.store.TopologyStore
 import com.digitalasset.canton.topology.store.TopologyStoreId.{AuthorizedStore, SynchronizerStore}
+import com.digitalasset.canton.topology.store.{TopologyStore, TopologyStoreId}
 import com.digitalasset.canton.topology.transaction.HostingParticipant
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.tracing.TraceContext.withNewTraceContext
@@ -179,6 +185,12 @@ class ParticipantNodeBootstrap(
           .lookupTopologyManager(store.storeId.psid)
       )
     } yield mgr
+
+  override protected def createOfflineTopologyManager(
+      psid: PhysicalSynchronizerId
+  ): Option[TopologyManager[TopologyStoreId, BaseCrypto]] =
+    cantonSyncService.get
+      .flatMap(_.createOfflineTopologyManger(psid))
 
   override protected def lookupTopologyClient(
       psid: PhysicalSynchronizerId
@@ -714,7 +726,7 @@ class ParticipantNodeBootstrap(
                         FutureUnlessShutdown.unit
                       }
                     )
-                  }.map(_ =>
+                  }.flatMap(_ =>
                     TrafficEnforcementApp(
                       storage = storage,
                       token = () => teaTokenDispenserO.map(_.getCurrentToken.secret),
@@ -990,7 +1002,7 @@ class ParticipantNodeBootstrap(
           else EitherT.right[String](FutureUnlessShutdown.unit)
 
         acsReplicatorContainerO =
-          config.parameters.alphaAcsReplicationSupport.map { config =>
+          config.parameters.acsReplicationSupport.map { config =>
             new LifeCycleContainer[AcsReplicator](
               stateName = "acs-replicator",
               create = () =>
@@ -1134,7 +1146,7 @@ class ParticipantNodeBootstrap(
                 ),
                 ledgerApiIndexServiceContainer.asEval.value.internalIndexService,
                 ledgerApiStore,
-                ledgerApiStore.stringInterningView,
+                ledgerApiStore.stringInterning,
                 parameters.acsCommitments,
                 alias => metrics.connectedSynchronizerMetrics(alias, participantId).commitments,
                 enableAdditionalConsistencyChecks = parameters.enableAdditionalConsistencyChecks,
@@ -1146,7 +1158,7 @@ class ParticipantNodeBootstrap(
                 syncPersistentStateManager.acsCommitmentPeriodStore,
                 syncPersistentStateManager.acsDigestStore,
                 ledgerApiIndexServiceContainer.asEval.value.internalIndexService,
-                ledgerApiStore.stringInterningView,
+                ledgerApiStore.stringInterning,
                 parameters.acsCommitments.matchingParallelism,
                 alias => metrics.connectedSynchronizerMetrics(alias, participantId).commitments,
                 loggerFactory,
@@ -1168,14 +1180,25 @@ class ParticipantNodeBootstrap(
 
               manager.subscribeToSynchronizerConnections(sync)
 
-              // start digest processors for all known logical synchronizers
+              // A persistent state can outlive the config of its synchronizer (e.g. after
+              // `repair.delete_synchronizer_config`) or its deactivation by a migration.
+              def needsAcsCommitmentProcessing(synchronizerId: SynchronizerId): Boolean =
+                ParticipantNodeBootstrap.needsAcsCommitmentProcessing(
+                  syncPersistentStateManager.synchronizerConnectionConfigStore
+                    .getAllStatusesFor(synchronizerId)
+                    .fold(_ => Seq.empty, identity)
+                )
+
+              // Start digest processors for the logical synchronizers that still need ACS commitment
+              // processing.
+              val synchronizerIdsToStart =
+                syncPersistentStateManager.getAllLogical.keys.filter(needsAcsCommitmentProcessing)
               val startProcessorsF =
-                MonadUtil.sequentialTraverse_(syncPersistentStateManager.getAllLogical.keys)(
-                  synchronizerId =>
-                    manager
-                      .getOrCreate(synchronizerId)
-                      .digestProcessorManager
-                      .reinitializeIfEmptyAndStartRunningDigestProcessor()
+                MonadUtil.sequentialTraverse_(synchronizerIdsToStart)(synchronizerId =>
+                  manager
+                    .getOrCreate(synchronizerId)
+                    .digestProcessorManager
+                    .reinitializeIfEmptyAndStartRunningDigestProcessor()
                 )
               FutureUnlessShutdownUtil.doNotAwaitUnlessShutdown(
                 startProcessorsF,
@@ -1235,6 +1258,14 @@ class ParticipantNodeBootstrap(
             v30.ParticipantInspectionServiceGrpc.bindService(
               new GrpcParticipantInspectionService(
                 sync.stateInspection,
+                new CommitmentInspection(
+                  syncPersistentStateManager,
+                  new SynchronizerOffsetStoreImpl(persistentState.map(_.ledgerApiStore)),
+                  ledgerApiIndexServiceContainer.asEval.map(_.internalIndexService),
+                  syncPersistentStateManager.ledgerApiStore.map(_.stringInterning),
+                  loggerFactory,
+                  parallelism = PositiveInt.tryCreate(4),
+                ),
                 ips,
                 indexedStringStore,
                 synchronizerAliasManager,
@@ -1313,6 +1344,7 @@ class ParticipantNodeBootstrap(
         addCloseable(mutablePackageMetadataView)
         // Health components owned by the bootstrap, not closed by the health service.
         addCloseable(acsCommitmentProcessorPipelineHealth)
+        addCloseable(ledgerApiIndexerHealth)
 
         // return values
         ParticipantServices(
@@ -1402,6 +1434,20 @@ class ParticipantNodeBootstrap(
 
 object ParticipantNodeBootstrap {
   val LoggerFactoryKeyName: String = "participant"
+
+  /** Whether a logical synchronizer still needs ACS commitment processing when the participant
+    * becomes active, given the statuses of its connection configs (empty if it has none).
+    *
+    * Synchronizers without configs and synchronizers whose configs are all `Inactive` don't: after
+    * a purge, their digest processor can't be reinitialized because there is no active connection.
+    *
+    * This is deliberately not `isActive`: during an LSU (`LsuSource`/`LsuTarget`) or a hard
+    * migration, the processor still has to start and catch up on the events from before it.
+    */
+  private[participant] def needsAcsCommitmentProcessing(
+      configStatuses: Seq[SynchronizerConnectionConfigStore.Status]
+  ): Boolean =
+    configStatuses.exists(_ =!= SynchronizerConnectionConfigStore.Inactive)
 
   final case class ParticipantServices(
       persistentStateContainer: LifeCycleContainer[ParticipantNodePersistentState],

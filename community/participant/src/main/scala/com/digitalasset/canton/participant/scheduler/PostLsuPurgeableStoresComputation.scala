@@ -4,6 +4,7 @@
 package com.digitalasset.canton.participant.scheduler
 
 import cats.syntax.contravariantSemigroupal.*
+import cats.syntax.eq.*
 import cats.syntax.functorFilter.*
 import com.digitalasset.canton.data.{Offset, SynchronizerPredecessor}
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
@@ -47,7 +48,7 @@ class PostLsuPurgeableStoresComputation(
     val candidates = synchronizerConnectionConfigStore
       .getAll()
       // keep only synchronizer that were LSUed
-      .filter(_.status == LsuSource)
+      .filter(_.status === LsuSource)
       .flatMap(_.configuredPsid.toOption)
       // and that have an active physical connection
       .filter(psid => synchronizerConnectionConfigStore.getActive(psid.logical).isRight)

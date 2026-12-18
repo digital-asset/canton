@@ -3,12 +3,13 @@
 
 package com.digitalasset.canton.platform.store.testing.postgresql
 
+import com.digitalasset.canton.RequiresPostgresSuite
 import com.digitalasset.canton.config.DbConfig
 import com.digitalasset.canton.logging.NamedLogging
 import com.digitalasset.canton.store.db.DbStorageSetup.DbBasicConfig
 import org.scalatest.Suite
 
-trait PostgresAroundSuite extends PostgresAround {
+trait PostgresAroundSuite extends PostgresAround with RequiresPostgresSuite {
   self: Suite & NamedLogging =>
 
   @volatile

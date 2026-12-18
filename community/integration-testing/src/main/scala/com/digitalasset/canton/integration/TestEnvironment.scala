@@ -61,7 +61,8 @@ trait TestEnvironment[+C]
 
   private lazy val cryptoET: EitherT[FutureUnlessShutdown, String, Crypto] = Crypto
     .create(
-      CryptoConfig(enableExperimental = true), // Enable PQC for tests
+      // Enable experimental schemes for tests
+      ConfigTransforms.setMlDsaDefaultSigningScheme(CryptoConfig(enableExperimental = true)),
       CachingConfigs.defaultKmsMetadataCache,
       SessionEncryptionKeyCacheConfig(),
       CachingConfigs.defaultPublicKeyConversionCache,

@@ -13,8 +13,8 @@ import org.scalatest.wordspec.AnyWordSpec
 
 // The interned-type table of an LF 2.x archive lets entry i reference
 // entry i-1, so a few hundred KB of flat protobuf decode to a Type nested `depth` levels deep.
-// Several validation traversals recurse on type structure without a trampoline and overflow the
-// stack; Validation reports that as EStackOverflow.
+// Validation traversals that recurse on type structure without a trampoline overflow the stack;
+// Validation reports that as EStackOverflow. The serializability check is stack safe.
 class DeepTypeSpec extends AnyWordSpec with Matchers {
 
   implicit val parserParameters: ParserParameters[this.type] = ParserParameters.default
@@ -37,8 +37,8 @@ class DeepTypeSpec extends AnyWordSpec with Matchers {
      """
 
   // A serializable record whose field has the deep type (reaches Serializability), or a value
-  // whose declared type is deep but whose body has a different type (reaches the
-  // expandTypeSynonyms fallback of Typing.alphaEquiv).
+  // whose declared type is deep but whose body has a different type (reaches Typing, which is
+  // stack-safe and reports the mismatch).
   private def pkgWith(defName: String, definition: Definition): Package = {
     val mod = basePkg.modules(modName)
     basePkg.copy(modules =
@@ -75,18 +75,19 @@ class DeepTypeSpec extends AnyWordSpec with Matchers {
   }
 
   "Validation.checkPackage" should {
-    "reject a package with a deep record field type as too deeply nested" in {
+    "accept a package with a deep record field type" in {
       val pkg = recordPkg(depth)
-      Validation.checkPackage(interface(pkg), pkgId, pkg) shouldBe Left(
-        EStackOverflow(Context.None)
-      )
+      Validation.checkPackage(interface(pkg), pkgId, pkg) shouldBe Right(())
     }
 
-    "reject a package with a deep ill-typed value as too deeply nested" in {
+    "reject a package with a deep ill-typed value as ill-typed" in {
       val pkg = valuePkg(depth)
-      Validation.checkPackage(interface(pkg), pkgId, pkg) shouldBe Left(
-        EStackOverflow(Context.None)
-      )
+      // matched without printing the result, as the error holds the deep type
+      val isTypeMismatch = Validation.checkPackage(interface(pkg), pkgId, pkg) match {
+        case Left(_: ETypeMismatch) => true
+        case _ => false
+      }
+      isTypeMismatch shouldBe true
     }
   }
 }

@@ -12,7 +12,7 @@ import com.digitalasset.canton.integration.tests.security.kms.aws.AwsEncryptedCr
   * and, as such, Canton will automatically generate a new one.
   */
 @RequiresExternalKms
-class AwsRotateWrapperKeyNoPreDefinedKeyReferenceIntegrationTestPostgres
+class AwsRotateWrapperKeyNoPreDefinedKeyIntegrationTestPostgres
     extends RotateWrapperKeyIntegrationTest
     with AwsEncryptedCryptoPrivateStoreTestBase {
 

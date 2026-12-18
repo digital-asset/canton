@@ -20,9 +20,11 @@ import org.scalatest.freespec.AnyFreeSpec
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.prop.TableDrivenPropertyChecks
 
+import scala.annotation.nowarn
 import scala.collection.immutable.ArraySeq
 
 // TEST_EVIDENCE: Integrity: Exceptions, throw/catch.
+@nowarn("msg=match may not be exhaustive")
 class ExceptionTest
     extends AnyFreeSpec
     with Inside

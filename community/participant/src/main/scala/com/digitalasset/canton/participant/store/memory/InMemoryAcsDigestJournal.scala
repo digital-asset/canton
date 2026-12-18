@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.store.memory
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.concurrent.DirectExecutionContext.directExecutionContext
 import com.digitalasset.canton.data.Offset
 import com.digitalasset.canton.discard.Implicits.DiscardOps
@@ -179,7 +180,7 @@ class InMemoryAcsDigestJournal[K](
                   _,
                   precedingOffset,
                   _,
-                ) :: _ if currentReplacesOffset != precedingOffset =>
+                ) :: _ if currentReplacesOffset =!= precedingOffset =>
               ErrorUtil.invalidState(
                 s"ReplacesOffset check error for key $key - " +
                   s"We cannot have an entry with (offset=$currentOffset, replacesOffset=$currentReplacesOffset) " +

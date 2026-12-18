@@ -4,6 +4,7 @@
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.statetransfer
 
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.traverse.*
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
@@ -40,13 +41,14 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   BlockTransferResponse,
 }
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.version.ProtocolVersion
 
 import scala.util.{Failure, Success}
 
 final class StateTransferMessageValidator[E <: Env[E]](
     metrics: BftOrderingMetrics,
     override val loggerFactory: NamedLoggerFactory,
-)(implicit mc: MetricsContext)
+)(implicit mc: MetricsContext, synchronizerProtocolVersion: ProtocolVersion)
     extends NamedLogging {
 
   private val signatureVerifier = new IssConsensusSignatureVerifier[E](metrics)
@@ -139,17 +141,17 @@ final class StateTransferMessageValidator[E <: Env[E]](
   ): Either[String, Unit] = {
     val from = response.from
     val commitCerts = response.commitCertificates
-    val currentEpoch = latestLocallyCompletedEpoch + 1
+    val currentEpoch = EpochNumber(latestLocallyCompletedEpoch + 1)
     lazy val consensusCertificateValidator = new ConsensusCertificateValidator(
       membership.orderingTopology.strongQuorum
     )
     for {
       _ <- Either.cond(
-        commitCerts.forall(_.prePrepare.message.blockMetadata.epochNumber == currentEpoch),
+        commitCerts.forall(_.prePrepare.message.blockMetadata.epochNumber === currentEpoch),
         (), {
           val unexpectedEpochs = commitCerts
             .map(_.prePrepare.message.blockMetadata.epochNumber)
-            .filterNot(_ == currentEpoch)
+            .filterNot(_ === currentEpoch)
             .distinct
           s"received a block transfer response from '$from' containing pre-prepare(s) with unexpected epoch(s) " +
             s"$unexpectedEpochs, expected $currentEpoch"

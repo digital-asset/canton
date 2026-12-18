@@ -3,7 +3,8 @@
 
 package com.digitalasset.canton.util.retry
 
-import cats.Eval
+import cats.syntax.eq.*
+import cats.{Eq, Eval, Order}
 import com.digitalasset.canton.concurrent.DirectExecutionContext.directExecutionContext
 import com.digitalasset.canton.config.ExponentialBackoffConfig
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
@@ -16,7 +17,11 @@ import com.digitalasset.canton.lifecycle.{
 import com.digitalasset.canton.logging.{ErrorLoggingContext, TracedLogger}
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.ShowUtil.*
-import com.digitalasset.canton.util.retry.RetryWithDelay.{RetryOutcome, RetryTermination}
+import com.digitalasset.canton.util.retry.RetryWithDelay.{
+  RepeatedFailure,
+  RetryOutcome,
+  RetryTermination,
+}
 import com.digitalasset.canton.util.retry.{ErrorKind, ExceptionRetryPolicy, Jitter, Success}
 import com.digitalasset.canton.util.{DelayUtil, LoggerUtil, Thereafter, retry}
 import com.google.common.annotations.VisibleForTesting
@@ -174,8 +179,23 @@ abstract class RetryWithDelay(
         lastErrorKind: Option[ErrorKind],
         retriesOfLastErrorKind: Int,
         delay: FiniteDuration,
+        lastFailure: Option[RepeatedFailure],
     ): Future[RetryOutcome[T]] = logOnThrow {
       previousResult.transformWith { x =>
+        // Count how many times in a row the same exception (class and message) has occurred,
+        // because the full exception is logged only when the error kind changes.
+        val failure = x match {
+          case Failure(exception) =>
+            val description = exception.toString
+            Some(
+              RepeatedFailure(
+                description,
+                lastFailure.filter(_.description == description).fold(1)(_.count + 1),
+              )
+            )
+          case util.Success(_) => None
+        }
+
         logOnThrow(
           x match {
             case succ @ util.Success(result) if success.predicate(result) =>
@@ -199,6 +219,7 @@ abstract class RetryWithDelay(
                 messageOfOutcome(
                   outcome,
                   s"Total maximum number of retries $totalMaxRetries exceeded. Giving up.",
+                  failure,
                 ),
                 throwableOfOutcome(outcome),
               )
@@ -213,7 +234,7 @@ abstract class RetryWithDelay(
                 s"Determined kind $errorKind with $retriesOfErrorKind retries (max ${errorKind.maxRetries}) for outcome $outcome of '$operationName'; "
               )
               if (
-                errorKind.maxRetries == Int.MaxValue || retriesOfErrorKind < errorKind.maxRetries
+                errorKind.maxRetries === Int.MaxValue || retriesOfErrorKind < errorKind.maxRetries
               ) {
                 val suspendDuration = suspendRetries.value
                 if (suspendDuration > Duration.Zero) {
@@ -230,6 +251,9 @@ abstract class RetryWithDelay(
                         lastErrorKind = Some(errorKind),
                         retriesOfLastErrorKind = 0,
                         delay = initialDelay,
+                        // This branch calls `run` again without `runTask` and the same outcome is evaluated again,
+                        // so don't count it twice in the failure counter.
+                        lastFailure = lastFailure,
                       )
                     )(directExecutionContext)
                 } else {
@@ -237,7 +261,7 @@ abstract class RetryWithDelay(
                     // If a different log level has been configured by default for the outcome, use that one.
                     // Otherwise, log to INFO, or WARN if we are retrying forever and we have already retried many times.
                     retryable.retryLogLevel(outcome).getOrElse {
-                      if (totalMaxRetries == retry.Forever && totalRetries >= complainAfterRetries)
+                      if (totalMaxRetries === retry.Forever && totalRetries >= complainAfterRetries)
                         Level.WARN
                       else Level.INFO
                     }
@@ -247,11 +271,18 @@ abstract class RetryWithDelay(
                   } else {
                     s"New kind of error: $errorKind. "
                   }
-                  LoggerUtil.logAtLevel(
-                    level,
-                    messageOfOutcome(outcome, show"${change}Retrying after $delay."),
-                    // No need to log the exception in the outcome, as this has been logged by retryable.retryOk.
+                  val message =
+                    messageOfOutcome(outcome, show"${change}Retrying after $delay.", failure)
+                  implicit val levelOrder: Order[Level] = Order.fromComparable[Level]
+                  // The full exception (with stack trace) is logged by `retryable.logAndDetermineErrorKind`
+                  // only when the error kind changes, and at the retryable's log level (typically INFO).
+                  // When we escalate to WARN after `complainAfterRetries`, attach the exception once more
+                  // so that the warning is self-contained and the cause visible at the escalated level.
+                  if (
+                    level === Level.WARN && retryLogLevel.isEmpty && totalRetries === complainAfterRetries
                   )
+                    LoggerUtil.logThrowableAtLevel(level, message, throwableOfOutcome(outcome))
+                  else LoggerUtil.logAtLevel(level, message)
 
                   val delayedF =
                     DelayUtil.delayIfNotClosing(operationName, delay, hasSynchronizeWithClosing)
@@ -286,6 +317,7 @@ abstract class RetryWithDelay(
                             lastErrorKind = Some(errorKind),
                             retriesOfLastErrorKind = retriesOfErrorKind + 1,
                             delay = nextDelay(totalRetries + 1, delay),
+                            lastFailure = failure,
                           )
                         )(executionContext)
                       }
@@ -310,6 +342,7 @@ abstract class RetryWithDelay(
                   messageOfOutcome(
                     outcome,
                     s"Maximum number of retries ${errorKind.maxRetries} exceeded. Giving up.",
+                    failure,
                     // No need to log the exception in outcome, as this has been logged by retryable.retryOk.
                   )
                 )
@@ -317,9 +350,9 @@ abstract class RetryWithDelay(
               }
           }
         )
-      // Although in most cases, it may be ok to schedule the body on executionContext,
-      // there is a chance that executionContext is closed when the body is scheduled.
-      // By choosing directExecutionContext, we avoid a RejectedExecutionException in this case.
+        // Although in most cases, it may be ok to schedule the body on executionContext,
+        // there is a chance that executionContext is closed when the body is scheduled.
+        // By choosing directExecutionContext, we avoid a RejectedExecutionException in this case.
       }(directExecutionContext)
     }
 
@@ -333,17 +366,26 @@ abstract class RetryWithDelay(
       lastErrorKind = None,
       retriesOfLastErrorKind = 0,
       delay = initialDelay,
+      lastFailure = None,
     )
   }
 
   private def messageOfOutcome(
       outcome: Try[Any],
       consequence: String,
+      failure: Option[RepeatedFailure],
   ): String = outcome match {
     case util.Success(result) =>
       s"The operation '$operationName' was not successful. $consequence Result: $result. $longDescription"
-    case Failure(_) =>
-      s"The operation '$operationName' has failed with an exception. $consequence $longDescription$actionableMessage"
+    case Failure(exception) =>
+      Seq(
+        s"The operation '$operationName' has failed with an exception. $consequence",
+        s"$longDescription$actionableMessage",
+        failure.filter(_.count > 1) match {
+          case Some(repeated) => s"Last exception (${repeated.count} times in a row): $exception"
+          case None => s"Last exception: $exception"
+        },
+      ).filter(_.nonEmpty).mkString(" ")
   }
 
   @SuppressWarnings(Array("org.wartremover.warts.Null"))
@@ -358,6 +400,9 @@ object RetryWithDelay {
   @VisibleForTesting
   private[retry] val complainAfterRetries: Int = 10
 
+  /** An exception description and how many consecutive attempts have failed with it. */
+  private final case class RepeatedFailure(description: String, count: Int)
+
   /** The outcome of the last run of the task, along with the condition that stopped the retry.
     */
   private final case class RetryOutcome[A](outcome: Try[A], termination: RetryTermination) {
@@ -367,11 +412,12 @@ object RetryWithDelay {
       */
     @SuppressWarnings(Array("org.wartremover.warts.TryPartial"))
     def toUnlessShutdown: UnlessShutdown[A] =
-      if (termination == RetryTermination.Shutdown) AbortedDueToShutdown
+      if (termination === RetryTermination.Shutdown) AbortedDueToShutdown
       else Outcome(outcome.get)
   }
   private sealed trait RetryTermination extends Product with Serializable
   private[RetryWithDelay] object RetryTermination {
+    implicit val eqRetryTermination: Eq[RetryTermination] = Eq.fromUniversalEquals
 
     /** The task completed successfully */
     case object Success extends RetryTermination

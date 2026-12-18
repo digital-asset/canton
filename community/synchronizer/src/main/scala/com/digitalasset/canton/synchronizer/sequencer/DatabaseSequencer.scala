@@ -6,6 +6,7 @@ package com.digitalasset.canton.synchronizer.sequencer
 import cats.data.EitherT
 import cats.syntax.bifunctor.*
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.option.*
 import com.daml.nameof.NameOf.functionFullName
 import com.digitalasset.canton.config.ProcessingTimeout
@@ -84,7 +85,6 @@ import scala.concurrent.ExecutionContext
 import scala.concurrent.duration.*
 
 class DatabaseSequencer(
-    writerStorageFactory: SequencerWriterStoreFactory,
     sequencerStore: SequencerStore,
     config: DatabaseSequencerConfig,
     eventSignaller: EventSignaller[SequencerMemberId, Unit],
@@ -106,7 +106,7 @@ class DatabaseSequencer(
       loggerFactory,
       health,
       clock,
-      SignatureVerifier(cryptoApi),
+      SignatureVerifier(cryptoApi, loggerFactory),
       cryptoApi.psid.protocolVersion,
       lsuSequencingBounds,
       disableSubmissionChecksForTesting,
@@ -119,10 +119,8 @@ class DatabaseSequencer(
 
   private val writer = SequencerWriter(
     config.writer,
-    writerStorageFactory,
     keepAliveInterval,
     timeouts,
-    storage,
     sequencerStore,
     rateLimitManagerO,
     clock,
@@ -186,7 +184,7 @@ class DatabaseSequencer(
   )(implicit traceContext: TraceContext): FutureUnlessShutdown[Boolean] =
     sequencerStore.lookupMember(member).map {
       case Some(registeredMember) =>
-        registeredMember.status == MemberLifeCycleStatus.Active
+        registeredMember.status === MemberLifeCycleStatus.Active
       case None =>
         logger.warn(
           s"Attempted to check if member $member is active but they are not registered"
@@ -204,9 +202,20 @@ class DatabaseSequencer(
       .right[RegisterError](sequencerStore.registerMember(member, timestamp))
       .map(_ => ())
 
-  override protected def sendAsyncInternal(submission: SubmissionRequest)(implicit
+  protected def blockSequencerWriteInternal(
+      outcome: DeliverableSubmissionOutcome
+  )(implicit
       traceContext: TraceContext
-  ): EitherT[FutureUnlessShutdown, CantonBaseError, Unit] =
+  ): EitherT[FutureUnlessShutdown, SequencerDeliverError, Unit] =
+    writer.blockSequencerWrite(outcome)
+
+  override protected def sendAsyncSignedInternal(
+      signedSubmission: SignedContent[SubmissionRequest],
+      skipLsuChecks: Boolean = false,
+  )(implicit
+      traceContext: TraceContext
+  ): EitherT[FutureUnlessShutdown, CantonBaseError, Unit] = {
+    val submission = signedSubmission.content
     for {
       // TODO(#12405) Support aggregatable submissions in the DB sequencer
       _ <- EitherT.cond[FutureUnlessShutdown](
@@ -229,21 +238,7 @@ class DatabaseSequencer(
       )
       _ <- writer.send(submission).leftWiden[CantonBaseError]
     } yield ()
-
-  protected def blockSequencerWriteInternal(
-      outcome: DeliverableSubmissionOutcome
-  )(implicit
-      traceContext: TraceContext
-  ): EitherT[FutureUnlessShutdown, SequencerDeliverError, Unit] =
-    writer.blockSequencerWrite(outcome)
-
-  override protected def sendAsyncSignedInternal(
-      signedSubmission: SignedContent[SubmissionRequest],
-      skipLsuChecks: Boolean = false,
-  )(implicit
-      traceContext: TraceContext
-  ): EitherT[FutureUnlessShutdown, CantonBaseError, Unit] =
-    sendAsyncInternal(signedSubmission.content)
+  }
 
   override def readInternal(member: Member, timestamp: Option[CantonTimestamp])(implicit
       traceContext: TraceContext

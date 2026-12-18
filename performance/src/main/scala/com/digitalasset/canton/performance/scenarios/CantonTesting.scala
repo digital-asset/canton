@@ -10,8 +10,8 @@ import com.digitalasset.canton.admin.api.client.data.{
   TrafficControlParameters,
 }
 import com.digitalasset.canton.concurrent.*
-import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeLong, PositiveInt}
+import com.digitalasset.canton.config.{CryptoConfig, ProcessingTimeout}
 import com.digitalasset.canton.console.*
 import com.digitalasset.canton.console.ConsoleEnvironment.Implicits.*
 import com.digitalasset.canton.console.ConsoleMacros.utils
@@ -49,6 +49,7 @@ object CantonTesting {
       sequencerName: String = "sequencer",
       mediatorName: String = "mediator",
       enableTrafficControl: Boolean = sys.env.contains("ENABLE_TRAFFIC_CONTROL"),
+      enableExperimentalCrypto: Boolean = sys.env.contains("ENABLE_EXPERIMENTAL_CRYPTO"),
   )(implicit
       consoleEnvironment: ConsoleEnvironment
   ): Unit = {
@@ -78,8 +79,12 @@ object CantonTesting {
           Seq(mediator),
           Seq(sequencer),
           PositiveInt.one,
-          staticSynchronizerParameters =
-            StaticSynchronizerParameters.defaults(ProtocolVersion.forSynchronizer),
+          staticSynchronizerParameters = StaticSynchronizerParameters.defaults(
+            CryptoConfig(
+              enableExperimental = enableExperimentalCrypto
+            ),
+            ProtocolVersion.forSynchronizer,
+          ),
           mediatorThreshold = PositiveInt.one,
         )
         .discard

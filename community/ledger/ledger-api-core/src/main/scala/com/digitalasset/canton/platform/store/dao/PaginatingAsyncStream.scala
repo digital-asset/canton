@@ -86,7 +86,7 @@ private[platform] class PaginatingAsyncStream(
       descending = descendingOrder,
     )
     val initialState = IdPaginationState(
-      fromIdInclusive = initialFromTo.eventSeqIdRange.startInclusive,
+      fromIdInclusive = initialFromTo.fromInclusive,
       pageSize = idPageSizing.minPageSize,
       last = false,
     )
@@ -165,8 +165,8 @@ private[platform] class PaginatingAsyncStream(
       c =>
         Utils.wrapDbQuery(fetchPageDbQuery.fetchPageBounds(c)) { result =>
           val limit = paginationInput.limit
-          val from = paginationInput.fromTo.eventSeqIdRange.startInclusive
-          val to = result.map(_.fromTo.eventSeqIdRange.endInclusive)
+          val from = paginationInput.fromTo.fromInclusive
+          val to = result.map(_.fromTo.toInclusive)
           s"ID query [$idStreamName] for next ID page bounds returned: limit:$limit from:$from to:$to"
         }(implicitly)(paginationInput)
 
@@ -185,7 +185,7 @@ private[platform] class PaginatingAsyncStream(
       descending = descendingOrder,
     )
     val initialState = IdPaginationState(
-      fromIdInclusive = initialFromTo.eventSeqIdRange.startInclusive,
+      fromIdInclusive = initialFromTo.fromInclusive,
       pageSize = idPageSizing.minPageSize,
       last = false,
     )
@@ -205,7 +205,7 @@ private[platform] class PaginatingAsyncStream(
             _.map(pageBounds =>
               IdPaginationState(
                 fromIdInclusive = nextFromInclusive(
-                  pageBounds.fromTo.eventSeqIdRange.endInclusive,
+                  pageBounds.fromTo.toInclusive,
                   descendingOrder,
                 ),
                 pageSize = Math.min(state.pageSize * 4, idPageSizing.maxPageSize),
@@ -237,10 +237,9 @@ object PaginatingAsyncStream {
     * descending.
     *
     * @param eventSeqIdRange
-    *   the event sequential id range to stream, oriented in the direction of traversal:
-    *   `startInclusive` is always the first id to read and `endInclusive` the last. For an
-    *   ascending stream `startInclusive <= endInclusive`; for a descending stream the range is
-    *   flipped, so `startInclusive >= endInclusive`.
+    *   the event sequential id range to stream, always ascending regardless of the traversal
+    *   direction. Use [[PaginationFromTo.fromInclusive]] and [[PaginationFromTo.toInclusive]] for
+    *   the direction-aware bounds.
     * @param descending
     *   whether the stream is traversed from the highest to the lowest event sequential id.
     */
@@ -249,33 +248,33 @@ object PaginatingAsyncStream {
       descending: Boolean,
   ) {
 
+    /** The first id to read in the traversal direction. */
+    def fromInclusive: Long =
+      if (descending) eventSeqIdRange.endInclusive else eventSeqIdRange.startInclusive
+
+    /** The last id to read in the traversal direction. */
+    def toInclusive: Long =
+      if (descending) eventSeqIdRange.startInclusive else eventSeqIdRange.endInclusive
+
     def withStartInclusive(id: Long): PaginationFromTo =
-      copy(eventSeqIdRange = eventSeqIdRange.copy(startInclusive = id))
+      copy(eventSeqIdRange =
+        if (descending) eventSeqIdRange.copy(endInclusive = id)
+        else eventSeqIdRange.copy(startInclusive = id)
+      )
 
     def withEndInclusive(id: Long): PaginationFromTo =
-      copy(eventSeqIdRange = eventSeqIdRange.copy(endInclusive = id))
+      copy(eventSeqIdRange =
+        if (descending) eventSeqIdRange.copy(startInclusive = id)
+        else eventSeqIdRange.copy(endInclusive = id)
+      )
   }
 
   object PaginationFromTo {
-    def ascending(
-        eventSeqIdRange: EventSeqIdRange
-    ): PaginationFromTo = {
-      assert(eventSeqIdRange.startInclusive <= eventSeqIdRange.endInclusive)
-      PaginationFromTo(
-        eventSeqIdRange = eventSeqIdRange,
-        descending = false,
-      )
-    }
+    def ascending(eventSeqIdRange: EventSeqIdRange): PaginationFromTo =
+      PaginationFromTo(eventSeqIdRange = eventSeqIdRange, descending = false)
 
-    def descending(
-        eventSeqIdRange: EventSeqIdRange
-    ): PaginationFromTo = {
-      assert(eventSeqIdRange.startInclusive <= eventSeqIdRange.endInclusive)
-      PaginationFromTo(
-        eventSeqIdRange.flipped,
-        descending = true,
-      )
-    }
+    def descending(eventSeqIdRange: EventSeqIdRange): PaginationFromTo =
+      PaginationFromTo(eventSeqIdRange = eventSeqIdRange, descending = true)
 
     def of(
         eventSeqIdRange: EventSeqIdRange,

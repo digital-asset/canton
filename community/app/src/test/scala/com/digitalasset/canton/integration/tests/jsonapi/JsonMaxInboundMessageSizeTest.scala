@@ -26,6 +26,7 @@ import io.circe.syntax.*
 import monocle.macros.syntax.lens.*
 import org.apache.pekko.http.scaladsl.model.*
 import org.apache.pekko.http.scaladsl.model.ws.{BinaryMessage, Message, TextMessage}
+import org.apache.pekko.stream.StreamTcpException
 import org.apache.pekko.stream.scaladsl.{Keep, Sink, Source}
 import org.apache.pekko.util.ByteString
 import org.scalatest.Assertion
@@ -113,7 +114,7 @@ class JsonMaxInboundMessageSizeTest
                     filtersByParty = Map.empty,
                     filtersForAnyParty = Some(Filters(Nil)),
                     verbose = false,
-                    filtersByContractId = Nil,
+                    filtersByContractId = None,
                   )
                 ),
                 transactionShape = TRANSACTION_SHAPE_ACS_DELTA,
@@ -180,6 +181,24 @@ class JsonMaxInboundMessageSizeTest
       )
     ).flatMap(resp => getResponseDataString(resp, debug = true).map(body => (resp.status, body)))
 
+  /** [[postJsonHeadersOnly]] for a request above the limit, retried on a new connection when the
+    * connection is reset.
+    *
+    * pekko-http answers 413 when reading the body fails, but that failure also makes it abort the
+    * connection (TCP reset) after `stream-cancellation-delay` (100 ms). On a loaded CI runner the
+    * abort can come before the 413 is written, and the client gets a connection reset instead.
+    */
+  private def postOversizedJsonHeadersOnly(
+      uri: Uri,
+      declaredSize: Int,
+      attemptsLeft: Int = 5,
+  ): Future[(StatusCode, String)] =
+    postJsonHeadersOnly(uri, declaredSize).recoverWith {
+      case e: StreamTcpException if attemptsLeft > 1 && e.getMessage.contains("Connection reset") =>
+        logger.info(s"Connection reset before the 413 was received, retrying: ${e.getMessage}")
+        postOversizedJsonHeadersOnly(uri, declaredSize, attemptsLeft - 1)
+    }
+
   /** Posts an oversized body (expecting 413 naming `limit`) and a body of `withinLimitPadding`
     * bytes (expecting any status other than 413) to the JSON API of the selected participant.
     */
@@ -195,7 +214,7 @@ class JsonMaxInboundMessageSizeTest
 
     (for {
       http <- adHocHttp(participant)
-      (rejectedStatus, rejectedBody) <- postJsonHeadersOnly(
+      (rejectedStatus, rejectedBody) <- postOversizedJsonHeadersOnly(
         http.uri withPath submitPath,
         oversizedBytes,
       )

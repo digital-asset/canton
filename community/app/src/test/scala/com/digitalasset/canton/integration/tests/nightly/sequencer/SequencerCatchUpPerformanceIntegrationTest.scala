@@ -375,6 +375,9 @@ class SequencerCatchUpPerformanceIntegrationTest
             .replace(false)
         )
       )
+      // The nightly job enables expensive checks (CANTON_ENABLE_EXPENSIVE_CHECKS), which would skew the measurements
+      .addConfigTransform(ConfigTransforms.toggleCantonAcsConsistencyChecks(enable = false))
+      .addConfigTransform(ConfigTransforms.toggleTopologyStateConsistencyChecks(enable = false))
       .addConfigTransform(streamInstrumentationConfigTransform)
       .addConfigTransform(
         if (exposeHttpMetrics && !useExternalSequencerProcess) metricsConfigTransform

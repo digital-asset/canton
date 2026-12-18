@@ -555,7 +555,10 @@ class PartiesAllocator(
               throw new RuntimeException(s"Unable to create party id for $partyName: $err")
             )
       }
-      hostingParticipantIds = hostingParticipants.map { case (id, _) => id }
+      // don't include the owning participant, because it will propose the PTP mapping separately
+      hostingParticipantIds = hostingParticipants
+        .map { case (id, _) => id }
+        .filterNot(_ == owningParticipantId)
       hostingParticipantsReferences = hostingParticipantIds.map(getParticipantReference)
 
       // Extract the authorization from the owning participant in its own specific future,

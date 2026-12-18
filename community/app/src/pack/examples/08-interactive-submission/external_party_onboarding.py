@@ -4,9 +4,6 @@
 import time
 
 import grpc
-from cryptography.hazmat.primitives.asymmetric.ec import EllipticCurvePrivateKey
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.hazmat.primitives import serialization
 from grpc import Channel
 
 from com.daml.ledger.api.v2.admin import (
@@ -19,8 +16,12 @@ from com.digitalasset.canton.crypto.v30 import crypto_pb2
 from com.daml.ledger.api.v2 import crypto_pb2 as ledger_api_crypto_pb2
 from interactive_topology_util import (
     DEFAULT_PROTOCOL_VERSION,
-    compute_fingerprint,
+    DEFAULT_SIGNING_SPEC,
+    SigningPrivateKey,
+    SigningSpec,
+    compute_public_key_fingerprint,
     compute_sha256_canton_hash,
+    public_key_to_der,
     get_topology_version_number,
     serialize_topology_transaction,
     sign_hash,
@@ -59,7 +60,8 @@ def onboard_external_party(
     channel: Channel,
     *,
     protocol_version: str = DEFAULT_PROTOCOL_VERSION,
-) -> (EllipticCurvePrivateKey, str):
+    signing_spec: SigningSpec = DEFAULT_SIGNING_SPEC,
+) -> tuple[SigningPrivateKey, str]:
     """
     Onboard a new external party.
     Generates an in-memory signing key pair to authenticate the external party.
@@ -71,10 +73,11 @@ def onboard_external_party(
         synchronizer_id (str): ID of the synchronizer on which the party will be registered.
         channel (grpc.Channel): gRPC channel to one of the confirming participants Admin API.
         protocol_version (str): The protocol version of the synchronizer that the transaction is for, "36" or "37". Defaults to "36".
+        signing_spec (SigningSpec): Key spec of the key pair created for the party, and signing algorithm to sign with.
 
     Returns:
         tuple: A tuple containing:
-            - EllipticCurvePrivateKey: Private key created for the party.
+            - Private key created for the party, to sign with using sign_hash.
             - str: Fingerprint of the public key created for the party.
     """
     print(f"Onboarding {party_name}")
@@ -85,32 +88,26 @@ def onboard_external_party(
 
     # For the sake of simplicity in the demo, we use a single signing key pair for the party namespace (used to manage the party itself on the network),
     # and for the signing of transactions via the interactive submission service. We however recommend to use different keys in real world deployment for better security.
-    private_key = ec.generate_private_key(curve=ec.SECP256R1())
-    public_key = private_key.public_key()
+    private_key = signing_spec.generate_key()
 
     # Extract the public key in the DER format
-    public_key_bytes: bytes = public_key.public_bytes(
-        encoding=serialization.Encoding.DER,
-        format=serialization.PublicFormat.SubjectPublicKeyInfo,
-    )
+    public_key_bytes: bytes = public_key_to_der(private_key)
     # Wrap the public key in a Canton protobuf message
     signing_public_key = crypto_pb2.SigningPublicKey(
         # Must match the format to which the key was exported to above
         format=crypto_pb2.CryptoKeyFormat.CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO,
         public_key=public_key_bytes,
-        # Must match the scheme of the key
-        scheme=crypto_pb2.SigningKeyScheme.SIGNING_KEY_SCHEME_EC_DSA_P256,
+        # Must match the spec of the key
+        key_spec=signing_spec.key_spec,
         # Because we have only one key, we specify both NAMESPACE and PROTOCOL usage for it
         # When using different keys, ensure to use only the correct usage for each
         usage=[
             crypto_pb2.SigningKeyUsage.SIGNING_KEY_USAGE_NAMESPACE,
             crypto_pb2.SigningKeyUsage.SIGNING_KEY_USAGE_PROTOCOL,
         ],
-        # This field is deprecated in favor of scheme but python requires us to set it
-        key_spec=crypto_pb2.SIGNING_KEY_SPEC_EC_P256,
     )
 
-    public_key_fingerprint = compute_fingerprint(public_key_bytes)
+    public_key_fingerprint = compute_public_key_fingerprint(public_key_bytes, signing_spec)
 
     # The party id is constructed with party_name :: fingerprint
     # This must be the fingerprint of the _namespace signing key_
@@ -165,7 +162,7 @@ def onboard_external_party(
         build_serialized_transaction_and_hash(party_to_participant_mapping, protocol_version=protocol_version)
     )
 
-    signature = sign_hash(private_key, party_to_participant_transaction_hash)
+    signature = sign_hash(private_key, party_to_participant_transaction_hash, signing_spec)
 
     allocate_external_party_request = (
         party_management_service_pb2.AllocateExternalPartyRequest(
@@ -176,8 +173,8 @@ def onboard_external_party(
                         ledger_api_crypto_pb2.Signature(
                             signature=signature,
                             signed_by=public_key_fingerprint,
-                            signing_algorithm_spec=ledger_api_crypto_pb2.SIGNING_KEY_SPEC_EC_P256,
-                            format=ledger_api_crypto_pb2.CRYPTO_KEY_FORMAT_DER,
+                            signing_algorithm_spec=signing_spec.algorithm_spec,
+                            format=signing_spec.signature_format,
                         )
                     ],
                 )

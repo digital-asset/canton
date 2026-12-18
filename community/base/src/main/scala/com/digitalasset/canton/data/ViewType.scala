@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.data
 
+import cats.Eq
 import com.digitalasset.canton.ProtoDeserializationError.{FieldNotSet, ValueConversionError}
 import com.digitalasset.canton.data.ViewType.{AssignmentViewType, UnassignmentViewType}
 import com.digitalasset.canton.logging.pretty.{
@@ -41,6 +42,7 @@ sealed trait ViewType extends Product with Serializable with PrettyPrintingFromC
 trait ViewTypeTest extends ViewType
 
 object ViewType extends PrettyPrintingCompanion[ViewType] {
+  implicit val eqViewType: Eq[ViewType] = Eq.fromUniversalEquals
 
   override protected val pretty: Pretty[ViewType] = prettyOfObject[ViewType]
 

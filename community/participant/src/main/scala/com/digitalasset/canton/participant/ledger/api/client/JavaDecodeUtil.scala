@@ -3,6 +3,8 @@
 
 package com.digitalasset.canton.participant.ledger.api.client
 
+import cats.Eq
+import cats.syntax.eq.*
 import com.daml.ledger.javaapi.data.codegen.{
   Contract,
   ContractCompanion,
@@ -31,6 +33,8 @@ import scala.jdk.CollectionConverters.*
   */
 object JavaDecodeUtil {
 
+  private implicit val eqJavaIdentifier: Eq[Identifier] = Eq.fromUniversalEquals
+
   private def matchesTemplate(
       gotId: Identifier,
       gotPackageName: String,
@@ -38,7 +42,7 @@ object JavaDecodeUtil {
   ): Boolean = {
     val pkgNameRef = Ref.PackageRef.Name(Ref.PackageName.assertFromString(gotPackageName))
     val gotIdPkgName = new Identifier(pkgNameRef.toString, gotId.getModuleName, gotId.getEntityName)
-    gotIdPkgName == wantId
+    gotIdPkgName === wantId
   }
 
   def decodeCreated[TC](

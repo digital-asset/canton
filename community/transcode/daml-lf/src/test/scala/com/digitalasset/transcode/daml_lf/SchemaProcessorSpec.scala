@@ -6,35 +6,44 @@ package com.digitalasset.transcode.daml_lf
 import com.digitalasset.transcode.conformance.RoundtripId
 import com.digitalasset.transcode.conformance.data.All
 import com.digitalasset.transcode.schema.*
-import zio.test.*
 
 import scala.language.implicitConversions
 
-object SchemaProcessorSpec extends SchemaProcessorSpecDefault:
-  override def spec = suite("SchemaProcessorSpec")(
-    suite("Roundtrip")(
+class SchemaProcessorSpec extends SchemaProcessorSpecDefault:
+  "SchemaProcessorSpec" - {
+    "Roundtrip" - {
       All.cases
         .map((name, descriptor, _) => (name, descriptor))
         .distinct
-        .map((name, descriptor) =>
-          test(name) {
+        .foreach((name, descriptor) =>
+          name in {
             val arg = getSchema.choiceArgument(RoundtripId, ChoiceName(name))
             val Descriptor.Record.Ctor(_, _, List((_, payloadDescriptor))) = arg: @unchecked
             val resultDescriptor = getSchema.choiceResult(RoundtripId, ChoiceName(name))
-            TestResult.allSuccesses(
-              assert(payloadDescriptor)(equalTo(resultDescriptor)),
-              assert(descriptor)(equalTo(payloadDescriptor)),
-              assert(descriptor)(equalTo(resultDescriptor)),
+            assertSameDescriptor(
+              "choice argument vs. choice result",
+              payloadDescriptor,
+              expected = resultDescriptor,
+            )
+            assertSameDescriptor(
+              "conformance data vs. choice argument",
+              descriptor,
+              expected = payloadDescriptor,
+            )
+            assertSameDescriptor(
+              "conformance data vs. choice result",
+              descriptor,
+              expected = resultDescriptor,
             )
           }
         )
-    ),
-    test("pickling round trip") {
+    }
+    "pickling round trip" in {
       val pickledSchema = Schema.serialize(getSchema)
       val unpickledSchema = Schema.deserialize(pickledSchema)
-      assertTrue(unpickledSchema == getSchema)
-    },
-    suite("Other")(
+      unpickledSchema shouldBe getSchema
+    }
+    "Other" - {
       testSchema(
         "Other.InterfacesImpl",
         template(
@@ -52,7 +61,7 @@ object SchemaProcessorSpec extends SchemaProcessorSpecDefault:
             )
           ),
         ),
-      ),
+      )
       testSchema(
         "Other.ChoiceAsDatatype",
         template(
@@ -64,6 +73,6 @@ object SchemaProcessorSpec extends SchemaProcessorSpecDefault:
               Descriptor.record(),
             ),
         ),
-      ),
-    ),
-  )
+      )
+    }
+  }

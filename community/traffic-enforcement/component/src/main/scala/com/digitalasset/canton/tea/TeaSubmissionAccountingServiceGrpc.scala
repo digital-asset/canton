@@ -3,20 +3,22 @@
 
 package com.digitalasset.canton.tea
 
-import cats.data.EitherT
-import cats.syntax.either.*
 import com.digitalasset.canton.ledger.api.grpc.GrpcApiService
-import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
-import com.digitalasset.canton.networking.grpc.CantonGrpcUtil.*
+import com.digitalasset.canton.logging.NamedLoggerFactory
 import com.digitalasset.canton.tea.v1.SubmissionAccountingServiceGrpc.SubmissionAccountingService
 import com.digitalasset.canton.tea.v1.{
+  CheckEstimatedCostRequest,
+  CheckEstimatedCostResponse,
+  CreateRoutingBudgetRequest,
+  CreateRoutingBudgetResponse,
   RegisterSubmissionRequest,
   RegisterSubmissionResponse,
+  ReleaseRoutingBudgetRequest,
+  ReleaseRoutingBudgetResponse,
   ReleaseSubmissionRequest,
   ReleaseSubmissionResponse,
   SubmissionAccountingServiceGrpc,
 }
-import com.digitalasset.canton.tracing.{TraceContext, TraceContextGrpc}
 import io.grpc.ServerServiceDefinition
 
 import scala.concurrent.{ExecutionContext, Future}
@@ -30,29 +32,32 @@ class TeaSubmissionAccountingServiceGrpc(
 )(implicit executionContext: ExecutionContext)
     extends SubmissionAccountingService
     with GrpcApiService
-    with NamedLogging {
+    with TeaGrpcService {
 
   override def registerSubmission(
       request: RegisterSubmissionRequest
-  ): Future[RegisterSubmissionResponse] = {
-    implicit val traceContext: TraceContext = TraceContextGrpc.fromGrpcContext
-    EitherT(
-      service
-        .registerSubmission(request)
-        .map(_.leftMap(_.asGrpcError))
-    ).asGrpcResponse
-  }
+  ): Future[RegisterSubmissionResponse] =
+    toGrpcResponse(service.registerSubmission(request)(_))
 
   override def releaseSubmission(
       request: ReleaseSubmissionRequest
-  ): Future[ReleaseSubmissionResponse] = {
-    implicit val traceContext: TraceContext = TraceContextGrpc.fromGrpcContext
-    EitherT(
-      service
-        .releaseSubmission(request)
-        .map(_.leftMap(_.asGrpcError))
-    ).asGrpcResponse
-  }
+  ): Future[ReleaseSubmissionResponse] =
+    toGrpcResponse(service.releaseSubmission(request)(_))
+
+  override def checkEstimatedCost(
+      request: CheckEstimatedCostRequest
+  ): Future[CheckEstimatedCostResponse] =
+    toGrpcResponse(service.checkEstimatedCost(request)(_))
+
+  override def createRoutingBudget(
+      request: CreateRoutingBudgetRequest
+  ): Future[CreateRoutingBudgetResponse] =
+    toGrpcResponse(service.createRoutingBudget(request)(_))
+
+  override def releaseRoutingBudget(
+      request: ReleaseRoutingBudgetRequest
+  ): Future[ReleaseRoutingBudgetResponse] =
+    toGrpcResponse(service.releaseRoutingBudget(request)(_))
 
   override def bindService(): ServerServiceDefinition =
     SubmissionAccountingServiceGrpc.bindService(this, executionContext)

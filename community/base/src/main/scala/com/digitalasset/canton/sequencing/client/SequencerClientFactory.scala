@@ -4,6 +4,8 @@
 package com.digitalasset.canton.sequencing.client
 
 import cats.data.EitherT
+import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.traverse.*
 import com.daml.grpc.adapter.ExecutionSequencerFactory
 import com.digitalasset.canton.concurrent.FutureSupervisor
@@ -165,6 +167,11 @@ object SequencerClientFactory {
                   )
                 )
             )
+            requestTimestamp <- EitherT.fromEither[FutureUnlessShutdown](
+              ts.safeImmediateSuccessor.leftMap[CreateError](err =>
+                NonRetryableError(s"Cannot request the traffic state after $ts: $err")
+              )
+            )
             result <- BftSender
               .makeRequest(
                 s"Retrieving traffic state from synchronizer for $member at $ts",
@@ -181,7 +188,7 @@ object SequencerClientFactory {
                   // if it gets disconnected just after reading one.
                   GetTrafficStateForMemberRequest(
                     member,
-                    ts.immediateSuccessor,
+                    requestTimestamp,
                     synchronizerParameters.protocolVersion,
                   ),
                   timeout = processingTimeout.network.duration,
@@ -259,7 +266,7 @@ object SequencerClientFactory {
           // timestamp to use in the query.
           isFirstConnection = latestSequencedTimestampO.isEmpty && synchronizerPredecessor.isEmpty
           firstConnectionTimestamp <-
-            if (isFirstConnection && trafficControlEnabled && member.code != MediatorId.Code)
+            if (isFirstConnection && trafficControlEnabled && member.code =!= MediatorId.Code)
               EitherT.right(getApproximateSequencingTime.map(Some(_)))
             else
               EitherT.pure[FutureUnlessShutdown, CreateError](None)
@@ -274,7 +281,7 @@ object SequencerClientFactory {
             This also prevent them from connecting to the sequencer during LSU before upgrade time, which
             is needed for the test sequencing messages.
              */
-            .filter(_ => member.code != MediatorId.Code)
+            .filter(_ => member.code =!= MediatorId.Code)
 
           _ = logger.info(
             s"Initializing traffic state at timestamp: $trafficInitTimestampO"

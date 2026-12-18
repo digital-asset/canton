@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.store.db
 
+import cats.syntax.eq.*
 import cats.syntax.traverse.*
 import cats.{Eval, Monad}
 import com.daml.nameof.NameOf
@@ -179,7 +180,7 @@ class DbAcsCommitmentStore(
         val ParticipantCommitmentData(counterParticipant, period, commitment) = item
         // Underreporting of the affected rows should not matter here as the query is idempotent and updates the row even if the same values had been there before
         ErrorUtil.requireState(
-          rowCount != 0,
+          rowCount =!= 0,
           s"Commitment for synchronizer $indexedSynchronizer, counterparticipant $counterParticipant and period $period already computed with a different value; refusing to insert $commitment",
         )
       }

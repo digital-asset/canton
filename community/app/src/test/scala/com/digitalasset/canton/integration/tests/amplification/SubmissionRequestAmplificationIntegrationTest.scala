@@ -334,8 +334,18 @@ abstract class SubmissionRequestAmplificationIntegrationTest
         (LogEntryOptionality.OptionalMany, _.shouldBeCantonErrorCode(errorCode)),
       )
 
+      // This used to be `>= 9` but was changed to `>= 7`, because the count is racy.
+      // A ping sends 9 submission requests to sequencer1 if all of them are amplified:
+      // 5 from the participants (ping request, participant1 response, pong request, and the
+      // responses of participant1 and participant2) and 4 mediator verdicts (2 mediators x 2 transactions).
+      // The participant submissions are always amplified, as each has a unique message id.
+      // The two mediators send the same aggregated verdict, though. The second one can get
+      // `GrpcRequestRefusedAlreadyExists` from the sequencer it tries first (e.g. sequencer2) and then
+      // gives up without amplifying, so its submission never reaches sequencer1 and the policy.
+      // This can happen for either mediator in either transaction, hence at most 2 submissions
+      // can be missing from the 9.
       eventually() {
-        policyAppliedCount.get() should be >= 9
+        policyAppliedCount.get() should be >= 7
       }
 
       sequencer.resetPolicy()
@@ -708,7 +718,7 @@ object SubmissionRequestAmplificationIntegrationTest {
   )
 }
 
-class SubmissionRequestAmplificationReferenceIntegrationTestPostgres
+class SubmissionRequestAmplificationIntegrationTestPostgres
     extends SubmissionRequestAmplificationIntegrationTest {
 
   registerPlugin(new UsePostgres(loggerFactory))

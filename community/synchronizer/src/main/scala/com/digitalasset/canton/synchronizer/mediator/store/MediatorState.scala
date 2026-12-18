@@ -4,6 +4,7 @@
 package com.digitalasset.canton.synchronizer.mediator.store
 
 import cats.data.OptionT
+import cats.syntax.eq.*
 import cats.syntax.functor.*
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
@@ -82,7 +83,7 @@ private[mediator] class MediatorState(
   )(implicit traceContext: TraceContext): Unit = {
     val requestId = responseAggregation.requestId
     ErrorUtil.requireState(
-      pendingRequests.putIfAbsent(requestId, responseAggregation) eq null,
+      Option(pendingRequests.putIfAbsent(requestId, responseAggregation)).isEmpty,
       s"Unexpected pre-existing request for $requestId",
     )
 
@@ -139,7 +140,7 @@ private[mediator] class MediatorState(
       callerCloseContext: CloseContext,
   ): FutureUnlessShutdown[Boolean] = {
     ErrorUtil.requireArgument(
-      oldValue.requestId == newValue.requestId,
+      oldValue.requestId === newValue.requestId,
       s"RequestId ${oldValue.requestId} cannot be replaced with ${newValue.requestId}",
     )
     ErrorUtil.requireArgument(!oldValue.isFinalized, s"Already finalized ${oldValue.requestId}")
@@ -159,7 +160,7 @@ private[mediator] class MediatorState(
         }
       )
       _ <-
-        if (currentValue.version == oldValue.version) OptionT.some[FutureUnlessShutdown](())
+        if (currentValue.version === oldValue.version) OptionT.some[FutureUnlessShutdown](())
         else {
           MediatorError.InternalError
             .Reject(
@@ -218,7 +219,7 @@ private[mediator] class MediatorState(
       callerCloseContext: CloseContext,
   ): FutureUnlessShutdown[Option[CantonTimestamp]] = for {
     ts <- finalizedResponseStore.findPruningTimestamp(skip.value)
-    _ = if (skip.value == 0) MetricsHelper.updateAgeInHoursGauge(clock, metrics.maxEventAge, ts)
+    _ = if (skip.value === 0) MetricsHelper.updateAgeInHoursGauge(clock, metrics.maxEventAge, ts)
   } yield ts
 
   /** Report the max-event-age metric based on the oldest response timestamp and the current clock

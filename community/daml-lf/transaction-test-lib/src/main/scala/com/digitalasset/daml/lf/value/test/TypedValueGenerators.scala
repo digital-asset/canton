@@ -295,7 +295,7 @@ object TypedValueGenerators {
         )
         override def injshrink =
           Shrink { ev =>
-            (if (!(values.headOption contains ev)) values.headOption.toStream
+            (if (!(values.headOption contains ev)) values.headOption.toList.toStream
              else Stream.empty): @annotation.nowarn("cat=deprecation")
           }
       }

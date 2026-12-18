@@ -6,7 +6,7 @@ package com.digitalasset.canton.synchronizer.sequencing.sequencer
 import com.digitalasset.canton.concurrent.FutureSupervisor
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.config.{CachingConfigs, DefaultProcessingTimeouts, TopologyConfig}
-import com.digitalasset.canton.crypto.*
+import com.digitalasset.canton.crypto.{TestSignatures, *}
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.lifecycle.{CloseContext, FutureUnlessShutdown}
@@ -389,7 +389,7 @@ class SequencerStateManagerTest
         newTimestamp(),
         SignedContent(
           AcknowledgeRequest(member, timestamp, testedProtocolVersion),
-          Signature.noSignature,
+          TestSignatures.noSignature,
           None,
           testedProtocolVersion,
         ),

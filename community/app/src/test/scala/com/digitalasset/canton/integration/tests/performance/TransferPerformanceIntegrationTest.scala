@@ -142,6 +142,7 @@ object TransferPerformanceIntegrationTest {
         .replace(NonNegativeDuration.tryFromDuration(1.minute))
         .focus(_.parameters.enableAdditionalConsistencyChecks)
         .replace(false),
+      ConfigTransforms.toggleCantonAcsConsistencyChecks(false),
       ConfigTransforms.enableMultiSynchronizerTopologyFeatureFlag,
     )
 

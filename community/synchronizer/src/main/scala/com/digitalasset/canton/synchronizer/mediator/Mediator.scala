@@ -6,6 +6,7 @@ package com.digitalasset.canton.synchronizer.mediator
 import cats.data.EitherT
 import cats.implicits.toFoldableOps
 import cats.syntax.bifunctor.*
+import cats.syntax.eq.*
 import cats.syntax.functorFilter.*
 import com.digitalasset.canton.concurrent.FutureSupervisor
 import com.digitalasset.canton.config.ProcessingTimeout
@@ -54,7 +55,13 @@ import com.digitalasset.canton.topology.{
 import com.digitalasset.canton.tracing.{TraceContext, Traced}
 import com.digitalasset.canton.util.EitherUtil.RichEither
 import com.digitalasset.canton.util.ShowUtil.*
-import com.digitalasset.canton.util.{EitherTUtil, FutureUnlessShutdownUtil, FutureUtil, MonadUtil}
+import com.digitalasset.canton.util.{
+  EitherTUtil,
+  ErrorUtil,
+  FutureUnlessShutdownUtil,
+  FutureUtil,
+  MonadUtil,
+}
 import com.digitalasset.canton.version.ProtocolVersion
 import com.digitalasset.nonempty.NonEmpty
 import com.google.common.annotations.VisibleForTesting
@@ -218,7 +225,11 @@ private[mediator] class Mediator(
     for {
       preheadO <- sequencerCounterTrackerStore.preheadSequencerCounter
       _ = preheadO.map(_.timestamp).foreach(cleanPreheadTimestamp.set)
-      nextTs = preheadO.fold(CantonTimestamp.MinValue)(_.timestamp.immediateSuccessor)
+      nextTs <- preheadO.fold(FutureUnlessShutdown.pure(CantonTimestamp.MinValue))(prehead =>
+        ErrorUtil.invalidStateOnLeftAsyncShutdown(prehead.timestamp.safeImmediateSuccessor)(
+          "Cannot determine the time after the prehead"
+        )
+      )
       _ <- state.deduplicationStore.initialize(nextTs)
       _ <-
         sequencerClient.subscribeTracking(
@@ -248,7 +259,7 @@ private[mediator] class Mediator(
     )
 
     // We only need to run this if the prehead was in fact updated to a newer timestamp
-    if (newCleanPreheadTimestamp == newPrehead.timestamp) {
+    if (newCleanPreheadTimestamp === newPrehead.timestamp) {
       // Advance the in-memory watermark and unblock any inspection service streams waiting on it.
       recordOrderTimeAwaiter.notifyAwaitedFutures(newPrehead.timestamp)
       FutureUtil.doNotAwait(
@@ -449,6 +460,7 @@ private[mediator] class Mediator(
           processor,
           sequencerClient,
           topologyClient,
+          sequencedEventStore,
           sequencerCounterTrackerStore,
           recordOrderTimeAwaiter,
           state,
@@ -501,7 +513,10 @@ private[mediator] object Mediator {
       cleanTs: CantonTimestamp,
   ): CantonTimestamp = {
     lazy val timeout = synchronizerParameters.parameters.confirmationResponseTimeout
-    lazy val cappedSafePruningTs = synchronizerParameters.validFrom.max(cleanTs - timeout)
+    // `validFrom` is the lower cap also when `cleanTs - timeout` lies before the timestamp range
+    lazy val cappedSafePruningTs = cleanTs
+      .safeSubtract(timeout)
+      .fold(_ => synchronizerParameters.validFrom, synchronizerParameters.validFrom.max)
 
     if (cleanTs <= synchronizerParameters.validFrom) // If these parameters apply only to the future
       cleanTs
@@ -512,7 +527,8 @@ private[mediator] object Mediator {
           // cleanTs falls within the validity period of the synchronizer parameters
           if (cleanTs <= validUntil) cappedSafePruningTs
           // requests governed by the synchronizer parameters have all been processed completely
-          else if (validUntil + timeout <= cleanTs) cleanTs
+          // (a bound beyond the timestamp range is never reached)
+          else if (validUntil.safeAdd(timeout).exists(_ <= cleanTs)) cleanTs
           // some pending requests governed by the synchronizer parameters could still time out
           else cappedSafePruningTs
       }

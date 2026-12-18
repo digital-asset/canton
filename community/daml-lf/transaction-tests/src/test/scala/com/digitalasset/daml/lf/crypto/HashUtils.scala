@@ -3,9 +3,9 @@
 
 package com.digitalasset.daml.lf
 
-import com.daml.crypto.MessageDigestPrototype
 import com.digitalasset.daml.lf.crypto.Hash
 import com.digitalasset.daml.lf.crypto.HashUtils.HashTracer.StringHashTracer
+import com.digitalasset.daml.lf.data.support.crypto.MessageDigestPrototype
 import org.scalatest.matchers.should.Matchers
 
 trait HashUtils { this: Matchers =>

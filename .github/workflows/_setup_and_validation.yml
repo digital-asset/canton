@@ -61,7 +61,8 @@ jobs:
           # from code into docs count as a code deletion; a git error also selects full CI.
           if git diff-tree --quiet -r --no-renames "$base" HEAD -- \
             ':!UNRELEASED.md' ':!CONTRIBUTING.md' ':!release-notes/*.md' \
-            ':!contributing/*.md' ':!contributing/*.png'; then
+            ':!contributing/*.md' ':!contributing/*.png' ':!release/*.md' \
+            ':!.claude/skills/*.md'; then
             docs_only=true
           else
             docs_only=false
@@ -96,7 +97,7 @@ jobs:
       - name: Run yamllint
         uses: ./.github/actions/nix/nix_run
         with:
-          command: yamllint -c .yamllint .github/
+          command: yamllint --strict -c .yamllint .github/
       - name: Check canton_build_required_gate covers every job
         uses: ./.github/actions/nix/nix_run
         with:
@@ -112,6 +113,10 @@ jobs:
         uses: ./.github/actions/nix/nix_run
         with:
           command: python3 scripts/ci/check_canton_nightly_dispatch_filter.py
+      - name: Check manual workflows report their result on the PR
+        uses: ./.github/actions/nix/nix_run
+        with:
+          command: python3 scripts/ci/check_manual_workflows_report_status.py
       - name: Check scripts/ci for silently-swallowed failures
         uses: ./.github/actions/nix/nix_run
         with:

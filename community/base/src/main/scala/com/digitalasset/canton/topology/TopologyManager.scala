@@ -5,6 +5,7 @@ package com.digitalasset.canton.topology
 
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.foldable.*
 import cats.syntax.parallel.*
 import com.digitalasset.canton.concurrent.FutureSupervisor
@@ -401,7 +402,7 @@ abstract class TopologyManager[+StoreID <: TopologyStoreId, +CryptoType <: BaseC
     observers.updateAndGet(_ :+ observer).discard
 
   def removeObserver(observer: TopologyManagerObserver): Unit =
-    observers.updateAndGet(_.filterNot(_ == observer)).discard
+    observers.updateAndGet(_.filterNot(_ eq observer)).discard
 
   def clearObservers(): Unit = observers.set(Seq.empty)
 
@@ -438,7 +439,7 @@ abstract class TopologyManager[+StoreID <: TopologyStoreId, +CryptoType <: BaseC
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, TopologyManagerError, Unit] =
     EitherTUtil.condUnitET[FutureUnlessShutdown][TopologyManagerError](
-      numberOfHostingNodes == 0 || threshold.value <= numberOfHostingNodes || forceFlags.permits(
+      numberOfHostingNodes === 0 || threshold.value <= numberOfHostingNodes || forceFlags.permits(
         ForceFlag.AllowConfirmingThresholdCanBeMet
       ),
       TopologyManagerError.ConfirmingThresholdCannotBeReached
@@ -703,7 +704,7 @@ abstract class TopologyManager[+StoreID <: TopologyStoreId, +CryptoType <: BaseC
       case (None, Some(proposed)) =>
         // didn't find an existing transaction, therefore the proposed serial must be 1
         EitherT.cond[FutureUnlessShutdown][TopologyManagerError, PositiveInt](
-          proposed == PositiveInt.one,
+          proposed === PositiveInt.one,
           PositiveInt.one,
           TopologyManagerError.SerialMismatch
             .Failure(actual = Some(proposed), expected = Some(PositiveInt.one)),
@@ -715,7 +716,7 @@ abstract class TopologyManager[+StoreID <: TopologyStoreId, +CryptoType <: BaseC
         EitherT.rightT(existingSerial)
       case (Some((`op`, `mapping`, existingSerial, signatures)), Some(proposed)) =>
         EitherT.cond[FutureUnlessShutdown](
-          existingSerial == proposed,
+          existingSerial === proposed,
           existingSerial,
           TopologyManagerError.MappingAlreadyExists
             .Failure(mapping, signatures.map(_.authorizingLongTermKey)),
@@ -729,7 +730,7 @@ abstract class TopologyManager[+StoreID <: TopologyStoreId, +CryptoType <: BaseC
         for {
           next <- EitherT.fromEither(existingSerial.nextSerial(errorLoggingContext))
           _ <- EitherT.cond[FutureUnlessShutdown](
-            next == proposed,
+            next === proposed,
             next,
             TopologyManagerError.SerialMismatch
               .Failure(actual = Some(proposed), expected = Some(next)): TopologyManagerError,
@@ -738,7 +739,7 @@ abstract class TopologyManager[+StoreID <: TopologyStoreId, +CryptoType <: BaseC
     }
   }
 
-  private def signTransaction[Op <: TopologyChangeOp, M <: TopologyMapping](
+  def signTransaction[Op <: TopologyChangeOp, M <: TopologyMapping](
       transaction: TopologyTransaction[Op, M],
       signingKeys: Seq[Fingerprint],
       namespacesToSignFor: Seq[Namespace],
@@ -1079,7 +1080,7 @@ abstract class TopologyManager[+StoreID <: TopologyStoreId, +CryptoType <: BaseC
       )
 
     case upgradeAnnouncement: LsuAnnouncement =>
-      if (transaction.operation == TopologyChangeOp.Replace)
+      if (transaction.operation === TopologyChangeOp.Replace)
         checkLsuAnnouncementIsNotDangerous(upgradeAnnouncement)
       else EitherT.pure(())
 
@@ -1094,7 +1095,7 @@ abstract class TopologyManager[+StoreID <: TopologyStoreId, +CryptoType <: BaseC
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, TopologyManagerError, Unit] =
     EitherTUtil.condUnitET(
-      member.uid == nodeId || forceChanges.permits(ForceFlag.AlienMember),
+      member.uid === nodeId || forceChanges.permits(ForceFlag.AlienMember),
       DangerousCommandRequiresForce.AlienMember(member, topologyMappingCode),
     )
 
@@ -1252,7 +1253,7 @@ abstract class TopologyManager[+StoreID <: TopologyStoreId, +CryptoType <: BaseC
             threshold,
             // Observation entries never confirm. Entries in any hosting state count: the ones
             // that are not Active yet confirm once they are.
-            nextParticipants.count(_.permission != Observation),
+            nextParticipants.count(_.permission =!= Observation),
             forceChanges: ForceFlags,
           )
         // A removal leaves no hosts, so the threshold does not matter
@@ -1278,8 +1279,8 @@ abstract class TopologyManager[+StoreID <: TopologyStoreId, +CryptoType <: BaseC
 
       }
 
-      isAlreadyPureObserver = currentHostingParticipants.forall(_.permission == Observation)
-      isBecomingPureObserver = nextParticipants.forall(_.permission == Observation)
+      isAlreadyPureObserver = currentHostingParticipants.forall(_.permission === Observation)
+      isBecomingPureObserver = nextParticipants.forall(_.permission === Observation)
       isTransitionToPureObserver = !isAlreadyPureObserver && isBecomingPureObserver
 
       _ <-
@@ -1290,7 +1291,7 @@ abstract class TopologyManager[+StoreID <: TopologyStoreId, +CryptoType <: BaseC
       _ <-
         if (
           isTransitionToPureObserver && currentHostingParticipants.exists(
-            _.participantId.uid == nodeId
+            _.participantId.uid === nodeId
           )
         ) {
           checkInsufficientParticipantPermissionForSignatoryParty(partyId, forceChanges: ForceFlags)
@@ -1360,7 +1361,7 @@ abstract class TopologyManager[+StoreID <: TopologyStoreId, +CryptoType <: BaseC
     }
 
   // A transaction that replaces a party-to-participant mapping must express the mapping's hosting
-  // states. Otherwise it changes them implicitly: a topology transaction of protocol version 36
+  // states. Otherwise, it changes them implicitly: a topology transaction of protocol version 36
   // turns a listed Nominated or Freezing participant into an Onboarding or Active one.
   private def checkHostingStatesAreExpressible(
       current: PartyToParticipant,
@@ -1381,7 +1382,7 @@ abstract class TopologyManager[+StoreID <: TopologyStoreId, +CryptoType <: BaseC
           forceChanges.permits(ForceFlag.AllowV30PartyToParticipantAfterHostingStates),
         TopologyManagerError.HostingStatesNotExpressible.Reject(
           current.partyId,
-          transactionVersion.representative,
+          transactionVersion,
           notExpressible,
         ),
       )

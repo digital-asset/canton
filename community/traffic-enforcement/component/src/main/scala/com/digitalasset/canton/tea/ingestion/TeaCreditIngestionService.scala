@@ -4,7 +4,6 @@
 package com.digitalasset.canton.tea.ingestion
 
 import cats.syntax.either.*
-import com.daml.ledger.api.v2.event.ExercisedEvent
 import com.daml.ledger.api.v2.transaction.Transaction
 import com.daml.ledger.api.v2.transaction_filter.CumulativeFilter.IdentifierFilter
 import com.daml.ledger.api.v2.transaction_filter.TransactionShape.TRANSACTION_SHAPE_LEDGER_EFFECTS
@@ -16,21 +15,26 @@ import com.daml.ledger.api.v2.transaction_filter.{
 }
 import com.daml.ledger.api.v2.update_service.GetUpdatesResponse
 import com.daml.ledger.api.v2.update_service.GetUpdatesResponse.Update
-import com.daml.ledger.api.v2.value.{Identifier, Value}
-import com.daml.ledger.javaapi.data.Value as JavaValue
+import com.daml.ledger.api.v2.value.Identifier
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.ledger.client.services.state.StateServiceClient
 import com.digitalasset.canton.ledger.client.services.updates.UpdateServiceClient
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.platform.config.TopUpConfig
-import com.digitalasset.canton.tea.AccountId
 import com.digitalasset.canton.tea.TrafficEnforcementErrors.TopUpNotCredited
-import com.digitalasset.canton.tea.daml.java.canton.api.traffic.creditv1.{
-  TrafficCreditReporter,
-  TrafficCreditReporter_PublishCredit,
+import com.digitalasset.canton.tea.credit.TrafficCreditRules.{
+  Credit,
+  CreditExercise,
+  InvalidCredit,
+  Rejection,
+  UntrustedPaymaster,
+  decode,
+  subscriptionInterfaceId,
 }
+import com.digitalasset.canton.tea.daml.java.canton.api.traffic.creditv1.TrafficCreditReporter
 import com.digitalasset.canton.tea.projection.{AccountDelta, ProjectionEvent, TrafficDelta}
+import com.digitalasset.canton.topology.PartyId
 import com.digitalasset.canton.tracing.SerializableTraceContextConverter.fromDamlProtoSafeOpt
 import com.digitalasset.canton.tracing.{TraceContext, Traced}
 import com.digitalasset.nonempty.NonEmpty
@@ -49,26 +53,24 @@ final class TeaCreditIngestionService(
     topUpConfig: TopUpConfig.DamlCredit,
     override val loggerFactory: NamedLoggerFactory,
 ) extends NamedLogging {
-  import TeaCreditIngestionService.*
 
   private val filter = CumulativeFilter(
     IdentifierFilter.InterfaceFilter(
       InterfaceFilter(
-        Some(interfaceId),
+        Some(Identifier.fromJavaProto(subscriptionInterfaceId.toProto)),
         includeInterfaceView = false,
         includeCreatedEventBlob = false,
       )
     )
   )
 
-  // Convert the paymasters to the primitive representation used in the ledger API filter
-  private val paymasters: Set[String] = topUpConfig.paymasters.forgetNE.map(_.toProtoPrimitive)
+  private val paymasters: Set[PartyId] = topUpConfig.paymasters.forgetNE
 
   private val eventFormat = EventFormat(
-    filtersByParty = paymasters.map(_ -> Filters(Seq(filter))).toMap,
+    filtersByParty = paymasters.map(_.toProtoPrimitive -> Filters(Seq(filter))).toMap,
     filtersForAnyParty = None,
     verbose = false,
-    filtersByContractId = Seq.empty,
+    filtersByContractId = None,
   )
 
   /** Offset-resume aware source factory: builds the credit delta source starting from the offset
@@ -118,16 +120,19 @@ final class TeaCreditIngestionService(
   private def decodeTransaction(
       tx: Transaction
   )(implicit traceContext: TraceContext): Option[Traced[ProjectionEvent]] = {
-    val topUps = decodeTopUps(tx, paymasters).flatMap {
-      case Right(topUp) => Some(topUp)
-      case Left(UntrustedPaymaster(message)) =>
+    def describe(nodeId: Int, err: String): String =
+      s"PublishCredit exercise at node $nodeId: $err"
+
+    val topUps = TeaCreditIngestionService.decodeTopUps(tx, paymasters).flatMap {
+      case (nodeId, Right(credit)) => Some(nodeId -> credit)
+      case (nodeId, Left(UntrustedPaymaster(message))) =>
         logger.warn(
-          s"Skipping top-up in transaction ${tx.updateId} at offset ${tx.offset}: $message"
+          s"Skipping top-up in transaction ${tx.updateId} at offset ${tx.offset}: ${describe(nodeId, message)}"
         )
         None
-      case Left(InvalidCredit(message)) =>
+      case (nodeId, Left(InvalidCredit(message))) =>
         // This prints an ERROR to the log
-        TopUpNotCredited.Reject(tx.updateId, tx.offset, message).discard
+        TopUpNotCredited.Reject(tx.updateId, tx.offset, describe(nodeId, message)).discard
         None
     }
 
@@ -142,15 +147,13 @@ final class TeaCreditIngestionService(
         ProjectionEvent.TopUps(
           offset = tx.offset,
           timestamp = timestamp,
-          deltas = nonEmptyTopUps
-            .map(topUp =>
-              topUp.nodeId ->
-                AccountDelta(
-                  account = topUp.account,
-                  delta = TrafficDelta.creditBalanceDelta(topUp.amount),
-                )
-            )
-            .toMap,
+          deltas = nonEmptyTopUps.map { case (nodeId, credit) =>
+            nodeId ->
+              AccountDelta(
+                account = credit.account,
+                delta = TrafficDelta.creditBalanceDelta(credit.amount.value),
+              )
+          }.toMap,
         )
       )
     }
@@ -165,81 +168,21 @@ object TeaCreditIngestionService {
   val DarResourceFileName: String =
     s"dar/${TrafficCreditReporter.PACKAGE_NAME}-${TrafficCreditReporter.PACKAGE_VERSION}.dar"
 
-  private val interfaceId =
-    Identifier.fromJavaProto(TrafficCreditReporter.INTERFACE_ID.toProto)
-
-  private val interfaceIdWithPackageId =
-    Identifier.fromJavaProto(TrafficCreditReporter.INTERFACE_ID_WITH_PACKAGE_ID.toProto)
-
-  private final case class TopUp(nodeId: Int, account: AccountId, amount: Long)
-
-  /** Why a PublishCredit exercise is not credited. */
-  private sealed trait Rejection extends Product with Serializable
-
-  /** The top-up was published by a paymaster that is not configured, so it is not for this TEA to
-    * credit.
-    */
-  private final case class UntrustedPaymaster(message: String) extends Rejection
-
-  /** The credit does not have the expected shape or acting parties: TEA and the Daml model
-    * disagree, and a top-up that may have been paid for is not credited.
-    */
-  private final case class InvalidCredit(message: String) extends Rejection
-
-  /** Decodes PublishCredit exercises. Other events are ignored, while invalid credits or credits
-    * published by a paymaster that is not one of `paymasters` yield a `Left`.
+  /** Decodes the credit exercises of `tx`, by node id. Other events are ignored, while invalid
+    * credits or credits published by a paymaster that is not one of `paymasters` yield a `Left`.
     */
   private def decodeTopUps(
       tx: Transaction,
-      paymasters: Set[String],
-  ): Seq[Either[Rejection, TopUp]] =
-    // The subscription delivers all events on templates implementing the interface
+      paymasters: Set[PartyId],
+  ): Seq[(Int, Either[Rejection, Credit])] =
+    // The subscription delivers all events on templates implementing the interface, so other
+    // choices are discarded first. The Ledger API only delivers well-formed exercises, so a credit
+    // exercise that cannot be parsed is reported as an invalid credit.
     tx.events
       .flatMap(_.event.exercised)
-      .filter(exercised =>
-        exercised.interfaceId.contains(interfaceIdWithPackageId) &&
-          exercised.choice == TrafficCreditReporter.CHOICE_TrafficCreditReporter_PublishCredit.name
+      .flatMap(exercised =>
+        CreditExercise
+          .fromExercisedEvent(exercised)
+          .map(exercised.nodeId -> decode(_, paymasters))
       )
-      .map(decodeTopUp(_, paymasters))
-
-  private def decodeTopUp(
-      exercised: ExercisedEvent,
-      paymasters: Set[String],
-  ): Either[Rejection, TopUp] = {
-    def describe(err: String): String =
-      s"PublishCredit exercise at node ${exercised.nodeId}: $err"
-    def invalid(err: String): Rejection = InvalidCredit(describe(err))
-
-    for {
-      argument <- exercised.choiceArgument.toRight(invalid("missing choice argument"))
-      credit <- Either
-        .catchNonFatal(
-          TrafficCreditReporter_PublishCredit
-            .valueDecoder()
-            .decode(JavaValue.fromProto(Value.toJavaProto(argument)))
-        )
-        .leftMap(err => invalid(s"cannot decode: ${err.getMessage}"))
-      paymaster <- exercised.actingParties match {
-        case Seq(party) => Right(party)
-        case parties =>
-          Left(invalid(s"expected exactly one acting party, got ${parties.mkString(", ")}"))
-      }
-      _ <- Either.cond(
-        paymasters.contains(paymaster),
-        (),
-        UntrustedPaymaster(
-          describe(s"paymaster $paymaster is not one of the configured top-up paymasters")
-        ),
-      )
-      _ <- Either.cond(credit.accountId.nonEmpty, (), invalid("account id must not be empty"))
-      account <- AccountId
-        .create(credit.accountId)
-        .leftMap(err => invalid(s"invalid account id: $err"))
-      _ <- Either.cond(
-        credit.trafficAmount > 0,
-        (),
-        invalid(s"traffic amount must be positive, got ${credit.trafficAmount}"),
-      )
-    } yield TopUp(exercised.nodeId, account, credit.trafficAmount)
-  }
 }

@@ -4,6 +4,7 @@
 package com.digitalasset.canton.sequencing.channel
 
 import com.digitalasset.canton.ProtoDeserializationError
+import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
 import com.digitalasset.canton.sequencer.api.v30
 import com.digitalasset.canton.sequencing.protocol.channel.{
   SequencerChannelConnectedToAllEndpoints,
@@ -41,10 +42,10 @@ object ConnectToSequencerChannelResponse
 
   val versioningTable: VersioningTable = VersioningTable(
     ProtoVersion(-1) -> UnsupportedProtoCodec(),
-    ProtoVersion(30) -> VersionedProtoCodec(ProtocolVersion.sequencerChannel)(
+    ProtoVersion(30) -> VersionedProtoCodec(ProtocolVersion.v38)(
       v30.ConnectToSequencerChannelResponse
     )(
-      supportedProtoVersion(_)(fromProtoV30),
+      supportedProtoVersionPVV(_)(fromProtoV30),
       _.toProtoV30,
     ),
   )
@@ -52,11 +53,9 @@ object ConnectToSequencerChannelResponse
   sealed trait Response {
     def toProtoV30: v30_ChannelResponse
   }
-  final case object Connected extends Response {
+  final case class Connected(connected: SequencerChannelConnectedToAllEndpoints) extends Response {
     def toProtoV30: v30_ChannelResponse =
-      v30_ChannelResponse.Connected(
-        v30.SequencerChannelConnectedToAllEndpoints()
-      )
+      v30_ChannelResponse.Connected(connected.toProtoV30)
   }
   final case class SessionKey(sessionKey: SequencerChannelSessionKey) extends Response {
     def toProtoV30: v30_ChannelResponse =
@@ -77,15 +76,16 @@ object ConnectToSequencerChannelResponse
   }
   object Response {
     def fromProtoV30(
-        response: v30_ChannelResponse
+        pvv: ProtocolVersionValidation,
+        response: v30_ChannelResponse,
     ): ParsingResult[Response] =
       response match {
         case v30_ChannelResponse.Empty =>
           Left(ProtoDeserializationError.FieldNotSet("response"))
         case v30_ChannelResponse.Connected(connectedP) =>
-          SequencerChannelConnectedToAllEndpoints.fromProtoV30(connectedP).map(_ => Connected)
+          SequencerChannelConnectedToAllEndpoints.fromProtoV30(connectedP).map(Connected.apply)
         case v30_ChannelResponse.SessionKey(keyP) =>
-          SequencerChannelSessionKey.fromProtoV30(keyP).map(SessionKey.apply)
+          SequencerChannelSessionKey.fromProtoV30(pvv, keyP).map(SessionKey.apply)
         case v30_ChannelResponse.SessionKeyAcknowledgement(keyAckP) =>
           SequencerChannelSessionKeyAck.fromProtoV30(keyAckP).map(_ => SessionKeyAck)
         case v30_ChannelResponse.Payload(payloadP) =>
@@ -102,19 +102,23 @@ object ConnectToSequencerChannelResponse
       protocolVersionRepresentativeFor(protocolVersion)
     )
 
-  def connectedToAllEndpoints(protocolVersion: ProtocolVersion)(implicit
-      traceContext: TraceContext
+  def connectedToAllEndpoints(maxRequestSize: NonNegativeInt, protocolVersion: ProtocolVersion)(
+      implicit traceContext: TraceContext
   ): ConnectToSequencerChannelResponse =
-    ConnectToSequencerChannelResponse(Connected, traceContext)(
+    ConnectToSequencerChannelResponse(
+      Connected(SequencerChannelConnectedToAllEndpoints(maxRequestSize, protocolVersion)),
+      traceContext,
+    )(
       ConnectToSequencerChannelResponse.protocolVersionRepresentativeFor(protocolVersion)
     )
 
   def fromProtoV30(
-      requestP: v30.ConnectToSequencerChannelResponse
+      pvv: ProtocolVersionValidation,
+      requestP: v30.ConnectToSequencerChannelResponse,
   ): ParsingResult[ConnectToSequencerChannelResponse] = {
     val v30.ConnectToSequencerChannelResponse(responseP, traceContextP) = requestP
     for {
-      response <- Response.fromProtoV30(responseP)
+      response <- Response.fromProtoV30(pvv, responseP)
       traceContext <- SerializableTraceContext.fromProtoV30Opt(traceContextP).map(_.unwrap)
       rpv <- protocolVersionRepresentativeFor(ProtoVersion(30))
     } yield ConnectToSequencerChannelResponse(response, traceContext)(rpv)

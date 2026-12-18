@@ -11,10 +11,11 @@ import com.daml.metrics.Timed
 import com.digitalasset.canton.config.CantonRequireTypes.String185
 import com.digitalasset.canton.data.{CantonTimestamp, Offset}
 import com.digitalasset.canton.health.HealthStatus
+import com.digitalasset.canton.ledger.api
 import com.digitalasset.canton.ledger.api.messages.state.AcsRangeInfo
 import com.digitalasset.canton.ledger.api.messages.update.GetUpdatesPageRequest
 import com.digitalasset.canton.ledger.api.util.PageTokenUtils
-import com.digitalasset.canton.ledger.api.{EventFormat, UpdateFormat}
+import com.digitalasset.canton.ledger.api.{EventFormat, FilterType, UpdateFormat}
 import com.digitalasset.canton.ledger.participant.state.InternalIndexService
 import com.digitalasset.canton.ledger.participant.state.index.*
 import com.digitalasset.canton.ledger.participant.state.index.IndexUpdateService.UpdatesResponse
@@ -68,7 +69,7 @@ final class TimedIndexService(delegate: IndexService, metrics: LedgerApiServerMe
   override def updates(
       begin: Option[Offset],
       endAt: Option[Offset],
-      updateFormat: UpdateFormat,
+      updateFormat: UpdateFormat[FilterType],
       descendingOrder: Boolean,
       skipPruningChecks: Boolean,
   )(implicit loggingContext: LoggingContextWithTrace): Source[UpdatesResponse, NotUsed] =
@@ -85,7 +86,7 @@ final class TimedIndexService(delegate: IndexService, metrics: LedgerApiServerMe
 
   def getUpdateBy(
       lookupKey: LookupKey,
-      updateFormat: UpdateFormat,
+      updateFormat: UpdateFormat[api.TemplatePartyFilter],
   )(implicit loggingContext: LoggingContextWithTrace): Future[Option[GetUpdateResponse]] =
     Timed.future(
       metrics.services.index.getUpdate,
@@ -116,7 +117,7 @@ final class TimedIndexService(delegate: IndexService, metrics: LedgerApiServerMe
   )
 
   override def getActiveContracts(
-      eventFormat: EventFormat,
+      eventFormat: EventFormat[api.TemplatePartyFilter],
       activeAt: Option[Offset],
       rangeInfo: AcsRangeInfo,
       configOverrides: Option[ActiveContractsServiceStreamsConfigOverrides],
@@ -238,7 +239,7 @@ final class TimedIndexService(delegate: IndexService, metrics: LedgerApiServerMe
 
   override def getEventsByContractId(
       contractId: ContractId,
-      eventFormat: EventFormat,
+      eventFormat: EventFormat[api.TemplatePartyFilter],
   )(implicit loggingContext: LoggingContextWithTrace): Future[GetEventsByContractIdResponse] =
     Timed.future(
       metrics.services.index.getEventsByContractId,
@@ -255,23 +256,6 @@ final class TimedIndexService(delegate: IndexService, metrics: LedgerApiServerMe
       metrics.services.index.lookupContractKey,
       delegate.lookupContractKey(readers, key, pageToken, limit),
     )
-
-  // TODO(i16065): Re-enable getEventsByContractKey tests
-//  override def getEventsByContractKey(
-//      contractKey: Value,
-//      templateId: Ref.Identifier,
-//      requestingParties: Set[Ref.Party],
-//      endExclusiveSeqId: Option[Long],
-//  )(implicit loggingContext: LoggingContextWithTrace): Future[GetEventsByContractKeyResponse] =
-//    Timed.future(
-//      metrics.services.index.getEventsByContractKey,
-//      delegate.getEventsByContractKey(
-//        contractKey,
-//        templateId,
-//        requestingParties,
-//        endExclusiveSeqId,
-//      ),
-//    )
 
   override def updatesPage(getUpdatesPageRequest: GetUpdatesPageRequest)(implicit
       loggingContext: LoggingContextWithTrace

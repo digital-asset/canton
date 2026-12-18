@@ -4,6 +4,7 @@
 package com.digitalasset.canton.participant.protocol.reassignment
 
 import cats.data.EitherT
+import cats.syntax.functor.*
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.base.error.RpcError
 import com.digitalasset.canton.ReassignmentCounter
@@ -27,6 +28,7 @@ import com.digitalasset.canton.participant.protocol.submission.{
   InFlightSubmissionSynchronizerTracker,
   SeedGenerator,
 }
+import com.digitalasset.canton.participant.protocol.validation.LegacyContractV11StoreCheck
 import com.digitalasset.canton.participant.sync.SyncEphemeralState
 import com.digitalasset.canton.platform.apiserver.services.command.TrafficEnforcementBackend
 import com.digitalasset.canton.platform.apiserver.services.command.TrafficEnforcementBackend.TrafficRegistration
@@ -108,6 +110,7 @@ class AssignmentProcessor private (
       synchronizerCrypto,
       seedGenerator,
       contractValidator,
+      LegacyContractV11StoreCheck(ephemeral.contractStore, participantNodeParameters),
       staticSynchronizerParameters,
       clock,
       targetProtocolVersion,
@@ -140,6 +143,7 @@ class AssignmentProcessor private (
   override protected def registerTrafficCost(
       submissionParam: AssignmentProcessingSteps.SubmissionParam,
       trafficCost: Long,
+      maxSequencingTime: CantonTimestamp,
   )(implicit
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, RpcError, Option[TrafficRegistration]] =
@@ -148,6 +152,7 @@ class AssignmentProcessor private (
       submissionParam.submissionInfo,
       submissionParam.accounting,
       trafficCost,
+      maxSequencingTime,
       logger,
     )
 
@@ -158,7 +163,7 @@ class AssignmentProcessor private (
       _.releaseSubmission(
         registration.changeId,
         registration.submissionId,
-        registration.registeredAt,
+        registration.registrationId,
       )
     )
 
@@ -213,7 +218,7 @@ class AssignmentProcessor private (
         reassignmentId,
         submissionInfo,
         batch,
-        sourceSynchronizer,
+        sourceSynchronizer.map(_.opaque),
         mediator,
         reassigningParticipants,
         unassignmentTs,

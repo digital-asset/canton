@@ -4,6 +4,7 @@
 package com.digitalasset.canton.participant.store.memory
 
 import cats.data.EitherT
+import cats.syntax.eq.*
 import com.digitalasset.canton.LfPartyId
 import com.digitalasset.canton.concurrent.FutureSupervisor
 import com.digitalasset.canton.config.ProcessingTimeout
@@ -102,7 +103,7 @@ class ReassignmentCache(
             for {
               _ <- result
               _ <-
-                if (previousTs == tsCompletion) Checked.result(())
+                if (previousTs === tsCompletion) Checked.result(())
                 else
                   Checked.continue(ReassignmentAlreadyCompleted(reassignmentId, tsCompletion))
             } yield ()

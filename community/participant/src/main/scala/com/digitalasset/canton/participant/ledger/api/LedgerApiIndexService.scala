@@ -120,7 +120,7 @@ object LedgerApiIndexService {
           .create(
             participantContractStore = ledgerApiContractStore,
             contractStorageBackend = dbSupport.storageBackendFactory.createContractStorageBackend(
-              inMemoryState.stringInterningView,
+              inMemoryState.stringInterning,
               inMemoryState.ledgerEndCache,
             ),
             dbDispatcher = dbSupport.dbDispatcher,

@@ -5,6 +5,7 @@ package com.digitalasset.canton.synchronizer.sequencing.traffic
 
 import cats.data.{EitherT, OptionT}
 import cats.syntax.bifunctor.*
+import cats.syntax.eq.*
 import cats.syntax.parallel.*
 import cats.syntax.traverse.*
 import com.daml.metrics.api.MetricsContext
@@ -99,13 +100,16 @@ class SequencerRateLimitManagerImpl(
       paramsO: Option[TrafficControlParameters],
   ): Boolean =
     isSenderSubjectToTraffic(submissionRequest.sender) && {
-      val freeConfirmationResponses = paramsO.exists(_.freeConfirmationResponses)
-      val isConfirmationResponse = submissionRequest.isConfirmationResponse
-
-      // If it's not a confirmation response we charge
-      !isConfirmationResponse ||
-      // If it is a confirmation response, we charge if it has been configured in the parameters
-      !freeConfirmationResponses
+      submissionRequest.requestType match {
+        case SubmissionRequestType.ConfirmationResponse =>
+          // we don't charge for confirmation responses if configured
+          val freeConfirmationResponses = paramsO.exists(_.freeConfirmationResponses)
+          !freeConfirmationResponses
+        case SubmissionRequestType.Commitment =>
+          // we don't charge for commitments with pv38 (but we rate limit them)
+          protocolVersion <= ProtocolVersion.v37
+        case _ => true
+      }
     }
 
   // Only participants and mediators are rate limited
@@ -200,7 +204,7 @@ class SequencerRateLimitManagerImpl(
         Left(TrafficControlDisabled(submissionCost, topology.timestamp))
       // Submission cost is present and matches the correct cost, we're golden
       case (Some(submissionCost), Some(validCost @ ValidCostWithDetails(_, _, correctCostDetails)))
-          if submissionCost == correctCostDetails.eventCost =>
+          if submissionCost.unwrap === correctCostDetails.eventCost.unwrap =>
         Right(Some(validCost))
       // Submission contains a cost but it does not match the cost at the topology snapshot
       case (
@@ -217,7 +221,7 @@ class SequencerRateLimitManagerImpl(
         )
       // Submission does not contain a cost but traffic control is enabled in the topology snapshot
       case (None, Some(ValidCostWithDetails(parameters, _, correctCostDetails)))
-          if correctCostDetails.eventCost != NonNegativeLong.zero =>
+          if correctCostDetails.eventCost.unwrap =!= 0L =>
         Left(NoCostProvided(correctCostDetails, topology.timestamp, parameters))
       // No cost was provided but traffic control is disabled or correct cost is 0, all good
       case (None, _) => Right(None)
@@ -302,12 +306,16 @@ class SequencerRateLimitManagerImpl(
           // Pick the immediate successor of the lastSequencedTimestamp, as the event being validated would at least
           // be sequenced at that timestamp. This consequently allows a member to use their purchased traffic
           // immediately after it's been sequenced even if no event is sequenced after.
-          validateEnoughTraffic(
-            request.sender,
-            lastSequencedTimestamp.immediateSuccessor,
-            cost,
-            params,
-          )
+          for {
+            atLeastSequencedAt <- EitherT.right[SequencerRateLimitError](
+              ErrorUtil.invalidStateOnLeftAsyncShutdown(
+                lastSequencedTimestamp.safeImmediateSuccessor
+              )(
+                "Cannot determine the time after the last sequenced timestamp"
+              )
+            )
+            _ <- validateEnoughTraffic(request.sender, atLeastSequencedAt, cost, params)
+          } yield ()
         // Otherwise let the request through
         case None => EitherT.pure[FutureUnlessShutdown, SequencerRateLimitError](())
       }
@@ -461,8 +469,10 @@ class SequencerRateLimitManagerImpl(
             {
               // If it fails because the submission timestamp is after mostRecentKnownSynchronizerTimestamp, we check to see if it could still be a T3
               case TopologyTimestampAfterSequencingTime
-                  if allowSubmissionTimestampInFuture && submissionTimestamp < mostRecentKnownSynchronizerTimestamp
-                    .plus(trafficConfig.submissionTimestampInFutureTolerance.asJava) =>
+                  if allowSubmissionTimestampInFuture && mostRecentKnownSynchronizerTimestamp
+                    .safeAdd(trafficConfig.submissionTimestampInFutureTolerance.asJava)
+                    // a tolerance beyond the timestamp range accepts every submission timestamp
+                    .forall(submissionTimestamp < _) =>
                 // If so we wait to observe that topology
                 EitherT
                   .liftF[FutureUnlessShutdown, SequencingCostValidationError, SyncCryptoApi](
@@ -654,11 +664,26 @@ class SequencerRateLimitManagerImpl(
     // Whatever happens in terms of traffic consumption we'll want to at
     // least make sure the traffic consumed state is at sequencing timestamp.
     // That includes updating the timestamp itself and the base traffic remainder accumulation that results.
-    def ensureTrafficConsumedAtSequencingTime(snapshotAtSequencingTime: TopologySnapshot) =
+    //
+    // persistable: false only for a discarded event (nothing saved to the database for it), so we
+    // compute the receipt without changing the in-memory state. Otherwise a node that restarts
+    // (and so reloads from the database only) can end up with a slightly different traffic total
+    // than one that didn't, which can flip accept/reject for a later event. See
+    // TrafficConsumedRestartDivergenceTest and
+    // security/octane-2026-12-medium-findings/8b13aaca-fe85-4c25-ad41-06a372d7a50c.md.
+    def ensureTrafficConsumedAtSequencingTime(
+        snapshotAtSequencingTime: TopologySnapshot,
+        persistable: Boolean,
+    ) =
       for {
         tcm <- getOrCreateTrafficConsumedManager(sender)
         paramsO <- snapshotAtSequencingTime.trafficControlParameters(protocolVersion)
-      } yield paramsO.map(params => tcm.updateAt(sequencingTime, params, logger))
+      } yield paramsO.map { params =>
+        if (persistable) tcm.updateAt(sequencingTime, params, logger)
+        // Pure computation: report what the state would be, without advancing the manager's own
+        // anchor past what is (or ever will be) persisted for this discarded event.
+        else tcm.getTrafficConsumed.updateTimestamp(sequencingTime, params, logger)
+      }
 
     def processWithTopologySnapshot() = {
       val result = for {
@@ -682,6 +707,11 @@ class SequencerRateLimitManagerImpl(
       result
         // Even if we fail, make sure the traffic consumed state is updated with the sequencing time
         .leftFlatMap { err =>
+          // Only IncorrectEventCost.Error is discarded with nothing saved; the rest do save a receipt.
+          val persistable = err match {
+            case _: SequencerRateLimitError.IncorrectEventCost.Error => false
+            case _ => true
+          }
           val errorUpdatedWithTrafficConsumed
               : EitherT[FutureUnlessShutdown, SequencerRateLimitError, SequencerRateLimitError] =
             for {
@@ -689,11 +719,11 @@ class SequencerRateLimitManagerImpl(
                 EitherT
                   .liftF[FutureUnlessShutdown, SequencerRateLimitError, Option[TrafficReceipt]](
                     // Update the traffic consumed at sequencing time, and convert it to a receipt. Cost = 0 because we failed to consume traffic
-                    ensureTrafficConsumedAtSequencingTime(sequencingTopologySnapshot)
+                    ensureTrafficConsumedAtSequencingTime(sequencingTopologySnapshot, persistable)
                       .map(
                         _.map { trafficConsumed =>
                           require(
-                            trafficConsumed.lastConsumedCost.unwrap == 0L,
+                            trafficConsumed.lastConsumedCost.unwrap === 0L,
                             "Consumed cost should be zero",
                           )
                           trafficConsumed.toTrafficReceipt

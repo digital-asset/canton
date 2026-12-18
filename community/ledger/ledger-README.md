@@ -154,8 +154,8 @@ database is unavailable, would then be restarted instead of being taken out of t
 
 If you prefer gRPC, Kubernetes 1.27 and later can probe the node's gRPC health server (`monitoring.grpc-health-server`)
 directly, without any additional binary, using `grpc` probes. Use the `liveness` service for the liveness probe and
-the default service for the readiness probe. Be aware that the gRPC health server reports the node as serving before
-schema migrations have completed, so it is a weaker readiness signal than the HTTP endpoint.
+the default service for the readiness probe. The gRPC default service and the HTTP readiness endpoint report the same
+readiness, so both stay unready until schema migrations have completed.
 
 ## gRPC and back-pressure
 

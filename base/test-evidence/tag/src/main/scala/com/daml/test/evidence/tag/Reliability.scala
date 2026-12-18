@@ -74,14 +74,14 @@ object Reliability {
     * @param action
     *   what steps are taken for the remediation
     */
-  case class Remediation(remediator: String, action: String)
+  final case class Remediation(remediator: String, action: String)
 
   /** @param name
     *   name of the component that must remain available, continue processing or recover
     * @param setting
     *   whether the component is replicated, embedded etc.
     */
-  case class Component(name: String, setting: String)
+  final case class Component(name: String, setting: String)
 
   /** Description of a scenario where the dependency of a component is adversely impacted. This can
     * be any sort of (usually network) failure or degradation that could adversely affect the
@@ -96,5 +96,5 @@ object Reliability {
     * @param details
     *   how the dependency is adversely affected
     */
-  case class AdverseScenario(dependency: String, details: String)
+  final case class AdverseScenario(dependency: String, details: String)
 }

@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block
 
+import com.digitalasset.canton.lifecycle.CloseContext
 import com.digitalasset.canton.time.Clock
 import org.apache.pekko.actor.{Cancellable, Scheduler}
 
@@ -14,7 +15,7 @@ import scala.jdk.CollectionConverters.*
 import scala.jdk.DurationConverters.*
 
 object SchedulerTestUtil {
-  def mockScheduler(clock: Clock) =
+  def mockScheduler(clock: Clock)(implicit closeContext: CloseContext) =
     new Scheduler {
 
       override def scheduleOnce(delay: FiniteDuration, runnable: Runnable)(implicit

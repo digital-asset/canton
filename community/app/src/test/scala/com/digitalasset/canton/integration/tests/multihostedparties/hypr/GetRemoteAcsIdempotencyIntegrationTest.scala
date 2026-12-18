@@ -24,6 +24,7 @@ import com.digitalasset.canton.integration.{
   TestConsoleEnvironment,
 }
 import com.digitalasset.canton.logging.{LogEntry, SuppressionRule}
+import com.digitalasset.canton.participant.admin.data.AcsSnapshotFormat
 import com.digitalasset.canton.participant.admin.party.AcsReplicationTestInterceptor
 import com.digitalasset.canton.participant.admin.party.AcsReplicationTestInterceptor.{
   Proceed,
@@ -44,6 +45,7 @@ import com.digitalasset.canton.topology.transaction.ParticipantPermission
 import com.digitalasset.canton.topology.{ExternalParty, PartyId}
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.version.ProtocolVersion
+import com.digitalasset.nonempty.NonEmpty
 import monocle.macros.syntax.lens.*
 import org.scalatest.{Assertion, Succeeded}
 import org.slf4j.event.Level
@@ -161,14 +163,14 @@ trait GetRemoteAcsIdempotencyIntegrationTest
   override lazy val environmentDefinition: EnvironmentDefinition =
     EnvironmentDefinition.P2_S1M1
       .addConfigTransforms(
-        ConfigTransforms.enableAlphaAcsReplicationSupport(
-          Map("participant2" -> (() => stallingInterceptor()))
+        ConfigTransforms.setAcsReplicationTestInterceptors(
+          NonEmpty(Map, "participant2" -> (() => stallingInterceptor()))
         )*
       )
       // Request contracts in multiple batches so that the TP can be stalled mid-transfer.
       .addConfigTransform(
         ConfigTransforms.updateParticipantConfig("participant2")(
-          _.focus(_.parameters.alphaAcsReplicationSupport)
+          _.focus(_.parameters.acsReplicationSupport)
             .modify(_.map(_.focus(_.target.acsBatchSize).replace(PositiveInt.tryCreate(10))))
         )
       )
@@ -208,7 +210,7 @@ trait GetRemoteAcsIdempotencyIntegrationTest
     }
   }
 
-  "Create external party with contracts" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel in {
+  "Create external party with contracts" onlyRunWithOrGreaterThan ProtocolVersion.v38 in {
     implicit env =>
       import env.*
 
@@ -253,7 +255,7 @@ trait GetRemoteAcsIdempotencyIntegrationTest
       }
   }
 
-  "Restart get_remote_acs on P2 after interruption" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel in {
+  "Restart get_remote_acs on P2 after interruption" onlyRunWithOrGreaterThan ProtocolVersion.v38 in {
     implicit env =>
       import env.*
 
@@ -302,7 +304,7 @@ trait GetRemoteAcsIdempotencyIntegrationTest
       )
   }
 
-  "get_remote_acs on P2 cannot be restarted after completion" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel in {
+  "get_remote_acs on P2 cannot be restarted after completion" onlyRunWithOrGreaterThan ProtocolVersion.v38 in {
     implicit env =>
       import env.*
 
@@ -325,7 +327,7 @@ trait GetRemoteAcsIdempotencyIntegrationTest
       )
   }
 
-  "Invoke export_party_acs on P1 for comparison" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel in {
+  "Invoke export_party_acs on P1 for comparison" onlyRunWithOrGreaterThan ProtocolVersion.v38 in {
     implicit env =>
       import env.*
 
@@ -369,18 +371,13 @@ trait GetRemoteAcsIdempotencyIntegrationTest
       }
   }
 
-  "Result of P2.get_remote_acs(P1) matches P1.export_party_acs" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel in {
-    _ =>
-      import better.files.File
-
-      val remoteReadFile = File.apply(remoteReadFileName)
-      val exportAcsFile = File.apply(exportAcsFileName)
-
-      assert(
-        remoteReadFile.isSameContentAs(exportAcsFile),
-        s"get_remote_acs file $remoteReadFileName unexpectedly differs from export_party_acs file $exportAcsFileName",
-      )
-
+  "Result of P2.get_remote_acs(P1) matches P1.export_party_acs" onlyRunWithOrGreaterThan ProtocolVersion.v38 in {
+    implicit env =>
+      import env.*
+      val exported = repair.acs.read_from_file(exportAcsFileName)
+      exported should not be empty
+      repair.acs.read_from_file(remoteReadFileName) shouldBe
+        exported.map(AcsSnapshotFormat.Compact.render)
   }
 }
 

@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.store
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.InternedPartyId
 import com.digitalasset.canton.config.{BatchAggregatorConfig, ProcessingTimeout}
 import com.digitalasset.canton.data.Offset
@@ -86,6 +87,15 @@ class BatchingAcsDigestStore(
   )(implicit traceContext: TraceContext): FutureUnlessShutdown[Option[AcsDigestStore.Checkpoint]] =
     underlying.latestCheckpointUpTo(toInclusive, checkpointTypes)
 
+  override def checkpointsBetween(
+      fromExclusiveO: Option[Offset],
+      toInclusive: Offset,
+      checkpointTypes: Option[NonEmpty[Set[AcsDigestStore.CheckpointType]]],
+  )(implicit
+      traceContext: TraceContext
+  ): FutureUnlessShutdown[Seq[AcsDigestStore.Checkpoint]] =
+    underlying.checkpointsBetween(fromExclusiveO, toInclusive, checkpointTypes)
+
   override def firstCheckpointAfter(
       fromExclusive: Offset,
       checkpointTypes: Option[NonEmpty[Set[AcsDigestStore.CheckpointType]]],
@@ -152,7 +162,7 @@ class BatchingAcsDigestJournal[K](
         val tracedItems = keysNE.map(Traced.apply)
         lookupAggregator.runMany(tracedItems).map { results =>
           ErrorUtil.requireState(
-            results.sizeCompare(keysUpToInclusive) == 0,
+            results.sizeCompare(keysUpToInclusive) === 0,
             s"Batch aggregator in ACS digest journal is violating its contract: keys=${keysUpToInclusive.size}, results=${results.size}",
           )
           keysUpToInclusive

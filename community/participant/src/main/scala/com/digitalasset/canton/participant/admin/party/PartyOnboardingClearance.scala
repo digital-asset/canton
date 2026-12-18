@@ -4,6 +4,8 @@
 package com.digitalasset.canton.participant.admin.party
 
 import cats.data.EitherT
+import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.SequencerCounter
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.data.{CantonTimestamp, SynchronizerSuccessor}
@@ -206,18 +208,20 @@ class OnboardingClearanceScheduler(
 
       outcome <- lsuO match {
         case Some((successor, _)) =>
-          val safeTime = successor.upgradeTime.immediateSuccessor
-
-          logger.debug(
-            s"Deferring synchronous clearance for $partyId to the background loop until safe time $safeTime due to active LSU."
-          )
-
-          // Graceful Wait: Fulfill the synchronous API polling contract by returning FlagSet.
-          // Using the immediateSuccessor of the upgradeTime as the safe time ensures the background timer
-          // rests until the upgrade is actually expected to happen, saving resources.
-          EitherT.rightT[FutureUnlessShutdown, String](
-            FlagSet(safeTime): PartyOnboardingFlagStatus
-          )
+          for {
+            safeTime <- EitherT.fromEither[FutureUnlessShutdown](
+              successor.upgradeTime.safeImmediateSuccessor.leftMap(err =>
+                s"Cannot determine the time after the upgrade time: $err"
+              )
+            )
+            _ = logger.debug(
+              s"Deferring synchronous clearance for $partyId to the background loop until safe time $safeTime due to active LSU."
+            )
+            // Graceful Wait: Fulfill the synchronous API polling contract by returning FlagSet.
+            // Using the immediateSuccessor of the upgradeTime as the safe time ensures the
+            // background timer rests until the upgrade is actually expected to happen, saving
+            // resources.
+          } yield FlagSet(safeTime): PartyOnboardingFlagStatus
         case None =>
           for {
             recordExists <- EitherT.right[String](ensureClearanceRecordExists(partyId))
@@ -435,11 +439,11 @@ class OnboardingClearanceScheduler(
         context,
       )
       _ <- EitherT.liftF[FutureUnlessShutdown, AuthorizeClearanceError, Unit](
-        if (outcome == FlagNotSet)
+        if (outcome === FlagNotSet)
           partyToParticipantTopologyHeadO(partyId, context.topologyStore).flatMap { headO =>
             val isActive = headO.exists(
               _.mapping.participants.exists(p =>
-                p.participantId == participantId && p.state == HostingState.Active
+                p.participantId === participantId && p.state === HostingState.Active
               )
             )
             if (isActive)
@@ -479,7 +483,7 @@ class OnboardingClearanceScheduler(
       case None =>
         logger.info(s"Scheduled a new onboarding clearance task for party ${task.partyId}.")
         scheduleTrigger(task)
-      case Some(existing) if existing.earliestClearanceTime != task.earliestClearanceTime =>
+      case Some(existing) if existing.earliestClearanceTime =!= task.earliestClearanceTime =>
         logger.info(
           s"Updated existing onboarding clearance task for party ${task.partyId} with new safe time ${task.earliestClearanceTime}."
         )
@@ -550,7 +554,7 @@ class OnboardingClearanceScheduler(
     // Check if the task is still pending and ensure it has not been updated with a new time.
     // If the time does not match, this trigger is stale (e.g., LSU was cancelled and time was updated).
     pendingClearances.get(task.partyId) match {
-      case Some(currentTask) if currentTask.earliestClearanceTime == task.earliestClearanceTime =>
+      case Some(currentTask) if currentTask.earliestClearanceTime === task.earliestClearanceTime =>
         // Ensure the background reconnect hook has not already started a loop for this party
         if (inFlightBackgroundRequests.putIfAbsent(task.partyId, ()).isEmpty) {
           logger.info(
@@ -627,16 +631,16 @@ class OnboardingClearanceScheduler(
           .flatMap { signedTx =>
             val op = signedTx.transaction.operation
             signedTx.transaction.mapping.select[PartyToParticipant].flatMap { ptp =>
-              val hosting = ptp.participants.find(_.participantId == this.participantId)
+              val hosting = ptp.participants.find(_.participantId === this.participantId)
 
               // Case 1: Clearance (Replace op, participant is host, onboarding is false)
-              val isClearance = op == TopologyChangeOp.Replace && hosting.exists(!_.onboarding)
+              val isClearance = op === TopologyChangeOp.Replace && hosting.exists(!_.onboarding)
 
               // Case 2: Offboarding (Remove op, participant was a host)
-              val isOffboarding = op == TopologyChangeOp.Remove && hosting.isDefined
+              val isOffboarding = op === TopologyChangeOp.Remove && hosting.isDefined
 
               // Case 3: Eviction (Replace op, participant is no longer a host)
-              val isEviction = op == TopologyChangeOp.Replace && hosting.isEmpty
+              val isEviction = op === TopologyChangeOp.Replace && hosting.isEmpty
 
               Option.when(
                 pendingClearances

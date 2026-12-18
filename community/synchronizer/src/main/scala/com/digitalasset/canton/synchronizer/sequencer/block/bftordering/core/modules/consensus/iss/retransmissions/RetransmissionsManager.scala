@@ -4,6 +4,7 @@
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.retransmissions
 
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeNumeric, PositiveDouble, PositiveInt}
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
@@ -44,6 +45,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   ModuleRef,
 }
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.version.ProtocolVersion
 
 import java.time.Instant
 import scala.concurrent.duration.*
@@ -74,7 +76,8 @@ class RetransmissionsManager[E <: Env[E]](
     // Monotonic elapsed-time source (nanoseconds) for the request rate limiter, injectable in tests.
     rateLimiterNanoTime: () => Long = () => System.nanoTime(),
 )(implicit
-    mc: MetricsContext
+    mc: MetricsContext,
+    synchronizerProtocolVersion: ProtocolVersion,
 ) extends NamedLogging {
   private val signatureVerifier = new IssConsensusSignatureVerifier[E](metrics)
 
@@ -217,7 +220,7 @@ class RetransmissionsManager[E <: Env[E]](
         // message from the network from a node requesting retransmissions of messages
         case Consensus.RetransmissionsMessage.RetransmissionRequest(signedMessage) =>
           val epochStatus = signedMessage.message
-          currentEpoch.filter(_.epoch.info.number == epochStatus.epochNumber) match {
+          currentEpoch.filter(_.epoch.info.number === epochStatus.epochNumber) match {
             case Some(currentEpoch) =>
               logger.debug(
                 s"Got a retransmission request from ${epochStatus.from} for current epoch ${currentEpoch.epoch.info}"
@@ -256,7 +259,7 @@ class RetransmissionsManager[E <: Env[E]](
               val currentEpochNumber = epochState.epoch.info.number
               commitCertificates.headOption.foreach { commitCert =>
                 val msgEpochNumber = commitCert.prePrepare.message.blockMetadata.epochNumber
-                if (msgEpochNumber == epochState.epoch.info.number) {
+                if (msgEpochNumber === epochState.epoch.info.number) {
                   logger.debug(
                     s"Got a retransmission response from $from at epoch $currentEpochNumber"
                   )
@@ -319,7 +322,7 @@ class RetransmissionsManager[E <: Env[E]](
   private def isEpochIncomplete(epochNumber: EpochNumber): Boolean =
     currentEpoch match {
       case Some(epochState) =>
-        epochState.epoch.info.number == epochNumber && epochState.epochCompletionStatus == EpochState.Incomplete
+        epochState.epoch.info.number === epochNumber && epochState.epochCompletionStatus === EpochState.Incomplete
       case None => false
     }
 
@@ -332,7 +335,7 @@ class RetransmissionsManager[E <: Env[E]](
         if (requestRateLimiter.checkAndUpdateRate(status.from)) {
           currentEpoch.zip(validator) match {
             case Some((epochState, validator))
-                if epochState.epoch.info.number == status.message.epochNumber =>
+                if epochState.epoch.info.number === status.message.epochNumber =>
               validator.validateRetransmissionRequest(status.message)
             case _ =>
               previousEpochsRetransmissionsTracker
@@ -496,7 +499,7 @@ object RetransmissionsManager {
     def nextNode(membership: Membership): BftNodeId = {
       roundRobinCount += 1
       // if the count would make us pick ourselves, we make it pick the next one
-      if (roundRobinCount % membership.sortedNodes.size == 0) roundRobinCount = 1
+      if (roundRobinCount % membership.sortedNodes.size === 0) roundRobinCount = 1
       // we start from our own index as zero, so that all nodes start at different points
       val myIndex = membership.sortedNodes.indexOf(membership.myId)
       val currentIndex = (myIndex + roundRobinCount) % membership.sortedNodes.size

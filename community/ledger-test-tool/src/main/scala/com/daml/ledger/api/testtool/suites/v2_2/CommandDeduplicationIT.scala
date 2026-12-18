@@ -151,7 +151,6 @@ final class CommandDeduplicationIT(
     allocate(Parties(16)),
     enabled = !_.staticTime,
     disabledReason = "Cannot work in static time as we run multiple test cases in parallel",
-    runConcurrently = false, // updates the time model
     timeoutScale = 3,
   )(implicit ec =>
     _ => { case Participants(Participant(ledger, parties)) =>
@@ -162,28 +161,26 @@ final class CommandDeduplicationIT(
             currentElement.flatMap(value => generateVariations(tail).map(value :: _))
         }
 
-      runWithTimeModel { minMaxSkewSum =>
-        val numberOfCalls = 4
-        // cover all the different generated variations of submit and submitAndWait
-        val allGeneratedVariations =
-          generateVariations(List.fill(numberOfCalls)(List(true, false))).zip(parties)
-        forAllParallel(allGeneratedVariations) {
-          case (firstCall :: secondCall :: thirdCall :: fourthCall :: Nil, party) =>
-            mixedClientsCommandDeduplicationTestCase(
-              ledger,
-              party,
-              ledger.delayMechanism,
-              minMaxSkewSum,
-            )(
-              firstCall,
-              secondCall,
-              thirdCall,
-              fourthCall,
-            )
-          case _ => throw new IllegalArgumentException("Wrong call list constructed")
-        }
-          .map(_ => ())
+      val numberOfCalls = 4
+      // cover all the different generated variations of submit and submitAndWait
+      val allGeneratedVariations =
+        generateVariations(List.fill(numberOfCalls)(List(true, false))).zip(parties)
+      forAllParallel(allGeneratedVariations) {
+        case (firstCall :: secondCall :: thirdCall :: fourthCall :: Nil, party) =>
+          mixedClientsCommandDeduplicationTestCase(
+            ledger,
+            party,
+            ledger.delayMechanism,
+            defaultCantonSkew,
+          )(
+            firstCall,
+            secondCall,
+            thirdCall,
+            fourthCall,
+          )
+        case _ => throw new IllegalArgumentException("Wrong call list constructed")
       }
+        .map(_ => ())
     }
   )
 
@@ -390,7 +387,6 @@ final class CommandDeduplicationIT(
     shortIdentifier = s"DeduplicateUsingDurations",
     description = "Deduplicate commands within the deduplication period defined by a duration",
     partyAllocation = allocate(SingleParty),
-    runConcurrently = false, // updates the time model
     disabledReason =
       "Most of the assertions run on async responses. Also, ledgers with the sync-only deduplication support use the wall clock for deduplication.",
   )(implicit ec =>
@@ -403,63 +399,61 @@ final class CommandDeduplicationIT(
         )
       val firstAcceptedSubmissionId = newSubmissionId()
       val beforeFirstCompletionAccepted = System.nanoTime()
-      runWithTimeModel { minMaxSkewSum =>
-        for {
-          completionResponse <- submitRequestAndAssertCompletionAccepted(
+      for {
+        completionResponse <- submitRequestAndAssertCompletionAccepted(
+          ledger,
+          updateSubmissionId(request, firstAcceptedSubmissionId),
+          party,
+        )
+        deduplicationCompletionResponse <- submitRequestAndAssertDeduplication(
+          ledger,
+          updateWithFreshSubmissionId(request),
+          firstAcceptedSubmissionId,
+          completionResponse.offset,
+          party,
+        )
+        deduplicationDurationFromPeriod = extractDurationFromDeduplicationPeriod(
+          deduplicationCompletionResponse = Some(deduplicationCompletionResponse),
+          defaultDuration = deduplicationDuration,
+          skews = defaultCantonSkew,
+        )
+        eventuallyAcceptedCompletionResponse <- succeedsEventually(
+          maxRetryDuration = deduplicationDurationFromPeriod + defaultCantonSkew + 10.seconds,
+          description =
+            s"The deduplication period expires and the request is accepted for the commands ${request.getCommands}.",
+          delayMechanism = ledger.delayMechanism,
+        ) {
+          submitRequestAndAssertCompletionAccepted(
             ledger,
             updateSubmissionId(request, firstAcceptedSubmissionId),
             party,
           )
-          deduplicationCompletionResponse <- submitRequestAndAssertDeduplication(
-            ledger,
-            updateWithFreshSubmissionId(request),
-            firstAcceptedSubmissionId,
-            completionResponse.offset,
-            party,
-          )
-          deduplicationDurationFromPeriod = extractDurationFromDeduplicationPeriod(
-            deduplicationCompletionResponse = Some(deduplicationCompletionResponse),
-            defaultDuration = deduplicationDuration,
-            skews = minMaxSkewSum,
-          )
-          eventuallyAcceptedCompletionResponse <- succeedsEventually(
-            maxRetryDuration = deduplicationDurationFromPeriod + minMaxSkewSum + 10.seconds,
-            description =
-              s"The deduplication period expires and the request is accepted for the commands ${request.getCommands}.",
-            delayMechanism = ledger.delayMechanism,
-          ) {
-            submitRequestAndAssertCompletionAccepted(
-              ledger,
-              updateSubmissionId(request, firstAcceptedSubmissionId),
-              party,
-            )
-          }
-          afterSecondCompletionAccepted = System.nanoTime()
-          _ <- assertPartyHasActiveContracts(
-            ledger,
-            party,
-            noOfActiveContracts = 2,
-          )
-          _ <- assertDeduplicationDuration(
-            deduplicationCompletionResponse,
-            party,
-            ledger,
-          )
-          _ <- assertDeduplicationDuration(
-            eventuallyAcceptedCompletionResponse,
-            party,
-            ledger,
-          )
-        } yield {
-          assert(
-            afterSecondCompletionAccepted - beforeFirstCompletionAccepted >= deduplicationDuration.toNanos,
-            s"The requested deduplication duration $deduplicationDuration was greater than the time local time difference between the first and second accepted command (${(afterSecondCompletionAccepted - beforeFirstCompletionAccepted) / 1000000}ms).",
-          )
-          assert(
-            completionResponse.commandId == request.commands.value.commandId,
-            "The command ID of the first completion does not match the command ID of the submission",
-          )
         }
+        afterSecondCompletionAccepted = System.nanoTime()
+        _ <- assertPartyHasActiveContracts(
+          ledger,
+          party,
+          noOfActiveContracts = 2,
+        )
+        _ <- assertDeduplicationDuration(
+          deduplicationCompletionResponse,
+          party,
+          ledger,
+        )
+        _ <- assertDeduplicationDuration(
+          eventuallyAcceptedCompletionResponse,
+          party,
+          ledger,
+        )
+      } yield {
+        assert(
+          afterSecondCompletionAccepted - beforeFirstCompletionAccepted >= deduplicationDuration.toNanos,
+          s"The requested deduplication duration $deduplicationDuration was greater than the time local time difference between the first and second accepted command (${(afterSecondCompletionAccepted - beforeFirstCompletionAccepted) / 1000000}ms).",
+        )
+        assert(
+          completionResponse.commandId == request.commands.value.commandId,
+          "The command ID of the first completion does not match the command ID of the submission",
+        )
       }
     }
   )
@@ -468,70 +462,67 @@ final class CommandDeduplicationIT(
     "DeduplicateUsingOffsets",
     "Deduplicate commands within the deduplication period defined by the offset",
     allocate(SingleParty),
-    runConcurrently = false, // updates the time model
   )(implicit ec =>
     _ => { case Participants(Participant(ledger, Seq(party))) =>
       val request = ledger
         .submitRequest(party, new DummyWithAnnotation(party, "Duplicate command").create.commands)
       val acceptedSubmissionId = newSubmissionId()
-      runWithTimeModel { _ =>
-        val dummyRequest = ledger.submitRequest(
+      val dummyRequest = ledger.submitRequest(
+        party,
+        new DummyWithAnnotation(
           party,
-          new DummyWithAnnotation(
-            party,
-            "Dummy command to generate a completion offset",
-          ).create.commands,
+          "Dummy command to generate a completion offset",
+        ).create.commands,
+      )
+      for {
+        // Send a dummy command to the ledger so that we obtain a recent offset
+        // We should be able to just grab the current ledger end,
+        // but the converter from offsets to durations cannot handle this yet.
+        offsetBeforeFirstCompletion <- submitRequestAndAssertCompletionAccepted(
+          ledger,
+          dummyRequest,
+          party,
+        ).map(_.offset)
+        firstAcceptedResponse <- submitRequestAndAssertCompletionAccepted(
+          ledger,
+          updateSubmissionId(request, acceptedSubmissionId),
+          party,
         )
-        for {
-          // Send a dummy command to the ledger so that we obtain a recent offset
-          // We should be able to just grab the current ledger end,
-          // but the converter from offsets to durations cannot handle this yet.
-          offsetBeforeFirstCompletion <- submitRequestAndAssertCompletionAccepted(
-            ledger,
-            dummyRequest,
-            party,
-          ).map(_.offset)
-          firstAcceptedResponse <- submitRequestAndAssertCompletionAccepted(
-            ledger,
-            updateSubmissionId(request, acceptedSubmissionId),
-            party,
-          )
-          // Submit command again using the first offset as the deduplication offset
-          duplicateResponse <- submitRequestAndAssertDeduplication(
-            ledger,
-            updateWithFreshSubmissionId(
-              request.update(
-                _.commands.deduplicationPeriod := DeduplicationPeriod.DeduplicationOffset(
-                  offsetBeforeFirstCompletion
-                )
+        // Submit command again using the first offset as the deduplication offset
+        duplicateResponse <- submitRequestAndAssertDeduplication(
+          ledger,
+          updateWithFreshSubmissionId(
+            request.update(
+              _.commands.deduplicationPeriod := DeduplicationPeriod.DeduplicationOffset(
+                offsetBeforeFirstCompletion
               )
-            ),
-            acceptedSubmissionId,
-            firstAcceptedResponse.offset,
-            party,
-          )
-          // Submit command again using the rejection offset as a deduplication period
-          secondAcceptedResponse <- submitRequestAndAssertCompletionAccepted(
-            ledger,
-            updateWithFreshSubmissionId(
-              request.update(
-                _.commands.deduplicationPeriod := DeduplicationPeriod.DeduplicationOffset(
-                  duplicateResponse.offset
-                )
+            )
+          ),
+          acceptedSubmissionId,
+          firstAcceptedResponse.offset,
+          party,
+        )
+        // Submit command again using the rejection offset as a deduplication period
+        secondAcceptedResponse <- submitRequestAndAssertCompletionAccepted(
+          ledger,
+          updateWithFreshSubmissionId(
+            request.update(
+              _.commands.deduplicationPeriod := DeduplicationPeriod.DeduplicationOffset(
+                duplicateResponse.offset
               )
-            ),
-            party,
-          )
-        } yield {
-          assertDeduplicationOffset(
-            firstAcceptedResponse,
-            duplicateResponse,
-          )
-          assertDeduplicationOffset(
-            duplicateResponse,
-            secondAcceptedResponse,
-          )
-        }
+            )
+          ),
+          party,
+        )
+      } yield {
+        assertDeduplicationOffset(
+          firstAcceptedResponse,
+          duplicateResponse,
+        )
+        assertDeduplicationOffset(
+          duplicateResponse,
+          secondAcceptedResponse,
+        )
       }
     }
   )
@@ -815,11 +806,6 @@ final class CommandDeduplicationIT(
   private def newSubmissionId(): SubmissionId = SubmissionIdGenerator.Random.generate()
 
   val defaultCantonSkew = 365.days
-
-  private def runWithTimeModel(
-      testWithDelayMechanism: FiniteDuration => Future[Unit]
-  ): Future[Unit] =
-    testWithDelayMechanism(Durations.asFiniteDuration(defaultCantonSkew))
 
   private def extractDurationFromDeduplicationPeriod(
       deduplicationCompletionResponse: Option[Completion],

@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.admin.party
 
+import cats.Eq
 import cats.syntax.traverse.*
 import com.digitalasset.canton.ProtoDeserializationError
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeLong, PositiveInt}
@@ -249,6 +250,9 @@ object PartyReplicationStatus
   }
 
   object ReplicationParams extends PrettyPrintingCompanion[ReplicationParams] {
+
+    implicit val eqReplicationParams: Eq[ReplicationParams] = Eq.fromUniversalEquals
+
     def fromProtoV30(
         proto: v30.PartyReplicationStatus.ReplicationParameters
     ): ParsingResult[ReplicationParams] = for {

@@ -6,13 +6,17 @@ package com.digitalasset.canton.platform
 import cats.implicits.{catsSyntaxAlternativeSeparate, toFoldableOps}
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.ledger.api.PackageReference
-import com.digitalasset.canton.ledger.api.PackageReference.*
+import com.digitalasset.canton.ledger.api.PackageReference.PackageReferenceOps
 import com.digitalasset.canton.ledger.api.validation.GetPreferredPackagesRequestValidator.PackageVettingRequirements
 import com.digitalasset.canton.ledger.error.groups.RequestValidationErrors.NotFound.PackageNamesNotFound
 import com.digitalasset.canton.ledger.participant.state.SyncService
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.logging.{
   HasLoggerName,
   NamedLoggerFactory,
@@ -235,15 +239,21 @@ object PackagePreferenceBackend extends HasLoggerName {
   //   - wraps the value's discarded reason in a Left
   type Candidate[T] = Either[String, T]
 
-  sealed trait PackageFilter extends Product with Serializable with PrettyPrinting {
+  sealed trait PackageFilter extends Product with Serializable with PrettyPrintingFromCompanion {
     def apply(packageName: PackageName, packageId: PackageId): Boolean
   }
 
   case object AllowAllPackageIds extends PackageFilter {
     def apply(packageName: PackageName, packageId: PackageId): Boolean = true
 
-    override protected def pretty: Pretty[AllowAllPackageIds.this.type] =
-      Pretty.prettyOfString(_ => "All package-ids supported")
+    override def prettyCompanion: PrettyPrintingCompanion[AllowAllPackageIds.type] =
+      AllowAllPackageIdsPrettyPrintingCompanion
+  }
+
+  private object AllowAllPackageIdsPrettyPrintingCompanion
+      extends PrettyPrintingCompanion[AllowAllPackageIds.type] {
+    override protected val pretty: Pretty[AllowAllPackageIds.type] =
+      prettyOfString(_ => "All package-ids supported")
   }
 
   final case class SupportedPackagesFilter(
@@ -253,9 +263,14 @@ object PackagePreferenceBackend extends HasLoggerName {
     def apply(packageName: PackageName, packageId: PackageId): Boolean =
       supportedPackagesPerPackageName.get(packageName).forall(_.contains(packageId))
 
-    override protected def pretty: Pretty[SupportedPackagesFilter] =
-      Pretty.prettyOfString(c =>
-        show"${c.restrictionDescription.singleQuoted}=$supportedPackagesPerPackageName"
+    override def prettyCompanion: PrettyPrintingCompanion[SupportedPackagesFilter] =
+      SupportedPackagesFilter
+  }
+
+  object SupportedPackagesFilter extends PrettyPrintingCompanion[SupportedPackagesFilter] {
+    override protected val pretty: Pretty[SupportedPackagesFilter] =
+      prettyOfString(c =>
+        show"${c.restrictionDescription.singleQuoted}=${c.supportedPackagesPerPackageName}"
       )
   }
 

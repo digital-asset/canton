@@ -224,7 +224,7 @@ final class MultiSynchronizerFeatureFlagIntegrationTest
         sourceSynchronizer = Source(daId),
         targetSynchronizer = Target(acmeId),
         pureCrypto = participant1.crypto.pureCrypto,
-        targetTimestamp = Target(participant1.testing.fetch_synchronizer_time(acmeId)),
+        submitterTargetTimestamp = Target(participant1.testing.fetch_synchronizer_time(acmeId)),
       )
       val unassignmentTree = helpers
         .fullUnassignmentTree(

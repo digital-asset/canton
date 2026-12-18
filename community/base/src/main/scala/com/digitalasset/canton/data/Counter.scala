@@ -3,6 +3,8 @@
 
 package com.digitalasset.canton.data
 
+import cats.Eq
+import cats.syntax.eq.*
 import com.digitalasset.canton.logging.pretty.{
   Pretty,
   PrettyPrintingCompanion,
@@ -35,7 +37,7 @@ final case class Counter[Discr](v: Long)
   def until(end: Counter[Discr]): Seq[Counter[Discr]] = (v until end.v).map(Counter(_))
   def to(end: Counter[Discr]): Seq[Counter[Discr]] = (v to end.v).map(Counter(_))
 
-  def isMaxValue: Boolean = v == Long.MaxValue
+  def isMaxValue: Boolean = v === Long.MaxValue
   def isNotMaxValue: Boolean = !isMaxValue
 
   override def compare(that: Counter[Discr]): Int = v.compare(that.v)
@@ -61,6 +63,8 @@ trait CounterCompanion[T] {
 object Counter extends PrettyPrintingCompanion[Counter[?]] {
 
   override protected val pretty: Pretty[Counter[?]] = prettyOfString(_.v.toString)
+
+  implicit def eqCounter[Discr]: Eq[Counter[Discr]] = Eq.fromUniversalEquals
 
   def MaxValue[Discr]: Counter[Discr] = Counter[Discr](Long.MaxValue)
   def MinValue[Discr]: Counter[Discr] = Counter[Discr](Long.MinValue)

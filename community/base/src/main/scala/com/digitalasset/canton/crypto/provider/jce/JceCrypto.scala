@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.crypto.provider.jce
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.config.{
   CacheConfig,
   CryptoConfig,
@@ -35,7 +36,7 @@ object JceCrypto {
   ): Either[String, Crypto] =
     for {
       _ <- EitherUtil.condUnit(
-        config.provider == CryptoProvider.Jce,
+        config.provider === CryptoProvider.Jce,
         "JCE provider must be configured",
       )
       cryptoPrivateStoreExtended <- cryptoPrivateStore.toExtended

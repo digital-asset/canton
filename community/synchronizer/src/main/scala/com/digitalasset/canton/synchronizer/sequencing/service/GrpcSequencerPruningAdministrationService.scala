@@ -5,6 +5,7 @@ package com.digitalasset.canton.synchronizer.sequencing.service
 
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.admin.grpc.{GrpcPruningScheduler, HasPruningScheduler}
 import com.digitalasset.canton.admin.pruning.v30 as pruningProto
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
@@ -81,7 +82,7 @@ class GrpcSequencerPruningAdministrationService(
               .findPruningTimestamp(index)
               .leftMap(e => Status.UNIMPLEMENTED.withDescription(e.message).asException())
             // If we just fetched the oldest event, take the opportunity to report the max-event-age metric
-            _ = if (index.value == 1) sequencer.reportMaxEventAgeMetric(ts)
+            _ = if (index.value === 1) sequencer.reportMaxEventAgeMetric(ts)
           } yield pruningProto.FindPruningTimestampResponse(ts.map(_.toProtoTimestamp))
         }
 

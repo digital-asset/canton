@@ -304,6 +304,7 @@ class DigestProcessorManager(
       // nothing to do, the follow-up task should only be scheduled if the processor terminated successfully
     }
 
+  @SuppressWarnings(Array("org.wartremover.warts.Equals"))
   private def scheduleRunningDigestProcessorOnCompletionOnQueue(
       expectedProcessor: BaseDigestProcessor
   )(implicit
@@ -315,7 +316,7 @@ class DigestProcessorManager(
           "Follow-up task scheduling did not find a digest processor in the state"
         )
       case Some(currentProcessor) =>
-        if (currentProcessor != expectedProcessor)
+        if (currentProcessor ne expectedProcessor)
           logger.info(
             s"Processor $expectedProcessor has finished. Not starting a follow-up running digest processor because the processor has changed to $currentProcessor"
           )
@@ -341,6 +342,7 @@ class DigestProcessorManager(
     import TraceContext.Implicits.Empty.*
     LifeCycle.close(
       sequentialQueue,
+      healthComponent,
       AsyncCloseable(
         "current digest processor",
         currentProcessorRef.get().traverse_(_.stop().onShutdown(())),

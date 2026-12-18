@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencing.traffic.store.memory
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
@@ -61,7 +62,7 @@ class InMemoryTrafficConsumedStore(override protected val loggerFactory: NamedLo
     val latestBalances = trafficConsumedMap.toSeq.mapFilter { case (member, balances) =>
       val balancesByTs = balances.map(balance => balance.sequencingTimestamp -> balance).toMap
       val tsBeforeO =
-        balances.forgetNE.map(_.sequencingTimestamp).maxBefore(timestamp.immediateSuccessor)
+        balances.forgetNE.map(_.sequencingTimestamp).rangeTo(timestamp).lastOption
       tsBeforeO.map(ts => balancesByTs(ts))
     }
 
@@ -74,10 +75,10 @@ class InMemoryTrafficConsumedStore(override protected val loggerFactory: NamedLo
     import cats.syntax.functorFilter.*
 
     val latestBalance = trafficConsumedMap.toSeq.mapFilter {
-      case (member, balances) if member == member =>
+      case (storedMember, balances) if storedMember === member =>
         val balanceByTs = balances.map(balance => balance.sequencingTimestamp -> balance).toMap
         val tsBeforeO =
-          balances.forgetNE.map(_.sequencingTimestamp).maxBefore(timestamp.immediateSuccessor)
+          balances.forgetNE.map(_.sequencingTimestamp).rangeTo(timestamp).lastOption
         tsBeforeO.map(ts => balanceByTs(ts))
       case _ => None
     }
@@ -88,7 +89,7 @@ class InMemoryTrafficConsumedStore(override protected val loggerFactory: NamedLo
   override def lookupAt(member: Member, timestamp: CantonTimestamp)(implicit
       traceContext: TraceContext
   ): FutureUnlessShutdown[Option[TrafficConsumed]] = FutureUnlessShutdown.pure {
-    trafficConsumedMap.get(member).flatMap(_.find(_.sequencingTimestamp == timestamp))
+    trafficConsumedMap.get(member).flatMap(_.find(_.sequencingTimestamp === timestamp))
   }
 
   override def pruneBelowExclusive(
@@ -105,13 +106,11 @@ class InMemoryTrafficConsumedStore(override protected val loggerFactory: NamedLo
               val maxBelowTimestamp =
                 balances.forgetNE
                   .map(_.sequencingTimestamp)
-                  .maxBefore(upToExclusive.immediateSuccessor)
-              val (belowTimestamp, aboveTimestamp) =
-                balances.partition(b => maxBelowTimestamp.forall(b.sequencingTimestamp < _))
-              val keptConsumptions =
-                if (aboveTimestamp.isEmpty)
-                  NonEmpty.from(SortedSet.from(belowTimestamp.lastOption.toList))
-                else NonEmpty.from(aboveTimestamp)
+                  .rangeTo(upToExclusive)
+                  .lastOption
+              val aboveTimestamp =
+                balances.filterNot(b => maxBelowTimestamp.exists(b.sequencingTimestamp < _))
+              val keptConsumptions = NonEmpty.from(aboveTimestamp)
               keptConsumptions
             case None => None
           }

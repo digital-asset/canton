@@ -19,34 +19,23 @@ import com.digitalasset.canton.resource.{
 }
 import com.digitalasset.canton.store.db.DbDeserializationException
 import com.digitalasset.canton.tea.TrafficEnforcementErrors.TrafficEnforcementError
-import com.digitalasset.canton.tea.projection.db.TeaDbTrafficStore.TrafficUpdateOutOfBoundException
-import com.digitalasset.canton.tea.projection.{
-  AccountDelta,
-  AccountState,
-  CompletionAccounting,
-  CompletionAccountingPolicy,
-  CompletionDecision,
-  CorrelationAccount,
-  CorrelationKey,
-  DeltaEvent,
-  EventId,
-  EventSource,
-  ProjectionEvent,
-  PruneCounts,
-  SubmissionCorrelation,
-  TeaTrafficStore,
-  TrafficDelta,
-  UnchargedCompletion,
+import com.digitalasset.canton.tea.projection.*
+import com.digitalasset.canton.tea.projection.db.TeaDbTrafficStore.{
+  BudgetOutcome,
+  RegisterOutcome,
+  TrafficUpdateOutOfBoundException,
 }
 import com.digitalasset.canton.tea.{AccountId, TrafficEnforcementErrors}
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.retry
 import com.digitalasset.canton.util.retry.{ErrorKind, ExceptionRetryPolicy}
+import com.digitalasset.nonempty.NonEmpty
 import org.postgresql.util.PSQLState
 import org.slf4j.event.Level
 import slick.jdbc.GetResult
 
 import java.sql.SQLException
+import java.util.UUID
 import scala.concurrent.ExecutionContext
 import scala.concurrent.duration.{Deadline, DurationInt}
 import scala.util.control.NoStackTrace
@@ -65,36 +54,316 @@ class TeaDbTrafficStore(
     with TeaTrafficStore {
   import storage.api.*
 
-  override def insertCorrelation(correlation: SubmissionCorrelation)(implicit
+  override def registerCorrelation(correlation: SubmissionCorrelation, check: ReservationCheck)(
+      implicit traceContext: TraceContext
+  ): EitherT[FutureUnlessShutdown, TrafficEnforcementError, Unit] = {
+    val action = (check, correlation.account) match {
+      // A submission without reassignments: its single send checks the available balance itself.
+      case (
+            checked: ReservationCheck.Checked,
+            CorrelationAccount.Account(accountId, reservation),
+          ) =>
+        checkedInsertCorrelationDBIO(
+          correlation,
+          checked,
+          accountId,
+          reservation.cost,
+        ).transactionally
+      // A routed send: the budget already passed the check for the whole submission.
+      case (
+            ReservationCheck.FromBudget(budgetId),
+            CorrelationAccount.Account(accountId, reservation),
+          ) =>
+        budgetInsertCorrelationDBIO(
+          correlation,
+          budgetId,
+          accountId,
+          reservation.cost,
+        ).transactionally
+      case _ => insertCorrelationOutcomeDBIO(correlation).transactionally
+    }
+    // The participant retries the whole call with the same registration id instead.
+    singleAttemptUpdate(withStatementTimeout(action), "insert_correlation")
+      .subflatMap[TrafficEnforcementError, Unit] {
+        case RegisterOutcome.Registered => Right(())
+        case RegisterOutcome.Conflict => Left(correlation.key.conflictError)
+        case RegisterOutcome.Refused(accountId, refusal) => Left(refusal.toError(accountId))
+      }
+  }
+
+  private def insertCorrelationOutcomeDBIO(correlation: SubmissionCorrelation) =
+    insertCorrelationDBIO(correlation).flatMap(outcomeAfterInsertDBIO(correlation, _))
+
+  private def outcomeAfterInsertDBIO(correlation: SubmissionCorrelation, insertedRows: Int) =
+    if (insertedRows == 1) DBIO.successful[RegisterOutcome](RegisterOutcome.Registered)
+    else outcomeWithoutInsertDBIO(correlation)
+
+  /** Returns success if the submission's row has our registration id, because then an earlier
+    * attempt of this call wrote it. Otherwise returns a conflict.
+    */
+  private def outcomeWithoutInsertDBIO(correlation: SubmissionCorrelation) = {
+    val changeIdHash = correlation.key.changeIdHash.toHexString
+    sql"""select 1 from par_traffic_enforcement_correlations
+          where change_id_hash = $changeIdHash and submission_id = ${correlation.key.submissionId}
+            and registration_id = ${correlation.registrationId}"""
+      .as[Int]
+      .headOption
+      .map(ownRow => if (ownRow.isDefined) RegisterOutcome.Registered else RegisterOutcome.Conflict)
+  }
+
+  /** Looks up the submission's existing row: `None` if there is none, success if it has our
+    * registration id, and a conflict otherwise.
+    */
+  private def existingRowOutcomeDBIO(correlation: SubmissionCorrelation) = {
+    val changeIdHash = correlation.key.changeIdHash.toHexString
+    sql"""select registration_id from par_traffic_enforcement_correlations
+          where change_id_hash = $changeIdHash and submission_id = ${correlation.key.submissionId}"""
+      .as[UUID]
+      .headOption
+      .map(_.map { storedId =>
+        if (storedId == correlation.registrationId) RegisterOutcome.Registered
+        else RegisterOutcome.Conflict
+      })
+  }
+
+  /** We lock the balance row so checked registrations for the same account run one at a time. A
+    * taken key returns a conflict, or success for a retry, before the check. Otherwise we insert
+    * only if [[ReservationCheck.refusal]] finds no reason to refuse.
+    */
+  private def checkedInsertCorrelationDBIO(
+      correlation: SubmissionCorrelation,
+      check: ReservationCheck.Checked,
+      accountId: AccountId,
+      cost: NonNegativeLong,
+  ) =
+    for {
+      balance <- lockBalanceDBIO(accountId)
+      existing <- existingRowOutcomeDBIO(correlation)
+      outcome <- existing match {
+        case Some(existingOutcome) => DBIO.successful[RegisterOutcome](existingOutcome)
+        case None =>
+          liveReservedDBIO(accountId, correlation.insertedAt).flatMap { reserved =>
+            ReservationCheck.refusal(check, balance, reserved, cost) match {
+              case Some(refusal) =>
+                DBIO.successful[RegisterOutcome](
+                  RegisterOutcome.Refused(accountId, refusal)
+                )
+              case None => insertCorrelationOutcomeDBIO(correlation)
+            }
+          }
+      }
+    } yield outcome
+
+  /** Moves the cost out of the budget only if the insert added a row, so a retry with the same
+    * registration id doesn't move it twice.
+    */
+  private def budgetInsertCorrelationDBIO(
+      correlation: SubmissionCorrelation,
+      budgetId: UUID,
+      accountId: AccountId,
+      cost: NonNegativeLong,
+  ) = {
+    val now = correlation.insertedAt
+    for {
+      _ <- lockBalanceDBIO(accountId)
+      insertedRows <- insertCorrelationDBIO(correlation)
+      _ <-
+        if (insertedRows == 1)
+          sqlu"""update par_traffic_enforcement_routing_budgets
+                  set remaining = remaining - least(remaining, ${cost.value})
+                  where budget_id = $budgetId and account_id = $accountId and expires_at > $now"""
+        else DBIO.successful(0)
+      outcome <- outcomeAfterInsertDBIO(correlation, insertedRows)
+    } yield outcome
+  }
+
+  /** Locks the balance row and returns the balance, which is 0 without a row. */
+  private def lockBalanceDBIO(accountId: AccountId) =
+    sql"""select total_credits, total_debits from par_traffic_enforcement_balance
+          where account_id = $accountId for update"""
+      .as[(Long, Long)]
+      .headOption
+      .map(_.fold(0L) { case (credits, debits) => credits - debits })
+
+  // A separate statement after the lock, so it sees the reservations and budgets that concurrent
+  // writers committed while we waited.
+  private def liveReservedDBIO(accountId: AccountId, now: CantonTimestamp) = {
+    import DbStorage.Implicits.BuilderChain.*
+    (sql"select " ++ liveReservedSql(accountId, now)).as[Long].head
+  }
+
+  private def liveReservedSql(accountId: AccountId, now: CantonTimestamp) =
+    sql"""(select coalesce(sum(reserved_cost), 0) from par_traffic_enforcement_correlations
+            where account_id = $accountId and expires_at > $now)
+          + (select coalesce(sum(remaining), 0) from par_traffic_enforcement_routing_budgets
+            where account_id = $accountId and expires_at > $now)"""
+
+  override def createRoutingBudget(
+      budgetId: UUID,
+      accountId: AccountId,
+      amount: NonNegativeLong,
+      check: ReservationCheck.Checked,
+      createdAt: CantonTimestamp,
+      expiresAt: CantonTimestamp,
+  )(implicit
       traceContext: TraceContext
-  ): EitherT[FutureUnlessShutdown, TrafficEnforcementError, Unit] =
-    // A retry after a lost commit ack would report a false CorrelationConflict.
-    singleAttemptUpdate(
-      withStatementTimeout(insertCorrelationDBIO(correlation)),
-      "insert_correlation",
-    ).flatMap { insertedRows =>
-      EitherT.cond[FutureUnlessShutdown](insertedRows == 1, (), correlation.key.conflictError)
+  ): EitherT[FutureUnlessShutdown, TrafficEnforcementError, Unit] = {
+    val action = for {
+      balance <- lockBalanceDBIO(accountId)
+      // A retry must not count the budget that an earlier attempt created.
+      existing <- routingBudgetExistsDBIO(budgetId, accountId)
+      outcome <-
+        if (existing) DBIO.successful[BudgetOutcome](BudgetOutcome.Created)
+        else
+          liveReservedDBIO(accountId, createdAt).flatMap { reserved =>
+            ReservationCheck.refusal(check, balance, reserved, amount) match {
+              case Some(refusal) =>
+                DBIO.successful[BudgetOutcome](BudgetOutcome.Refused(refusal))
+              case None =>
+                insertRoutingBudgetDBIO(budgetId, accountId, amount, createdAt, expiresAt)
+                  .map[BudgetOutcome](_ => BudgetOutcome.Created)
+            }
+          }
+    } yield outcome
+    singleAttemptUpdate(withStatementTimeout(action.transactionally), "create_routing_budget")
+      .subflatMap[TrafficEnforcementError, Unit] {
+        case BudgetOutcome.Created => Right(())
+        case BudgetOutcome.Refused(refusal) => Left(refusal.toEstimateError(accountId))
+      }
+  }
+
+  private def routingBudgetExistsDBIO(budgetId: UUID, accountId: AccountId) =
+    sql"""select 1 from par_traffic_enforcement_routing_budgets
+          where budget_id = $budgetId and account_id = $accountId"""
+      .as[Int]
+      .headOption
+      .map(_.isDefined)
+
+  private def insertRoutingBudgetDBIO(
+      budgetId: UUID,
+      accountId: AccountId,
+      amount: NonNegativeLong,
+      createdAt: CantonTimestamp,
+      expiresAt: CantonTimestamp,
+  ) =
+    storage.profile match {
+      case _: Profile.Postgres =>
+        sqlu"""insert into par_traffic_enforcement_routing_budgets
+               (budget_id, account_id, remaining, created_at, expires_at)
+               values ($budgetId, $accountId, ${amount.value}, $createdAt, $expiresAt)
+               on conflict (budget_id) do nothing"""
+      case _: Profile.H2 =>
+        sqlu"""merge into par_traffic_enforcement_routing_budgets t
+               using (values ($budgetId, $accountId, ${amount.value}, $createdAt, $expiresAt))
+                 as v(budget_id, account_id, remaining, created_at, expires_at)
+               on t.budget_id = v.budget_id
+               when not matched then
+                 insert (budget_id, account_id, remaining, created_at, expires_at)
+                 values (v.budget_id, v.account_id, v.remaining, v.created_at, v.expires_at)"""
     }
 
-  private def insertCorrelationDBIO(correlation: SubmissionCorrelation) = {
+  override def deleteRoutingBudget(budgetId: UUID)(implicit
+      traceContext: TraceContext
+  ): EitherT[FutureUnlessShutdown, TrafficEnforcementError, Unit] =
+    singleAttemptUpdate(
+      withStatementTimeout(
+        sqlu"delete from par_traffic_enforcement_routing_budgets where budget_id = $budgetId"
+      ),
+      "delete_routing_budget",
+    ).map(_ => ())
+
+  override def deleteAllRoutingBudgets()(implicit
+      traceContext: TraceContext
+  ): EitherT[FutureUnlessShutdown, TrafficEnforcementError, Int] =
+    singleAttemptUpdate(
+      sqlu"delete from par_traffic_enforcement_routing_budgets",
+      "delete_all_routing_budgets",
+    )
+
+  private[db] def insertCorrelationDBIO(correlation: SubmissionCorrelation) = {
     val changeIdHash = correlation.key.changeIdHash.toHexString
     val submissionId = correlation.key.submissionId
-    val accountId = correlation.account.toOption
     val insertedAt = correlation.insertedAt
+    val registrationId = correlation.registrationId
+    val (accountId, reservedCost, expiresAt) = correlation.account match {
+      case CorrelationAccount.Account(id, reservation) =>
+        (Some(id), reservation.cost.value, Some(reservation.expiresAt))
+      case CorrelationAccount.NoAccountSelected => (None, 0L, None)
+    }
     storage.profile match {
       case _: Profile.Postgres =>
         sqlu"""insert into par_traffic_enforcement_correlations
-               (change_id_hash, submission_id, account_id, timestamp)
-               values ($changeIdHash, $submissionId, $accountId, $insertedAt)
+               (change_id_hash, submission_id, account_id, timestamp, reserved_cost, expires_at, registration_id)
+               values ($changeIdHash, $submissionId, $accountId, $insertedAt, $reservedCost, $expiresAt, $registrationId)
                on conflict (change_id_hash, submission_id) do nothing"""
       case _: Profile.H2 =>
         sqlu"""merge into par_traffic_enforcement_correlations t
-               using (values ($changeIdHash, $submissionId, $accountId, $insertedAt)) as v(change_id_hash, submission_id, account_id, timestamp)
+               using (values ($changeIdHash, $submissionId, $accountId, $insertedAt, $reservedCost, $expiresAt, $registrationId))
+                 as v(change_id_hash, submission_id, account_id, timestamp, reserved_cost, expires_at, registration_id)
                on t.change_id_hash = v.change_id_hash and t.submission_id = v.submission_id
                when not matched then
-                 insert (change_id_hash, submission_id, account_id, timestamp)
-                 values (v.change_id_hash, v.submission_id, v.account_id, v.timestamp)"""
+                 insert (change_id_hash, submission_id, account_id, timestamp, reserved_cost, expires_at, registration_id)
+                 values (v.change_id_hash, v.submission_id, v.account_id, v.timestamp, v.reserved_cost, v.expires_at, v.registration_id)"""
     }
+  }
+
+  override def reservedAmounts(accounts: Set[AccountId], now: CantonTimestamp)(implicit
+      traceContext: TraceContext
+  ): EitherT[FutureUnlessShutdown, TrafficEnforcementError, Map[AccountId, NonNegativeLong]] =
+    NonEmpty.from(accounts.map(_.unwrap)) match {
+      case None => EitherT.rightT(Map.empty)
+      case Some(accountIds) =>
+        import DbStorage.Implicits.BuilderChain.*
+        val inAccounts = DbStorage.toInClause("account_id", accountIds)
+        // One statement, so a commit that moves an amount between the tables can't fall between
+        // two reads.
+        val query =
+          (sql"""select account_id, sum(amount) from (
+                   select account_id, reserved_cost as amount from par_traffic_enforcement_correlations
+                   where expires_at > $now and """ ++ inAccounts ++ sql"""
+                   union all
+                   select account_id, remaining from par_traffic_enforcement_routing_budgets
+                   where expires_at > $now and """ ++ inAccounts ++ sql"""
+                 ) live group by account_id""")
+            .as[(AccountId, NonNegativeLong)]
+            .map(_.toMap)
+        storage
+          .queryWithStatementTimeout(
+            query,
+            databaseQueryTimeout,
+            "reserved_amounts",
+            maxRetries = 0,
+          )
+          .map(sums =>
+            accounts
+              .map(account => account -> sums.getOrElse(account, NonNegativeLong.zero))
+              .toMap
+          )
+          .attemptT
+          .leftMap(TeaDbTrafficStore.classifyFailure)
+    }
+
+  override def balanceAndReserved(accountId: AccountId, now: CantonTimestamp)(implicit
+      traceContext: TraceContext
+  ): EitherT[FutureUnlessShutdown, TrafficEnforcementError, (Long, NonNegativeLong)] = {
+    import DbStorage.Implicits.BuilderChain.*
+    val query =
+      (sql"""select
+              (select total_credits - total_debits from par_traffic_enforcement_balance
+                where account_id = $accountId),
+              """ ++ liveReservedSql(accountId, now))
+        .as[(Option[Long], NonNegativeLong)]
+        .head
+    storage
+      .queryWithStatementTimeout(
+        query,
+        databaseQueryTimeout,
+        "balance_and_reserved",
+        maxRetries = 0,
+      )
+      .map { case (balance, reserved) => (balance.getOrElse(0L), reserved) }
+      .attemptT
+      .leftMap(TeaDbTrafficStore.classifyFailure)
   }
 
   override def lookupCorrelation(key: CorrelationKey)(implicit
@@ -112,28 +381,45 @@ class TeaDbTrafficStore(
 
   private def lookupCorrelationDBIO(key: CorrelationKey) = {
     val changeIdHash = key.changeIdHash.toHexString
-    sql"""select account_id, timestamp from par_traffic_enforcement_correlations
+    sql"""select account_id, timestamp, reserved_cost, expires_at, registration_id
+          from par_traffic_enforcement_correlations
           where change_id_hash = $changeIdHash and submission_id = ${key.submissionId}"""
-      .as[(Option[AccountId], CantonTimestamp)]
-      .map(_.headOption.map { case (accountId, insertedAt) =>
-        SubmissionCorrelation(key, CorrelationAccount.fromOption(accountId), insertedAt)
+      .as[
+        (
+            Option[AccountId],
+            CantonTimestamp,
+            NonNegativeLong,
+            Option[CantonTimestamp],
+            UUID,
+        )
+      ]
+      .map(_.headOption.map {
+        case (accountId, insertedAt, reservedCost, expiresAt, registrationId) =>
+          // Rows from before reservations have no expiry, so we read them as expired at insert.
+          val reservation = SendReservation(reservedCost, expiresAt.getOrElse(insertedAt))
+          SubmissionCorrelation(
+            key,
+            CorrelationAccount.fromOption(accountId, reservation),
+            insertedAt,
+            registrationId,
+          )
       })
   }
 
-  override def deleteCorrelation(key: CorrelationKey, insertedAt: CantonTimestamp)(implicit
+  override def deleteCorrelation(key: CorrelationKey, registrationId: UUID)(implicit
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, TrafficEnforcementError, Unit] =
     singleAttemptUpdate(
-      withStatementTimeout(deleteCorrelationDBIO(key, insertedAt)),
+      withStatementTimeout(deleteCorrelationDBIO(key, registrationId)),
       "delete_correlation",
     ).map(_ => ())
 
-  // Match the timestamp so we don't delete a newer row with the same key.
-  private[db] def deleteCorrelationDBIO(key: CorrelationKey, insertedAt: CantonTimestamp) = {
+  // Match the registration id so we don't delete a retry's row with the same key.
+  private[db] def deleteCorrelationDBIO(key: CorrelationKey, registrationId: UUID) = {
     val changeIdHash = key.changeIdHash.toHexString
     sqlu"""delete from par_traffic_enforcement_correlations
             where change_id_hash = $changeIdHash and submission_id = ${key.submissionId}
-              and timestamp = $insertedAt"""
+              and registration_id = $registrationId"""
   }
 
   /** Returns `None` without writing if the completion is at or below the stored last applied
@@ -176,7 +462,9 @@ class TeaDbTrafficStore(
               case CompletionDecision.NoEvent => DBIO.unit
             }
             _ <- DBIO.sequenceOption(
-              correlation.map(c => deleteCorrelationDBIO(c.key, c.insertedAt))
+              correlation
+                .filter(CompletionAccounting.removesCorrelation(event, _))
+                .map(c => deleteCorrelationDBIO(c.key, c.registrationId))
             )
             _ <- upsertStateDBIO(stateKey, event.offset.toString)
           } yield Some(decision)
@@ -514,10 +802,13 @@ class TeaDbTrafficStore(
         sqlu"delete from par_traffic_enforcement_correlations where timestamp <= $beforeInclusive"
       unchargedCompletions <-
         sqlu"delete from par_traffic_enforcement_uncharged_completions where timestamp <= $beforeInclusive"
+      routingBudgets <-
+        sqlu"delete from par_traffic_enforcement_routing_budgets where created_at <= $beforeInclusive"
     } yield PruneCounts(
       events = events,
       correlations = correlations,
       unchargedCompletions = unchargedCompletions,
+      routingBudgets = routingBudgets,
     )
 
     singleAttemptUpdate(prune.transactionally, "prune")
@@ -536,7 +827,7 @@ class TeaDbTrafficStore(
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, TrafficEnforcementError, A] = {
     implicit val success: retry.Success[A] = retry.Success.always
-    // Leave time for RegisterSubmission's balance check, one more delay, and one more attempt.
+    // Leave time for one more delay and one more attempt, which can run several statements.
     val stopRetryingAt =
       Deadline.now + accountLookupTimeout.underlying - databaseQueryTimeout.underlying * 3
     retry
@@ -583,6 +874,22 @@ class TeaDbTrafficStore(
 object TeaDbTrafficStore {
 
   private val LastCompletionOffsetKey: String = "debit_projection.last_completion_offset"
+
+  private sealed trait RegisterOutcome extends Product with Serializable
+  private object RegisterOutcome {
+    case object Registered extends RegisterOutcome
+    case object Conflict extends RegisterOutcome
+    final case class Refused(
+        accountId: AccountId,
+        refusal: ReservationCheck.Refusal,
+    ) extends RegisterOutcome
+  }
+
+  private sealed trait BudgetOutcome
+  private object BudgetOutcome {
+    case object Created extends BudgetOutcome
+    final case class Refused(refusal: ReservationCheck.Refusal) extends BudgetOutcome
+  }
 
   private[db] val NoActiveConnectionMaxRetries: Int = 10
 

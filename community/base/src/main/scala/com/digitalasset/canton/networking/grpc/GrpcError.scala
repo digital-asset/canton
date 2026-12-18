@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.networking.grpc
 
+import cats.syntax.eq.*
 import com.digitalasset.base.error.utils.DecodedCantonError
 import com.digitalasset.canton.logging.TracedLogger
 import com.digitalasset.canton.sequencing.authentication.MemberAuthentication.{
@@ -12,6 +13,7 @@ import com.digitalasset.canton.sequencing.authentication.MemberAuthentication.{
 import com.digitalasset.canton.sequencing.authentication.grpc.Constant
 import com.digitalasset.canton.sequencing.protocol.SequencerErrors.AggregateSubmissionAlreadySent
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.EqInstances.eqGrpcStatusCode
 import com.digitalasset.canton.util.ShowUtil.*
 import io.grpc.Status.Code.*
 import io.grpc.{Metadata, Status, StatusRuntimeException}
@@ -144,7 +146,7 @@ object GrpcError {
 
     override def log(logger: TracedLogger)(implicit traceContext: TraceContext): Unit =
       // no need to log this dramatically as it is expected to happen
-      if (decodedCantonError.exists(_.code.id == AggregateSubmissionAlreadySent.id)) {
+      if (decodedCantonError.exists(_.code.id === AggregateSubmissionAlreadySent.id)) {
         logger.info(s"""Request failed for $serverName.$hint
          | ${getClass.getSimpleName}: ${status.getCode} / ${status.getDescription}""".mkString)
       } else logger.info(toString)
@@ -162,7 +164,8 @@ object GrpcError {
       decodedCantonError: Option[DecodedCantonError],
   ) extends GrpcError {
 
-    lazy val isClientCancellation: Boolean = status.getCode == CANCELLED && status.getCause == null
+    lazy val isClientCancellation: Boolean =
+      status.getCode === CANCELLED && Option(status.getCause).isEmpty
 
     override def log(logger: TracedLogger)(implicit traceContext: TraceContext): Unit =
       if (isClientCancellation) {

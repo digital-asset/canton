@@ -37,7 +37,6 @@ import com.digitalasset.canton.examples.java.iou.{Amount, GetCash}
 import com.digitalasset.canton.integration.plugins.{
   UseBftSequencer,
   UseH2,
-  UsePostgres,
   UseProgrammableSequencer,
 }
 import com.digitalasset.canton.integration.tests.TrafficBalanceSupport
@@ -72,13 +71,17 @@ import scala.jdk.CollectionConverters.*
 /** Test how the traffic cost of transactions is exposed on LAPI (completion and update streams)
   */
 @nowarn("msg=match may not be exhaustive")
-sealed trait TrafficCostOnLAPITest
+final class TrafficCostOnLAPITestH2
     extends CommunityIntegrationTest
     with SharedEnvironment
     with HasCycleUtils
     with HasProgrammableSequencer
     with SecurityTestLensUtils
     with TrafficBalanceSupport {
+
+  registerPlugin(new UseH2(loggerFactory))
+  registerPlugin(new UseBftSequencer(loggerFactory))
+  registerPlugin(new UseProgrammableSequencer(this.getClass.toString, loggerFactory))
 
   // Hosted on P1
   private var alice: PartyId = _
@@ -365,7 +368,7 @@ sealed trait TrafficCostOnLAPITest
               ),
               filtersForAnyParty = None,
               verbose = false,
-              filtersByContractId = Seq.empty,
+              filtersByContractId = None,
             )
           ),
         )
@@ -602,7 +605,20 @@ sealed trait TrafficCostOnLAPITest
           .plusSeconds(1)
       )
 
-      loggerFactory.assertEventuallyLogsSeq(SuppressionRule.Level(Level.WARN))(
+      // P1 replays the request after the restart in assertWithRestart and may send a confirmation
+      // response after its max sequencing time. The sequencer refuses it, but if P1 observes a later
+      // sequenced event first, P1's send tracker times the response out and logs a warning. That can
+      // happen after the completion on P2 is observed, so keep the suppression until P1 has finished
+      // handling the response: it logs "Failed to send responses" once the refusal arrives, the
+      // "Response message for request ... timed out at" warning if its send tracker times the response
+      // out first, or
+      // "Phase 4: Finished validation" if it sends no response at all.
+      loggerFactory.assertEventuallyLogsSeq(
+        SuppressionRule.Level(Level.WARN) ||
+          (SuppressionRule.LoggerNameContains("TransactionProcessor") && SuppressionRule.Level(
+            Level.INFO
+          ))
+      )(
         assertWithRestart { cluePrefix =>
           withClue(s"[$cluePrefix] completion has correct traffic cost") {
             // Wait to observe the completion, which should be a timeout reject
@@ -620,28 +636,22 @@ sealed trait TrafficCostOnLAPITest
             completion.paidTrafficCost shouldBe expectedTrafficCost
           }
         },
-        LogEntry.assertLogSeq(
-          Seq.empty,
-          // P1 may log a warning when it gets restarted because it missed a confirmation response
-          Seq(
-            (
-              _.warningMessage should include("Response message for request"),
-            )
-          ),
-        ),
+        logs => {
+          // P1 may log a warning when it gets restarted because its confirmation response timed out
+          forEvery(logs.filter(_.level == Level.WARN))(
+            _.warningMessage should include("Response message for request")
+          )
+          withClue("P1 finished handling its confirmation response for the replayed request") {
+            logs.exists(entry =>
+              entry.loggerName.contains("participant=participant1") &&
+                (entry.message.contains("Failed to send responses") ||
+                  (entry.message.contains("Response message for request") &&
+                    entry.message.contains("timed out at")) ||
+                  entry.message.contains("Phase 4: Finished validation"))
+            ) shouldBe true
+          }
+        },
       )
     }
   }
-}
-
-class TrafficCostOnLAPITestH2 extends TrafficCostOnLAPITest {
-  registerPlugin(new UseH2(loggerFactory))
-  registerPlugin(new UseBftSequencer(loggerFactory))
-  registerPlugin(new UseProgrammableSequencer(this.getClass.toString, loggerFactory))
-}
-
-class TrafficCostOnLAPITestPostgres extends TrafficCostOnLAPITest {
-  registerPlugin(new UsePostgres(loggerFactory))
-  registerPlugin(new UseBftSequencer(loggerFactory))
-  registerPlugin(new UseProgrammableSequencer(this.getClass.toString, loggerFactory))
 }

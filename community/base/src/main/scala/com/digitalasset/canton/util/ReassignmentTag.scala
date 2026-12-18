@@ -3,7 +3,7 @@
 
 package com.digitalasset.canton.util
 
-import cats.{Applicative, Eval, Monad, Traverse}
+import cats.{Applicative, Eq, Eval, Monad, Traverse}
 import com.digitalasset.canton.AllowTraverseSingleContainer
 import com.digitalasset.canton.logging.pretty.Pretty
 import slick.jdbc.{GetResult, PositionedParameters, SetParameter}
@@ -27,6 +27,8 @@ object ReassignmentTag {
   object Source {
     implicit def ordering[T: Ordering]: Ordering[Source[T]] =
       Ordering.by(_.unwrap)
+
+    implicit def eqSource[T: Eq]: Eq[Source[T]] = Eq.by(_.unwrap)
 
     implicit def pretty[T: Pretty]: Pretty[Source[T]] = (t: Source[T]) => Pretty[T].treeOf(t.unwrap)
 
@@ -69,6 +71,8 @@ object ReassignmentTag {
   object Target {
     implicit def ordering[T: Ordering]: Ordering[Target[T]] =
       Ordering.by(_.unwrap)
+
+    implicit def eqTarget[T: Eq]: Eq[Target[T]] = Eq.by(_.unwrap)
 
     implicit def pretty[T: Pretty]: Pretty[Target[T]] = (t: Target[T]) => Pretty[T].treeOf(t.unwrap)
 

@@ -2415,18 +2415,18 @@ class UpgradesMatrixCases(val langVersion: LanguageVersion) {
 object UpgradesMatrixCases {
   sealed abstract class ExpectedOutcome(val description: String)
   case object ExpectSuccess extends ExpectedOutcome("should succeed")
-  case object ExpectPreconditionViolated
+  final case object ExpectPreconditionViolated
       extends ExpectedOutcome("should fail with a precondition violated err")
-  case object ExpectRuntimeTypeMismatchError
+  final case object ExpectRuntimeTypeMismatchError
       extends ExpectedOutcome("should fail with a runtime type mismatch err")
-  case object ExpectUpgradeError extends ExpectedOutcome("should fail with an upgrade err")
-  case object ExpectAuthenticationError
+  final case object ExpectUpgradeError extends ExpectedOutcome("should fail with an upgrade err")
+  final case object ExpectAuthenticationError
       extends ExpectedOutcome("should fail with an authentication err")
-  case object ExpectPreprocessingError
+  final case object ExpectPreprocessingError
       extends ExpectedOutcome("should fail with a preprocessing err")
-  case class ExpectUnhandledException(expectedMsg: String)
+  final case class ExpectUnhandledException(expectedMsg: String)
       extends ExpectedOutcome(s"should fail with an unhandled excption with message: $expectedMsg")
-  case object ExpectInternalInterpretationError
+  final case object ExpectInternalInterpretationError
       extends ExpectedOutcome("should fail with an internal interpretation err")
 
   case class SetupData[+AdditionalSetup](

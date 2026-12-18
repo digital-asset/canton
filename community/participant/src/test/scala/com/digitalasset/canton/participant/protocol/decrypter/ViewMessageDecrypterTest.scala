@@ -14,7 +14,6 @@ import com.digitalasset.canton.config.{
   LoggingConfig,
   SessionEncryptionKeyCacheConfig,
 }
-import com.digitalasset.canton.crypto.*
 import com.digitalasset.canton.crypto.provider.jce.JceCrypto
 import com.digitalasset.canton.crypto.provider.symbolic.SymbolicPureCrypto
 import com.digitalasset.canton.crypto.signer.SyncCryptoSigner.SigningTimestampOverrides
@@ -22,11 +21,13 @@ import com.digitalasset.canton.crypto.store.memory.{
   InMemoryCryptoPrivateStore,
   InMemoryCryptoPublicStore,
 }
+import com.digitalasset.canton.crypto.{TestSignatures, *}
 import com.digitalasset.canton.data.*
 import com.digitalasset.canton.data.ViewType.TransactionViewType
 import com.digitalasset.canton.ledger.participant.state.SubmitterInfo
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
+import com.digitalasset.canton.logging.LogEntry
 import com.digitalasset.canton.metrics.{CommonMockMetrics, TransactionViewMetrics}
 import com.digitalasset.canton.participant.protocol.ProcessingSteps.DecryptedViews
 import com.digitalasset.canton.participant.protocol.submission.TransactionTreeFactory.{
@@ -39,16 +40,17 @@ import com.digitalasset.canton.participant.protocol.submission.{
   TransactionConfirmationRequestFactory,
   TransactionTreeFactory,
 }
+import com.digitalasset.canton.participant.sync.SyncServiceError.SyncServiceAlarm
 import com.digitalasset.canton.protocol.*
 import com.digitalasset.canton.protocol.ExampleTransactionFactory.*
-import com.digitalasset.canton.protocol.SynchronizerParameters.WithValidity
+import com.digitalasset.canton.protocol.SynchronizerParameters.{MaxRequestSize, WithValidity}
 import com.digitalasset.canton.protocol.WellFormedTransaction.{
   WithAbsoluteSuffixes,
   WithoutSuffixes,
 }
-import com.digitalasset.canton.protocol.messages.EncryptedViewMessageUtils.Optics.viewHashOrHashesLens
 import com.digitalasset.canton.protocol.messages.{
   EncryptedViewMessage,
+  EncryptedViewMessageError,
   TransactionConfirmationRequest,
 }
 import com.digitalasset.canton.sequencing.protocol.*
@@ -62,15 +64,38 @@ import com.digitalasset.canton.topology.transaction.ParticipantPermission.{Obser
 import com.digitalasset.canton.topology.{ParticipantId, TestingIdentityFactory, TestingTopology}
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.version.ProtocolVersion
-import com.digitalasset.canton.{BaseTestWordSpec, HasExecutionContext, WorkflowId}
+import com.digitalasset.canton.{
+  BaseTestWordSpec,
+  HasExecutionContext,
+  LfPartyId,
+  ProtocolVersionChecksAnyWordSpec,
+  WorkflowId,
+}
 import com.digitalasset.nonempty.{NonEmpty, NonEmptyUtil}
-import com.google.protobuf.ByteString
-import monocle.macros.syntax.lens.*
 import org.scalatest.Assertion
 
 import java.util.UUID
 
-trait ViewMessageDecrypterTest extends BaseTestWordSpec with HasExecutionContext {
+trait ViewMessageDecrypterTest
+    extends BaseTestWordSpec
+    with HasExecutionContext
+    with ProtocolVersionChecksAnyWordSpec {
+
+  protected val nonInformeeKeyAlarm: String =
+    "Randomness map contains entries that no informee participant decrypts"
+
+  /** The active participants hosting the given informees. The view randomness must be encrypted for
+    * (a key of) each of them, as the decrypter checks this from PV`transparency`+.
+    */
+  protected def informeeParticipantsOf(
+      informees: Set[LfPartyId],
+      snapshot: SynchronizerSnapshotSyncCryptoApi,
+  ): Seq[ParticipantId] =
+    snapshot.ipsSnapshot
+      .activeParticipantsOfAll(informees.toList)
+      .valueOrFail("informees without active participants")
+      .futureValueUS
+      .toSeq
 
   protected class Env(
       interceptEncryptedViewKeys: Seq[AsymmetricEncrypted[SecureRandomness]] => Seq[
@@ -85,6 +110,7 @@ trait ViewMessageDecrypterTest extends BaseTestWordSpec with HasExecutionContext
       ] = identity,
       interceptFullTree: Seq[FullTransactionViewTree] => Seq[FullTransactionViewTree] = identity,
       enableTransparency: Boolean,
+      maxRequestSizeForDecryption: Option[MaxRequestSize] = None,
   ) {
 
     val participantId: ParticipantId = ParticipantId("participant")
@@ -125,29 +151,51 @@ trait ViewMessageDecrypterTest extends BaseTestWordSpec with HasExecutionContext
       extraParticipant -> Map(extra -> Observation),
     )
 
-    val snapshot: SynchronizerSnapshotSyncCryptoApi = {
-      val identityFactory: TestingIdentityFactory = new TestingIdentityFactory(
+    private val decryptionTimestamp: CantonTimestamp = CantonTimestamp.Epoch.plusSeconds(1)
+
+    private val psid = new ExampleTransactionFactory()().psid
+
+    private val identityFactory: TestingIdentityFactory = {
+      val defaultParameters = DynamicSynchronizerParameters.defaultValues(testedProtocolVersion)
+      // The snapshot at the epoch encrypts, and the snapshot at `decryptionTimestamp` decrypts
+      val parameters = maxRequestSizeForDecryption.fold(
+        List(WithValidity(CantonTimestamp.MinValue, None, defaultParameters))
+      )(maxRequestSize =>
+        List(
+          WithValidity(CantonTimestamp.MinValue, Some(CantonTimestamp.Epoch), defaultParameters),
+          WithValidity(
+            CantonTimestamp.Epoch,
+            None,
+            defaultParameters.tryUpdate(maxRequestSize = maxRequestSize),
+          ),
+        )
+      )
+      new TestingIdentityFactory(
         TestingTopology(participants = Map(participantId -> ParticipantAttributes(Submission)))
+          .withSynchronizers(psid)
           .withReversedTopology(topologyMap),
         jceCrypto,
         loggerFactory,
-        List(
-          WithValidity(
-            CantonTimestamp.MinValue,
-            None,
-            DynamicSynchronizerParameters.defaultValues(testedProtocolVersion),
-          )
-        ),
+        parameters,
         staticSynchronizerParameters = defaultStaticSynchronizerParametersWith(
           enableTransparencyChecks = enableTransparency
         ),
       )
+    }
 
+    val snapshot: SynchronizerSnapshotSyncCryptoApi =
       identityFactory
-        .forOwnerAndSynchronizer(participantId)
+        .forOwnerAndSynchronizer(participantId, psid)
         .currentSnapshotApproximation
         .futureValueUS
-    }
+
+    lazy val decryptionSnapshot: SynchronizerSnapshotSyncCryptoApi =
+      if (maxRequestSizeForDecryption.isEmpty) snapshot
+      else
+        identityFactory
+          .forOwnerAndSynchronizer(participantId, psid)
+          .snapshot(decryptionTimestamp)
+          .futureValueUS
 
     val parent: Int = 0
     val child: Int = 1
@@ -174,20 +222,22 @@ trait ViewMessageDecrypterTest extends BaseTestWordSpec with HasExecutionContext
     )
 
     private def mkViewKeyData(
-        viewKeyRandomness: SecureRandomness
+        viewKeyRandomness: SecureRandomness,
+        informees: Set[LfPartyId],
     ): (SymmetricKey, Seq[AsymmetricEncrypted[SecureRandomness]]) = {
       val viewKey: SymmetricKey = pureCrypto.createSymmetricKey(viewKeyRandomness).value
-      val encryptedViewKeys: Seq[AsymmetricEncrypted[SecureRandomness]] =
+      val encryptedByParticipant =
         snapshot
           .encryptFor(
             viewKeyRandomness,
-            Seq(participantId),
+            informeeParticipantsOf(informees, snapshot),
             deterministicEncryption = enableTransparency,
           )
           .futureValueUS
           .value
-          .values
-          .toSeq
+      val encryptedViewKeys: Seq[AsymmetricEncrypted[SecureRandomness]] =
+        encryptedByParticipant.get(participantId).toList ++
+          (encryptedByParticipant - participantId).values
       val modifiedEncryptedViewKeys = interceptEncryptedViewKeys(encryptedViewKeys)
       (viewKey, modifiedEncryptedViewKeys)
     }
@@ -196,7 +246,9 @@ trait ViewMessageDecrypterTest extends BaseTestWordSpec with HasExecutionContext
       testedSynchronizerLimits
 
     val viewKeyData: Seq[(SymmetricKey, Seq[AsymmetricEncrypted[SecureRandomness]])] =
-      randomness.map(mkViewKeyData)
+      randomness.zipWithIndex.map { case (viewRandomness, i) =>
+        mkViewKeyData(viewRandomness, fullTree(i).informees)
+      }
 
     var lightTree: Seq[LightTransactionViewTree] = Seq.empty
 
@@ -216,7 +268,7 @@ trait ViewMessageDecrypterTest extends BaseTestWordSpec with HasExecutionContext
                 .encryptView(TransactionViewType)(
                   ltv,
                   viewKeyData(i),
-                  Signature.noSignature,
+                  TestSignatures.noSignature,
                   snapshot,
                   testedProtocolVersion,
                 )
@@ -242,14 +294,14 @@ trait ViewMessageDecrypterTest extends BaseTestWordSpec with HasExecutionContext
             .encryptView(TransactionViewType)(
               childLvt,
               viewKeyData(child),
-              Signature.noSignature,
+              TestSignatures.noSignature,
               snapshot,
               testedProtocolVersion,
             )
             .futureValueUS
             .value
 
-          val ciphertextId = childEnc.encryptedViews.computeCiphertextId(pureCrypto)
+          val ciphertextId = childEnc.computeCiphertextId(pureCrypto, testedProtocolVersion)
 
           val parentLvt = LightTransactionViewTree
             .fromTransactionViewTreeUsingCiphertextIdReference(
@@ -270,7 +322,7 @@ trait ViewMessageDecrypterTest extends BaseTestWordSpec with HasExecutionContext
             .encryptView(TransactionViewType)(
               parentLvt,
               viewKeyData(parent),
-              Signature.noSignature,
+              TestSignatures.noSignature,
               snapshot,
               testedProtocolVersion,
             )
@@ -360,7 +412,7 @@ trait ViewMessageDecrypterTest extends BaseTestWordSpec with HasExecutionContext
           ): EitherT[FutureUnlessShutdown, TransactionTreeConversionError, GenTransactionTree] =
             transactionTreeFactoryResult.toEitherT
 
-          override def tryReconstruct(
+          override def reconstruct(
               subaction: WellFormedTransaction[WithoutSuffixes],
               rootPosition: ViewPosition,
               mediator: MediatorGroupRecipient,
@@ -438,6 +490,8 @@ trait ViewMessageDecrypterTest extends BaseTestWordSpec with HasExecutionContext
     }
   }
 
+  protected def decryptRandomnessErrMessage(viewHashes: Seq[ViewHash]): String
+
   def viewMessageDecrypterTest(enableTransparency: Boolean): Unit = {
     "successfully decrypt all view messages from envelopes with multiple views" in {
       val env = new Env(enableTransparency = enableTransparency)
@@ -473,6 +527,52 @@ trait ViewMessageDecrypterTest extends BaseTestWordSpec with HasExecutionContext
       )
     }
 
+    "fail to decrypt a view message that decompresses beyond its declared size" onlyRunWithOrGreaterThan ProtocolVersion.declaredViewDecompressedSize in {
+      val env = new Env(
+        interceptEncryptedViewMessages = _.map(message =>
+          message.copy(declaredDecompressedSize =
+            NonNegativeInt.tryCreate(message.declaredDecompressedSize.unwrap - 1)
+          )
+        ),
+        enableTransparency = enableTransparency,
+      )
+      import env.*
+
+      val decryptedViews = decrypter
+        .decryptViews(onlyChildEnvelopes, snapshot, defaultSynchronizerLimits)
+        .futureValueUS
+        .value
+
+      decryptedViews.views shouldBe empty
+      decryptedViews.decryptionErrors.loneElement shouldBe a[
+        EncryptedViewMessageError.SymmetricDecryptError
+      ]
+    }
+
+    "decompress a view message up to maxRequestSize if it declares a larger size" onlyRunWithOrGreaterThan ProtocolVersion.declaredViewDecompressedSize in {
+      val childSize = new Env(enableTransparency = enableTransparency)
+        .encryptedViewMessage(1)
+        .declaredDecompressedSize
+        .unwrap
+      val env = new Env(
+        interceptEncryptedViewMessages =
+          _.map(_.copy(declaredDecompressedSize = NonNegativeInt.maxValue)),
+        maxRequestSizeForDecryption = Some(MaxRequestSize(NonNegativeInt.tryCreate(childSize / 2))),
+        enableTransparency = enableTransparency,
+      )
+      import env.*
+
+      val decryptedViews = decrypter
+        .decryptViews(onlyChildEnvelopes, decryptionSnapshot, defaultSynchronizerLimits)
+        .futureValueUS
+        .value
+
+      decryptedViews.views shouldBe empty
+      decryptedViews.decryptionErrors.loneElement shouldBe a[
+        EncryptedViewMessageError.SymmetricDecryptError
+      ]
+    }
+
     "successfully decrypt all view messages" in {
 
       val env = new Env(enableTransparency = enableTransparency)
@@ -493,94 +593,33 @@ trait ViewMessageDecrypterTest extends BaseTestWordSpec with HasExecutionContext
       )
       import env.*
 
-      val decryptedViews =
+      // The duplicate entry is for a participant that already has an entry, so it is ignored. The V2
+      // decrypter raises an alarm for it, the V1 decrypter does not.
+      val decryptedViews = loggerFactory.assertLoggedWarningsAndErrorsSeq(
         decrypter
           .decryptViews(onlyChildEnvelopes, snapshot, defaultSynchronizerLimits)
           .futureValueUS
-          .valueOrFail("failed transaction")
+          .valueOrFail("failed transaction"),
+        LogEntry.assertLogSeq(
+          mustContainWithClue = Seq.empty,
+          mayContain = Seq(
+            _.shouldBeCantonError(SyncServiceAlarm, _ should include(nonInformeeKeyAlarm))
+          ),
+        ),
+      )
 
       checkDecryptedViews(decryptedViews, nbrViews = 1L)
     }
 
-    "fail on decryption errors" in {
-      // Note: it would be desirable to filter out envelopes with decryption errors instead of failing.
-
-      val env = new Env(
-        interceptEncryptedViewKeys = _.map(encryptedKey =>
-          encryptedKey
-            .focus(_.ciphertext)
-            .replace(ByteString.fromHex("DEADBEEFDEADBEEFDEADBEEFDEADBEEF"))
-        ),
-        enableTransparency = enableTransparency,
-      )
-      import env.*
-
-      loggerFactory
-        .assertInternalErrorAsyncUS[IllegalArgumentException](
-          decrypter.decryptViews(onlyChildEnvelopes, snapshot, defaultSynchronizerLimits).value,
-          _.getMessage should startWith(
-            s"Can't decrypt the randomness of the message with hash(es) ${encryptedViewMessage(child).viewHashes} where I'm allegedly an informee. " +
-              s"SyncCryptoDecryptError(\n  FailedToDecrypt(\n    org.bouncycastle.jcajce.provider.util.BadBlockException"
-          ),
-        )
-        .futureValueUS
-    }
-
-    "fail if the first encrypted randomness entry is malformed, even if a later one is valid" in {
-      // Note: it would be desirable to filter out envelopes with decryption errors instead of failing.
-
-      val bogusCiphertext = ByteString.fromHex("DEADBEEFDEADBEEFDEADBEEFDEADBEEF")
-
-      val env = new Env(
-        interceptEncryptedViewKeys = viewKeys =>
-          viewKeys.head.copy[SecureRandomness](ciphertext = bogusCiphertext) +: viewKeys,
-        enableTransparency = enableTransparency,
-      )
-      import env.*
-
-      loggerFactory
-        .assertInternalErrorAsyncUS[IllegalArgumentException](
-          decrypter.decryptViews(onlyChildEnvelopes, snapshot, defaultSynchronizerLimits).value,
-          _.getMessage should startWith(
-            s"Can't decrypt the randomness of the message with hash(es) ${encryptedViewMessage(child).viewHashes} where I'm allegedly an informee. " +
-              s"SyncCryptoDecryptError(\n  FailedToDecrypt(\n    org.bouncycastle.jcajce.provider.util.BadBlockException"
-          ),
-        )
-        .futureValueUS
-    }
-
-    "fail on missing view keys" in {
-      // Note: It would be desirable to filter out envelopes that use unknown keys (according to the topology state)
-
-      val env = new Env(
-        interceptEncryptedViewKeys = _.map(encryptedKey =>
-          encryptedKey
-            .focus(_.encryptedFor)
-            .replace(Fingerprint.tryFromString("Nudelsuppe"))
-        ),
-        enableTransparency = enableTransparency,
-      )
-      import env.*
-
-      loggerFactory
-        .assertInternalErrorAsyncUS[IllegalArgumentException](
-          decrypter.decryptViews(onlyChildEnvelopes, snapshot, defaultSynchronizerLimits).value,
-          _.getMessage shouldBe s"Can't decrypt the randomness of the message with hash(es) ${encryptedViewMessage(child).viewHashes} where I'm allegedly an informee. " +
-            s"MissingParticipantKey(PAR::participant::default)",
-        )
-        .futureValueUS
-    }
-
+    // Note: If the private key is missing, the participant needs to crash to avoid a ledger fork.
+    // The operator needs to upload the missing key and reconnect to the synchronizer.
     "crash on missing private keys" in {
-      // Note: If the private key is missing, the participant needs to crash to avoid a ledger fork.
-      // The operator needs to upload the missing key and reconnect to the synchronizer.
-
       val env = new Env(enableTransparency = enableTransparency)
       import env.*
 
       val (_, encryptedViewKeys) = viewKeyData(child)
       // Remove the private key from the store
-      val fingerprint = encryptedViewKeys.loneElement.encryptedFor
+      val fingerprint = encryptedViewKeys.head.encryptedFor
       jceCrypto.cryptoPrivateStore
         .existsPrivateKey(fingerprint, KeyPurpose.Encryption)
         .futureValueUS shouldBe Right(true)
@@ -589,81 +628,12 @@ trait ViewMessageDecrypterTest extends BaseTestWordSpec with HasExecutionContext
       loggerFactory
         .assertInternalErrorAsyncUS[IllegalArgumentException](
           decrypter.decryptViews(onlyChildEnvelopes, snapshot, defaultSynchronizerLimits).value,
-          _.getMessage shouldBe s"Can't decrypt the randomness of the message with hash(es) ${encryptedViewMessage(child).viewHashes} where I'm allegedly an informee. " +
-            s"PrivateKeyStoreVerificationError(FailedToReadKey(keyId = $fingerprint, reason = matching private key does not exist))",
+          _.getMessage shouldBe
+            decryptRandomnessErrMessage(encryptedViewMessage(child).viewHashes) +
+            " PrivateKeyStoreVerificationError(FailedToReadKey" +
+            s"(keyId = $fingerprint, reason = matching private key does not exist))",
         )
         .futureValueUS
-    }
-
-    "fail if the randomness of an EncryptedViewMessage does not match the randomness in the parent tree" in {
-      // Note: It is desirable to keep the child view and discard the parent view in this case.
-      val dummyRandomness = SecureRandomness
-        .fromByteString(16)(ByteString.fromHex("DEADBEEFDEADBEEFDEADBEEFDEADBEEF"))
-        .value
-
-      // We intercept the subview key randomness listed in the parent view and replace it with dummy randomness
-      // that fails when used to decrypt the child view.
-      val env = new Env(
-        interceptSubviewKeyRandomness = _ => Seq(Seq(dummyRandomness), Seq.empty),
-        enableTransparency = enableTransparency,
-      )
-      import env.*
-
-      loggerFactory
-        .assertInternalErrorAsyncUS[IllegalArgumentException](
-          decrypter.decryptViews(allEnvelopes, snapshot, defaultSynchronizerLimits).value,
-          _.getMessage should include("has multiple encryption keys associated with it"),
-        )
-        .futureValueUS
-    }
-
-    "fail if different encrypted view messages contain the same view with different randomnesses" in {
-      // Note: it would be desirable to keep the messages instead.
-
-      val env = new Env(
-        // We override the interceptFullTree method to capture the full tree and return a duplicate
-        // of the same view (child view). Within `Env`, we use two different randomness values (i.e. keys)
-        // for each index in the full view tree list.
-        interceptFullTree = trees => Seq(trees(1), trees(1)),
-        // Make sure the two views have no children.
-        interceptSubviewKeyRandomness = _ => Seq(Seq.empty, Seq.empty),
-        enableTransparency = enableTransparency,
-      )
-      import env.*
-
-      loggerFactory
-        .assertInternalErrorAsyncUS[IllegalArgumentException](
-          decrypter.decryptViews(allEnvelopes, snapshot, defaultSynchronizerLimits).value,
-          _.getMessage should include("has multiple encryption keys associated with it"),
-        )
-        .futureValueUS
-    }
-
-    "successfully decrypt even if the view hash of an EncryptedViewMessage does not match the view hash of the contained tree" in {
-      // Note: It is desirable to discard the envelope instead.
-
-      val dummyViewHash = ViewHash(
-        Hash.digest(
-          HashPurpose.MerkleTreeInnerNode,
-          ByteString.fromHex("DEADBEEF"),
-          HashAlgorithm.Sha256,
-        )
-      )
-
-      val env = new Env(
-        interceptEncryptedViewMessages = _.map { message =>
-          viewHashOrHashesLens[TransactionViewType].replace(dummyViewHash)(message)
-        },
-        enableTransparency = enableTransparency,
-      )
-      import env.*
-
-      val decryptedViews = decrypter
-        .decryptViews(onlyChildEnvelopes, snapshot, defaultSynchronizerLimits)
-        .futureValueUS
-        .value
-
-      env.checkDecryptedViews(decryptedViews, nbrViews = 1L)
     }
   }
 }

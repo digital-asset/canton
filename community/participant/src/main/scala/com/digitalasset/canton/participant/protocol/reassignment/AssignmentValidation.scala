@@ -5,6 +5,7 @@ package com.digitalasset.canton.participant.protocol.reassignment
 
 import cats.data.{EitherT, Validated}
 import cats.implicits.toFunctorOps
+import cats.syntax.eq.*
 import cats.syntax.foldable.*
 import com.digitalasset.canton.LfPartyId
 import com.digitalasset.canton.data.*
@@ -23,7 +24,10 @@ import com.digitalasset.canton.participant.protocol.reassignment.AssignmentValid
 }
 import com.digitalasset.canton.participant.protocol.reassignment.AssignmentValidationResult.ReassigningParticipantValidationResult
 import com.digitalasset.canton.participant.protocol.reassignment.ReassignmentProcessingSteps.*
-import com.digitalasset.canton.participant.protocol.validation.AuthenticationValidator
+import com.digitalasset.canton.participant.protocol.validation.{
+  AuthenticationValidator,
+  LegacyContractV11StoreCheck,
+}
 import com.digitalasset.canton.participant.protocol.{ProcessingSteps, reassignment}
 import com.digitalasset.canton.participant.store.*
 import com.digitalasset.canton.participant.store.ReassignmentStore.{
@@ -36,6 +40,7 @@ import com.digitalasset.canton.topology.*
 import com.digitalasset.canton.topology.client.TopologySnapshot
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.ContractValidator
+import com.digitalasset.canton.util.EqInstances.{eqLfContractId, eqLfPartyId}
 import com.digitalasset.canton.util.ReassignmentTag.Target
 import com.digitalasset.canton.version.ProtocolVersion
 
@@ -47,6 +52,7 @@ private[reassignment] class AssignmentValidation(
     participantId: ParticipantId,
     reassignmentCoordination: ReassignmentCoordination,
     contractValidator: ContractValidator,
+    legacyContractV11StoreCheck: LegacyContractV11StoreCheck,
     protected val loggerFactory: NamedLoggerFactory,
 )(implicit val ec: ExecutionContext)
     extends NamedLogging {
@@ -107,7 +113,7 @@ private[reassignment] class AssignmentValidation(
       hostedConfirmingParties <- EitherT.right(
         targetSnapshot.unwrap.canConfirm(
           participantId,
-          parsedRequest.fullViewTree.confirmingParties,
+          parsedRequest.fullViewTree.reassignmentConfirmingParties,
         )
       )
 
@@ -117,6 +123,7 @@ private[reassignment] class AssignmentValidation(
       submitterMetadata = assignmentRequest.submitterMetadata,
       reassignmentId = reassignmentId,
       sourcePsid = sourcePsid,
+      unassignmentTs = assignmentRequest.unassignmentTs,
       isReassigningParticipant = isReassigningParticipant,
       hostedConfirmingParties = hostedConfirmingParties,
       commonValidationResult = commonValidationResult,
@@ -145,6 +152,15 @@ private[reassignment] class AssignmentValidation(
 
     for {
       activenessResult <- activenessF
+
+      storeCheckResult <- ReassignmentValidation
+        .checkContractsAgainstStore(
+          legacyContractV11StoreCheck,
+          assignmentRequest,
+          targetPsid.unwrap.protocolVersion,
+        )
+        .value
+        .map(_.swap.toOption)
 
       submitterCheckResult <-
         ReassignmentValidation
@@ -182,7 +198,7 @@ private[reassignment] class AssignmentValidation(
       contractSerializationResult <- ReassignmentValidation
         .validateMaxSerializationVersion(
           parsedRequest.fullViewTree.reassignmentRef,
-          parsedRequest.fullViewTree.targetSynchronizer,
+          targetPsid,
           parsedRequest.fullViewTree.contracts,
         )
         .value
@@ -200,9 +216,10 @@ private[reassignment] class AssignmentValidation(
       replayCheckResult = ReassignmentValidation.checkReplayedReassignment(
         participantId,
         assignmentRequest.submitterMetadata,
-        assignmentRequest.targetSynchronizer.unwrap.protocolVersion,
+        targetPsid.unwrap.protocolVersion,
         isFreshOwnTimelyRequest = parsedRequest.isFreshOwnTimelyRequest,
       ),
+      storeCheckResult = storeCheckResult,
     )
   }
 
@@ -212,14 +229,14 @@ private[reassignment] class AssignmentValidation(
   )(implicit
       traceContext: TraceContext
   ): FutureUnlessShutdown[Option[ReassignmentValidationError]] =
-    if (fullTree.targetSynchronizer.unwrap.protocolVersion > ProtocolVersion.v36)
+    if (targetPsid.unwrap.protocolVersion > ProtocolVersion.v36)
       ReassignmentValidation
         .checkPackagesVetted(
           stakeholders = fullTree.contracts.stakeholders,
           contractIds = fullTree.contracts.contractIds.toSet,
           packageIds = fullTree.contracts.targetPackageIds.unwrap,
           topologySnapshot = targetTopology,
-          synchronizerId = fullTree.targetSynchronizer.unwrap,
+          synchronizerId = targetPsid.unwrap,
         )
         .value
         .map(_.swap.toOption)
@@ -277,7 +294,7 @@ private[reassignment] class AssignmentValidation(
     val reassignmentId = unassignmentData.reassignmentId
 
     val reassigningParticipants = Validated.condNec(
-      unassignmentData.reassigningParticipants == assignmentRequest.reassigningParticipants,
+      unassignmentData.reassigningParticipants === assignmentRequest.reassigningParticipants,
       (),
       ReassignmentValidationError.ReassigningParticipantsMismatch(
         ReassignmentRef(reassignmentId),
@@ -287,7 +304,7 @@ private[reassignment] class AssignmentValidation(
     )
 
     val contract = Validated.condNec(
-      unassignmentData.contractsBatch.contracts.toSeq == assignmentRequest.contracts.contracts.toSeq,
+      unassignmentData.contractsBatch.contracts.forgetNE === assignmentRequest.contracts.contracts.forgetNE,
       (),
       ContractDataMismatch(reassignmentId),
     )
@@ -296,7 +313,7 @@ private[reassignment] class AssignmentValidation(
       val declaredCounters = assignmentRequest.contracts.contractIdCounters
       val expectedCounters = unassignmentData.contractsBatch.contractIdCounters
       Validated.condNec(
-        declaredCounters == expectedCounters,
+        declaredCounters.forgetNE === expectedCounters.forgetNE,
         (),
         InconsistentReassignmentCounters(
           reassignmentId,
@@ -310,7 +327,7 @@ private[reassignment] class AssignmentValidation(
       val declaredUnassignmentTs = assignmentRequest.tree.commonData.tryUnwrap.unassignmentTs
       val expectedUnassignmentTs = unassignmentData.unassignmentTs
       Validated.condNec(
-        declaredUnassignmentTs == expectedUnassignmentTs,
+        declaredUnassignmentTs === expectedUnassignmentTs,
         (),
         UnassignmentTimestampMismatch(
           reassignmentId,
@@ -351,7 +368,7 @@ object AssignmentValidation {
   ): EitherT[FutureUnlessShutdown, ReassignmentProcessorError, Option[
     ReassignmentValidationError
   ]] = {
-    val targetTimestamp = unassignmentData.targetTimestamp
+    val targetTimestamp = unassignmentData.submitterTargetTimestamp
     if (!ReassignmentValidation.isAssignmentExclusivityEnforced(targetPsid.unwrap))
       EitherT.rightT[FutureUnlessShutdown, ReassignmentProcessorError](None)
     else if (targetTimestamp.unwrap >= requestTimestamp)
@@ -388,7 +405,7 @@ object AssignmentValidation {
           )
 
         validationError = Option.when(
-          requestTimestamp < exclusivityLimit.unwrap && unassignmentData.submitterMetadata.submitter != submitter
+          requestTimestamp < exclusivityLimit.unwrap && unassignmentData.submitterMetadata.submitter =!= submitter
         )(
           NonInitiatorSubmitsBeforeExclusivityTimeout(
             reassignmentId,
@@ -417,7 +434,7 @@ object AssignmentValidation {
 
   final case class UnexpectedSynchronizer(
       reassignmentId: ReassignmentId,
-      targetSynchronizerId: PhysicalSynchronizerId,
+      targetSynchronizerId: OpaquePhysicalSynchronizerId,
       receivedOn: PhysicalSynchronizerId,
   ) extends AssignmentProcessorError {
     override def message: String =

@@ -37,7 +37,7 @@ class PingServiceVacuumingIntegrationTest
 
   override lazy val environmentDefinition: EnvironmentDefinition =
     EnvironmentDefinition.P3_S1M1
-      .addConfigTransform(
+      .addConfigTransforms(
         ConfigTransforms.updateAllParticipantConfigs_(
           _.focus(_.parameters.adminWorkflow.pingResponseTimeout)
             .replace(config.NonNegativeFiniteDuration.ofSeconds(10))

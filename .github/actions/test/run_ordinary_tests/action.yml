@@ -8,6 +8,9 @@ inputs:
   exclude_unstable_tests:
     default: "true"
     description: Exclude unstable tests
+  failed_only_rerun:
+    default: "true"
+    description: Allow failed-only reruns where the rerun policy permits them
   include_only_requires_external_kms_tests:
     default: "false"
     description: Include only tests tagged RequiresExternalKms
@@ -30,6 +33,14 @@ inputs:
     description: Index of test shard
     required: false
     default: "0"
+  selection_shard_index:
+    description: Optional logical shard index used for test selection; defaults to shard_index
+    required: false
+    default: ""
+  summary_total_shards:
+    description: Optional physical job count used in shard result summaries
+    required: false
+    default: ""
   succeed_on_error:
     default: "false"
     description: Succeed on error, boolean as String
@@ -94,22 +105,11 @@ runs:
     - name: Resolve test selection exclude patterns
       id: resolve-exclude-patterns
       shell: bash
+      # The list lives in a file so that other jobs can select the same set of ordinary tests.
       run: |
         {
           echo "exclude_patterns<<EOF"
-          printf '%s\n' \
-            'com\.digitalasset\.canton\.integration\.tests\.manual' \
-            'com\.digitalasset\.canton\.integration\.tests\.crashrecovery' \
-            'com\.digitalasset\.canton\.nightly' \
-            'com\.digitalasset\.canton\.integration\.tests\.nightly' \
-            'com\.digitalasset\.canton\.integration\.tests\.toxiproxy' \
-            'com\.digitalasset\.canton\.integration\.tests\.release' \
-            'com\.digitalasset\.canton\.integration\.tests\.benchmarks' \
-            'com\.digitalasset\.canton\.integration\.tests\.continuity' \
-            'com\.digitalasset\.canton\.integration\.tests\.variations' \
-            'com\.digitalasset\.canton\.integration\.tests\.modelbased' \
-            'com\.digitalasset\.canton\.integration\.tests\.docs\.snippet' \
-            'com\.digitalasset\.canton\.integration\.tests\.UpgradesMatrixIntegration'
+          cat "$GITHUB_WORKSPACE/scripts/ci/split-tests/ordinary_tests_exclude_patterns.txt"
           echo "EOF"
         } >> "$GITHUB_OUTPUT"
 
@@ -120,10 +120,13 @@ runs:
         command: ${{ steps.build-sbt-command.outputs.command }}
         execution_context_size: ${{ inputs.execution_context_size }}
         exclude_patterns: ${{ steps.resolve-exclude-patterns.outputs.exclude_patterns }}
+        failed_only_rerun: ${{ inputs.failed_only_rerun }}
         num_parallel_tasks: ${{ inputs.num_parallel_tasks }}
         num_test_buckets: ${{ inputs.num_test_buckets }}
         override_java_version_for_tests: ${{ inputs.override_java_version_for_tests }}
         shard_index: ${{ inputs.shard_index }}
+        selection_shard_index: ${{ inputs.selection_shard_index }}
+        summary_total_shards: ${{ inputs.summary_total_shards }}
         succeed_on_error: ${{ inputs.succeed_on_error }}
         test_file: ${{ inputs.test_file }}
         timings_file: ${{ inputs.timings_file }}

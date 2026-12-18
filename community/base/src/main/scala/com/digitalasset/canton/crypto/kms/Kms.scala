@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.crypto.kms
 
+import cats.Eq
 import cats.data.EitherT
 import cats.implicits.showInterpolator
 import cats.syntax.either.*
@@ -35,6 +36,8 @@ import slick.jdbc.{GetResult, SetParameter}
 import scala.concurrent.ExecutionContext
 
 object KmsKeyId extends PrettyPrintingCompanion[KmsKeyId] {
+  implicit val eqKmsKeyId: Eq[KmsKeyId] = Eq.fromUniversalEquals
+
   implicit val setParameterKmsKeyId: SetParameter[KmsKeyId] = (f, pp) => pp >> f.str
   implicit val getResultKmsKeyId: GetResult[KmsKeyId] = GetResult { r =>
     String300
@@ -674,6 +677,19 @@ object KmsError {
   }
   object KmsDecryptError extends PrettyPrintingCompanion[KmsDecryptError] {
     override protected val pretty: Pretty[KmsDecryptError] =
+      prettyOfClass(param("keyId", _.keyId), param("reason", _.reason.unquoted))
+  }
+
+  /** The KMS positively reports that the ciphertext is invalid, e.g., because it is malformed or
+    * was not encrypted for the key. In contrast to [[KmsDecryptError]], this does not depend on the
+    * KMS or its configuration, so other nodes get the same outcome for the same ciphertext.
+    */
+  final case class KmsInvalidCiphertextError(keyId: KmsKeyId, reason: String) extends KmsError {
+    override def prettyCompanion: PrettyPrintingCompanion[KmsInvalidCiphertextError] =
+      KmsInvalidCiphertextError
+  }
+  object KmsInvalidCiphertextError extends PrettyPrintingCompanion[KmsInvalidCiphertextError] {
+    override protected val pretty: Pretty[KmsInvalidCiphertextError] =
       prettyOfClass(param("keyId", _.keyId), param("reason", _.reason.unquoted))
   }
 

@@ -30,6 +30,35 @@ class PaginatingAsyncStreamSpec
     with PekkoBeforeAndAfterAll {
   private val paginatingAsyncStream = new PaginatingAsyncStream(loggerFactory)
 
+  behavior of "EventSeqIdRange"
+
+  it should "reject a range whose start is after its end" in {
+    an[AssertionError] should be thrownBy EventSeqIdRange(6L, 5L)
+  }
+
+  it should "build non-empty ascending ranges only" in {
+    EventSeqIdRange.nonEmptyAscending(5L, 5L) shouldBe Some(EventSeqIdRange(5L, 5L))
+    EventSeqIdRange.nonEmptyAscending(6L, 5L) shouldBe None
+  }
+
+  behavior of "PaginationFromTo"
+
+  it should "traverse an ascending range from start to end" in {
+    val fromTo = PaginationFromTo.ascending(EventSeqIdRange(2L, 8L))
+    fromTo.fromInclusive shouldBe 2L
+    fromTo.toInclusive shouldBe 8L
+    fromTo.withStartInclusive(3L) shouldBe PaginationFromTo.ascending(EventSeqIdRange(3L, 8L))
+    fromTo.withEndInclusive(7L) shouldBe PaginationFromTo.ascending(EventSeqIdRange(2L, 7L))
+  }
+
+  it should "traverse a descending range from end to start" in {
+    val fromTo = PaginationFromTo.descending(EventSeqIdRange(2L, 8L))
+    fromTo.fromInclusive shouldBe 8L
+    fromTo.toInclusive shouldBe 2L
+    fromTo.withStartInclusive(7L) shouldBe PaginationFromTo.descending(EventSeqIdRange(2L, 7L))
+    fromTo.withEndInclusive(3L) shouldBe PaginationFromTo.descending(EventSeqIdRange(3L, 8L))
+  }
+
   behavior of "streamIdsFromSeekPaginationWithoutIdFilter"
 
   it should "stream in forward order with increasing page size" in {
@@ -207,7 +236,7 @@ class PaginatingAsyncStreamSpec
           val resultIdsPlusOne = if (descendingOrder) {
             ids
               .filter(id =>
-                id <= input.fromTo.eventSeqIdRange.startInclusive && id >= input.fromTo.eventSeqIdRange.endInclusive
+                id >= input.fromTo.eventSeqIdRange.startInclusive && id <= input.fromTo.eventSeqIdRange.endInclusive
               )
               .reverse
               .take(input.limit + 1)
@@ -493,7 +522,7 @@ class PaginatingAsyncStreamSpec
           if (descendingOrder) {
             val unfilteredIds = ids
               .filter(id =>
-                id <= input.fromTo.eventSeqIdRange.startInclusive && id >= input.fromTo.eventSeqIdRange.endInclusive
+                id >= input.fromTo.eventSeqIdRange.startInclusive && id <= input.fromTo.eventSeqIdRange.endInclusive
               )
               .reverse
               .take(input.limit + 1)
@@ -529,10 +558,7 @@ class PaginatingAsyncStreamSpec
         override def fetchPage(connection: Connection)(fromTo: PaginationFromTo): Vector[Long] = {
           pageQueries.addOne(fromTo)
           val filtered = ids.filter(id =>
-            if (fromTo.descending)
-              id <= fromTo.eventSeqIdRange.startInclusive && id >= fromTo.eventSeqIdRange.endInclusive
-            else
-              id >= fromTo.eventSeqIdRange.startInclusive && id <= fromTo.eventSeqIdRange.endInclusive
+            id >= fromTo.eventSeqIdRange.startInclusive && id <= fromTo.eventSeqIdRange.endInclusive
           )
           if (fromTo.descending) filtered.reverse else filtered
         }

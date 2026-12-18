@@ -3,6 +3,8 @@
 
 package com.digitalasset.canton.protocol.messages
 
+import cats.Eq
+import cats.syntax.eq.*
 import com.digitalasset.canton.ProtoDeserializationError.UnrecognizedEnum
 import com.digitalasset.canton.admin.participant.v30
 import com.digitalasset.canton.data.{BufferedAcsCommitment, CantonTimestamp}
@@ -71,6 +73,13 @@ sealed trait ValidSentPeriodState extends CommitmentPeriodState {
 }
 
 object CommitmentPeriodState extends PrettyPrintingCompanion[CommitmentPeriodState] {
+
+  implicit val eqCommitmentPeriodState: Eq[CommitmentPeriodState] = Eq.fromUniversalEquals
+
+  implicit val eqValidSentPeriodState: Eq[ValidSentPeriodState] = Eq.fromUniversalEquals
+
+  implicit val eqCommitmentPeriodStateInOutstanding: Eq[CommitmentPeriodStateInOutstanding] =
+    Eq.fromUniversalEquals
 
   override protected val pretty: Pretty[CommitmentPeriodState] =
     prettyOfClass(
@@ -156,11 +165,11 @@ object SentAcsCommitment {
       (period, participant, commitment) <- computed
       state = outstanding
         .find { case (outstandingPeriod, counterParticipant, _) =>
-          counterParticipant == participant &&
+          counterParticipant === participant &&
           period.overlaps(outstandingPeriod)
         }
         .map { case (_period, _participant, state) =>
-          if (state != CommitmentPeriodState.Outstanding)
+          if (state =!= CommitmentPeriodState.Outstanding)
             state
           else CommitmentPeriodState.NotCompared
         }
@@ -170,7 +179,7 @@ object SentAcsCommitment {
         if (verbose)
           received
             .find(received =>
-              received.sender == participant &&
+              received.sender === participant &&
                 received.period.overlaps(period)
             )
             .map(_.commitment)
@@ -236,7 +245,7 @@ object ReceivedAcsCommitment {
 
       (_, _, state) = outstanding
         .find { case (period, counterParticipant, _) =>
-          counterParticipant == recCmt.sender &&
+          counterParticipant === recCmt.sender &&
           recCmt.period.overlaps(period)
         }
         .getOrElse(
@@ -244,7 +253,7 @@ object ReceivedAcsCommitment {
             recCmt.period,
             recCmt.sender,
             if (
-              buffering.exists(b => b.sender == recCmt.sender && recCmt.period.overlaps(b.period))
+              buffering.exists(b => b.sender === recCmt.sender && recCmt.period.overlaps(b.period))
             )
               CommitmentPeriodState.Buffered
             else
@@ -255,7 +264,7 @@ object ReceivedAcsCommitment {
         if (verbose)
           computed
             .find { case (compPeriod, compCounterParticipant, _) =>
-              compCounterParticipant == recCmt.sender &&
+              compCounterParticipant === recCmt.sender &&
               recCmt.period.overlaps(compPeriod)
             }
             .map { case (_, _, commitment) => commitment }

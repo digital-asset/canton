@@ -3,8 +3,8 @@
 
 package com.digitalasset.canton.topology
 
-import cats.Order
 import cats.implicits.*
+import cats.{Eq, Order}
 import com.digitalasset.canton.ProtoDeserializationError.ValueConversionError
 import com.digitalasset.canton.config.CantonRequireTypes.{String185, String255, String68}
 import com.digitalasset.canton.crypto.{Fingerprint, HasFingerprint}
@@ -78,7 +78,7 @@ final case class UniqueIdentifier private (identifier: String185, namespace: Nam
   // utility to filter UIDs using the id and namespace components obtained via UniqueIdentifier.splitFilter() below
   def matchesFilters(idFilter: String, nsFilterO: Option[String]): Boolean = nsFilterO match {
     case Some(nsFilter) =>
-      identifier.unwrap == idFilter && namespace.toProtoPrimitive.startsWith(nsFilter)
+      identifier.unwrap === idFilter && namespace.toProtoPrimitive.startsWith(nsFilter)
     case None =>
       identifier.unwrap.startsWith(idFilter)
   }
@@ -88,6 +88,8 @@ final case class UniqueIdentifier private (identifier: String185, namespace: Nam
 }
 
 object UniqueIdentifier extends PrettyPrintingCompanion[UniqueIdentifier] {
+
+  implicit val eqUniqueIdentifier: Eq[UniqueIdentifier] = Eq.fromUniversalEquals
 
   override protected val pretty: Pretty[UniqueIdentifier] =
     prettyOfString(uid => uid.identifier.str.show + UniqueIdentifier.delimiter + uid.namespace.show)
@@ -163,7 +165,7 @@ object UniqueIdentifier extends PrettyPrintingCompanion[UniqueIdentifier] {
           .fromProtoPrimitive(s2)
           .leftMap(x => s"Fingerprint decoding of `${str.limit(200)}` failed with: $x")
       } yield UniqueIdentifier(idf, Namespace(fp))
-    } else if (pos == 0) {
+    } else if (pos === 0) {
       Left(s"Invalid unique identifier `$str` with empty identifier.")
     } else if (str.isEmpty) {
       Left(s"Empty string is not a valid unique identifier.")

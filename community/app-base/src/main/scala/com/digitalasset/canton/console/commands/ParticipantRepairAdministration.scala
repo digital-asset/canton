@@ -29,6 +29,7 @@ import com.digitalasset.canton.logging.NamedLoggerFactory
 import com.digitalasset.canton.participant.admin.data.{
   ActiveContract,
   ContractImportMode,
+  LsuForceFlag,
   RepairContract,
   RepresentativePackageIdOverride,
 }
@@ -589,10 +590,9 @@ class ParticipantRepairAdministration(
       |the target synchronizer.
       |
       |Parameters:
-      |- reassignmentId: Set of contract IDs that should change assignation to the new
-      |  synchronizer.
+      |- reassignmentId: The ID of the unassignment to roll back.
       |- source: The source synchronizer ID.
-      |- target: Alias of the target synchronizer.
+      |- target: The target synchronizer ID.
       |- forceRepairWhenTopologyTransactionAtLedgerEnd: force flag to proceed even if a topology
       |  transaction is at the ledger end. Defaults to false.
       """
@@ -638,6 +638,7 @@ class ParticipantRepairAdministration(
       announcedUpgradeTime: CantonTimestamp,
       successorConfig: SynchronizerConnectionConfig,
       validation: SequencerConnectionValidation = SequencerConnectionValidation.All,
+      forceFlags: Set[LsuForceFlag] = Set.empty,
   ): Unit =
     check(FeatureFlag.Repair) {
       consoleEnvironment.run {
@@ -649,6 +650,7 @@ class ParticipantRepairAdministration(
               upgradeTime = announcedUpgradeTime,
               successorConfig = successorConfig.toInternal,
               sequencerConnectionValidation = validation.toInternal,
+              forceFlags = forceFlags,
             )
         )
       }
@@ -662,17 +664,32 @@ class ParticipantRepairAdministration(
       |WARNING: This command should not be executed under normal operational circumstances.
       |In rare occasions, it can be necessary to bring the synchronizer configuration into
       |a consistent state by deleting a configuration (for example, after a failed LSU attempt
-      |with the wrong successor synchronizer id).
+      |with the wrong successor synchronizer id, or to clean up a synchronizer after
+      |``repair.migrate_synchronizer`` and ``repair.purge_deactivated_synchronizer``).
+      |
+      |With ``unregister = true``, the command also removes the physical synchronizer id from
+      |the participant's registered synchronizers. The participant then no longer loads the
+      |stores of the synchronizer on restart, and pruning no longer considers it. Use this to
+      |clean up a synchronizer after ``repair.purge_deactivated_synchronizer``. Without it,
+      |pruning fails as long as the synchronizer is registered but has no config. The
+      |participant must be disconnected from the synchronizer, and the command also works if
+      |the config was already deleted before. Note that repair commands that take a
+      |synchronizer alias can no longer find the synchronizer afterwards, until the
+      |participant connects to it again.
       |
       |Parameters:
-      |- physicalSynchronizerId: the physical synchronizer id of the synchronizer"""
+      |- physicalSynchronizerId: the physical synchronizer id of the synchronizer
+      |- unregister: also remove the synchronizer from the registered synchronizers"""
   )
-  def delete_synchronizer_config(physicalSynchronizerId: PhysicalSynchronizerId): Unit =
+  def delete_synchronizer_config(
+      physicalSynchronizerId: PhysicalSynchronizerId,
+      unregister: Boolean = false,
+  ): Unit =
     check(FeatureFlag.Repair) {
       consoleEnvironment.run(
         runner.adminCommand(
           ParticipantAdminCommands.ParticipantRepairManagement
-            .DeleteSynchronizerConfig(physicalSynchronizerId)
+            .DeleteSynchronizerConfig(physicalSynchronizerId, unregister)
         )
       )
     }

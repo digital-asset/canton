@@ -12,7 +12,7 @@ import com.daml.metrics.api.{MetricInfo, MetricName, MetricQualification}
 import com.digitalasset.canton.concurrent.Threading
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
-import com.digitalasset.canton.logging.pretty.Pretty
+import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrintingCompanion}
 import com.digitalasset.canton.logging.{NamedEventCapturingLogger, NamedLoggerFactory}
 import com.digitalasset.canton.time.SimClock
 import com.digitalasset.canton.tracing.TraceContext
@@ -541,9 +541,13 @@ object TaskSchedulerTest {
       }
     }
 
-    override protected def pretty: Pretty[this.type] = adHocPrettyInstance
+    override def prettyCompanion: PrettyPrintingCompanion[TestTask] = TestTask
 
     override def close(): Unit = ()
+  }
+
+  private object TestTask extends PrettyPrintingCompanion[TestTask] {
+    override protected val pretty: Pretty[TestTask] = adHocPrettyInstance
   }
 
   private val TestTaskOrdering: Ordering[TestTask] =

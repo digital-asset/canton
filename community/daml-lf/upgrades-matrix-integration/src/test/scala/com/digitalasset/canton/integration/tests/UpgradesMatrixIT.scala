@@ -201,7 +201,11 @@ abstract class UpgradesMatrixIntegration(
     }
 
   // Compiled dars
-  val primDATypes = cases.stablePackages.allPackages.find(_.moduleName.dottedName == "DA.Types").get
+  val primDATypes = cases.stablePackages.allPackages
+    .find(_.moduleName.dottedName == "DA.Types")
+    .fold(
+      throw new RuntimeException("Couldn't find DA.Types package")
+    )(pkg => pkg)
   val primDATypesDalfName = s"${primDATypes.name}-${primDATypes.packageId}.dalf"
   val primDATypesDalf = ArchiveParser.assertFromBytes(primDATypes.bytes)
 
@@ -565,7 +569,7 @@ abstract class UpgradesMatrixIntegration(
                   filtersByParty = Map(setupData.alice -> filters),
                   filtersForAnyParty = None,
                   verbose = false,
-                  filtersByContractId = Seq.empty,
+                  filtersByContractId = None,
                 ),
                 validAtOffset = offset,
                 includeIncompleteReassignments = false,

@@ -8,7 +8,7 @@ import com.daml.metrics.api.noop.NoOpMetricsFactory
 import com.daml.metrics.api.{HistogramInventory, MetricName}
 import com.daml.resources.PureResource
 import com.daml.testing.utils.PekkoBeforeAndAfterAll
-import com.digitalasset.canton.BaseTest
+import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.ledger.api.ParticipantId
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.logging.LoggingContextWithTrace.withNewLoggingContext
@@ -19,6 +19,7 @@ import com.digitalasset.canton.platform.config.{
   ActiveContractsServiceStreamsConfig,
   HostedPartiesStreamsConfig,
   ServerRole,
+  StringInterningConfig,
   UpdatesStreamsConfig,
 }
 import com.digitalasset.canton.platform.store.DbSupport.{ConnectionPoolConfig, DbConfig}
@@ -30,7 +31,10 @@ import com.digitalasset.canton.platform.store.dao.events.{
   ContractLoader,
   LfValueTranslation,
 }
-import com.digitalasset.canton.platform.store.interning.StringInterningView
+import com.digitalasset.canton.platform.store.interning.{
+  PersistenceBasedRawStringInterningReader,
+  StringInterningImpl,
+}
 import com.digitalasset.canton.platform.store.{
   DbSupport,
   DbType,
@@ -38,6 +42,7 @@ import com.digitalasset.canton.platform.store.{
   LedgerApiContractStoreImpl,
 }
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.{BaseTest, HasExecutorService}
 import com.digitalasset.daml.lf.archive.DamlLf.Archive
 import com.digitalasset.daml.lf.data.Ref
 import com.digitalasset.daml.lf.engine.{Engine, EngineConfig}
@@ -58,11 +63,14 @@ object JdbcLedgerDaoBackend {
 
 }
 
-private[dao] trait JdbcLedgerDaoBackend extends PekkoBeforeAndAfterAll with BaseTest {
+private[dao] trait JdbcLedgerDaoBackend
+    extends PekkoBeforeAndAfterAll
+    with BaseTest
+    with HasExecutorService {
   self: Suite =>
 
   // AsyncFlatSpec is with serial execution context
-  private implicit val ec: ExecutionContext = system.dispatcher
+  private implicit val ec: ExecutionContext = executorService
 
   protected def dbType: DbType
 
@@ -94,7 +102,7 @@ private[dao] trait JdbcLedgerDaoBackend extends PekkoBeforeAndAfterAll with Base
       jdbcUrl,
       connectionPool = ConnectionPoolConfig(
         connectionPoolSize = 16,
-        connectionTimeout = 250.millis,
+        connectionTimeout = 30.seconds,
       ),
     )
     for {
@@ -118,10 +126,28 @@ private[dao] trait JdbcLedgerDaoBackend extends PekkoBeforeAndAfterAll with Base
         schedulerOpt = None,
         loggerFactory = loggerFactory,
       )
+      _ = stringInterning = Option(stringInterning).getOrElse(
+        new StringInterningImpl(
+          stringInterningReader = new PersistenceBasedRawStringInterningReader(
+            dbDispatcher = dbSupport.dbDispatcher,
+            stringInterningStorageBackend =
+              dbSupport.storageBackendFactory.createStringInterningStorageBackend,
+            metrics = LedgerApiServerMetrics.ForTesting,
+            executionContext = implicitly,
+            loggerFactory = loggerFactory,
+          ),
+          config = StringInterningConfig(
+            initializationParallelism = PositiveInt.tryCreate(3),
+            initializationMaxBatchSize = PositiveInt.tryCreate(100),
+            batchLoadingThreshold = PositiveInt.tryCreate(100),
+          ),
+          loggerFactory = loggerFactory,
+        )
+      )
       contractLoader <- ContractLoader.create(
         participantContractStore = contractStore,
         contractStorageBackend = dbSupport.storageBackendFactory.createContractStorageBackend(
-          stringInterningView,
+          stringInterning,
           ledgerEndCache,
         ),
         dbDispatcher = dbSupport.dbDispatcher,
@@ -143,25 +169,25 @@ private[dao] trait JdbcLedgerDaoBackend extends PekkoBeforeAndAfterAll with Base
           metrics = metrics,
           compressionStrategy = CompressionStrategy.none(metrics),
           ledgerEndCache = ledgerEndCache,
-          stringInterningView = stringInterningView,
+          stringInterning = stringInterning,
+          dbDispatcher = dbSupport.dbDispatcher,
           ingestionStorageBackend = storageBackendFactory.createIngestionStorageBackend,
           parameterStorageBackend =
-            storageBackendFactory.createParameterStorageBackend(stringInterningView),
+            storageBackendFactory.createParameterStorageBackend(stringInterning),
           loggerFactory = loggerFactory,
         ),
         queryExecutionContext = ec,
         commandExecutionContext = ec,
         metrics = metrics,
         participantId = JdbcLedgerDaoBackend.TestParticipantIdRef,
-        stringInterning = stringInterningView,
         readStorageBackend = dbSupport.storageBackendFactory
           .readStorageBackend(
             JdbcLedgerDaoBackend.TestParticipantIdRef,
             ledgerEndCache,
-            stringInterningView,
+            stringInterning,
           ),
         parameterStorageBackend =
-          dbSupport.storageBackendFactory.createParameterStorageBackend(stringInterningView),
+          dbSupport.storageBackendFactory.createParameterStorageBackend(stringInterning),
         ledgerEndCache = ledgerEndCache,
         completionsPageSize = 1000,
         activeContractsServiceStreamsConfig = ActiveContractsServiceStreamsConfig(
@@ -188,6 +214,7 @@ private[dao] trait JdbcLedgerDaoBackend extends PekkoBeforeAndAfterAll with Base
           loggerFactory = loggerFactory,
         ),
         contractStore = contractStore,
+        stringInterning = stringInterning,
         achsStateCache = new AchsStateCache(loggerFactory),
         scheduler = system.scheduler,
       )
@@ -199,15 +226,15 @@ private[dao] trait JdbcLedgerDaoBackend extends PekkoBeforeAndAfterAll with Base
   protected final var ledgerDao: LedgerDao = _
   protected var ledgerEndCache: MutableLedgerEndCache = _
   protected var contractStore: LedgerApiContractStoreImpl = _
-  protected var stringInterningView: StringInterningView = _
+  protected var stringInterning: StringInterningImpl = _
 
   // `dbDispatcher` and `ledgerDao` depend on the `postgresFixture` which is in turn initialized `beforeAll`
   private var resource: Resource[LedgerDao] = _
 
   override protected def beforeAll(): Unit = {
     super.beforeAll()
-    // We use the dispatcher here because the default Scalatest execution context is too slow.
-    implicit val resourceContext: ResourceContext = ResourceContext(system.dispatcher)
+    // We use the test executor here because the default Scalatest execution context is too slow.
+    implicit val resourceContext: ResourceContext = ResourceContext(ec)
     ledgerEndCache = MutableLedgerEndCache()
     val inMemoryContractStore = new InMemoryContractStore(timeouts, loggerFactory)
     contractStore = LedgerApiContractStoreImpl(
@@ -215,7 +242,6 @@ private[dao] trait JdbcLedgerDaoBackend extends PekkoBeforeAndAfterAll with Base
       loggerFactory,
       LedgerApiServerMetrics.ForTesting,
     )
-    stringInterningView = new StringInterningView(loggerFactory)
     resource = withNewLoggingContext() { implicit loggingContext =>
       for {
         dao <- daoOwner(
@@ -233,7 +259,7 @@ private[dao] trait JdbcLedgerDaoBackend extends PekkoBeforeAndAfterAll with Base
     ledgerDao = Await.result(resource.asFuture, 180.seconds)
   }
 
-  override protected def afterAll(): Unit = {
+  override def afterAll(): Unit = {
     Await.result(resource.release(), 10.seconds)
     super.afterAll()
   }

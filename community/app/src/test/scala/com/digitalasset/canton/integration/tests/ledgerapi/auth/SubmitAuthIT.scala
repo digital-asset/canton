@@ -16,7 +16,8 @@ final class SubmitAuthIT
     with ExecuteAsAuthTests
     with ActAsAnyPartyAuthTests
     with ApiAreaScopeServiceCallAuthTests
-    with DebitTrafficFromAuthTests {
+    with DebitTrafficFromAuthTests
+    with AwaitInFlightSubmissionsAfterAll {
   registerPlugin(new UseH2(loggerFactory))
   registerPlugin(new UseBftSequencer(loggerFactory))
 

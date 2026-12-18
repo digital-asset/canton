@@ -7,7 +7,7 @@ import com.digitalasset.base.error.utils.DecodedCantonError
 import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
 import com.digitalasset.canton.console.ParticipantReference
 import com.digitalasset.canton.discard.Implicits.DiscardOps
-import com.digitalasset.canton.examples.java.iou.Dummy
+import com.digitalasset.canton.examples.java.iou.{Amount, Iou}
 import com.digitalasset.canton.integration.plugins.{UseBftSequencer, UsePostgres}
 import com.digitalasset.canton.integration.{
   CommunityIntegrationTest,
@@ -94,21 +94,27 @@ sealed abstract class MaxRequestSizeCrashIntegrationTest
 
   // High request size
   private val overrideMaxRequestSize = NonNegativeInt.tryCreate(30_000)
-  // Too low to allow create command to succeed. High enough for parameters to be updatable.
-  // But not too low to not allow time-advancing messages
-  private val lowMaxRequestSize = NonNegativeInt.tryCreate(800)
+  // Too low to allow the create command below to succeed. High enough for parameters to be updatable
+  // (also with ML-DSA signatures) and for time-advancing messages.
+  private val lowMaxRequestSize = NonNegativeInt.tryCreate(10_000)
 
   "Canton" should {
     "recover from failure due to too small request size " in { implicit env =>
       import env.*
 
       def submitCommand(p: ParticipantReference) = {
-        val commandId = s"submit-async-dummy-${UUID.randomUUID().toString}"
+        val commandId = s"submit-async-iou-${UUID.randomUUID().toString}"
+        val party = p.adminParty.toProtoPrimitive
 
         val commandF = Future {
           p.ledger_api.javaapi.commands.submit(
             Seq(p.adminParty),
-            new Dummy(p.adminParty.toProtoPrimitive).create.commands.asScala.toSeq,
+            new Iou(
+              party,
+              party,
+              new Amount(BigDecimal(1).bigDecimal, "x" * 2 * lowMaxRequestSize.unwrap),
+              List.empty.asJava,
+            ).create.commands.asScala.toSeq,
             commandId = commandId,
           )
         }

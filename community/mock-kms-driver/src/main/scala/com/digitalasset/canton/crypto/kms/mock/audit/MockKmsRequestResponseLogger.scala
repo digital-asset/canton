@@ -21,12 +21,12 @@ class MockKmsRequestResponseLogger(
 ) extends KmsRequestResponseLogger
     with NamedLogging {
 
-  def withLogging[A](
+  def withLogging[E, A](
       requestMsg: String,
       responseMsg: A => String,
   )(
-      f: => EitherT[FutureUnlessShutdown, String, A]
-  )(implicit tc: TraceContext, ec: ExecutionContext): EitherT[FutureUnlessShutdown, String, A] =
+      f: => EitherT[FutureUnlessShutdown, E, A]
+  )(implicit tc: TraceContext, ec: ExecutionContext): EitherT[FutureUnlessShutdown, E, A] =
     if (!auditLogging) f
     else {
       val requestId = UUID.randomUUID().toString

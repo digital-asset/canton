@@ -6,6 +6,7 @@ package com.digitalasset.canton.participant.admin
 import com.digitalasset.canton.config.CantonRequireTypes.String255
 import com.digitalasset.canton.config.{PackageMetadataViewConfig, ProcessingTimeout}
 import com.digitalasset.canton.data.CantonTimestamp
+import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.examples.java.iou.Dummy
 import com.digitalasset.canton.ledger.error.PackageServiceErrors
 import com.digitalasset.canton.ledger.participant.state.PackageDescription
@@ -24,6 +25,7 @@ import com.digitalasset.canton.platform.apiserver.services.admin.{
   PackageTestUtils,
   PackageUpgradeValidator,
 }
+import com.digitalasset.canton.store.packagemeta.PackageMetadata
 import com.digitalasset.canton.time.SimClock
 import com.digitalasset.canton.{
   BaseTest,
@@ -44,6 +46,9 @@ import org.scalatest.Assertion
 import org.scalatest.wordspec.AnyWordSpec
 
 import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
+import scala.annotation.tailrec
+import scala.concurrent.Future
 
 class PackageUploaderTest
     extends AnyWordSpec
@@ -243,6 +248,52 @@ class PackageUploaderTest
 
         succeed
       }
+    }
+
+    "atomically update the package metadata view with all packages of a DAR" in withTestEnv() {
+      env =>
+        import env.*
+
+        val darPackageMetadata = decodedDar.map { case (_, (pkgId, pkg)) =>
+          PackageMetadata.from(pkgId, pkg)
+        }
+        val expectedPkgIds = decodedDar.map(_._2._1).toSet
+        val done = new AtomicBoolean(false)
+        val readerFailure = new AtomicReference[Option[String]](None)
+
+        @tailrec
+        def readLoop(): Unit =
+          if (!done.get() && readerFailure.get().isEmpty) {
+            val snapshot = mutablePackageMetadataViewImpl.getSnapshot
+            val observedPkgIds = snapshot.packages.keySet
+            // We should either see all of a DAR's packages or nothing
+            if (observedPkgIds.nonEmpty && observedPkgIds != expectedPkgIds) {
+              readerFailure.compareAndSet(
+                None,
+                Some(
+                  s"Partial DAR update: ${observedPkgIds.size} of ${expectedPkgIds.size} packages"
+                ),
+              )
+              // Force throwing an exception on unknown packages, in our case if dependencies are missing
+              snapshot.allDependencySetsRecursively(observedPkgIds).discard
+            }
+            readLoop()
+          }
+
+        val readerFuture = Future(readLoop())
+
+        try {
+          for (_ <- 1 to 50) {
+            // Refresh cleans up package metadata view since its backing store is empty
+            mutablePackageMetadataViewImpl.refreshState.futureValueUS
+            mutablePackageMetadataViewImpl.updateMany(darPackageMetadata).futureValueUS
+          }
+        } finally {
+          done.set(true)
+        }
+
+        readerFuture.futureValue
+        readerFailure.get() shouldBe None
     }
   }
 

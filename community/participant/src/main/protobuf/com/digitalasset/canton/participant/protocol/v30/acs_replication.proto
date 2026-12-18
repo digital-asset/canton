@@ -13,7 +13,7 @@ import "scalapb/scalapb.proto";
 // Persisted to DB via PendingOperationStore either as a part of PartyReplicationStatus
 // or independently by AcsReplicationStateManager.
 message AcsReplicationStatus {
-  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.AlphaProtoVersion";
+  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.StableProtoVersion";
 
   // Static parameters that do not change throughout a single ACS replication operation.
   message AcsReplicationParameters {
@@ -151,12 +151,12 @@ message AcsReplicationStatus {
  * ACS replication protocol message sent by the target participant to the source participant.
  */
 message AcsReplicationTargetParticipantMessage {
-  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.AlphaProtoVersion";
+  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.StableProtoVersion";
 
   // The Initialize instruction must be the first message to the source participant
   // and must never be sent as the second or later message.
   message Initialize {
-    option (scalapb.message).companion_extends = "com.digitalasset.canton.version.AlphaProtoVersion";
+    option (scalapb.message).companion_extends = "com.digitalasset.canton.version.StableProtoVersion";
     // The ACS contract ordinal (0-based) to send as part of the first SendAcsUpTo instruction.
     uint64 initial_contract_ordinal_inclusive = 1;
   }
@@ -165,7 +165,7 @@ message AcsReplicationTargetParticipantMessage {
   // maximum ordinal.
   // This instruction lets the target participant flow-control the rate of ACS ingestion.
   message SendAcsUpTo {
-    option (scalapb.message).companion_extends = "com.digitalasset.canton.version.AlphaProtoVersion";
+    option (scalapb.message).companion_extends = "com.digitalasset.canton.version.StableProtoVersion";
     // ACS contract ordinal (0-based) deterministic on the source participant. This serves as a
     // watermark specifying up to which contract ordinal inclusively the source participant is expected
     // to send ACS contracts.
@@ -173,9 +173,19 @@ message AcsReplicationTargetParticipantMessage {
     uint64 max_contract_ordinal_inclusive = 1;
   }
 
+  // Cancel tells the source participant that the target participant no longer needs the ACS.
+  // It is not a failure.
+  message Cancel {
+    option (scalapb.message).companion_extends = "com.digitalasset.canton.version.StableProtoVersion";
+    // Description for the source participant's operator, at most 1000 characters.
+    // Optional
+    string reason = 1;
+  }
+
   oneof instruction {
     Initialize initialize = 1;
     SendAcsUpTo send_acs_up_to = 2;
+    Cancel cancel = 3;
   }
 }
 
@@ -183,20 +193,22 @@ message AcsReplicationTargetParticipantMessage {
  * ACS replication protocol message sent by the source participant to the target participant.
  */
 message AcsReplicationSourceParticipantMessage {
-  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.AlphaProtoVersion";
+  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.StableProtoVersion";
 
   // Batch of ACS contracts previously requested by the target participant.
   message AcsBatch {
-    option (scalapb.message).companion_extends = "com.digitalasset.canton.version.AlphaProtoVersion";
+    option (scalapb.message).companion_extends = "com.digitalasset.canton.version.StableProtoVersion";
 
-    // The portion of the ACS in the batch expressed as nonempty list
+    // The portion of the ACS in the batch expressed as nonempty list.
+    // The `CreatedEvent`s may carry only `contract_id`, `created_event_blob` and
+    // `representative_package_id`.
     // Required
     repeated com.digitalasset.canton.admin.participant.v30.ActiveContract contracts = 1;
   }
 
   // Status message that signals the end of the ACS snapshot affixed with a signed ACS digest.
   message EndOfAcs {
-    option (scalapb.message).companion_extends = "com.digitalasset.canton.version.AlphaProtoVersion";
+    option (scalapb.message).companion_extends = "com.digitalasset.canton.version.StableProtoVersion";
 
     // The binary proto serialization of the AcsDigest serialized and signed by the source participant
     // and parseable by the target participant.
@@ -207,15 +219,26 @@ message AcsReplicationSourceParticipantMessage {
     com.digitalasset.canton.crypto.v30.Signature signature = 2;
   }
 
+  // Error tells the target participant that the source participant cannot send the ACS.
+  // The target participant ends this attempt with the reason.
+  // It is the last message of the source participant on the channel.
+  message Error {
+    option (scalapb.message).companion_extends = "com.digitalasset.canton.version.StableProtoVersion";
+    // Description for the target participant's operator, at most 1000 characters.
+    // Required
+    string reason = 1;
+  }
+
   oneof data_or_status {
     AcsBatch acs_batch = 1;
     EndOfAcs end_of_acs = 2;
+    Error error = 3;
   }
 }
 
 // The ACS digest
 message AcsDigest {
-  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.AlphaProtoVersion";
+  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.StableProtoVersion";
 
   // Contract LtHash16Blake3 hash of contract ids and reassignment counters.
   // required
@@ -235,7 +258,7 @@ message AcsDigest {
 // The arguments that determine the contents of the ACS snapshot and that are included
 // in the ACS digest.
 message GetAcsArguments {
-  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.AlphaProtoVersion";
+  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.StableProtoVersion";
 
   // The ID of the party whose ACS contracts are sent.
   // required

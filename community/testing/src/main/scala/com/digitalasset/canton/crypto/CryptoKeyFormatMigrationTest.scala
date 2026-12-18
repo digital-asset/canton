@@ -36,9 +36,9 @@ trait CryptoKeyFormatMigrationTest
             @nowarn("msg=Der in object CryptoKeyFormat is deprecated")
             val expectedLegacyFormat = keySpec match {
               case SigningKeySpec.EcCurve25519 => CryptoKeyFormat.Raw
-              case SigningKeySpec.EcP256 | SigningKeySpec.EcP384 | SigningKeySpec.EcSecp256k1 |
-                  SigningKeySpec.MlDsa65 =>
-                CryptoKeyFormat.Der
+              case SigningKeySpec.EcP256 | SigningKeySpec.EcP384 => CryptoKeyFormat.Der
+              case SigningKeySpec.EcSecp256k1 | SigningKeySpec.MlDsa65 =>
+                fail(s"No legacy format for $keySpec")
             }
             legacyPublicKey.format shouldBe expectedLegacyFormat
             legacyPrivateKey.format shouldBe expectedLegacyFormat
@@ -56,7 +56,8 @@ trait CryptoKeyFormatMigrationTest
 
             val newPrivateKey = SigningPrivateKey
               .fromProtoV30(
-                legacyPrivateKey.toProtoV30.valueOrFail("serialization of legacy private key")
+                testedProtocolVersionValidation,
+                legacyPrivateKey.toProtoV30.valueOrFail("serialization of legacy private key"),
               )
               .valueOrFail("deserialize private")
 
@@ -84,7 +85,7 @@ trait CryptoKeyFormatMigrationTest
             legacyPrivateKey.format shouldBe expectedLegacyFormat
 
             val newPublicKey = EncryptionPublicKey
-              .fromProtoV30(legacyPublicKey.toProtoV30)
+              .fromProtoV30(testedProtocolVersionValidation, legacyPublicKey.toProtoV30)
               .valueOrFail("deserialize public")
 
             newPublicKey.format shouldBe CryptoKeyFormat.DerX509Spki
@@ -92,7 +93,7 @@ trait CryptoKeyFormatMigrationTest
             newPublicKey shouldBe publicKey
 
             val newPrivateKey = EncryptionPrivateKey
-              .fromProtoV30(legacyPrivateKey.toProtoV30)
+              .fromProtoV30(testedProtocolVersionValidation, legacyPrivateKey.toProtoV30)
               .valueOrFail("deserialize private")
 
             newPrivateKey.format shouldBe CryptoKeyFormat.DerPkcs8Pki

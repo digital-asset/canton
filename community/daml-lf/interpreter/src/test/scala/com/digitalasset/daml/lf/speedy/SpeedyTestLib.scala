@@ -24,8 +24,9 @@ import com.digitalasset.daml.lf.validation.{Validation, ValidationError}
 import com.digitalasset.daml.lf.value.Value
 import com.digitalasset.daml.lf.value.Value.ContractId
 
-import scala.annotation.tailrec
+import scala.annotation.{nowarn, tailrec}
 
+@nowarn("msg=match may not be exhaustive")
 private[speedy] object SpeedyTestLib {
 
   sealed abstract class Error(msg: String) extends RuntimeException("SpeedyTestLib.run:" + msg)

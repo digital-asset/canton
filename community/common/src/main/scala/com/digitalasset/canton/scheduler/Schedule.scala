@@ -4,6 +4,7 @@
 package com.digitalasset.canton.scheduler
 
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.ProtoDeserializationError.ValueConversionError
 import com.digitalasset.canton.admin.pruning.v30
 import com.digitalasset.canton.config.CantonRequireTypes.String300
@@ -61,7 +62,7 @@ class Cron(val unwrap: CronExpression) {
 
   override def equals(other: Any): Boolean =
     other match {
-      case that: Cron => this.unwrap.getCronExpression.equals(that.unwrap.getCronExpression)
+      case that: Cron => this.unwrap.getCronExpression === that.unwrap.getCronExpression
       case _ => false
     }
 

@@ -5,6 +5,7 @@ package com.digitalasset.canton.participant.store.db
 
 import cats.data.{EitherT, OptionT}
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.daml.nameof.NameOf.functionFullName
 import com.digitalasset.canton.RequestCounter
 import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
@@ -129,7 +130,7 @@ class DbRequestJournalStore(
               new IllegalStateException(show"Failed to insert data for request ${item.rc}")
             )
           case Some(data) =>
-            if (data == item) TryUtil.unit
+            if (data === item) TryUtil.unit
             else
               ErrorUtil.internalErrorTry(
                 new IllegalStateException(
@@ -288,11 +289,11 @@ class DbRequestJournalStore(
         foundData match {
           case None => Success(Left(UnknownRequestCounter(rc)))
           case Some(data) =>
-            if (data.requestTimestamp != requestTimestamp) {
+            if (data.requestTimestamp =!= requestTimestamp) {
               val inconsistent =
                 InconsistentRequestTimestamp(rc, data.requestTimestamp, requestTimestamp)
               Success(Left(inconsistent))
-            } else if (data.state == newState && data.commitTime == commitTime)
+            } else if (data.state === newState && data.commitTime === commitTime)
               // `update` may under report the number of changed rows,
               // so we're fine if the new state is already there.
               Success(Either.unit)

@@ -1,0 +1,48 @@
+# Runs the upgrade check and upgrades matrix tests with automatic protocol version selection.
+#
+# How to trigger:
+#   gh workflow run manual_nightly_test_upgrades_matrix_and_check.yml -R <repository> --ref <branch>
+name: Manual Nightly Test Upgrades Matrix And Check
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pick_runner:
+    name: Pick runner
+    if: ${{ contains(fromJSON('["DACH-NY/canton", "digital-asset/canton"]'), github.repository) }}
+    runs-on: ubuntu-latest
+    outputs:
+      runner: ${{ steps.pick_runner.outputs.runner }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /.github/
+      - id: pick_runner
+        uses: ./.github/actions/utils/pick_runner
+
+  compile:
+    name: Compile
+    needs: pick_runner
+    uses: ./.github/workflows/_compile.yml
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+      reset_classes_if_requested: true
+
+  nightly_test_upgrades_matrix_and_check:
+    name: Nightly Test Upgrades Matrix And Check
+    needs: [pick_runner, compile]
+    uses: ./.github/workflows/_nightly_test_upgrades_matrix_and_check.yml
+    permissions:
+      actions: write
+      contents: read
+      id-token: write
+      issues: write
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}

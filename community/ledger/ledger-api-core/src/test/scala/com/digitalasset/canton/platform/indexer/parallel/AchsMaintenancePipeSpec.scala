@@ -26,14 +26,20 @@ class AchsMaintenancePipeSpec extends AnyFlatSpec with BaseTest with HasExecutio
   private lazy val executionContext = implicitly[ExecutionContext]
 
   private def workRange(
-      popStart: Long,
-      popEnd: Long,
-      remStart: Long,
-      remEnd: Long,
+      popBefore: Long,
+      popAfter: Long,
+      remBefore: Long,
+      remAfter: Long,
   ): AchsWorkRange =
     AchsWorkRange(
-      activationsPopulation = EventSeqIdRange(startInclusive = popStart, endInclusive = popEnd),
-      deactivatedRemoval = EventSeqIdRange(startInclusive = remStart, endInclusive = remEnd),
+      before = AchsLastPointers(
+        lastPopulated = popBefore,
+        lastRemoved = remBefore,
+      ),
+      after = AchsLastPointers(
+        lastPopulated = popAfter,
+        lastRemoved = remAfter,
+      ),
     )
 
   behavior of "AchsWorkDistance.+"
@@ -115,7 +121,9 @@ class AchsMaintenancePipeSpec extends AnyFlatSpec with BaseTest with HasExecutio
       acc = Vector.empty,
       fullDrain = false,
     )
-    ranges shouldBe Vector(workRange(popStart = 61L, popEnd = 70L, remStart = 81L, remEnd = 90L))
+    ranges shouldBe Vector(
+      workRange(popBefore = 60L, popAfter = 70L, remBefore = 80L, remAfter = 90L)
+    )
     newState shouldBe AchsState(
       validAt = 100L,
       lastPointers = AchsLastPointers(lastRemoved = 90L, lastPopulated = 70L),
@@ -136,7 +144,9 @@ class AchsMaintenancePipeSpec extends AnyFlatSpec with BaseTest with HasExecutio
       acc = Vector.empty,
       fullDrain = false,
     )
-    ranges shouldBe Vector(workRange(popStart = 61L, popEnd = 60L, remStart = 81L, remEnd = 90L))
+    ranges shouldBe Vector(
+      workRange(popBefore = 60L, popAfter = 60L, remBefore = 80L, remAfter = 90L)
+    )
     newState shouldBe AchsState(
       validAt = 100L,
       lastPointers = AchsLastPointers(lastRemoved = 90L, lastPopulated = 60L),
@@ -158,8 +168,8 @@ class AchsMaintenancePipeSpec extends AnyFlatSpec with BaseTest with HasExecutio
       fullDrain = false,
     )
     ranges shouldBe Vector(
-      workRange(popStart = 1L, popEnd = 10L, remStart = 1L, remEnd = 10L),
-      workRange(popStart = 11L, popEnd = 20L, remStart = 11L, remEnd = 20L),
+      workRange(popBefore = 0L, popAfter = 10L, remBefore = 0L, remAfter = 10L),
+      workRange(popBefore = 10L, popAfter = 20L, remBefore = 10L, remAfter = 20L),
     )
     newState shouldBe AchsState(
       validAt = 100L,
@@ -182,9 +192,9 @@ class AchsMaintenancePipeSpec extends AnyFlatSpec with BaseTest with HasExecutio
       fullDrain = false,
     )
     ranges shouldBe Vector(
-      workRange(popStart = 6L, popEnd = 15L, remStart = 43L, remEnd = 52L),
-      workRange(popStart = 16L, popEnd = 25L, remStart = 53L, remEnd = 52L),
-      workRange(popStart = 26L, popEnd = 35L, remStart = 53L, remEnd = 52L),
+      workRange(popBefore = 5L, popAfter = 15L, remBefore = 42L, remAfter = 52L),
+      workRange(popBefore = 15L, popAfter = 25L, remBefore = 52L, remAfter = 52L),
+      workRange(popBefore = 25L, popAfter = 35L, remBefore = 52L, remAfter = 52L),
     )
     newState shouldBe AchsState(
       validAt = 100L,
@@ -207,13 +217,14 @@ class AchsMaintenancePipeSpec extends AnyFlatSpec with BaseTest with HasExecutio
       fullDrain = false,
     )
     ranges shouldBe Vector(
-      workRange(popStart = 1L, popEnd = 0L, remStart = 1L, remEnd = 10L),
-      workRange(popStart = 1L, popEnd = 0L, remStart = 11L, remEnd = 20L),
-      workRange(popStart = 1L, popEnd = 0L, remStart = 21L, remEnd = 30L),
+      workRange(popBefore = 0L, popAfter = 0L, remBefore = 0L, remAfter = 10L),
+      workRange(popBefore = 0L, popAfter = 0L, remBefore = 10L, remAfter = 20L),
+      workRange(popBefore = 0L, popAfter = 0L, remBefore = 20L, remAfter = 30L),
     )
-    // all populationEnd values should be zero
+    // no population work in any of the ranges
     ranges.foreach { wr =>
-      wr.activationsPopulation.endInclusive shouldBe 0L
+      wr.before.lastPopulated shouldBe 0L
+      wr.after.lastPopulated shouldBe 0L
     }
     newState shouldBe AchsState(
       validAt = 0L,
@@ -236,9 +247,9 @@ class AchsMaintenancePipeSpec extends AnyFlatSpec with BaseTest with HasExecutio
       fullDrain = true,
     )
     ranges shouldBe Vector(
-      workRange(popStart = 1L, popEnd = 10L, remStart = 1L, remEnd = 10L),
-      workRange(popStart = 11L, popEnd = 20L, remStart = 11L, remEnd = 20L),
-      workRange(popStart = 21L, popEnd = 25L, remStart = 21L, remEnd = 25L),
+      workRange(popBefore = 0L, popAfter = 10L, remBefore = 0L, remAfter = 10L),
+      workRange(popBefore = 10L, popAfter = 20L, remBefore = 10L, remAfter = 20L),
+      workRange(popBefore = 20L, popAfter = 25L, remBefore = 20L, remAfter = 25L),
     )
     newState shouldBe AchsState(
       validAt = 100L,
@@ -261,10 +272,10 @@ class AchsMaintenancePipeSpec extends AnyFlatSpec with BaseTest with HasExecutio
       fullDrain = true,
     )
     ranges shouldBe Vector(
-      workRange(popStart = 6L, popEnd = 15L, remStart = 43L, remEnd = 42L),
-      workRange(popStart = 16L, popEnd = 25L, remStart = 43L, remEnd = 42L),
-      workRange(popStart = 26L, popEnd = 35L, remStart = 43L, remEnd = 42L),
-      workRange(popStart = 36L, popEnd = 40L, remStart = 43L, remEnd = 42L),
+      workRange(popBefore = 5L, popAfter = 15L, remBefore = 42L, remAfter = 42L),
+      workRange(popBefore = 15L, popAfter = 25L, remBefore = 42L, remAfter = 42L),
+      workRange(popBefore = 25L, popAfter = 35L, remBefore = 42L, remAfter = 42L),
+      workRange(popBefore = 35L, popAfter = 40L, remBefore = 42L, remAfter = 42L),
     )
     newState shouldBe AchsState(
       validAt = 100L,
@@ -333,10 +344,10 @@ class AchsMaintenancePipeSpec extends AnyFlatSpec with BaseTest with HasExecutio
     achsStateCache.get() shouldBe state0
 
     val inputWorkRange = workRange(
-      popStart = 0L,
-      popEnd = 0L,
-      remStart = 11L,
-      remEnd = 60L,
+      popBefore = 0L,
+      popAfter = 0L,
+      remBefore = 10L,
+      remAfter = 60L,
     )
 
     AchsMaintenancePipe
@@ -368,10 +379,10 @@ class AchsMaintenancePipeSpec extends AnyFlatSpec with BaseTest with HasExecutio
     achsStateCache.set(currState)
 
     val inputWorkRange = workRange(
-      popStart = 0L,
-      popEnd = 0L,
-      remStart = 11L,
-      remEnd = 50L,
+      popBefore = 0L,
+      popAfter = 0L,
+      remBefore = 10L,
+      remAfter = 50L,
     )
 
     AchsMaintenancePipe
@@ -404,10 +415,10 @@ class AchsMaintenancePipeSpec extends AnyFlatSpec with BaseTest with HasExecutio
     )
 
     val inputWorkRange = workRange(
-      popStart = 66L,
-      popEnd = 70L,
-      remStart = 76L,
-      remEnd = 80L,
+      popBefore = 65L,
+      popAfter = 70L,
+      remBefore = 75L,
+      remAfter = 80L,
     )
 
     AchsMaintenancePipe
@@ -442,10 +453,10 @@ class AchsMaintenancePipeSpec extends AnyFlatSpec with BaseTest with HasExecutio
     )
 
     val inputWorkRange = workRange(
-      popStart = 0L,
-      popEnd = 0L,
-      remStart = 0L,
-      remEnd = 0L,
+      popBefore = 0L,
+      popAfter = 0L,
+      remBefore = 0L,
+      remAfter = 0L,
     )
 
     AchsMaintenancePipe
@@ -477,10 +488,10 @@ class AchsMaintenancePipeSpec extends AnyFlatSpec with BaseTest with HasExecutio
     )
 
     val inputWorkRange = workRange(
-      popStart = 0L,
-      popEnd = 0L,
-      remStart = 1L,
-      remEnd = 5L,
+      popBefore = 0L,
+      popAfter = 0L,
+      remBefore = 0L,
+      remAfter = 5L,
     )
 
     AchsMaintenancePipe
@@ -510,10 +521,10 @@ class AchsMaintenancePipeSpec extends AnyFlatSpec with BaseTest with HasExecutio
     val dbRef = new AtomicReference[AchsAddActivationsParams](zeroAddParams)
 
     val inputWorkRange = workRange(
-      popStart = 21L,
-      popEnd = 70L,
-      remStart = 31L,
-      remEnd = 80L,
+      popBefore = 20L,
+      popAfter = 70L,
+      remBefore = 30L,
+      remAfter = 80L,
     )
 
     AchsMaintenancePipe
@@ -534,10 +545,10 @@ class AchsMaintenancePipeSpec extends AnyFlatSpec with BaseTest with HasExecutio
     val dbRef = new AtomicReference[AchsAddActivationsParams](zeroAddParams)
 
     val inputWorkRange = workRange(
-      popStart = 71L,
-      popEnd = 70L,
-      remStart = 81L,
-      remEnd = 90L,
+      popBefore = 70L,
+      popAfter = 70L,
+      remBefore = 80L,
+      remAfter = 90L,
     )
 
     AchsMaintenancePipe
@@ -559,10 +570,10 @@ class AchsMaintenancePipeSpec extends AnyFlatSpec with BaseTest with HasExecutio
     val dbRef = new AtomicReference[EventSeqIdRange](zeroRemoveParams)
 
     val inputWorkRange = workRange(
-      popStart = 21L,
-      popEnd = 70L,
-      remStart = 31L,
-      remEnd = 80L,
+      popBefore = 20L,
+      popAfter = 70L,
+      remBefore = 30L,
+      remAfter = 80L,
     )
 
     AchsMaintenancePipe
@@ -584,10 +595,10 @@ class AchsMaintenancePipeSpec extends AnyFlatSpec with BaseTest with HasExecutio
     val dbRef = new AtomicReference[EventSeqIdRange](zeroRemoveParams)
 
     val inputWorkRange = workRange(
-      popStart = 51L,
-      popEnd = 70L,
-      remStart = 81L,
-      remEnd = 80L,
+      popBefore = 50L,
+      popAfter = 70L,
+      remBefore = 80L,
+      remAfter = 80L,
     )
 
     AchsMaintenancePipe
@@ -606,10 +617,10 @@ class AchsMaintenancePipeSpec extends AnyFlatSpec with BaseTest with HasExecutio
     val dbRef = new AtomicReference[EventSeqIdRange](zeroRemoveParams)
 
     val inputWorkRange = workRange(
-      popStart = 1L,
-      popEnd = 0L,
-      remStart = 1L,
-      remEnd = 10L,
+      popBefore = 0L,
+      popAfter = 0L,
+      remBefore = 0L,
+      remAfter = 10L,
     )
 
     AchsMaintenancePipe

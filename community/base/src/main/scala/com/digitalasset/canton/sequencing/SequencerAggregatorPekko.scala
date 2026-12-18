@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.sequencing
 
+import cats.syntax.eq.*
 import cats.syntax.functor.*
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.crypto.{Hash, HashOps, HashPurpose}
@@ -133,8 +134,10 @@ class SequencerAggregatorPekko(
     // By the definition of `Bucket`, the contents
     // and the representative protocol version are the same
     // The SequencedEventValidator ensures that the timestamp of signing key is always None.
-    val mergedSignedEvent =
-      SequencerAggregator.mergeSignatures(elems.toSeq.map { case (_, event) => event.signedEvent })
+    val mergedSignedEvent = SequencerAggregator.mergeSignatures(
+      elems.toSeq.map { case (_, event) => event.signedEvent },
+      synchronizerId.protocolVersion,
+    )
     SequencedEventWithTraceContext(mergedSignedEvent)(mergedTraceContext)
   }
 
@@ -351,7 +354,7 @@ object SequencerAggregatorPekko {
             )
           alterDependencies(toRemove, toAdd)
           // Separately trigger a refresh in case no dependencies had changed.
-          if (newThreshold != previousState.currentThreshold)
+          if (newThreshold =!= previousState.currentThreshold)
             refreshFromDependencies()(TraceContext.empty)
         case ActiveSourceTerminated(sequencerId, _cause) =>
           alterDependencies(remove = Set(sequencerId), add = Map.empty)

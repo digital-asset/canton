@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.protocol
 
+import cats.Eq
 import com.digitalasset.canton.logging.pretty.{
   Pretty,
   PrettyPrintingCompanion,
@@ -40,6 +41,8 @@ final case class Stakeholders private (all: Set[LfPartyId], signatories: Set[LfP
 }
 
 object Stakeholders extends PrettyPrintingCompanion[Stakeholders] {
+
+  implicit val eqStakeholders: Eq[Stakeholders] = Eq.fromUniversalEquals
 
   override protected val pretty: Pretty[Stakeholders] = prettyOfClass(
     param("all", _.all.toSeq.sorted),

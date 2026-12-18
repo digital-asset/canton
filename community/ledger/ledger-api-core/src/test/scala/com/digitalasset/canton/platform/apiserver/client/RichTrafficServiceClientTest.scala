@@ -14,6 +14,11 @@ import com.digitalasset.canton.tea.TrafficEnforcementErrors
 import com.digitalasset.canton.tea.v1.SubmissionAccountingServiceGrpc.SubmissionAccountingService
 import com.digitalasset.canton.tea.v1.TrafficServiceGrpc.TrafficService
 import com.digitalasset.canton.tea.v1.{
+  AvailableBalanceCheck,
+  CheckEstimatedCostRequest,
+  CheckEstimatedCostResponse,
+  CreateRoutingBudgetRequest,
+  CreateRoutingBudgetResponse,
   GetAccountRequest,
   GetAccountResponse,
   ListAccountsRequest,
@@ -24,6 +29,8 @@ import com.digitalasset.canton.tea.v1.{
   PruneResponse,
   RegisterSubmissionRequest,
   RegisterSubmissionResponse,
+  ReleaseRoutingBudgetRequest,
+  ReleaseRoutingBudgetResponse,
   ReleaseSubmissionRequest,
   ReleaseSubmissionResponse,
   SubmissionAccountingServiceGrpc,
@@ -38,8 +45,11 @@ import io.grpc.{Status, StatusRuntimeException}
 import org.scalatest.wordspec.AnyWordSpec
 import org.slf4j.event.Level
 
-import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
+import java.util.UUID
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger, AtomicReference}
 import scala.concurrent.Future
+import scala.jdk.CollectionConverters.*
 
 class RichTrafficServiceClientTest extends AnyWordSpec with BaseTest with HasExecutionContext {
 
@@ -51,12 +61,12 @@ class RichTrafficServiceClientTest extends AnyWordSpec with BaseTest with HasExe
 
     override def getAccount(request: GetAccountRequest): Future[GetAccountResponse] = {
       getAccountTraceContext.set(TraceContextGrpc.fromGrpcContext)
-      Future.successful(GetAccountResponse(request.accountId, 0L))
+      Future.successful(GetAccountResponse(request.accountId, 0L, 0L))
     }
 
     override def updateAccount(request: UpdateAccountRequest): Future[UpdateAccountResponse] =
       Future.successful(
-        UpdateAccountResponse(Some(GetAccountResponse(request.accountId, 0L)))
+        UpdateAccountResponse(Some(GetAccountResponse(request.accountId, 0L, 0L)))
       )
 
     override def prune(request: PruneRequest): Future[PruneResponse] =
@@ -74,26 +84,55 @@ class RichTrafficServiceClientTest extends AnyWordSpec with BaseTest with HasExe
 
   private class FakeSubmissionAccountingService extends SubmissionAccountingService {
     val calls = new AtomicInteger(0)
+    val requests = new ConcurrentLinkedQueue[RegisterSubmissionRequest]()
+    val budgetRequests = new ConcurrentLinkedQueue[CreateRoutingBudgetRequest]()
+    private val unavailableFailed = new AtomicBoolean(false)
+    private val budgetUnavailableFailed = new AtomicBoolean(false)
 
     override def registerSubmission(
         request: RegisterSubmissionRequest
     ): Future[RegisterSubmissionResponse] = {
       calls.incrementAndGet().discard
+      requests.add(request).discard
       if (request.submissionId == conflictingSubmissionId)
         Future.failed(
           TrafficEnforcementErrors.CorrelationConflict
             .Reject(request.changeIdHash, request.submissionId)
             .asGrpcError
         )
-      else if (request.submissionId == unavailableSubmissionId)
+      else if (
+        request.submissionId == unavailableSubmissionId && unavailableFailed.compareAndSet(
+          false,
+          true,
+        )
+      )
         Future.failed(Status.UNAVAILABLE.asRuntimeException())
-      else Future.successful(RegisterSubmissionResponse(None))
+      else Future.successful(RegisterSubmissionResponse())
     }
 
     override def releaseSubmission(
         request: ReleaseSubmissionRequest
     ): Future[ReleaseSubmissionResponse] =
       Future.successful(ReleaseSubmissionResponse())
+
+    override def checkEstimatedCost(
+        request: CheckEstimatedCostRequest
+    ): Future[CheckEstimatedCostResponse] =
+      Future.successful(CheckEstimatedCostResponse())
+
+    override def createRoutingBudget(
+        request: CreateRoutingBudgetRequest
+    ): Future[CreateRoutingBudgetResponse] = {
+      budgetRequests.add(request).discard
+      if (budgetUnavailableFailed.compareAndSet(false, true))
+        Future.failed(Status.UNAVAILABLE.asRuntimeException())
+      else Future.successful(CreateRoutingBudgetResponse())
+    }
+
+    override def releaseRoutingBudget(
+        request: ReleaseRoutingBudgetRequest
+    ): Future[ReleaseRoutingBudgetResponse] =
+      Future.successful(ReleaseRoutingBudgetResponse())
   }
 
   private def withTrafficService(
@@ -148,11 +187,13 @@ class RichTrafficServiceClientTest extends AnyWordSpec with BaseTest with HasExe
       (client, _, submissionAccounting) =>
         def register(submissionId: String) =
           client
-            .registerSubmission(RegisterSubmissionRequest("hash", submissionId, None))
+            .registerSubmission(
+              RegisterSubmissionRequest("hash", submissionId, None, UUID.randomUUID().toString)
+            )
             .value
             .futureValueUS
 
-        register("accepted") shouldBe Right(RegisterSubmissionResponse(None))
+        register("accepted") shouldBe Right(RegisterSubmissionResponse())
         val conflict = loggerFactory.assertLogsSeq(SuppressionRule.LevelAndAbove(Level.WARN))(
           register(conflictingSubmissionId),
           _ shouldBe empty,
@@ -165,19 +206,40 @@ class RichTrafficServiceClientTest extends AnyWordSpec with BaseTest with HasExe
         submissionAccounting.calls.get() shouldBe 2
     }
 
-    "not retry a registration that failed with a bare UNAVAILABLE" in withTrafficService {
+    "retry a registration that failed with a bare UNAVAILABLE, with the same request" in withTrafficService {
       (client, _, submissionAccounting) =>
+        val request =
+          RegisterSubmissionRequest(
+            "hash",
+            unavailableSubmissionId,
+            None,
+            UUID.randomUUID().toString,
+          )
         val result = loggerFactory.assertLogs(
-          client
-            .registerSubmission(
-              RegisterSubmissionRequest("hash", unavailableSubmissionId, None)
-            )
-            .value
-            .futureValueUS,
+          client.registerSubmission(request).value.futureValueUS,
           _.warningMessage should include("UNAVAILABLE"),
         )
-        inside(result) { case Left(_: GrpcError.GrpcServiceUnavailable) => succeed }
-        submissionAccounting.calls.get() shouldBe 1
+        result shouldBe Right(RegisterSubmissionResponse())
+        submissionAccounting.calls.get() shouldBe 2
+        // TEA treats the repeated registration id as the same registration.
+        submissionAccounting.requests.asScala.toSeq shouldBe Seq(request, request)
+    }
+
+    "retry a budget creation that failed with a bare UNAVAILABLE, with the same request" in withTrafficService {
+      (client, _, submissionAccounting) =>
+        val request = CreateRoutingBudgetRequest(
+          budgetId = UUID.randomUUID().toString,
+          accountId = "alice",
+          amount = 10L,
+          coveredBy =
+            CreateRoutingBudgetRequest.CoveredBy.AvailableBalance(AvailableBalanceCheck(Seq.empty)),
+        )
+        val result = loggerFactory.assertLogs(
+          client.createRoutingBudget(request).value.futureValueUS,
+          _.warningMessage should include("UNAVAILABLE"),
+        )
+        result shouldBe Right(CreateRoutingBudgetResponse())
+        submissionAccounting.budgetRequests.asScala.toSeq shouldBe Seq(request, request)
     }
   }
 

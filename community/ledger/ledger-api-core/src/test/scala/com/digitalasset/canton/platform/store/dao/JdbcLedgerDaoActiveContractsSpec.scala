@@ -7,7 +7,7 @@ import com.daml.ledger.api.v2.event.CreatedEvent
 import com.daml.ledger.api.v2.state_service.GetActiveContractsResponse
 import com.digitalasset.canton.ledger.api.messages.state.AcsRangeInfo
 import com.digitalasset.canton.ledger.api.util.LfEngineToApi
-import com.digitalasset.canton.platform.TemplatePartiesFilter
+import com.digitalasset.canton.platform.TemplatePartyFilter
 import com.digitalasset.canton.platform.store.dao.EventProjectionProperties.{
   Projection,
   UseOriginalViewPackageId,
@@ -46,8 +46,8 @@ private[dao] trait JdbcLedgerDaoActiveContractsSpec
         ledgerDao.updateReader
           .getActiveContracts(
             activeAt = before.map(_.lastOffset),
-            filter = TemplatePartiesFilter(Map.empty, Some(Set(alice, bob, charlie))),
-            eventProjectionProperties = EventProjectionProperties(
+            filter = TemplatePartyFilter(Map.empty, Some(Set(alice, bob, charlie))),
+            eventProjectionProperties = TemplatePartyEventProjectionProperties(
               verbose = true
             )(interfaceViewPackageUpgrade = UseOriginalViewPackageId),
             rangeInfo = AcsRangeInfo.empty,
@@ -59,8 +59,8 @@ private[dao] trait JdbcLedgerDaoActiveContractsSpec
         ledgerDao.updateReader
           .getActiveContracts(
             activeAt = after.map(_.lastOffset),
-            filter = TemplatePartiesFilter(Map.empty, Some(Set(alice, bob, charlie))),
-            eventProjectionProperties = EventProjectionProperties(
+            filter = TemplatePartyFilter(Map.empty, Some(Set(alice, bob, charlie))),
+            eventProjectionProperties = TemplatePartyEventProjectionProperties(
               verbose = true
             )(interfaceViewPackageUpgrade = UseOriginalViewPackageId),
             rangeInfo = AcsRangeInfo.empty,
@@ -87,8 +87,8 @@ private[dao] trait JdbcLedgerDaoActiveContractsSpec
         ledgerDao.updateReader
           .getActiveContracts(
             activeAt = offset,
-            filter = TemplatePartiesFilter(Map.empty, Some(Set(alice, bob, charlie))),
-            eventProjectionProperties = EventProjectionProperties(
+            filter = TemplatePartyFilter(Map.empty, Some(Set(alice, bob, charlie))),
+            eventProjectionProperties = TemplatePartyEventProjectionProperties(
               verbose = true
             )(interfaceViewPackageUpgrade = UseOriginalViewPackageId),
             rangeInfo = AcsRangeInfo.empty,
@@ -106,8 +106,8 @@ private[dao] trait JdbcLedgerDaoActiveContractsSpec
         ledgerDao.updateReader
           .getActiveContracts(
             activeAt = offset,
-            filter = TemplatePartiesFilter(Map.empty, Some(Set(alice, bob, charlie))),
-            eventProjectionProperties = EventProjectionProperties(
+            filter = TemplatePartyFilter(Map.empty, Some(Set(alice, bob, charlie))),
+            eventProjectionProperties = TemplatePartyEventProjectionProperties(
               verbose = true
             )(interfaceViewPackageUpgrade = UseOriginalViewPackageId),
             rangeInfo = AcsRangeInfo.empty,
@@ -139,11 +139,11 @@ private[dao] trait JdbcLedgerDaoActiveContractsSpec
         ledgerDao.updateReader
           .getActiveContracts(
             activeAt = ledgerEnd.map(_.lastOffset),
-            filter = TemplatePartiesFilter(
+            filter = TemplatePartyFilter(
               Map(otherTemplateIdFull.toNameTypeConRef -> Some(Set(party1))),
               Some(Set.empty),
             ),
-            eventProjectionProperties = EventProjectionProperties(
+            eventProjectionProperties = TemplatePartyEventProjectionProperties(
               verbose = true,
               witnessTemplateProjections =
                 Map(Some(party1) -> Map(Some(otherTemplateIdFull.toNameTypeConRef) -> Projection())),
@@ -179,13 +179,13 @@ private[dao] trait JdbcLedgerDaoActiveContractsSpec
         ledgerDao.updateReader
           .getActiveContracts(
             activeAt = ledgerEnd.map(_.lastOffset),
-            filter = TemplatePartiesFilter(
+            filter = TemplatePartyFilter(
               Map(
                 otherTemplateIdFull.toNameTypeConRef -> Some(Set(party1, party2))
               ),
               Some(Set.empty),
             ),
-            eventProjectionProperties = EventProjectionProperties(
+            eventProjectionProperties = TemplatePartyEventProjectionProperties(
               verbose = true,
               witnessTemplateProjections = Map(
                 Some(party1) -> Map(Some(otherTemplateIdFull.toNameTypeConRef) -> Projection()),
@@ -230,13 +230,13 @@ private[dao] trait JdbcLedgerDaoActiveContractsSpec
         ledgerDao.updateReader
           .getActiveContracts(
             activeAt = ledgerEnd.map(_.lastOffset),
-            filter = TemplatePartiesFilter(
+            filter = TemplatePartyFilter(
               Map(
                 otherTemplateId2Full.toNameTypeConRef -> None
               ),
               Some(Set.empty),
             ),
-            eventProjectionProperties = EventProjectionProperties(
+            eventProjectionProperties = TemplatePartyEventProjectionProperties(
               verbose = true,
               witnessTemplateProjections = Map(
                 Some(party1) -> Map(Some(otherTemplateId2Full.toNameTypeConRef) -> Projection()),
@@ -281,14 +281,14 @@ private[dao] trait JdbcLedgerDaoActiveContractsSpec
         ledgerDao.updateReader
           .getActiveContracts(
             activeAt = ledgerEnd.map(_.lastOffset),
-            filter = TemplatePartiesFilter(
+            filter = TemplatePartyFilter(
               Map(
                 someTemplateIdFull.toNameTypeConRef -> Some(Set(party1)),
                 otherTemplateIdFull.toNameTypeConRef -> Some(Set(party2)),
               ),
               Some(Set.empty),
             ),
-            eventProjectionProperties = EventProjectionProperties(
+            eventProjectionProperties = TemplatePartyEventProjectionProperties(
               verbose = true,
               witnessTemplateProjections = Map(
                 Some(party1) -> Map(Some(otherTemplateIdFull.toNameTypeConRef) -> Projection()),
@@ -333,14 +333,14 @@ private[dao] trait JdbcLedgerDaoActiveContractsSpec
         ledgerDao.updateReader
           .getActiveContracts(
             activeAt = ledgerEnd.map(_.lastOffset),
-            filter = TemplatePartiesFilter(
+            filter = TemplatePartyFilter(
               Map(
                 otherTemplateId3Full.toNameTypeConRef -> None,
                 otherTemplateId4Full.toNameTypeConRef -> None,
               ),
               Some(Set.empty),
             ),
-            eventProjectionProperties = EventProjectionProperties(
+            eventProjectionProperties = TemplatePartyEventProjectionProperties(
               verbose = false
             )(interfaceViewPackageUpgrade = UseOriginalViewPackageId),
             rangeInfo = AcsRangeInfo.empty,
@@ -381,13 +381,13 @@ private[dao] trait JdbcLedgerDaoActiveContractsSpec
         ledgerDao.updateReader
           .getActiveContracts(
             activeAt = ledgerEnd.map(_.lastOffset),
-            filter = TemplatePartiesFilter(
+            filter = TemplatePartyFilter(
               Map(
                 someTemplateIdFull.toNameTypeConRef -> Some(Set(party1))
               ),
               Some(Set(party2)),
             ),
-            eventProjectionProperties = EventProjectionProperties(
+            eventProjectionProperties = TemplatePartyEventProjectionProperties(
               verbose = true,
               witnessTemplateProjections = Map(
                 Some(party1) -> Map(Some(someTemplateIdFull.toNameTypeConRef) -> Projection())
@@ -431,13 +431,13 @@ private[dao] trait JdbcLedgerDaoActiveContractsSpec
         ledgerDao.updateReader
           .getActiveContracts(
             activeAt = ledgerEnd.map(_.lastOffset),
-            filter = TemplatePartiesFilter(
+            filter = TemplatePartyFilter(
               relation = Map(
                 otherTemplateId5Full.toNameTypeConRef -> None
               ),
               templateWildcardParties = Some(Set(party2)),
             ),
-            eventProjectionProperties = EventProjectionProperties(
+            eventProjectionProperties = TemplatePartyEventProjectionProperties(
               verbose = true,
               witnessTemplateProjections = Map(
                 Some(party1) -> Map(Some(otherTemplateId5Full.toNameTypeConRef) -> Projection())
@@ -489,13 +489,13 @@ private[dao] trait JdbcLedgerDaoActiveContractsSpec
         ledgerDao.updateReader
           .getActiveContracts(
             activeAt = ledgerEnd.map(_.lastOffset),
-            filter = TemplatePartiesFilter(
+            filter = TemplatePartyFilter(
               Map(
                 someTemplateIdFull.toNameTypeConRef -> Some(Set(party1))
               ),
               Some(Set(party2)),
             ),
-            eventProjectionProperties = EventProjectionProperties(
+            eventProjectionProperties = TemplatePartyEventProjectionProperties(
               verbose = true,
               witnessTemplateProjections = Map(
                 Some(party1) -> Map(Some(someTemplateIdFull.toNameTypeConRef) -> Projection())
@@ -510,13 +510,13 @@ private[dao] trait JdbcLedgerDaoActiveContractsSpec
         ledgerDao.updateReader
           .getActiveContracts(
             activeAt = ledgerEnd.map(_.lastOffset),
-            filter = TemplatePartiesFilter(
+            filter = TemplatePartyFilter(
               Map(
                 someTemplateIdFull.toNameTypeConRef -> Some(Set(party1))
               ),
               Some(Set(party2, unknownParty)),
             ),
-            eventProjectionProperties = EventProjectionProperties(
+            eventProjectionProperties = TemplatePartyEventProjectionProperties(
               verbose = true,
               witnessTemplateProjections = Map(
                 Some(party1) -> Map(Some(someTemplateIdFull.toNameTypeConRef) -> Projection())
@@ -531,14 +531,14 @@ private[dao] trait JdbcLedgerDaoActiveContractsSpec
         ledgerDao.updateReader
           .getActiveContracts(
             activeAt = ledgerEnd.map(_.lastOffset),
-            filter = TemplatePartiesFilter(
+            filter = TemplatePartyFilter(
               Map(
                 someTemplateIdFull.toNameTypeConRef -> Some(Set(party1)),
                 unknownTemplateFull.toNameTypeConRef -> Some(Set(party1)),
               ),
               Some(Set(party2)),
             ),
-            eventProjectionProperties = EventProjectionProperties(
+            eventProjectionProperties = TemplatePartyEventProjectionProperties(
               verbose = true,
               witnessTemplateProjections = Map(
                 Some(party1) -> Map(
@@ -556,14 +556,14 @@ private[dao] trait JdbcLedgerDaoActiveContractsSpec
         ledgerDao.updateReader
           .getActiveContracts(
             activeAt = ledgerEnd.map(_.lastOffset),
-            filter = TemplatePartiesFilter(
+            filter = TemplatePartyFilter(
               relation = Map(
                 someTemplateIdFull.toNameTypeConRef -> Some(Set(party1)),
                 unknownTemplateFull.toNameTypeConRef -> None,
               ),
               templateWildcardParties = Some(Set(party2)),
             ),
-            eventProjectionProperties = EventProjectionProperties(
+            eventProjectionProperties = TemplatePartyEventProjectionProperties(
               verbose = true,
               witnessTemplateProjections = Map(
                 Some(party1) -> Map(
@@ -583,14 +583,14 @@ private[dao] trait JdbcLedgerDaoActiveContractsSpec
         ledgerDao.updateReader
           .getActiveContracts(
             activeAt = ledgerEnd.map(_.lastOffset),
-            filter = TemplatePartiesFilter(
+            filter = TemplatePartyFilter(
               Map(
                 someTemplateIdFull.toNameTypeConRef -> Some(Set(party1)),
                 unknownTemplateFull.toNameTypeConRef -> Some(Set(party1)),
               ),
               Some(Set(party2, unknownParty)),
             ),
-            eventProjectionProperties = EventProjectionProperties(
+            eventProjectionProperties = TemplatePartyEventProjectionProperties(
               verbose = true,
               witnessTemplateProjections = Map(
                 Some(party1) -> Map(
@@ -608,13 +608,13 @@ private[dao] trait JdbcLedgerDaoActiveContractsSpec
         ledgerDao.updateReader
           .getActiveContracts(
             activeAt = ledgerEnd.map(_.lastOffset),
-            filter = TemplatePartiesFilter(
+            filter = TemplatePartyFilter(
               Map(
                 unknownTemplateFull.toNameTypeConRef -> Some(Set(unknownParty))
               ),
               Some(Set.empty),
             ),
-            eventProjectionProperties = EventProjectionProperties(
+            eventProjectionProperties = TemplatePartyEventProjectionProperties(
               verbose = true,
               witnessTemplateProjections = Map(
                 Some(unknownParty) -> Map(
@@ -646,8 +646,8 @@ private[dao] trait JdbcLedgerDaoActiveContractsSpec
       activeContracts <- ledgerDao.updateReader
         .getActiveContracts(
           activeAt = ledgerEnd.map(_.lastOffset),
-          filter = TemplatePartiesFilter(Map.empty, Some(Set(alice))),
-          eventProjectionProperties = EventProjectionProperties(
+          filter = TemplatePartyFilter(Map.empty, Some(Set(alice))),
+          eventProjectionProperties = TemplatePartyEventProjectionProperties(
             verbose = true
           )(interfaceViewPackageUpgrade = UseOriginalViewPackageId),
           rangeInfo = AcsRangeInfo.empty,
@@ -670,8 +670,8 @@ private[dao] trait JdbcLedgerDaoActiveContractsSpec
         ledgerDao.updateReader
           .getActiveContracts(
             activeAt = before.map(_.lastOffset),
-            filter = TemplatePartiesFilter(Map.empty, Some(Set(alice, bob, charlie))),
-            eventProjectionProperties = EventProjectionProperties(
+            filter = TemplatePartyFilter(Map.empty, Some(Set(alice, bob, charlie))),
+            eventProjectionProperties = TemplatePartyEventProjectionProperties(
               verbose = true
             )(interfaceViewPackageUpgrade = UseOriginalViewPackageId),
             rangeInfo = AcsRangeInfo.empty,
@@ -683,8 +683,8 @@ private[dao] trait JdbcLedgerDaoActiveContractsSpec
         ledgerDao.updateReader
           .getActiveContracts(
             activeAt = after.map(_.lastOffset),
-            filter = TemplatePartiesFilter(Map.empty, Some(Set(alice, bob, charlie))),
-            eventProjectionProperties = EventProjectionProperties(
+            filter = TemplatePartyFilter(Map.empty, Some(Set(alice, bob, charlie))),
+            eventProjectionProperties = TemplatePartyEventProjectionProperties(
               verbose = true
             )(interfaceViewPackageUpgrade = UseOriginalViewPackageId),
             rangeInfo = AcsRangeInfo.empty,

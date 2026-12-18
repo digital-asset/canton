@@ -4,6 +4,7 @@
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.output.data.db
 
 import cats.data.EitherT
+import cats.syntax.eq.*
 import com.daml.nameof.NameOf.functionFullName
 import com.digitalasset.canton.concurrent.DirectExecutionContext.directExecutionContext
 import com.digitalasset.canton.config.ProcessingTimeout
@@ -232,7 +233,7 @@ class DbOutputMetadataStore(
           .sortBy(_.blockNumber)
           .zipWithIndex
           .takeWhile { case (block, index) =>
-            index + initial == block.blockNumber
+            index + initial === block.blockNumber
           }
           .map(_._1)
         blocksUntilFirstGap
@@ -512,7 +513,7 @@ class DbOutputMetadataStore(
                   .headOption
               )
               _ <- existingLowerBoundEpoch.fold(insertEitherT) { existing =>
-                if (existing == initialLowerBound) EitherT.rightT(())
+                if (existing === initialLowerBound) EitherT.rightT(())
                 else
                   EitherT.leftT(
                     s"The initial lower bound for this node has already been set to $existing, so cannot set it to $initialLowerBound"

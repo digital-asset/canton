@@ -18,10 +18,7 @@ import com.digitalasset.canton.platform.store.cache.{
   MutableLedgerEndCache,
   OffsetCheckpointCache,
 }
-import com.digitalasset.canton.platform.store.interning.{
-  StringInterningView,
-  UpdatingStringInterningView,
-}
+import com.digitalasset.canton.platform.store.interning.UpdatingStringInterning
 import com.digitalasset.daml.lf.data.Ref
 import org.mockito.{InOrder, Mockito, MockitoSugar}
 import org.scalatest.Assertion
@@ -45,9 +42,9 @@ class InMemoryStateSpec extends AsyncFlatSpec with MockitoSugar with Matchers wi
           achsStateCache,
           contractStateCaches,
           inMemoryFanoutBuffer,
-          stringInterningView,
+          stringInterning,
           dispatcherState,
-          updateStringInterningView,
+          updateStringInterning,
           transactionSubmissionTracker,
           reassignmentSubmissionTracker,
           inOrder,
@@ -69,7 +66,7 @@ class InMemoryStateSpec extends AsyncFlatSpec with MockitoSugar with Matchers wi
         AchsLastPointers(lastRemoved = 0, lastPopulated = 0),
       )
 
-      when(updateStringInterningView(stringInterningView, initLedgerEnd))
+      when(updateStringInterning(stringInterning, initLedgerEnd))
         .thenReturn(Future.unit)
       when(dispatcherState.stopDispatcher()).thenReturn(Future.unit)
       when(dispatcherState.isRunning).thenReturn(true)
@@ -128,10 +125,10 @@ class InMemoryStateSpec extends AsyncFlatSpec with MockitoSugar with Matchers wi
             achsStateCache,
             contractStateCaches,
             inMemoryFanoutBuffer,
-            updateStringInterningView,
+            updateStringInterning,
           )
           when(achsStateCache.get()).thenReturn(initAchsState)
-          when(updateStringInterningView(stringInterningView, reInitLedgerEnd))
+          when(updateStringInterning(stringInterning, reInitLedgerEnd))
             .thenReturn(
               Future.unit
             )
@@ -298,9 +295,9 @@ class InMemoryStateSpec extends AsyncFlatSpec with MockitoSugar with Matchers wi
           AchsStateCache,
           ContractStateCaches,
           InMemoryFanoutBuffer,
-          StringInterningView,
+          UpdatingStringInterning,
           DispatcherState,
-          (UpdatingStringInterningView, LedgerEnd) => Future[Unit],
+          (UpdatingStringInterning, LedgerEnd) => Future[Unit],
           SubmissionTracker,
           SubmissionTracker,
           InOrder,
@@ -317,10 +314,10 @@ class InMemoryStateSpec extends AsyncFlatSpec with MockitoSugar with Matchers wi
     val contractStateCaches = mock[ContractStateCaches]
     val offsetCheckpointCache = mock[OffsetCheckpointCache]
     val inMemoryFanoutBuffer = mock[InMemoryFanoutBuffer]
-    val stringInterningView = mock[StringInterningView]
+    val stringInterning = mock[UpdatingStringInterning]
     val dispatcherState = mock[DispatcherState]
-    val updateStringInterningView =
-      mock[(UpdatingStringInterningView, LedgerEnd) => Future[Unit]]
+    val updateStringInterning =
+      mock[(UpdatingStringInterning, LedgerEnd) => Future[Unit]]
     val transactionSubmissionTracker = mock[SubmissionTracker]
     val reassignmentSubmissionTracker = mock[SubmissionTracker]
     val partyAllocationTracker = mock[PartyAllocation.Tracker]
@@ -332,9 +329,9 @@ class InMemoryStateSpec extends AsyncFlatSpec with MockitoSugar with Matchers wi
       achsStateCache,
       contractStateCaches,
       inMemoryFanoutBuffer,
-      stringInterningView,
+      stringInterning,
       dispatcherState,
-      updateStringInterningView,
+      updateStringInterning,
       transactionSubmissionTracker,
       reassignmentSubmissionTracker,
     )
@@ -346,7 +343,7 @@ class InMemoryStateSpec extends AsyncFlatSpec with MockitoSugar with Matchers wi
       contractStateCaches = contractStateCaches,
       offsetCheckpointCache = offsetCheckpointCache,
       inMemoryFanoutBuffer = inMemoryFanoutBuffer,
-      stringInterningView = stringInterningView,
+      stringInterning = stringInterning,
       dispatcherState = dispatcherState,
       transactionSubmissionTracker = transactionSubmissionTracker,
       reassignmentSubmissionTracker = reassignmentSubmissionTracker,
@@ -361,9 +358,9 @@ class InMemoryStateSpec extends AsyncFlatSpec with MockitoSugar with Matchers wi
       achsStateCache,
       contractStateCaches,
       inMemoryFanoutBuffer,
-      stringInterningView,
+      stringInterning,
       dispatcherState,
-      updateStringInterningView,
+      updateStringInterning,
       transactionSubmissionTracker,
       reassignmentSubmissionTracker,
       inOrderMockCalls,

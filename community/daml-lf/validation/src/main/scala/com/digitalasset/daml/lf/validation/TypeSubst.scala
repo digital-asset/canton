@@ -3,33 +3,92 @@
 
 package com.digitalasset.daml.lf.validation
 
+import cats.Eval
+import cats.syntax.apply.*
+import cats.syntax.traverse.*
 import com.digitalasset.daml.lf.data.Ref.Name
+import com.digitalasset.daml.lf.data.{ImmArray, Struct}
 import com.digitalasset.daml.lf.language.Ast.*
 import com.digitalasset.daml.lf.language.iterable.TypeIterable
 import com.digitalasset.daml.lf.validation.Util.*
 
+import scala.annotation.tailrec
+
 private[validation] object TypeSubst {
 
   def substitute(subst: Map[TypeVarName, Type], typ: Type): Type =
-    go(freeVars(subst), subst, typ)
+    new Substitution(subst).apply(typ)
 
-  private def go(fv0: Set[TypeVarName], subst0: Map[TypeVarName, Type], typ0: Type): Type =
-    typ0 match {
-      case TSynApp(syn, args) => TSynApp(syn, args.map(go(fv0, subst0, _)))
-      case TVar(name) => subst0.getOrElse(name, typ0)
-      case TTyCon(_) | TBuiltin(_) | TNat(_) => typ0
-      case TApp(t1, t2) => TApp(go(fv0, subst0, t1), go(fv0, subst0, t2))
-      case TForall((v0, k), t) =>
-        if (fv0.contains(v0)) {
-          val v1 = freshTypeVarName(fv0)
-          val fv1 = fv0 + v1
-          val subst1 = subst0 + (v0 -> TVar(v1))
-          TForall(v1 -> k, go(fv1, subst1, t))
-        } else
-          TForall(v0 -> k, go(fv0 + v0, subst0 - v0, t))
-      case TStruct(ts) =>
-        TStruct(ts.mapValues(go(fv0, subst0, _)))
+  def substitute(subst: Map[TypeVarName, Type], dataCons: DataCons): DataCons = {
+    val substitution = new Substitution(subst)
+    dataCons match {
+      case DataRecord(fields) =>
+        DataRecord(fields.transform((_, x) => substitution(x)))
+      case DataVariant(variants) =>
+        DataVariant(variants.transform((_, x) => substitution(x)))
+      case _: DataEnum | DataInterface =>
+        dataCons
     }
+  }
+
+  def substitute(subst: Map[TypeVarName, Type], app: TypeConApp): TypeConApp = app match {
+    case TypeConApp(tycon, args) =>
+      val substitution = new Substitution(subst)
+      TypeConApp(tycon, args.map(substitution(_)))
+  }
+
+  private final class Substitution(subst: Map[TypeVarName, Type]) {
+
+    // the variables of the substituted types, only computed when a forall needs them
+    private lazy val argVars: Set[TypeVarName] = vars(subst.values)
+
+    def apply(typ: Type): Type = new Run(typ).result
+
+    // a substitution into a single type
+    private final class Run(typ: Type) {
+
+      // the variables of typ, only computed when a forall is renamed; fresh names must avoid them
+      private lazy val typVars: Set[TypeVarName] = vars(List(typ))
+
+      def result: Type = go(Set.empty, subst, typ).value
+
+      // bound: the binders introduced on the way down
+      private def nestedGo(
+          bound: Set[TypeVarName],
+          subst0: Map[TypeVarName, Type],
+          typ0: Type,
+      ): Eval[Type] =
+        Eval.defer(go(bound, subst0, typ0))
+
+      private def go(
+          bound: Set[TypeVarName],
+          subst0: Map[TypeVarName, Type],
+          typ0: Type,
+      ): Eval[Type] =
+        typ0 match {
+          // traverse a List: stack-safe for Eval, unlike ImmArray's traverse which nests .value
+          case TSynApp(syn, args) =>
+            args.toList
+              .traverse(nestedGo(bound, subst0, _))
+              .map(substArgs => TSynApp(syn, ImmArray.from(substArgs)))
+          case TVar(name) => Eval.now(subst0.getOrElse(name, typ0))
+          case TTyCon(_) | TBuiltin(_) | TNat(_) => Eval.now(typ0)
+          case TApp(t1, t2) =>
+            (nestedGo(bound, subst0, t1), nestedGo(bound, subst0, t2)).mapN(TApp(_, _))
+          case TForall((v0, k), t) =>
+            if (bound(v0) || argVars(v0)) {
+              val v1 = freshTypeVarName(argVars ++ typVars ++ bound)
+              val subst1 = subst0 + (v0 -> TVar(v1))
+              nestedGo(bound + v1, subst1, t).map(substT => TForall(v1 -> k, substT))
+            } else
+              nestedGo(bound + v0, subst0 - v0, t).map(substT => TForall(v0 -> k, substT))
+          case TStruct(ts) =>
+            ts.iterator.toList
+              .traverse { case (name, t) => nestedGo(bound, subst0, t).map(name -> _) }
+              .map(substFields => TStruct(Struct.assertFromSeq(substFields)))
+        }
+    }
+  }
 
   private def freshTypeVarName(fv: Set[TypeVarName]): TypeVarName =
     LazyList
@@ -37,31 +96,15 @@ private[validation] object TypeSubst {
       .map(i => Name.assertFromString("$freshVar" + i.toString))
       .filterNot(fv.contains)(0)
 
-  def substitute(subst: Map[TypeVarName, Type], dataCons: DataCons): DataCons = dataCons match {
-    case DataRecord(fields) =>
-      DataRecord(fields.transform((_, x) => substitute(subst, x)))
-    case DataVariant(variants) =>
-      DataVariant(variants.transform((_, x) => substitute(subst, x)))
-    case _: DataEnum | DataInterface =>
-      dataCons
+  // all variables occurring in types, free or bound
+  private def vars(types: Iterable[Type]): Set[TypeVarName] = {
+    @tailrec
+    def loop(acc: Set[TypeVarName], todo: List[Type]): Set[TypeVarName] = todo match {
+      case Nil => acc
+      case TVar(name) :: rest => loop(acc + name, rest)
+      case typ :: rest => loop(acc, TypeIterable(typ).toList ++ rest)
+    }
+    loop(Set.empty, types.toList)
   }
-
-  def substitute(subst: Map[TypeVarName, Type], app: TypeConApp): TypeConApp = app match {
-    case TypeConApp(tycon, args) =>
-      val fv = freeVars(subst)
-      TypeConApp(tycon, args.map(go(fv, subst, _)))
-  }
-
-  def freeVars(typ: Type): Set[TypeVarName] = freeVars(Set.empty, typ)
-
-  private def freeVars(acc: Set[TypeVarName], typ: Type): Set[TypeVarName] = typ match {
-    case TVar(name) =>
-      acc + name
-    case otherwise @ _ =>
-      (TypeIterable(typ) foldLeft acc)(freeVars)
-  }
-
-  private def freeVars(subst: Map[TypeVarName, Type]): Set[TypeVarName] =
-    subst.values.foldLeft(Set.empty[TypeVarName])(freeVars)
 
 }

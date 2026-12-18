@@ -3,10 +3,11 @@
 
 package com.digitalasset.canton.topology.store
 
-import cats.Monoid
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.traverse.*
+import cats.{Eq, Monoid}
 import com.digitalasset.canton.ProtoDeserializationError
 import com.digitalasset.canton.config.CantonRequireTypes.{String185, String300}
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
@@ -26,7 +27,7 @@ import com.digitalasset.canton.logging.pretty.{
   PrettyPrintingFromCompanion,
 }
 import com.digitalasset.canton.logging.{ErrorLoggingContext, NamedLoggerFactory, NamedLogging}
-import com.digitalasset.canton.protocol.{StaticSynchronizerParameters, TopologyLimits}
+import com.digitalasset.canton.protocol.{StaticSynchronizerParameters, TopologyLimitsView}
 import com.digitalasset.canton.resource.{DbStorage, MemoryStorage, Storage}
 import com.digitalasset.canton.serialization.ProtoConverter
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
@@ -64,6 +65,7 @@ import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.ErrorUtil
 import com.digitalasset.canton.util.Thereafter.syntax.*
 import com.digitalasset.canton.util.collection.MapsUtil
+import com.digitalasset.canton.version.ProtocolVersionValidation.{AlwaysValidation, NoValidation}
 import com.digitalasset.canton.version.{
   HasVersionedMessageCompanion,
   HasVersionedWrapper,
@@ -92,6 +94,8 @@ sealed trait TopologyStoreId extends PrettyPrintingFromCompanion with Product wi
   def forSynchronizer: Option[PhysicalSynchronizerId] = None
 }
 object TopologyStoreId {
+
+  implicit val eqTopologyStoreId: Eq[TopologyStoreId] = Eq.fromUniversalEquals
 
   /** A topology store storing sequenced topology transactions
     *
@@ -230,22 +234,31 @@ object StoredTopologyTransaction
 
   override def name: String = "stored topology transaction"
 
+  // TODO(#38892): Migrate to RepresentativeProtocolVersion tooling
+  // Data was already validated when it was written, so we can skip validation here.
+  @SuppressWarnings(Array("com.digitalasset.canton.NoProtocolVersionValidation"))
   def fromProtoV30(
       proto: adminTopoV30.TopologyTransactions.Item
   ): ParsingResult[StoredTopologyTransaction[TopologyChangeOp, TopologyMapping]] =
     for {
       sequenced <- ProtoConverter
-        .parseRequired(SequencedTime.fromProtoPrimitive, "sequenced", proto.sequenced)
+        .required("sequenced", proto.sequenced)
+        .flatMap(CantonTimestamp.fromProtoTimestamp(NoValidation, "sequenced", _))
+        .map(SequencedTime(_))
       validFrom <- ProtoConverter
-        .parseRequired(EffectiveTime.fromProtoPrimitive, "valid_from", proto.validFrom)
-      validUntil <- proto.validUntil.traverse(EffectiveTime.fromProtoPrimitive)
+        .required("valid_from", proto.validFrom)
+        .flatMap(CantonTimestamp.fromProtoTimestamp(NoValidation, "valid_from", _))
+        .map(EffectiveTime(_))
+      validUntil <- proto.validUntil
+        .traverse(CantonTimestamp.fromProtoTimestamp(NoValidation, "valid_until", _))
+        .map(_.map(EffectiveTime(_)))
       rejectionReason <- proto.rejectionReason.traverse(
         String300.fromProtoPrimitive(_, "rejection_reason")
       )
       // Trusted bytes from the node's own store, so the validators pass the content through and
       // the limits in the context are never read.
       signedTx <- SignedTopologyTransaction.fromTrustedByteString(
-        TopologyTransactionDeserializationContext(TopologyLimits.default)
+        TopologyTransactionDeserializationContext(TopologyLimitsView.default)
       )(proto.transaction)
     } yield StoredTopologyTransaction(sequenced, validFrom, validUntil, signedTx, rejectionReason)
 
@@ -350,6 +363,30 @@ abstract class TopologyStore[+StoreID <: TopologyStoreId](implicit
       ignoreLsuPsidCheck: Boolean,
   )(implicit traceContext: TraceContext): EitherT[FutureUnlessShutdown, TopologyManagerError, Unit]
 
+  /** Require an effective, fully authorized LSU announcement for the initialized successor. */
+  def requireLsuAnnouncement(successor: PhysicalSynchronizerId)(implicit
+      traceContext: TraceContext
+  ): EitherT[FutureUnlessShutdown, TopologyManagerError, Unit] =
+    EitherT(
+      findPositiveTransactions(
+        asOf = CantonTimestamp.MaxValue,
+        asOfInclusive = true,
+        isProposal = false,
+        types = Seq(LsuAnnouncement.code),
+        filterUid = Some(NonEmpty(Seq, successor.uid)),
+        filterNamespace = Some(NonEmpty(Seq, successor.uid.namespace)),
+      ).map { transactions =>
+        Either.cond[TopologyManagerError, Unit](
+          transactions
+            .collectOfMapping[LsuAnnouncement]
+            .result
+            .exists(_.mapping.successorSynchronizerId === successor.opaque),
+          (),
+          TopologyManagerError.MissingTopologyMapping.MissingLsuAnnouncement(successor),
+        )
+      }
+    )
+
   /** returns the current dispatching watermark
     *
     * for topology transaction dispatching, we keep track up to which point in time we have mirrored
@@ -416,7 +453,7 @@ abstract class TopologyStore[+StoreID <: TopologyStoreId](implicit
       namespaceFilter = Some(currentPsid.namespace.toProtoPrimitive),
     ).map(
       _.collectOfMapping[LsuAnnouncement]
-        .filter(_.mapping.successor.psid == currentPsid.opaque)
+        .filter(_.mapping.successor.psid === currentPsid.opaque)
         .result
         .maxByOption(_.serial)
         .map(_.mapping.upgradeTime)
@@ -578,6 +615,30 @@ abstract class TopologyStore[+StoreID <: TopologyStoreId](implicit
       asOfInclusive: SequencedTime
   )(implicit materializer: Materializer, traceContext: TraceContext): FutureUnlessShutdown[Hash]
 
+  /** Yields a hash corresponding to the contents of the respective
+    * [[findEssentialStateAtSequencedTime]], with `includeRejected = true`.
+    *
+    * The hash includes the fields:
+    *
+    *   - sequenced
+    *   - valid_from
+    *   - valid_until
+    *   - rejection_reason is not null
+    *   - is_proposal
+    *   - tx_hash
+    *   - hash_of_signatures
+    *
+    * It is correct to include the hash of signatures from the persisted column, because a sequencer
+    * always persists topology transactions with the protocol version of the physical synchronizer,
+    * and the client recomputes the hash of signatures with the same protocol version.
+    *
+    * validUntil is unset if it is later than the max effective time of the snapshot, as in
+    * [[findEssentialStateAtSequencedTime]].
+    */
+  def findEssentialStateHashAtSequencedTimeV2(
+      asOfInclusive: SequencedTime
+  )(implicit materializer: Materializer, traceContext: TraceContext): FutureUnlessShutdown[Hash]
+
   /** Checks whether the given signed topology transaction has signatures (at this point still
     * unvalidated) from signing keys, for which there aren't yet signatures in the store.
     */
@@ -717,7 +778,7 @@ abstract class TopologyStore[+StoreID <: TopologyStoreId](implicit
   ): FutureUnlessShutdown[Unit] = {
     val newPromise = PromiseUnlessShutdown.unsupervised[Unit]()
     val newRef = Some(newPromise)
-    if (!predecessor.exists(_.psid == sourceStore.storeId.psid)) {
+    if (!predecessor.exists(_.psid === sourceStore.storeId.psid)) {
       ErrorUtil.invalidArgumentAsyncShutdown(
         s"source synchronizer [${sourceStore.storeId.psid}] does not match the configured predecessor [${predecessor
             .map(_.psid)}]"
@@ -851,9 +912,9 @@ object TopologyStore {
   ): Seq[GenericSignedTopologyTransaction] =
     transactions.filter { signedTx =>
       initialParticipantDispatchingSet.contains(signedTx.mapping.code) &&
-      signedTx.mapping.maybeUid.forall(_ == participantId.uid) &&
-      signedTx.mapping.namespace == participantId.namespace &&
-      signedTx.mapping.restrictedToSynchronizer.forall(_ == synchronizerId)
+      signedTx.mapping.maybeUid.forall(_ === participantId.uid) &&
+      signedTx.mapping.namespace === participantId.namespace &&
+      signedTx.mapping.restrictedToSynchronizer.forall(_ === synchronizerId)
     }
 
   /** Best-effort ordering key for initial participant onboarding transactions: namespace
@@ -882,8 +943,8 @@ object TopologyStore {
     // a mapping is expected only if it is an onboarding mapping for this participant
     val unexpected = mappings.filterNot { m =>
       initialParticipantDispatchingSet.contains(m.code) &&
-      m.maybeUid.forall(_ == participantId.uid) &&
-      m.namespace == participantId.namespace
+      m.maybeUid.forall(_ === participantId.uid) &&
+      m.namespace === participantId.namespace
     }
     val ownerToKeyMappings = mappings.collect { case otk @ OwnerToKeyMapping(`participantId`, _) =>
       otk
@@ -899,12 +960,12 @@ object TopologyStore {
             .mkString(", ")} are allowed): ${unexpected.mkString(", ")}",
       )
       _ <- Either.cond(
-        ownerToKeyMappings.sizeIs == 1,
+        ownerToKeyMappings.sizeCompare(1) === 0,
         (),
         s"Onboarding transactions must contain exactly one owner-to-key mapping for the participant, found ${ownerToKeyMappings.size}",
       )
       _ <- Either.cond(
-        trustCertificates.sizeIs == 1,
+        trustCertificates.sizeCompare(1) === 0,
         (),
         s"Onboarding transactions must contain exactly one synchronizer trust certificate, found ${trustCertificates.size}",
       )
@@ -1058,12 +1119,18 @@ object TimeQuery {
       case adminTopoV30.BaseQuery.TimeQuery.Empty =>
         Left(ProtoDeserializationError.FieldNotSet(fieldName))
       case adminTopoV30.BaseQuery.TimeQuery.Snapshot(value) =>
-        CantonTimestamp.fromProtoTimestamp(value).map(Snapshot.apply)
+        CantonTimestamp
+          .fromProtoTimestamp(AlwaysValidation, "snapshot", value)
+          .map(Snapshot.apply)
       case adminTopoV30.BaseQuery.TimeQuery.HeadState(_) => Right(HeadState)
       case adminTopoV30.BaseQuery.TimeQuery.Range(value) =>
         for {
-          fromO <- value.from.traverse(CantonTimestamp.fromProtoTimestamp)
-          toO <- value.until.traverse(CantonTimestamp.fromProtoTimestamp)
+          fromO <- value.from.traverse(
+            CantonTimestamp.fromProtoTimestamp(AlwaysValidation, "from", _)
+          )
+          toO <- value.until.traverse(
+            CantonTimestamp.fromProtoTimestamp(AlwaysValidation, "until", _)
+          )
         } yield Range(fromO, toO)
     }
 }

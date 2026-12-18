@@ -37,6 +37,7 @@ import monocle.macros.syntax.lens.*
 import org.scalatest.Assertion
 import org.slf4j.event.Level
 
+import java.util.concurrent.atomic.AtomicReference
 import scala.concurrent.duration.*
 
 trait SynchronizerParametersFixture {
@@ -483,6 +484,53 @@ sealed trait SynchronizerParametersChangeIntegrationTest
       )
 
       getCurrentSynchronizerParameters(daSynchronizer) shouldBe newParams
+    }
+
+    "cancel the scheduled readiness check when set_preparation_time_record_time_tolerance is aborted" in {
+      implicit env =>
+        import env.*
+
+        val simClock = environment.simClock.value
+        val synchronizerId = daSynchronizer.synchronizerId
+        val paramsBefore = getCurrentSynchronizerParameters(daSynchronizer)
+        val oldDedup = paramsBefore.mediatorDeduplicationTimeout
+        val newTol = config.NonNegativeFiniteDuration(oldDedup.underlying / 2)
+
+        val scheduledBefore = simClock.numberOfScheduledTasks
+        val thrown = new AtomicReference[Option[Throwable]](None)
+        val commandThread = new Thread(
+          () =>
+            try {
+              daSynchronizer.sequencer.topology.synchronizer_parameters
+                .set_preparation_time_record_time_tolerance(synchronizerId, newTol)
+            } catch {
+              case t: Throwable => thrown.set(Some(t))
+            },
+          "set-preparation-time-record-time-tolerance",
+        )
+
+        // Execute the command in the background
+        commandThread.setDaemon(true)
+        commandThread.start()
+
+        // Command should schedule readiness check
+        eventually() {
+          simClock.numberOfScheduledTasks shouldBe scheduledBefore + 1
+        }
+
+        // Abort the console command
+        commandThread.interrupt()
+        commandThread.join(30.seconds.toMillis)
+        commandThread.isAlive shouldBe false
+        thrown.get().value shouldBe an[InterruptedException]
+
+        // The scheduled readiness check should be canceled
+        simClock.numberOfScheduledTasks shouldBe scheduledBefore
+
+        // Parameters should stay unchanged
+        getCurrentSynchronizerParameters(
+          daSynchronizer
+        ).preparationTimeRecordTimeTolerance shouldBe paramsBefore.preparationTimeRecordTimeTolerance
     }
 
     "require force to set out of bounds values" in { implicit env =>

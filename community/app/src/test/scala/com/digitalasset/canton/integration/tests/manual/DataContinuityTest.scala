@@ -29,8 +29,12 @@ import com.digitalasset.canton.integration.plugins.UseBftSequencer.MultiSynchron
 import com.digitalasset.canton.integration.tests.*
 import com.digitalasset.canton.integration.tests.benchmarks.BongTestScenarios
 import com.digitalasset.canton.integration.tests.manual.DataContinuityTest.*
-import com.digitalasset.canton.integration.tests.manual.S3Synchronization.ContinuityDumpRef
-import com.digitalasset.canton.integration.util.{EntitySyntax, MultiSynchronizerFeatureFlag}
+import com.digitalasset.canton.integration.util.S3Synchronization.ContinuityDumpRef
+import com.digitalasset.canton.integration.util.{
+  EntitySyntax,
+  MultiSynchronizerFeatureFlag,
+  S3Synchronization,
+}
 import com.digitalasset.canton.integration.{
   CommunityIntegrationTest,
   ConfigTransforms,
@@ -166,7 +170,10 @@ trait DataContinuityTest
       testFolderName: FolderName,
   ): Future[Unit] = {
     val filename = s"${node.name}.$dumpFileExtension"
-    dumpRestore.restoreDump(node, (dumpDirectory / testFolderName.name / dbName / filename).path)
+    val dumpFile = (dumpDirectory / testFolderName.name / dbName / filename).path
+    // The dumps are downloaded to the file system of the tests, which pg_restore may not see
+    dumpRestore.makeDumpAvailable(dumpFile)
+    dumpRestore.restoreDump(node, dumpFile)
   }
 
   protected def getDumpSaveDirectory(protocolVersion: ProtocolVersion)(implicit
@@ -298,6 +305,15 @@ trait DataContinuityTest
     nodes.foreach(_.db.migrate())
     nodes.foreach(_.start())
     new NetworkBootstrapper(networkTopologyDescriptions*).bootstrap()
+    // TODO(#38346): remove the comment and fetching synchronizer time by mediators
+    //   once the issue is resolved
+    // When using BFT sequencer, the ordering restarts from block 0 but blocks up to the
+    // OutputModule.lastAcknowledgedBlockNumber are not delivered to the synchronizer.
+    // The participant.synchronzer.reconnect_all waits for topology to be synchronized, which might
+    // never happen if topology transactions are below last acknowledged block number.
+    // The mediator time proof only completes once a block above the last acknowledged block number
+    // is delivered to the synchronizer and the topology transactions will be above that.
+    mediators.foreach(_.testing.fetch_synchronizer_time())
     participants.foreach(_.synchronizers.reconnect_all())
     // Ensure that all participants are up-to-date with the state of
     // the topology at the given time as returned by the synchronizer

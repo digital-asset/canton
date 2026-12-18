@@ -4,6 +4,7 @@
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.pruning
 
 import cats.data.OptionT
+import cats.syntax.eq.*
 import com.daml.nameof.NameOf.functionFullName
 import com.digitalasset.canton.concurrent.FutureSupervisor
 import com.digitalasset.canton.config.ProcessingTimeout
@@ -181,7 +182,7 @@ object PartitionManager {
       // with newly onboarded nodes. in that case, we create the current partition and the next.
       // Otherwise, we create the next one, if it hasn't been created yet.
       val initial =
-        if (maxEpochPartitionNumbers.partitionNumber == -1) currentPartitionNumber
+        if (maxEpochPartitionNumbers.partitionNumber === -1) currentPartitionNumber
         else maxEpochPartitionNumbers.partitionNumber + 1
       (for {
         partitionNumber <- initial to nextEpochPartitionNumber
@@ -194,7 +195,7 @@ object PartitionManager {
       // with newly onboarded nodes. in that case, we create the partitions covering the validity window of batches,
       // including in the past. Otherwise, we only create partitions ahead.
       val initial =
-        if (maxEpochPartitionNumbers.batchTablePartitionNumber == -1)
+        if (maxEpochPartitionNumbers.batchTablePartitionNumber === -1)
           (newEpochNumber - OrderingRequestBatch.BatchValidityDurationEpochs) / partitionSize
         else maxEpochPartitionNumbers.batchTablePartitionNumber + 1
       (for {
@@ -352,7 +353,7 @@ object PartitionManager {
     )(implicit traceContext: TraceContext): Unit = if (manualVacuumEnabled) {
       val currentEpochPartitionNumber = newEpochNumber / partitionSize
       val lastEpochNumber = EpochNumber((currentEpochPartitionNumber + 1) * partitionSize - 1)
-      if (newEpochNumber == lastEpochNumber) {
+      if (newEpochNumber === lastEpochNumber) {
         val partitionNames = (batchesTable +: epochPartitionedTablesForPruning).map(tableName =>
           s"${tableName}_p$currentEpochPartitionNumber"
         )
@@ -418,11 +419,11 @@ object PartitionManager {
       val firstEpochNumber = EpochNumber(currentEpochPartitionNumber * partitionSize)
       val lastEpochNumber = EpochNumber(firstEpochNumber + partitionSize - 1)
 
-      if (newEpochNumber == firstEpochNumber) {
+      if (newEpochNumber === firstEpochNumber) {
         outputStore
           .getFirstBlockInEpoch(newEpochNumber)
           .map(_.map(block => LowerBoundExclusionConstraint(block, currentEpochPartitionNumber)))
-      } else if (newEpochNumber == lastEpochNumber) {
+      } else if (newEpochNumber === lastEpochNumber) {
         outputStore
           .getLastBlockInEpoch(newEpochNumber)
           .map(_.map(block => UpperBoundExclusionConstraint(block, currentEpochPartitionNumber)))
@@ -440,7 +441,7 @@ object PartitionManager {
   )
 
   private val epochPartitionedTablesForPruning =
-    epochPartitionedTables.filterNot(_ == consensusInProgressTable)
+    epochPartitionedTables.filterNot(_ === consensusInProgressTable)
 
   @VisibleForTesting
   private[pruning] def partitionsToPrune(
@@ -453,7 +454,8 @@ object PartitionManager {
       val numberOfPartitionIncludingEpoch = epochNumberToPrune / partitionSize
       val lastEpochNumberInPartition = (numberOfPartitionIncludingEpoch + 1) * partitionSize - 1
       // if epoch is the last one in partition, we prune from that partition, otherwise we prune from the previous
-      if (epochNumberToPrune == lastEpochNumberInPartition) numberOfPartitionIncludingEpoch
+      if (epochNumberToPrune === EpochNumber(lastEpochNumberInPartition))
+        numberOfPartitionIncludingEpoch
       else numberOfPartitionIncludingEpoch - 1
     }
 

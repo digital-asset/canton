@@ -66,7 +66,10 @@ object RequiredClaims {
   ): List[RequiredClaim[Req]] = RequiredClaims(
     if (mustBeParticipantAdmin) RequiredClaim.Admin[Req]()
     else RequiredClaim.ApiArea[Req](ClaimApiArea.usersWrite.area),
-    RequiredClaim.MatchIdentityProviderId(identityProviderIdL),
+    RequiredClaim.MatchIdentityProviderId(
+      identityProviderIdL,
+      requiredForCrossIDP = ClaimApiArea.Idps(ClaimApiArea.ReadWrite.Write),
+    ),
   )
 
   def usersReadAndMatchingRequestIdpId[Req](
@@ -75,4 +78,9 @@ object RequiredClaims {
     RequiredClaim.ApiArea[Req](ClaimApiArea.usersRead.area),
     RequiredClaim.MatchIdentityProviderId(identityProviderIdL),
   )
+
+  def uploadDarFile[Req](): List[RequiredClaim[Req]] =
+    List(RequiredClaim.ApiArea(ClaimApiArea.packagesWrite.area))
+  def validateDarFile[Req](): List[RequiredClaim[Req]] =
+    List(RequiredClaim.ApiArea(ClaimApiArea.packagesWrite.area))
 }

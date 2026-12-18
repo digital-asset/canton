@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.concurrent
 
+import cats.syntax.eq.*
 import com.daml.executors.executors.NamedExecutionContextExecutorService
 
 import java.util.concurrent.*
@@ -43,7 +44,7 @@ trait IdlenessExecutorService extends ExecutorService {
         idleCount = 0
       remainingTime = deadline.timeLeft
     }
-    idleCount == 5
+    idleCount === 5
   }
 
   protected[concurrent] def awaitIdlenessOnce(timeout: FiniteDuration): Boolean
@@ -91,7 +92,7 @@ class ThreadPoolIdlenessExecutorService(
     @tailrec def go(sleep: Long): Boolean =
       if (deadline.isOverdue())
         false
-      else if (pool.getQueue.isEmpty && pool.getActiveCount == 0)
+      else if (pool.getQueue.isEmpty && pool.getActiveCount === 0)
         true
       else {
         // Do not use `blocking` because we do not want the execution context to spawn new threads now

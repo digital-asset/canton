@@ -4,11 +4,16 @@
 package com.digitalasset.daml.lf
 package speedy
 
-import com.digitalasset.daml.lf.data.Trampoline.{Bounce, Land, Trampoline}
 import com.digitalasset.daml.lf.data.{BackStack, ImmArray}
 import com.digitalasset.daml.lf.transaction.{Node, NodeId, Transaction}
 
+import scala.annotation.nowarn
+
+// TODO(#37876): move off the deprecated Trampoline to cats.Eval
+@nowarn("cat=deprecation")
 private[lf] object NormalizeRollbacks {
+
+  import com.digitalasset.daml.lf.data.Trampoline.{Bounce, Land, Trampoline}
 
   private type TX = Transaction
 

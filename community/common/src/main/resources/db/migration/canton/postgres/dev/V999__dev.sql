@@ -46,26 +46,26 @@ create table par_party_replication_indexed_watermarks (
 );
 
 create or replace view debug.par_party_replication_indexing as
-  select
-    debug.resolve_common_static_string(synchronizer_idx) as synchronizer_idx,
-    debug.canton_timestamp(ts) as ts,
-    change_counter,
-    lower(encode(contract_id, 'hex')) as contract_id,
-    change,
-    reassignment_counter
-  from par_party_replication_indexing;
+select
+  debug.resolve_common_static_string(synchronizer_idx) as synchronizer_idx,
+  debug.canton_timestamp(ts) as ts,
+  change_counter,
+  lower(encode(contract_id, 'hex')) as contract_id,
+  change,
+  reassignment_counter
+from par_party_replication_indexing;
 
 create or replace view debug.par_party_replication_indexing_watermarks as
-  select
-    debug.resolve_common_static_string(synchronizer_idx) as synchronizer_idx,
-    debug.canton_timestamp(ts) as ts,
-    change_counter,
-    acs_commitment_tiebreaker
-  from par_party_replication_indexing_watermarks;
+select
+  debug.resolve_common_static_string(synchronizer_idx) as synchronizer_idx,
+  debug.canton_timestamp(ts) as ts,
+  change_counter,
+  acs_commitment_tiebreaker
+from par_party_replication_indexing_watermarks;
 
 create or replace view debug.par_party_replication_indexed_watermarks as
-  select
-    debug.resolve_common_static_string(synchronizer_idx) as synchronizer_idx,
-    debug.canton_timestamp(ts) as ts,
-    change_counter
-  from par_party_replication_indexed_watermarks;
+select
+  debug.resolve_common_static_string(synchronizer_idx) as synchronizer_idx,
+  debug.canton_timestamp(ts) as ts,
+  change_counter
+from par_party_replication_indexed_watermarks;

@@ -4,6 +4,7 @@
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.validation
 
 import cats.syntax.bifunctor.*
+import cats.syntax.eq.*
 import cats.syntax.traverse.*
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.EpochState.{
   Epoch,
@@ -35,7 +36,7 @@ class RetransmissionMessageValidator(epoch: Epoch) {
   def validateRetransmissionRequest(status: EpochStatus): Either[String, Unit] = {
     val from = status.from
     val validateNumberOfSegments = Either.cond(
-      segments.sizeIs == status.segments.size,
+      segments.size === status.segments.size,
       (),
       s"Got a retransmission request from $from with ${status.segments.size} segments when there should be ${segments.size}, ignoring",
     )
@@ -67,9 +68,9 @@ class RetransmissionMessageValidator(epoch: Epoch) {
               (),
               s"remoteViewNumber must be > 0, got $remoteViewNumber",
             )
-            _ <- Either.cond(vcs.sizeIs == numberOfNodes, (), s"wrong size of view-change list")
+            _ <- Either.cond(vcs.size === numberOfNodes, (), s"wrong size of view-change list")
             _ <- Either.cond(
-              blocks.sizeIs == numberOfBlocksInSegment,
+              blocks.size === numberOfBlocksInSegment,
               (),
               s"wrong size of block completion list",
             )
@@ -77,7 +78,7 @@ class RetransmissionMessageValidator(epoch: Epoch) {
         case SegmentStatus.InProgress(remoteViewNumber, blocks) =>
           val allBlocksWellFormed = blocks.forall {
             case BlockStatus.InProgress(_, prepares, commits) =>
-              prepares.sizeIs == numberOfNodes && commits.sizeIs == numberOfNodes
+              prepares.size === numberOfNodes && commits.size === numberOfNodes
             case _ => true
           }
           for {
@@ -87,7 +88,7 @@ class RetransmissionMessageValidator(epoch: Epoch) {
               s"remoteViewNumber must be >= 0, got $remoteViewNumber",
             )
             _ <- Either.cond(
-              blocks.sizeIs == numberOfBlocksInSegment,
+              blocks.size === numberOfBlocksInSegment,
               (),
               s"wrong size of blocks status list",
             )

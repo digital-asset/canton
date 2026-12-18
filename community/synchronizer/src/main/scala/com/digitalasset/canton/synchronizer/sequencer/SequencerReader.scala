@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencer
 
+import cats.Eq
 import cats.data.{EitherT, OptionT}
 import cats.syntax.bifunctor.*
 import cats.syntax.either.*
@@ -177,6 +178,18 @@ class SequencerReader(
         case RegisteredMember.Active(_, registeredAt) => Right(registeredAt)
         case _ => Left(CreateSubscriptionError.MemberNotActive(member): CreateSubscriptionError)
       })
+      memberRegisteredFromSuccessor <- EitherT.right[CreateSubscriptionError](
+        ErrorUtil.invalidStateOnLeftAsyncShutdown(memberRegisteredFrom.safeImmediateSuccessor)(
+          s"Cannot determine the time after the registration of $member"
+        )
+      )
+      predecessorSequencingTimeUpperBoundExclusive <- EitherT.right[CreateSubscriptionError](
+        lsuSequencingBounds.traverse(bounds =>
+          ErrorUtil.invalidStateOnLeftAsyncShutdown(
+            bounds.lowerBoundSequencingTimeExclusive.safeImmediateSuccessor
+          )("Cannot determine the time after the predecessor's sequencing bound")
+        )
+      )
 
       _ = logger.debug(
         s"Topology processor at: ${syncCryptoApi.approximateTimestamp}"
@@ -203,9 +216,6 @@ class SequencerReader(
             requestedTimestampInclusive
           }
 
-        val predecessorSequencingTimeUpperBoundExclusive =
-          lsuSequencingBounds.map(_.lowerBoundSequencingTimeExclusive.immediateSuccessor)
-
         readFromTimestampInclusive.max(predecessorSequencingTimeUpperBoundExclusive)
       }
 
@@ -222,7 +232,7 @@ class SequencerReader(
                 // Therefore, we pass `memberRegisteredFrom.immediateSuccessor` as the timestampExclusive, effectively stating
                 // that any topology transaction up to the onboarding transaction of the member is the latest topology state relevant for
                 // processing the events on the sequencer side.
-                .getOrElse(memberRegisteredFrom.immediateSuccessor),
+                .getOrElse(memberRegisteredFromSuccessor),
           )
           .map { latestTopologyClientTimestampFromStore =>
             val fromStoreOrLowerBound = latestTopologyClientTimestampFromStore.orElse {
@@ -268,7 +278,7 @@ class SequencerReader(
             case (None, Some((lowerBoundExclusive, _))) =>
               // require that the member is registered above the lower bound
               // unless it's this sequencer's own self-subscription from the beginning
-              memberRegisteredFrom > lowerBoundExclusive || topologyClientMember == member
+              memberRegisteredFrom > lowerBoundExclusive || topologyClientMember === member
             // Reading from a specified timestamp, with no lower bound
             case (Some(requestedTimestampInclusive), None) =>
               // require that the requested timestamp is above the member registration time
@@ -302,6 +312,15 @@ class SequencerReader(
           },
         )
         .leftWiden[CreateSubscriptionError]
+      // This is a "reading watermark" meaning that "we have read up to and including this timestamp",
+      // so if we want to grab the event exactly at timestampInclusive, we do -1 here
+      nextReadTimestampFromRequestO <- EitherT.right[CreateSubscriptionError](
+        safeReadFromTimestampInclusive.traverse(readFrom =>
+          ErrorUtil.invalidStateOnLeftAsyncShutdown(readFrom.safeImmediatePredecessor)(
+            "Cannot determine the time before the read start"
+          )
+        )
+      )
     } yield {
       val loggerFactoryForMember = loggerFactory.append("subscriber", member.toString)
       val reader = new EventsReader(
@@ -314,10 +333,7 @@ class SequencerReader(
         member,
         registeredMember.memberId,
         memberRegisteredFrom,
-        // This is a "reading watermark" meaning that "we have read up to and including this timestamp",
-        // so if we want to grab the event exactly at timestampInclusive, we do -1 here
-        nextReadTimestamp = safeReadFromTimestampInclusive
-          .map(_.immediatePredecessor)
+        nextReadTimestamp = nextReadTimestampFromRequestO
           .getOrElse(
             safeWatermarkTimestampO
               .map(_.min(memberRegisteredFrom))
@@ -528,7 +544,7 @@ class SequencerReader(
           // This way, we can avoid revalidating the skipped events after the checkpoint we resubscribe from.
           // TODO(#25162): After counter removal, we don't need to prevent gaps in the sequencer counters,
           //  so we can drop the event instead of delivering an empty batch for other members
-          val event = if (registeredMember.memberId == unvalidatedEvent.event.sender) {
+          val event = if (registeredMember.memberId === unvalidatedEvent.event.sender) {
             val error =
               SequencerErrors.TopologyTimestampTooEarly(
                 topologyTimestamp,
@@ -727,7 +743,7 @@ class SequencerReader(
         senderMemberId: SequencerMemberId,
         trafficReceiptO: Option[TrafficReceipt],
     ) =
-      if (member.code == SequencerId.Code || registeredMember.memberId != senderMemberId) None
+      if (member.code === SequencerId.Code || registeredMember.memberId =!= senderMemberId) None
       else trafficReceiptO
 
     /** Takes our stored event and turns it back into a real sequenced event.
@@ -755,7 +771,7 @@ class SequencerReader(
               trafficReceiptO,
             ) =>
           // message id only goes to sender
-          val messageIdO = Option.when(registeredMember.memberId == sender)(messageId)
+          val messageIdO = Option.when(registeredMember.memberId === sender)(messageId)
           val groupRecipients = batch.allRecipients.collect { case x: GroupRecipient =>
             x
           }
@@ -778,7 +794,7 @@ class SequencerReader(
 
               val otherGroupsToMembers =
                 // An optimization to resolve others only when necessary
-                if (groupRecipients.exists(_ != AllMembersOfSynchronizer)) {
+                if (groupRecipients.exists(_ =!= AllMembersOfSynchronizer)) {
                   GroupAddressResolver.resolveMediatorAndSequencerGroupRecipients(
                     groupRecipients,
                     topologySnapshot,
@@ -889,8 +905,8 @@ object SequencerReader {
   ) extends PrettyPrintingFromCompanion {
 
     def changeString(previous: ReadState): Option[String] = {
-      def build[T](a: T, b: T, name: String): Option[String] =
-        Option.when(a != b)(s"$name=$a (from $b)")
+      def build[T: Eq](a: T, b: T, name: String): Option[String] =
+        Option.when(a =!= b)(s"$name=$a (from $b)")
       val items = Seq(
         build(nextReadTimestamp, previous.nextReadTimestamp, "nextReadTs"),
         build(

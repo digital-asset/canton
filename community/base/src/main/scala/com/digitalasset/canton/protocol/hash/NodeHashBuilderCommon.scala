@@ -3,9 +3,11 @@
 
 package com.digitalasset.canton.protocol.hash
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.crypto.HashPurpose
 import com.digitalasset.canton.protocol.hash.TransactionHash.NodeHashingError
 import com.digitalasset.canton.protocol.{LfHash, LfSerializationVersion, hash}
+import com.digitalasset.canton.util.EqInstances.eqLfSerializationVersion
 import com.digitalasset.canton.version.HashingSchemeVersion
 import com.digitalasset.daml.lf.transaction.SerializationVersion.V1
 import com.digitalasset.daml.lf.transaction.{Node, SerializationVersion}
@@ -35,7 +37,7 @@ private[hash] abstract class NodeHashBuilderCommon(
           keyOpt,
           version,
         ) =>
-      if (keyOpt.isDefined && version == V1) notSupported("keyOpt in Create node", version)
+      if (keyOpt.isDefined && version === V1) notSupported("keyOpt in Create node", version)
       addContext("Create Node")
         .withContext("Node Version")(_.addString(SerializationVersion.toProtoValue(version)))
         .addByte(hash.NodeHashBuilder.NodeTag.CreateTag.tag, _ => "Create Node Tag")
@@ -63,8 +65,8 @@ private[hash] abstract class NodeHashBuilderCommon(
           interfaceId,
           version,
         ) =>
-      if (keyOpt.nonEmpty && version == V1) notSupported("keyOpt in Fetch node", version)
-      if (byKey && version == V1) notSupported("byKey in Fetch node", version)
+      if (keyOpt.nonEmpty && version === V1) notSupported("keyOpt in Fetch node", version)
+      if (byKey && version === V1) notSupported("byKey in Fetch node", version)
       addContext("Fetch Node")
         .withContext("Node Version")(_.addString(SerializationVersion.toProtoValue(version)))
         .addByte(hash.NodeHashBuilder.NodeTag.FetchTag.tag, _ => "Fetch Node Tag")
@@ -115,8 +117,8 @@ private[hash] abstract class NodeHashBuilderCommon(
         notSupported("external call results in Exercise node", version)
       if (choiceAuthorizers.nonEmpty)
         notSupported("choiceAuthorizers in Exercise node", version) // 2.dev feature
-      if (keyOpt.nonEmpty && version == V1) notSupported("keyOpt in Exercise node", version)
-      if (byKey && version == V1) notSupported("byKey in Exercise node", version)
+      if (keyOpt.nonEmpty && version === V1) notSupported("keyOpt in Exercise node", version)
+      if (byKey && version === V1) notSupported("byKey in Exercise node", version)
       addContext("Exercise Node")
         .withContext("Node Version")(_.addString(SerializationVersion.toProtoValue(version)))
         .addByte(hash.NodeHashBuilder.NodeTag.ExerciseTag.tag, _ => "Exercise Node Tag")

@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.availability
 
+import cats.Eq
 import com.digitalasset.canton.crypto.{Hash, HashAlgorithm, HashPurpose}
 import com.digitalasset.canton.logging.TracedLogger
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
@@ -21,6 +22,8 @@ final case class BatchId private (hash: Hash) extends HasCryptographicEvidence {
 }
 
 object BatchId {
+  implicit val eqBatchId: Eq[BatchId] = Eq.fromUniversalEquals
+
   implicit val batchIdOrdering: Ordering[BatchId] =
     Ordering.by(_.hash)
 

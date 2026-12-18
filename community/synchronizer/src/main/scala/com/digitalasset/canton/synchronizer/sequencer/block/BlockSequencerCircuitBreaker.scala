@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block
 
+import cats.syntax.eq.*
 import cats.syntax.functor.*
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
@@ -64,7 +65,7 @@ class BlockSequencerCircuitBreaker(
     // Ignore timestamps that are equal to the previous one. That happens when the block is empty.
     // We do that in order to avoid that a series of empty blocks cause the circuit breaker to think that
     // it is falling behind (because the block delay would continue to grow with each empty block).
-    if (enabled.get() && timestamp != previousTimestamp.get())
+    if (enabled.get() && timestamp =!= previousTimestamp.get())
       pekkoCircuitBreakers.values.foreach(_.registerBlockDelay(blockDelay))
 
     previousTimestamp.set(timestamp)

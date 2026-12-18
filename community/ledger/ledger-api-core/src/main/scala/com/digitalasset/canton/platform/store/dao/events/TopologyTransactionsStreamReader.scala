@@ -118,18 +118,23 @@ class TopologyTransactionsStreamReader(
         .mapAsync(maxParallelPayloadQueries)(ids =>
           payloadQueriesLimiter.execute {
             globalPayloadQueriesLimiter.execute {
-              queryValidRange.withRangeNotPruned(
-                offsetRange = queryRange.offsetRange,
-                errorPruning = (prunedOffset: Offset) =>
-                  s"Topology events request for ${queryRange.offsetRange} precedes pruned offset ${prunedOffset.unwrap}",
-                errorLedgerEnd = (ledgerEndOffset: Option[Offset]) =>
-                  s"Topology events request for ${queryRange.offsetRange} is beyond ledger end offset ${ledgerEndOffset
-                      .fold(0L)(_.unwrap)}",
-              ) {
+              def fetch(): Future[Vector[RawTopologyEvent]] =
                 dbDispatcher.executeSql(dbMetric)(
                   payloadDbQuery.fetchPayloads(eventSequentialIds = Ids(ids))
                 )
-              }
+              if (skipPruningChecks)
+                // The filtering of pruned offset is not needed here, they will be filtered in processAscendingPageData in IndexServiceImpl
+                fetch()
+                  .flatMap(queryValidRange.filterPrunedEvents((ev: RawTopologyEvent) => ev.offset))
+              else
+                queryValidRange.withRangeNotPruned(
+                  offsetRange = queryRange.offsetRange,
+                  errorPruning = (prunedOffset: Offset) =>
+                    s"Topology events request for ${queryRange.offsetRange} precedes pruned offset ${prunedOffset.unwrap}",
+                  errorLedgerEnd = (ledgerEndOffset: Option[Offset]) =>
+                    s"Topology events request for ${queryRange.offsetRange} is beyond ledger end offset ${ledgerEndOffset
+                        .fold(0L)(_.unwrap)}",
+                )(fetch())
             }
           }
         )
@@ -303,6 +308,7 @@ object TopologyTransactionsStreamReader {
       maxPagesPerIdPagesBuffer: Int,
       maxPayloadsPerPayloadsPage: Int,
       maxParallelPayloadQueries: Int,
+      skipPruningChecks: Boolean,
   )
 
   @FunctionalInterface

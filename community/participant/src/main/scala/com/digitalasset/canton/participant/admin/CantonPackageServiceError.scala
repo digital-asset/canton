@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.admin
 
+import cats.syntax.eq.*
 import com.digitalasset.base.error.{
   ContextualizedDamlError,
   ErrorCategory,
@@ -134,7 +135,7 @@ object CantonPackageServiceError extends PackageServiceErrorGroup {
     )(implicit
         val loggingContext: ErrorLoggingContext
     ) extends PackageRemovalError(
-          if (synchronizersByPackageId.sizeIs == 1) {
+          if (synchronizersByPackageId.size === 1) {
             val (packageId, psids) = synchronizersByPackageId.head1
             show"Package $packageId is currently vetted on the following synchronizers: ${psids.toSeq.sorted}"
           } else {

@@ -15,7 +15,12 @@ import com.digitalasset.canton.crypto.KeyName
 import com.digitalasset.canton.crypto.kms.aws.AwsKms
 import com.digitalasset.canton.crypto.kms.driver.api.v1.*
 import com.digitalasset.canton.crypto.kms.driver.v1.KmsDriverSpecsConverter
-import com.digitalasset.canton.crypto.kms.{KmsEncryptionPublicKey, KmsKeyId, KmsSigningPublicKey}
+import com.digitalasset.canton.crypto.kms.{
+  KmsEncryptionPublicKey,
+  KmsError,
+  KmsKeyId,
+  KmsSigningPublicKey,
+}
 import com.digitalasset.canton.logging.NamedLoggerFactory
 import com.digitalasset.canton.tracing.{NoReportingTracerProvider, TraceContext}
 import com.digitalasset.canton.util.{ByteString256, ByteString4096, ByteString6144, EitherTUtil}
@@ -224,18 +229,34 @@ class AwsKmsDriver(kms: AwsKms)(implicit ec: ExecutionContext) extends KmsDriver
       algoSpec: EncryptionAlgoSpec,
   )(traceContext: Context): Future[Array[Byte]] =
     TraceContext.withOpenTelemetryContext(traceContext) { implicit tc: TraceContext =>
-      mapErr("decrypt-asymmetric") {
+      val operation = "decrypt-asymmetric"
+      def failed(err: String): Throwable =
+        KmsDriverException(
+          new RuntimeException(s"KMS operation `$operation` failed: $err"),
+          // Internally the AwsKms already retries when possible, so only non-retryable errors bubble up here.
+          retryable = false,
+        )
+      EitherTUtil.toFuture(
         for {
-          cipher <- ByteString256.create(ByteString.copyFrom(ciphertext)).toEitherT[Future]
-          kmsKeyId <- KmsKeyId.create(keyId).toEitherT[Future]
+          cipher <- ByteString256
+            .create(ByteString.copyFrom(ciphertext))
+            .leftMap(failed)
+            .toEitherT[Future]
+          kmsKeyId <- KmsKeyId.create(keyId).leftMap(failed).toEitherT[Future]
           encryptSpec = KmsDriverSpecsConverter.convertToCryptoEncryptionAlgoSpec(algoSpec)
           data <- kms
             .decryptAsymmetric(kmsKeyId, cipher, encryptSpec)
-            .leftMap(_.toString)
+            .leftMap[Throwable] {
+              case KmsError.KmsInvalidCiphertextError(_, reason) =>
+                KmsDriverInvalidCiphertextException(
+                  new RuntimeException(s"KMS operation `$operation` failed: $reason")
+                )
+              case err => failed(err.toString)
+            }
             // Recovered in DriverKms.monitor
             .failOnShutdownToAbortException(functionFullName)
         } yield data.unwrap.toByteArray
-      }
+      )
     }
 
   override def decryptSymmetric(ciphertext: Array[Byte], keyId: String)(

@@ -332,6 +332,7 @@ class PartyReplicationIndexingWorkflow(
         timestamp, // artificial unassign has same timestamp as the assign
         contractIdCounters,
       ),
+      unassignmentRecordTime = timestamp,
       isReassigningParticipant = false,
     )
     val commitSet = NonEmpty

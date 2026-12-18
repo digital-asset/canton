@@ -14,9 +14,11 @@ import com.digitalasset.canton.ledger.api.{
   EventFormat,
   InterfaceFilter,
   TemplateFilter,
+  TemplatePartyUpdateFormat,
   TemplateWildcardFilter,
   TransactionFormat,
   UpdateFormat,
+  TemplatePartyFilter as ApiTemplatePartyFilter,
 }
 import com.digitalasset.canton.ledger.error.groups.RequestValidationErrors
 import com.digitalasset.canton.logging.{
@@ -28,16 +30,19 @@ import com.digitalasset.canton.logging.{
 import com.digitalasset.canton.platform.index.IndexServiceImpl.*
 import com.digitalasset.canton.platform.index.IndexServiceImplSpec.Scope
 import com.digitalasset.canton.platform.store.cache.OffsetCheckpoint
-import com.digitalasset.canton.platform.store.dao.EventProjectionProperties
 import com.digitalasset.canton.platform.store.dao.EventProjectionProperties.{
   Projection,
   UseOriginalViewPackageId,
+}
+import com.digitalasset.canton.platform.store.dao.{
+  EventProjectionProperties,
+  TemplatePartyEventProjectionProperties,
 }
 import com.digitalasset.canton.platform.{
   InternalEventFormat,
   InternalTransactionFormat,
   InternalUpdateFormat,
-  TemplatePartiesFilter,
+  TemplatePartyFilter,
 }
 import com.digitalasset.canton.store.packagemeta.PackageMetadata
 import com.digitalasset.canton.store.packagemeta.PackageMetadata.Implicits.packageMetadataSemigroup
@@ -80,50 +85,54 @@ class IndexServiceImplSpec
     with EitherValues
     with OptionValues {
 
-  behavior of "IndexServiceImpl.memoizedInternalUpdateFormat"
+  behavior of "IndexServiceImpl.updateFormatProjection"
 
   it should "give an empty result if no packages" in new Scope {
-    currentPackageMetadata = PackageMetadata()
-    val memoFunc =
-      memoizedInternalUpdateFormat(
-        getPackageMetadataSnapshot = getPackageMetadata,
-        updateFormat = updateFormatForTransactions(
-          EventFormat(
-            filtersByParty = Map.empty,
-            filtersForAnyParty = None,
-            verbose = true,
-            filtersByContractId = Seq.empty,
-          )
-        ),
-        interfaceViewPackageUpgrade = EventProjectionProperties.UseOriginalViewPackageId,
-      )
-    memoFunc() shouldBe None
+    updateFormatProjection(
+      updateFormat = updateFormatForTransactions(
+        EventFormat(
+          filter = ApiTemplatePartyFilter(filtersByParty = Map.empty, filtersForAnyParty = None),
+          verbose = true,
+        )
+      ),
+      interfaceViewPackageUpgrade = EventProjectionProperties.UseOriginalViewPackageId,
+      contractIds = Map.empty,
+    )(PackageMetadata())(errorLoggingContext) shouldBe None
   }
+
+  behavior of "IndexServiceImpl.memoizedInternalUpdateFormat"
 
   it should "change the result in case of new package arrived" in new Scope {
     currentPackageMetadata = packageMetadata_iface1
     val eventFormat = EventFormat(
-      filtersByParty = Map(
-        party -> CumulativeFilter(
-          templateFilters = Set(),
-          interfaceFilters = Set(iface1Filter),
-          templateWildcardFilter = None,
-        )
+      filter = ApiTemplatePartyFilter(
+        filtersByParty = Map(
+          party -> CumulativeFilter(
+            templateFilters = Set(),
+            interfaceFilters = Set(iface1Filter),
+            templateWildcardFilter = None,
+          )
+        ),
+        filtersForAnyParty = None,
       ),
-      filtersForAnyParty = None,
       verbose = true,
-      filtersByContractId = Seq.empty,
     )
     // subscribing to iface1
     val memoFuncTransactions = memoizedInternalUpdateFormat(
       getPackageMetadataSnapshot = getPackageMetadata,
-      updateFormat = updateFormatForTransactions(eventFormat),
-      interfaceViewPackageUpgrade = EventProjectionProperties.UseOriginalViewPackageId,
+      calculateInternalUpdateFormat = updateFormatProjection(
+        updateFormat = updateFormatForTransactions(eventFormat),
+        interfaceViewPackageUpgrade = EventProjectionProperties.UseOriginalViewPackageId,
+        contractIds = Map.empty,
+      ),
     )
     val memoFuncReassignments = memoizedInternalUpdateFormat(
       getPackageMetadataSnapshot = getPackageMetadata,
-      updateFormat = updateFormatForReassignments(eventFormat),
-      interfaceViewPackageUpgrade = EventProjectionProperties.UseOriginalViewPackageId,
+      calculateInternalUpdateFormat = updateFormatProjection(
+        updateFormat = updateFormatForReassignments(eventFormat),
+        interfaceViewPackageUpgrade = EventProjectionProperties.UseOriginalViewPackageId,
+        contractIds = Map.empty,
+      ),
     )
     memoFuncTransactions() shouldBe None // no template implementing iface1
     memoFuncReassignments() shouldBe None // no template implementing iface1
@@ -132,8 +141,8 @@ class IndexServiceImplSpec
 
     val internalEventFormat0 =
       InternalEventFormat(
-        TemplatePartiesFilter(Map(template1 -> Some(Set(party))), Some(Set())),
-        EventProjectionProperties(
+        TemplatePartyFilter(Map(template1 -> Some(Set(party))), Some(Set())),
+        TemplatePartyEventProjectionProperties(
           verbose = true,
           witnessTemplateProjections = Map(
             Some(party.toString) -> Map(
@@ -152,14 +161,14 @@ class IndexServiceImplSpec
     currentPackageMetadata = packageMetadata_iface1_template1 |+| packageMetadata_iface1_template2
 
     val internalEventFormat1 = InternalEventFormat(
-      templatePartiesFilter = TemplatePartiesFilter(
+      eventFilter = TemplatePartyFilter(
         relation = Map(
           template1 -> Some(Set(party)),
           template2 -> Some(Set(party)),
         ),
         templateWildcardParties = Some(Set()),
       ),
-      eventProjectionProperties = EventProjectionProperties(
+      eventProjectionProperties = TemplatePartyEventProjectionProperties(
         verbose = true,
         witnessTemplateProjections = Map(
           Some(party.toString) -> Map(
@@ -180,18 +189,13 @@ class IndexServiceImplSpec
 
   it should "give empty result for the empty input" in new Scope {
     wildcardFilter(
-      EventFormat(
-        filtersByParty = Map.empty,
-        filtersForAnyParty = None,
-        verbose = false,
-        filtersByContractId = Seq.empty,
-      )
+      ApiTemplatePartyFilter(filtersByParty = Map.empty, filtersForAnyParty = None)
     ) shouldBe Some(Set.empty)
   }
 
   it should "give empty result for filter without template-wildcards" in new Scope {
     wildcardFilter(
-      EventFormat(
+      ApiTemplatePartyFilter(
         filtersByParty = Map(
           party2 -> CumulativeFilter(
             templateFilters = Set(template1Filter),
@@ -200,13 +204,11 @@ class IndexServiceImplSpec
           )
         ),
         filtersForAnyParty = None,
-        verbose = false,
-        filtersByContractId = Seq.empty,
       )
     ) shouldBe Some(Set.empty)
 
     wildcardFilter(
-      EventFormat(
+      ApiTemplatePartyFilter(
         filtersByParty = Map.empty,
         filtersForAnyParty = Some(
           CumulativeFilter(
@@ -215,8 +217,6 @@ class IndexServiceImplSpec
             templateWildcardFilter = None,
           )
         ),
-        verbose = false,
-        filtersByContractId = Seq.empty,
       )
     ) shouldBe Some(Set.empty)
 
@@ -224,16 +224,14 @@ class IndexServiceImplSpec
 
   it should "provide a party filter for template-wildcard filter" in new Scope {
     wildcardFilter(
-      EventFormat(
+      ApiTemplatePartyFilter(
         filtersByParty = Map(party -> CumulativeFilter.templateWildcardFilter()),
         filtersForAnyParty = None,
-        verbose = false,
-        filtersByContractId = Seq.empty,
       )
     ) shouldBe Some(Set(party))
 
     wildcardFilter(
-      EventFormat(
+      ApiTemplatePartyFilter(
         filtersByParty = Map(
           party -> CumulativeFilter(
             templateFilters = Set.empty,
@@ -242,22 +240,18 @@ class IndexServiceImplSpec
           )
         ),
         filtersForAnyParty = None,
-        verbose = false,
-        filtersByContractId = Seq.empty,
       )
     ) shouldBe Some(Set(party))
 
     wildcardFilter(
-      EventFormat(
+      ApiTemplatePartyFilter(
         filtersByParty = Map.empty,
         filtersForAnyParty = Some(CumulativeFilter.templateWildcardFilter()),
-        verbose = false,
-        filtersByContractId = Seq.empty,
       )
     ) shouldBe None
 
     wildcardFilter(
-      EventFormat(
+      ApiTemplatePartyFilter(
         filtersByParty = Map.empty,
         filtersForAnyParty = Some(
           CumulativeFilter(
@@ -266,22 +260,18 @@ class IndexServiceImplSpec
             templateWildcardFilter = Some(TemplateWildcardFilter(includeCreatedEventBlob = false)),
           )
         ),
-        verbose = false,
-        filtersByContractId = Seq.empty,
       )
     ) shouldBe None
   }
 
   it should "support multiple template-wildcard filters" in new Scope {
     wildcardFilter(
-      EventFormat(
+      ApiTemplatePartyFilter(
         filtersByParty = Map(
           party -> CumulativeFilter.templateWildcardFilter(),
           party2 -> CumulativeFilter.templateWildcardFilter(),
         ),
         filtersForAnyParty = None,
-        verbose = false,
-        filtersByContractId = Seq.empty,
       )
     ) shouldBe Some(
       Set(
@@ -291,7 +281,7 @@ class IndexServiceImplSpec
     )
 
     wildcardFilter(
-      EventFormat(
+      ApiTemplatePartyFilter(
         filtersByParty = Map(
           party -> CumulativeFilter.templateWildcardFilter(),
           party2 -> CumulativeFilter(
@@ -301,27 +291,23 @@ class IndexServiceImplSpec
           ),
         ),
         filtersForAnyParty = None,
-        verbose = false,
-        filtersByContractId = Seq.empty,
       )
     ) shouldBe Some(Set(party))
   }
 
   it should "support combining party-wildcard with template-wildcard filters" in new Scope {
     wildcardFilter(
-      EventFormat(
+      ApiTemplatePartyFilter(
         filtersByParty = Map(
           party -> CumulativeFilter.templateWildcardFilter(),
           party2 -> CumulativeFilter.templateWildcardFilter(),
         ),
         filtersForAnyParty = Some(CumulativeFilter.templateWildcardFilter()),
-        verbose = false,
-        filtersByContractId = Seq.empty,
       )
     ) shouldBe None
 
     wildcardFilter(
-      EventFormat(
+      ApiTemplatePartyFilter(
         filtersByParty = Map(
           party -> CumulativeFilter.templateWildcardFilter(),
           party2 -> CumulativeFilter(
@@ -331,8 +317,6 @@ class IndexServiceImplSpec
           ),
         ),
         filtersForAnyParty = Some(CumulativeFilter.templateWildcardFilter()),
-        verbose = false,
-        filtersByContractId = Seq.empty,
       )
     ) shouldBe None
   }
@@ -340,20 +324,16 @@ class IndexServiceImplSpec
   it should "be treated as wildcard filter if templateIds and interfaceIds are empty" in new Scope {
     a[RuntimeException] should be thrownBy
       wildcardFilter(
-        EventFormat(
+        ApiTemplatePartyFilter(
           filtersByParty = Map(party -> CumulativeFilter(Set(), Set(), None)),
           filtersForAnyParty = None,
-          verbose = false,
-          filtersByContractId = Seq.empty,
         )
       )
 
     a[RuntimeException] should be thrownBy wildcardFilter(
-      EventFormat(
+      ApiTemplatePartyFilter(
         filtersByParty = Map.empty,
         filtersForAnyParty = Some(CumulativeFilter(Set(), Set(), None)),
-        verbose = false,
-        filtersByContractId = Seq.empty,
       )
     )
   }
@@ -363,43 +343,32 @@ class IndexServiceImplSpec
   it should "give empty result for the empty input" in new Scope {
     templateFilter(
       PackageMetadata(),
-      EventFormat(
-        filtersByParty = Map.empty,
-        filtersForAnyParty = None,
-        verbose = false,
-        filtersByContractId = Seq.empty,
-      ),
+      ApiTemplatePartyFilter(filtersByParty = Map.empty, filtersForAnyParty = None),
     ) shouldBe Map.empty
   }
 
   it should "provide an empty template filter for template-wildcard filters" in new Scope {
     templateFilter(
       PackageMetadata(),
-      EventFormat(
+      ApiTemplatePartyFilter(
         filtersByParty = Map(party -> CumulativeFilter.templateWildcardFilter()),
         filtersForAnyParty = None,
-        verbose = false,
-        filtersByContractId = Seq.empty,
       ),
     ) shouldBe Map.empty
 
     templateFilter(
       PackageMetadata(),
-      EventFormat(
+      ApiTemplatePartyFilter(
         filtersByParty = Map.empty,
         filtersForAnyParty = Some(CumulativeFilter.templateWildcardFilter()),
-        verbose = false,
-        filtersByContractId = Seq.empty,
       ),
     ) shouldBe Map.empty
 
     templateFilter(
       PackageMetadata(),
-      EventFormat(
+      ApiTemplatePartyFilter(
         filtersByParty = Map(party -> CumulativeFilter.templateWildcardFilter()),
         filtersForAnyParty = Some(CumulativeFilter.templateWildcardFilter()),
-        verbose = false,
-        filtersByContractId = Seq.empty,
       ),
     ) shouldBe Map.empty
   }
@@ -407,20 +376,18 @@ class IndexServiceImplSpec
   it should "ignore template-wildcard filters and only include template filters" in new Scope {
     templateFilter(
       packageMetadata_iface1_template1,
-      EventFormat(
+      ApiTemplatePartyFilter(
         filtersByParty = Map(
           party -> CumulativeFilter.templateWildcardFilter(),
           party2 -> CumulativeFilter.templateWildcardFilter(),
         ),
         filtersForAnyParty = Some(CumulativeFilter.templateWildcardFilter()),
-        verbose = false,
-        filtersByContractId = Seq.empty,
       ),
     ) shouldBe Map.empty
 
     templateFilter(
       packageMetadata_iface1_template1,
-      EventFormat(
+      ApiTemplatePartyFilter(
         filtersByParty = Map(
           party -> CumulativeFilter.templateWildcardFilter(),
           party2 -> CumulativeFilter(
@@ -430,8 +397,6 @@ class IndexServiceImplSpec
           ),
         ),
         filtersForAnyParty = None,
-        verbose = false,
-        filtersByContractId = Seq.empty,
       ),
     ) shouldBe Map(
       template1 -> Some(Set(party2))
@@ -439,7 +404,7 @@ class IndexServiceImplSpec
 
     templateFilter(
       packageMetadata_iface1_template1,
-      EventFormat(
+      ApiTemplatePartyFilter(
         filtersByParty = Map(
           party2 -> CumulativeFilter(
             templateFilters = Set(template1Filter),
@@ -448,8 +413,6 @@ class IndexServiceImplSpec
           )
         ),
         filtersForAnyParty = Some(CumulativeFilter.templateWildcardFilter()),
-        verbose = false,
-        filtersByContractId = Seq.empty,
       ),
     ) shouldBe Map(
       template1 -> Some(Set(party2))
@@ -459,21 +422,17 @@ class IndexServiceImplSpec
   it should "ignore template-wildcard filter of the shape where templateIds and interfaceIds are empty" in new Scope {
     templateFilter(
       PackageMetadata(),
-      EventFormat(
+      ApiTemplatePartyFilter(
         filtersByParty = Map(party -> CumulativeFilter(Set(), Set(), None)),
         filtersForAnyParty = None,
-        verbose = false,
-        filtersByContractId = Seq.empty,
       ),
     ) shouldBe Map.empty
 
     templateFilter(
       PackageMetadata(),
-      EventFormat(
+      ApiTemplatePartyFilter(
         filtersByParty = Map.empty,
         filtersForAnyParty = Some(CumulativeFilter(Set(), Set(), None)),
-        verbose = false,
-        filtersByContractId = Seq.empty,
       ),
     ) shouldBe Map.empty
   }
@@ -481,21 +440,17 @@ class IndexServiceImplSpec
   it should "provide a template filter for a simple template filter" in new Scope {
     templateFilter(
       packageMetadata_iface1_template1,
-      EventFormat(
+      ApiTemplatePartyFilter(
         filtersByParty = Map(party -> CumulativeFilter(Set(template1Filter), Set(), None)),
         filtersForAnyParty = None,
-        verbose = false,
-        filtersByContractId = Seq.empty,
       ),
     ) shouldBe Map(template1 -> Some(Set(party)))
 
     templateFilter(
       packageMetadata_iface1_template1,
-      EventFormat(
+      ApiTemplatePartyFilter(
         filtersByParty = Map.empty,
         filtersForAnyParty = Some(CumulativeFilter(Set(template1Filter), Set(), None)),
-        verbose = false,
-        filtersByContractId = Seq.empty,
       ),
     ) shouldBe Map(template1 -> None)
   }
@@ -503,21 +458,17 @@ class IndexServiceImplSpec
   it should "provide an empty template filter if no template implementing this interface" in new Scope {
     templateFilter(
       packageMetadata_iface1,
-      EventFormat(
+      ApiTemplatePartyFilter(
         filtersByParty = Map(party -> CumulativeFilter(Set(), Set(iface1Filter), None)),
         filtersForAnyParty = None,
-        verbose = false,
-        filtersByContractId = Seq.empty,
       ),
     ) shouldBe Map.empty
 
     templateFilter(
       packageMetadata_iface1,
-      EventFormat(
+      ApiTemplatePartyFilter(
         filtersByParty = Map.empty,
         filtersForAnyParty = Some(CumulativeFilter(Set(), Set(iface1Filter), None)),
-        verbose = false,
-        filtersByContractId = Seq.empty,
       ),
     ) shouldBe Map.empty
   }
@@ -525,21 +476,17 @@ class IndexServiceImplSpec
   it should "provide a template filter for related interface filter" in new Scope {
     templateFilter(
       packageMetadata_iface1_template1,
-      EventFormat(
+      ApiTemplatePartyFilter(
         filtersByParty = Map(party -> CumulativeFilter(Set(), Set(iface1Filter), None)),
         filtersForAnyParty = None,
-        verbose = false,
-        filtersByContractId = Seq.empty,
       ),
     ) shouldBe Map(template1 -> Some(Set(party)))
 
     templateFilter(
       packageMetadata_iface1_template1,
-      EventFormat(
+      ApiTemplatePartyFilter(
         filtersByParty = Map.empty,
         filtersForAnyParty = Some(CumulativeFilter(Set(), Set(iface1Filter), None)),
-        verbose = false,
-        filtersByContractId = Seq.empty,
       ),
     ) shouldBe Map(template1 -> None)
   }
@@ -547,25 +494,21 @@ class IndexServiceImplSpec
   it should "merge template filter and interface filter together" in new Scope {
     templateFilter(
       packageMetadata_iface1_template1_template2,
-      EventFormat(
+      ApiTemplatePartyFilter(
         filtersByParty = Map(
           party -> CumulativeFilter(Set(template1Filter), Set(iface1Filter), None)
         ),
         filtersForAnyParty = None,
-        verbose = false,
-        filtersByContractId = Seq.empty,
       ),
     ) shouldBe Map(template1 -> Some(Set(party)), template2 -> Some(Set(party)))
 
     templateFilter(
       packageMetadata_iface1_template1_template2,
-      EventFormat(
+      ApiTemplatePartyFilter(
         filtersByParty = Map.empty,
         filtersForAnyParty = Some(
           CumulativeFilter(Set(template1Filter), Set(iface1Filter), None)
         ),
-        verbose = false,
-        filtersByContractId = Seq.empty,
       ),
     ) shouldBe Map(template1 -> None, template2 -> None)
 
@@ -574,7 +517,7 @@ class IndexServiceImplSpec
   it should "merge multiple interface filters" in new Scope {
     templateFilter(
       packageMetadata_iface1_template1 |+| packageMetadata_iface2_template2 |+| packageMetadata_template3,
-      EventFormat(
+      ApiTemplatePartyFilter(
         filtersByParty = Map(
           party ->
             CumulativeFilter(
@@ -587,8 +530,6 @@ class IndexServiceImplSpec
             )
         ),
         filtersForAnyParty = None,
-        verbose = false,
-        filtersByContractId = Seq.empty,
       ),
     ) shouldBe Map(
       template1 -> Some(Set(party)),
@@ -600,7 +541,7 @@ class IndexServiceImplSpec
   it should "merge interface filters present in both filter by party and filter for any party" in new Scope {
     templateFilter(
       packageMetadata_iface1_template1 |+| packageMetadata_iface2_template2,
-      EventFormat(
+      ApiTemplatePartyFilter(
         filtersByParty = Map(
           party -> CumulativeFilter(
             templateFilters = Set.empty,
@@ -619,8 +560,6 @@ class IndexServiceImplSpec
             templateWildcardFilter = None,
           )
         ),
-        verbose = false,
-        filtersByContractId = Seq.empty,
       ),
     ) shouldBe Map(
       template1 -> Some(Set(party)),
@@ -631,7 +570,7 @@ class IndexServiceImplSpec
   it should "merge the same interface filter present in both filter by party and filter for any party" in new Scope {
     templateFilter(
       packageMetadata_iface1_template1,
-      EventFormat(
+      ApiTemplatePartyFilter(
         filtersByParty = Map(
           party ->
             CumulativeFilter(
@@ -651,8 +590,6 @@ class IndexServiceImplSpec
             templateWildcardFilter = None,
           )
         ),
-        verbose = false,
-        filtersByContractId = Seq.empty,
       ),
     ) shouldBe Map(
       template1 -> None
@@ -664,10 +601,8 @@ class IndexServiceImplSpec
   it should "provide an empty list in case of empty filter and package metadata" in new Scope {
     checkUnknownIdentifiers(
       EventFormat(
-        filtersByParty = Map.empty,
-        filtersForAnyParty = None,
+        filter = ApiTemplatePartyFilter(filtersByParty = Map.empty, filtersForAnyParty = None),
         verbose = false,
-        filtersByContractId = Seq.empty,
       ),
       PackageMetadata(),
     ) shouldBe Either.unit
@@ -678,10 +613,9 @@ class IndexServiceImplSpec
 
     checkUnknownIdentifiers(
       EventFormat(
-        filtersByParty = Map(party -> filters),
-        filtersForAnyParty = None,
+        filter =
+          ApiTemplatePartyFilter(filtersByParty = Map(party -> filters), filtersForAnyParty = None),
         verbose = false,
-        filtersByContractId = Seq.empty,
       ),
       PackageMetadata(packageNameMap = Map(packageName1 -> packageResolutionForTemplate1)),
     ).left.value shouldBe RequestValidationErrors.NotFound.NoTemplatesForPackageNameAndQualifiedName
@@ -691,10 +625,9 @@ class IndexServiceImplSpec
 
     checkUnknownIdentifiers(
       EventFormat(
-        filtersByParty = Map.empty,
-        filtersForAnyParty = Some(filters),
+        filter =
+          ApiTemplatePartyFilter(filtersByParty = Map.empty, filtersForAnyParty = Some(filters)),
         verbose = false,
-        filtersByContractId = Seq.empty,
       ),
       PackageMetadata(packageNameMap = Map(packageName1 -> packageResolutionForTemplate1)),
     ).left.value shouldBe RequestValidationErrors.NotFound.NoTemplatesForPackageNameAndQualifiedName
@@ -708,10 +641,9 @@ class IndexServiceImplSpec
 
     checkUnknownIdentifiers(
       EventFormat(
-        filtersByParty = Map(party -> filters),
-        filtersForAnyParty = None,
+        filter =
+          ApiTemplatePartyFilter(filtersByParty = Map(party -> filters), filtersForAnyParty = None),
         verbose = false,
-        filtersByContractId = Seq.empty,
       ),
       PackageMetadata(packageNameMap = Map(packageName1 -> packageResolutionForTemplate1)),
     ).left.value shouldBe RequestValidationErrors.NotFound.NoInterfaceForPackageNameAndQualifiedName
@@ -721,10 +653,9 @@ class IndexServiceImplSpec
 
     checkUnknownIdentifiers(
       EventFormat(
-        filtersByParty = Map.empty,
-        filtersForAnyParty = Some(filters),
+        filter =
+          ApiTemplatePartyFilter(filtersByParty = Map.empty, filtersForAnyParty = Some(filters)),
         verbose = false,
-        filtersByContractId = Seq.empty,
       ),
       PackageMetadata(packageNameMap = Map(packageName1 -> packageResolutionForTemplate1)),
     ).left.value shouldBe RequestValidationErrors.NotFound.NoInterfaceForPackageNameAndQualifiedName
@@ -736,17 +667,18 @@ class IndexServiceImplSpec
   it should "return a package name on unknown package name" in new Scope {
     checkUnknownIdentifiers(
       EventFormat(
-        filtersByParty = Map(
-          party ->
-            CumulativeFilter(
-              templateFilters = Set(template1Filter, packageNameScopedTemplateFilter),
-              interfaceFilters = Set(iface1Filter),
-              templateWildcardFilter = None,
-            )
+        filter = ApiTemplatePartyFilter(
+          filtersByParty = Map(
+            party ->
+              CumulativeFilter(
+                templateFilters = Set(template1Filter, packageNameScopedTemplateFilter),
+                interfaceFilters = Set(iface1Filter),
+                templateWildcardFilter = None,
+              )
+          ),
+          filtersForAnyParty = None,
         ),
-        filtersForAnyParty = None,
         verbose = false,
-        filtersByContractId = Seq.empty,
       ),
       PackageMetadata(),
     ).left.value shouldBe RequestValidationErrors.NotFound.PackageNamesNotFound.Reject(
@@ -764,16 +696,17 @@ class IndexServiceImplSpec
 
     checkUnknownIdentifiers(
       EventFormat(
-        filtersByParty = Map(
-          party -> CumulativeFilter(
-            templateFilters = Set(template1Filter, unknownTemplateRefFilter),
-            interfaceFilters = Set(iface1Filter),
-            templateWildcardFilter = None,
-          )
+        filter = ApiTemplatePartyFilter(
+          filtersByParty = Map(
+            party -> CumulativeFilter(
+              templateFilters = Set(template1Filter, unknownTemplateRefFilter),
+              interfaceFilters = Set(iface1Filter),
+              templateWildcardFilter = None,
+            )
+          ),
+          filtersForAnyParty = None,
         ),
-        filtersForAnyParty = None,
         verbose = false,
-        filtersByContractId = Seq.empty,
       ),
       PackageMetadata(
         interfaces = Set(iface1Id),
@@ -798,16 +731,17 @@ class IndexServiceImplSpec
 
     checkUnknownIdentifiers(
       EventFormat(
-        filtersByParty = Map(
-          party -> CumulativeFilter(
-            templateFilters = Set(template1Filter),
-            interfaceFilters = Set(iface1Filter, unknownInterfaceRefFilter),
-            templateWildcardFilter = None,
-          )
+        filter = ApiTemplatePartyFilter(
+          filtersByParty = Map(
+            party -> CumulativeFilter(
+              templateFilters = Set(template1Filter),
+              interfaceFilters = Set(iface1Filter, unknownInterfaceRefFilter),
+              templateWildcardFilter = None,
+            )
+          ),
+          filtersForAnyParty = None,
         ),
-        filtersForAnyParty = None,
         verbose = false,
-        filtersByContractId = Seq.empty,
       ),
       PackageMetadata(
         interfaces = Set(iface1Id),
@@ -830,10 +764,9 @@ class IndexServiceImplSpec
 
     checkUnknownIdentifiers(
       EventFormat(
-        filtersByParty = Map(party -> filters),
-        filtersForAnyParty = None,
+        filter =
+          ApiTemplatePartyFilter(filtersByParty = Map(party -> filters), filtersForAnyParty = None),
         verbose = false,
-        filtersByContractId = Seq.empty,
       ),
       PackageMetadata(
         interfaces = Set(iface1Id),
@@ -844,10 +777,9 @@ class IndexServiceImplSpec
 
     checkUnknownIdentifiers(
       EventFormat(
-        filtersByParty = Map.empty,
-        filtersForAnyParty = Some(filters),
+        filter =
+          ApiTemplatePartyFilter(filtersByParty = Map.empty, filtersForAnyParty = Some(filters)),
         verbose = false,
-        filtersByContractId = Seq.empty,
       ),
       PackageMetadata(
         interfaces = Set(iface1Id),
@@ -860,13 +792,18 @@ class IndexServiceImplSpec
   it should "only return unknown templates" in new Scope {
     checkUnknownIdentifiers(
       EventFormat(
-        filtersByParty = Map(
-          party -> CumulativeFilter(Set(template1Filter), Set(iface1Filter), None),
-          party2 -> CumulativeFilter(Set(template2Filter, template3Filter), Set(iface2Filter), None),
+        filter = ApiTemplatePartyFilter(
+          filtersByParty = Map(
+            party -> CumulativeFilter(Set(template1Filter), Set(iface1Filter), None),
+            party2 -> CumulativeFilter(
+              Set(template2Filter, template3Filter),
+              Set(iface2Filter),
+              None,
+            ),
+          ),
+          filtersForAnyParty = None,
         ),
-        filtersForAnyParty = None,
         verbose = false,
-        filtersByContractId = Seq.empty,
       ),
       PackageMetadata(
         templates = Set(template1Id),
@@ -885,13 +822,18 @@ class IndexServiceImplSpec
   it should "only return unknown interfaces" in new Scope {
     checkUnknownIdentifiers(
       EventFormat(
-        filtersByParty = Map(
-          party -> CumulativeFilter(Set(template1Filter), Set(iface1Filter), None),
-          party2 -> CumulativeFilter(Set(template1Filter, template1Filter), Set(iface2Filter), None),
+        filter = ApiTemplatePartyFilter(
+          filtersByParty = Map(
+            party -> CumulativeFilter(Set(template1Filter), Set(iface1Filter), None),
+            party2 -> CumulativeFilter(
+              Set(template1Filter, template1Filter),
+              Set(iface2Filter),
+              None,
+            ),
+          ),
+          filtersForAnyParty = None,
         ),
-        filtersForAnyParty = None,
         verbose = false,
-        filtersByContractId = Seq.empty,
       ),
       PackageMetadata(
         templates = Set(template1Id),
@@ -1554,10 +1496,8 @@ class IndexServiceImplSpec
 
   val allUpdatesFormat = updateFormatForTransactions(eventFormat =
     EventFormat(
-      filtersByParty = Map.empty,
-      filtersForAnyParty = None,
+      filter = ApiTemplatePartyFilter(filtersByParty = Map.empty, filtersForAnyParty = None),
       verbose = false,
-      filtersByContractId = Seq.empty,
     )
   )
 
@@ -1724,8 +1664,10 @@ class IndexServiceImplSpec
       )
     )
 
-  def updateFormatForTransactions(eventFormat: EventFormat): UpdateFormat =
-    UpdateFormat(
+  def updateFormatForTransactions(
+      eventFormat: EventFormat[ApiTemplatePartyFilter]
+  ): UpdateFormat[ApiTemplatePartyFilter] =
+    TemplatePartyUpdateFormat(
       includeTransactions =
         Some(TransactionFormat(eventFormat = eventFormat, transactionShape = AcsDelta)),
       includeReassignments = None,
@@ -1734,8 +1676,10 @@ class IndexServiceImplSpec
       includeAcsChanges = None,
     )
 
-  def updateFormatForReassignments(eventFormat: EventFormat): UpdateFormat =
-    UpdateFormat(
+  def updateFormatForReassignments(
+      eventFormat: EventFormat[ApiTemplatePartyFilter]
+  ): UpdateFormat[ApiTemplatePartyFilter] =
+    TemplatePartyUpdateFormat(
       includeTransactions = None,
       includeReassignments = Some(eventFormat),
       includeTopologyEvents = None,

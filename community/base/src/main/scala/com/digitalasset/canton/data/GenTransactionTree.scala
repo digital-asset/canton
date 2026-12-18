@@ -5,6 +5,7 @@ package com.digitalasset.canton.data
 
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.parallel.*
 import cats.syntax.traverse.*
 import com.digitalasset.canton.*
@@ -156,7 +157,7 @@ final case class GenTransactionTree private (
     val pos = for {
       (rootView, index) <- rootViews.unblindedElementsWithIndex
       (view, viewPos) <- rootView.allSubviewsWithPosition(index +: ViewPosition.root)
-      if view.rootHash == viewHash
+      if view.rootHash === viewHash
     } yield viewPos
 
     pos.headOption

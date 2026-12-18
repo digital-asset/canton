@@ -3,9 +3,15 @@
 
 package com.digitalasset.canton.util
 
+import cats.Eq
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.checked
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.daml.lf.data.TreeMap
 import com.digitalasset.nonempty.NonEmpty
 import pprint.Tree
@@ -60,7 +66,10 @@ object MergeableIntervalOps {
 
 /** Represents a set of pairwise disjoint intervals.
   */
-sealed trait DisjointIntervals[A] extends PrettyPrinting with Product with Serializable {
+sealed trait DisjointIntervals[A]
+    extends PrettyPrintingFromCompanion
+    with Product
+    with Serializable {
   type Point
 
   protected def instance: IntervalOps.Aux[A, Point]
@@ -91,7 +100,7 @@ sealed trait DisjointIntervals[A] extends PrettyPrinting with Product with Seria
     NonEmpty.from(overlapping) match {
       case None => this
       case Some(overlappingNE) =>
-        if (overlappingNE.sizeIs == 1) {
+        if (overlappingNE.sizeCompare(1) === 0) {
           // The given argument is contained in a single interval. So we just have to split this one.
           val overlap = overlappingNE.head1
           val replacements = instance.split(overlap, startExclusive, endInclusive)
@@ -112,7 +121,7 @@ sealed trait DisjointIntervals[A] extends PrettyPrinting with Product with Seria
     }
   }
 
-  @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
+  @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf", "org.wartremover.warts.Equals"))
   final override def equals(other: Any): Boolean =
     if (this eq other.asInstanceOf[AnyRef]) true
     else
@@ -133,15 +142,22 @@ sealed trait DisjointIntervals[A] extends PrettyPrinting with Product with Seria
   override def productElement(n: Int): Any = intervals
   override def productPrefix: String = "DisjointIntervals"
 
-  override protected val pretty: Pretty[DisjointIntervals.this.type] = { inst =>
-    Tree.Apply(
-      "DisjointIntervals",
-      inst.intervals.valuesIterator.map(instance.pretty.treeOf),
-    )
-  }
+  override def prettyCompanion: PrettyPrintingCompanion[this.type] =
+    DisjointIntervalsPrettyPrinting
+  // Pretty-printing trees of the intervals. They use the `IntervalOps` instance of this object, which the shared companion cannot access.
+  private[util] def intervalPrintTrees: Iterator[Tree] =
+    intervals.valuesIterator.map(instance.pretty.treeOf)
 
   protected final def asMapEntry(interval: A): (Point, A) =
     instance.endInclusive(interval) -> interval
+
+}
+
+private object DisjointIntervalsPrettyPrinting
+    extends PrettyPrintingCompanion[DisjointIntervals[?]] {
+  override protected val pretty: Pretty[DisjointIntervals[?]] = { inst =>
+    Tree.Apply("DisjointIntervals", inst.intervalPrintTrees)
+  }
 }
 
 sealed trait DisjointIntervalsCompanion[DI[X] <: DisjointIntervals[X]] {
@@ -210,6 +226,8 @@ object DisjointIntervals extends DisjointIntervalsCompanion[DisjointIntervals] {
 sealed trait MergeableDisjointIntervals[A] extends DisjointIntervals[A] {
   override protected def instance: MergeableIntervalOps.Aux[A, Point]
 
+  private implicit def eqPoint: Eq[Point] = Eq.fromUniversalEquals
+
   /** Adds the given interval to this set of intervals. Removes all overlapping intervals and merges
     * them with the given interval.
     */
@@ -234,7 +252,7 @@ sealed trait MergeableDisjointIntervals[A] extends DisjointIntervals[A] {
           .dropWhile { case (end, _) => end <= endInclusive }
           .headOption
           .collect {
-            case (_, ival) if instance.startExclusive(ival) == endInclusive => ival
+            case (_, ival) if instance.startExclusive(ival) === endInclusive => ival
           }
       } else None
       adjacentStart.toList ++ overlapping ++ adjacentEnd.toList
@@ -252,7 +270,7 @@ sealed trait MergeableDisjointIntervals[A] extends DisjointIntervals[A] {
 
         val (_, first) = intervalsNE.head1
         val last = intervalsNE.tail1.foldLeft(first) { case (current, (_, next)) =>
-          if (instance.endInclusive(current) == instance.startExclusive(next)) {
+          if (instance.endInclusive(current) === instance.startExclusive(next)) {
             instance.merge(current, next)
           } else {
             newIntervalsB += current
@@ -262,7 +280,7 @@ sealed trait MergeableDisjointIntervals[A] extends DisjointIntervals[A] {
         newIntervalsB += last
         val newIntervals = newIntervalsB.result()
         // If nothing has been merged, we do not have to create a copy.
-        if (newIntervals.sizeIs == intervals.size) this
+        if (newIntervals.sizeCompare(intervals) === 0) this
         else {
           val newIntervalsMap = checked(
             // Entries in `newIntervals` are sorted and merged, so we can use the fast
@@ -277,6 +295,9 @@ sealed trait MergeableDisjointIntervals[A] extends DisjointIntervals[A] {
 
 object MergeableDisjointIntervals extends DisjointIntervalsCompanion[MergeableDisjointIntervals] {
   override type Ops[A] = MergeableIntervalOps[A]
+
+  implicit def eqMergeableDisjointIntervals[A]: Eq[MergeableDisjointIntervals[A]] =
+    Eq.fromUniversalEquals
 
   override protected def impl[A](
       inst: MergeableIntervalOps[A]

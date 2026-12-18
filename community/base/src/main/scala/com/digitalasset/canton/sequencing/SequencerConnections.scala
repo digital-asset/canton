@@ -4,6 +4,7 @@
 package com.digitalasset.canton.sequencing
 
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.traverse.*
 import cats.{Id, Monad}
 import com.digitalasset.canton.admin.sequencer.v30
@@ -43,7 +44,7 @@ final case class SequencerConnections private (
 
   aliasToConnection.foreach { case (alias, connection) =>
     require(
-      alias == connection.sequencerAlias,
+      alias === connection.sequencerAlias,
       "SequencerAlias in the Map must match SequencerConnection.sequencerAlias",
     )
   }
@@ -230,7 +231,10 @@ object SequencerConnections
         SequencerConnectionPenaltyConfig.fromProtoV30
       )
       _ <- Either.cond(
-        sequencerConnectionsNes.map(_.sequencerAlias).toSet.sizeIs == sequencerConnectionsNes.size,
+        sequencerConnectionsNes
+          .map(_.sequencerAlias)
+          .toSet
+          .sizeCompare(sequencerConnectionsNes) === 0,
         (),
         ProtoDeserializationError.ValueConversionError(
           "sequencer_connections",

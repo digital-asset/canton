@@ -6,7 +6,7 @@
   - **Flaky/nightly alert** (`alert_slack.py`), when the same test fails on several consecutive commits on a tracked branch:
     - a **flaky streak** and a **broken nightly** both ping the **Flaky Canton** rotation (three people), since fixing a broken test is theirs.
   - **Red-main alert** (`slack_notify_failure_with_volunteer`), when a job fails on `main`: it pings the rota mapped to the failed job by `rotation_for_job` in `select_rota.py`. A red **blackduck** job pings the **Release & Blackduck** rota, test jobs (matched by `TEST_JOB_PREFIXES`) ping **Flaky Canton**, and everything else pings the **CI rota**.
-    - **GitHub Actions** alerts only on **build or infrastructure** jobs. Test-job failures are excluded, since the flaky/nightly alert above covers them. The one exception is `crash_recovery_test_37*`, an infra job that never reaches the flaky pipeline, which pings Flaky Canton as a test. Which jobs count as tests is set in [`notify_job_classification.yml`](notify_job_classification.yml), kept in sync with the workflow by `check_canton_build_required_gate.py`.
+    - **GitHub Actions** alerts on **build or infrastructure** jobs and on `critical_test_jobs`. Other test-job failures are excluded, since the flaky/nightly alert above covers them. Which jobs count as tests is set in [`notify_job_classification.yml`](notify_job_classification.yml), kept in sync with the workflow by `check_canton_build_required_gate.py`.
     - **CircleCI** has no test/infra split, so every failed job alerts and the prefixes decide who is pinged.
 - **Fallback when the lookup fails.** If the sheet cannot be read (`GCLOUD_SHEETS_SA_KEY` unset, the service account is not a Viewer), nobody is on rota that week, or the name has no Slack ID in `roster_people.json`, the alert @-mentions `fallback_pool` from `roster_people.json` instead of pinging no one. Any on-rota name with no Slack ID is also listed as a `:warning:` line in the alert, since that person is not pinged.
 - **Weekly Slack topics.** A separate scheduled workflow, `update_rota_topics.yml`, runs every Monday and rewrites the team channel topics from the same rota sheet, so each channel topic always names the current on-duty person.
@@ -16,7 +16,7 @@
 ## Flaky test notification system
 
 The flaky-test notification system tracks test failures across CI runs.
-For every failing test it posts a metric to Datadog, maintains a GitHub issue on `main` and `main-2.x`, and sends a Slack alert when the same test fails on several consecutive commits.
+For every failing test it posts a metric to Datadog, maintains a GitHub issue on branches listed in `branches_to_report` in `flaky_common.py`, and sends a Slack alert when the same test fails on several consecutive commits.
 
 It is split into four focused scripts that pass data via JSON artifacts in a shared directory (`FLAKY_ARTIFACT_DIR`), run in sequence by the `report_failing_tests.py` orchestrator:
 
@@ -43,7 +43,7 @@ flowchart TD
     A["Test job finishes (always, even on failure)"] --> B["collect_failing_test_data_and_send_to_datadog<br/>report_failing_tests.py orchestrator"]
     B --> C["parse_failing_tests.py<br/>test-reports + found_problems.txt -> failing_tests.json"]
     C --> D["report_to_datadog.py<br/>metric per failure, all branches"]
-    C --> E{"branch main or main-2.x?"}
+    C --> E{"tracked branch?"}
     E -->|no| E1["Datadog only, no GitHub issue"]
     E -->|yes| F["manage_flaky_issues.py<br/>create/reopen issue + append failure row"]
 
@@ -96,11 +96,11 @@ The goals of the system are:
 
 - **Visibility**: every failure, transient or not, is counted in Datadog under `canton.failed_test_grouped`.
   This powers dashboards and lets us spot trends across branches and jobs.
-- **Accountability**: for `main` and `main-2.x`, each distinct failing test gets a GitHub issue in [DACH-NY/canton](https://github.com/DACH-NY/canton), labelled under the "Flaky Tests" milestone and tracked on [the flaky test kanban board](https://github.com/orgs/DACH-NY/projects/38/).
+- **Accountability**: for tracked branches, each distinct failing test gets a GitHub issue in [DACH-NY/canton](https://github.com/DACH-NY/canton), labelled under the "Flaky Tests" milestone and tracked on [the flaky test kanban board](https://github.com/orgs/DACH-NY/projects/38/).
   The issue body keeps a table of recent failures with a link to the specific parallel run (on GHA: the failing test step of the job, `#step:<n>`), the job name, the commit, the cause, and (Evidence column) the failure's evidence comment, see [Failure evidence](#failure-evidence).
   Once the table passes 500 rows (`HISTORY_MAX_ROWS`), the oldest rows older than 90 days (`HISTORY_KEEP_DAYS`) are trimmed, as are any rows needed to keep the body under 200k (`HISTORY_MAX_CHARS`) characters. A `<!-- flaky-truncated N -->` marker above the table counts them.
   Closed issues are automatically reopened on the next failure, and archived issues on the kanban board are unarchived. The exception is a stale flake: if the failing commit predates the issue's close, the reopen is skipped, so a run on pre-fix code cannot resurrect a just-fixed issue.
-- **Alerting**: on `main` and `main-2.x`, a Slack message is sent to `#team-canton-notifications` when a test fails on **3 distinct consecutive commits** (`CONSECUTIVE_FAILURES_THRESHOLD`).
+- **Alerting**: on tracked branches, a Slack message is sent to `#team-canton-notifications` when a test fails on **3 distinct consecutive commits** (`CONSECUTIVE_FAILURES_THRESHOLD`).
   Multi-shard failures or manual retries on the same commit collapse to one entry for this count.
   The threshold avoids noise from one-off failures or manual retries while ensuring that a genuinely broken test gets human attention quickly.
   The message @-mentions whoever is on the relevant rota shift that week, read from the [rota Google Sheet](https://docs.google.com/spreadsheets/d/1PEmLKqoB2DpokVhao5PNxznMI5ufZZbXgUju7Npn0BU) via `select_rota.py` (falling back to the roster pool in `roster_people.json` if the sheet is unreadable).
@@ -110,7 +110,7 @@ The goals of the system are:
 ### Nightly tests
 
 Nightly jobs run once a night (CircleCI cron `0 22 * * 1-5`, Mon-Fri 22:00 UTC), days apart, so their failures land on non-adjacent commits and the 3-consecutive-commit check above can never fire for them.
-To still catch a genuinely broken nightly test, `manage_flaky_issues.py` uses a time-based equivalent for the jobs `is_nightly_job` recognises, meaning those whose name starts with `nightly_` plus any listed in `NIGHTLY_JOBS_WITHOUT_PREFIX` in `flaky_common.py` (nightly jobs that kept their historical name, such as `toxiproxy_test_slow_36` and `protocol_continuity_test_all`):
+To still catch a genuinely broken nightly test, `manage_flaky_issues.py` uses a time-based equivalent for the jobs `is_nightly_job` recognises, meaning those whose name starts with `nightly_` plus any listed in `NIGHTLY_JOBS_WITHOUT_PREFIX` in `flaky_common.py` (nightly jobs that kept their historical name, such as `postgres_conformance_test_15` and `protocol_continuity_test_all`):
 
 - `recent_nightly_commits()` reconstructs the commits of the last `NIGHTLY_CONSECUTIVE_FAILURES` (3) nightly cron slots by walking the schedule back from now and resolving `git rev-list -1 --before=<slot> origin/main` for each. The current run always counts as the most recent slot.
 - `nightly_streak()` returns true when the test has a failure row for each of those 3 nightly commits, read from the issue body (restricted to nightly jobs) plus the current commit.
@@ -137,7 +137,7 @@ Two limitations:
 ### Issue lifecycle
 
 ```
-First failure on main/main-2.x
+First failure on a tracked branch
   → gh issue create  (issue opened, row appended, added to kanban)
 
 Subsequent failures
@@ -150,8 +150,11 @@ OSS (digital-asset/canton) or other branches
   → Datadog metric only, no GitHub issue
 ```
 
-The "Release Line" custom field on the kanban board is set to `main` or `main-2.x` depending on `CIRCLE_BRANCH`.
-If a new release line branch is added, append it to `branches_to_report` in the script and run `listReleaseLineFields.graphql` to find the field value ID.
+The "Release Line" custom field on the kanban board is set according to the current CI
+branch using the option ID configured in `branches_to_report` in `flaky_common.py`.
+
+See [Enable flaky test reporting](../../contributing/release-process/create-release-line.md#enable-flaky-test-reporting)
+for instructions on adding a new release line and cleaning up reporting when a line is ramped down.
 
 All `gh` API calls are wrapped in `run_gh_with_retries`, which retries up to 3 times with a 5-second delay on transient 5xx errors (502, 503, 504) before giving up.
 
@@ -171,9 +174,9 @@ The issue table only says *that* a test failed. To also say *why*, every created
 
 How it is produced (GitHub Actions, `.github/actions/test/cleanup_test_job/action.yml`):
 
-1. `collect_flake_evidence.py` runs as its own step before the pipeline. It reads `test-reports/`, `found_problems.txt` and `log/canton_test.log`, and writes `evidence.json` plus an [investigation package](#investigation-package) per failing suite, `flake-pkg/<Suite>/`. Its suite log is the log from the suite's first record (a line carrying its MDC marker, its test thread name, or a LogReporter line naming it) to the end of its last record, including that record's stack trace. Lines of other suites running in parallel within that range are kept. Above 256 MB (16 MB for the log of a failing test) only the head and tail are kept, and all logs of a run's packages together are bounded by 1 GB (uncompressed); beyond that, packages have no logs. Like the issues, evidence is collected for at most 20 failing tests per run (`FAILING_TESTS_MAX`). The first-attempt log of a failed-only rerun (`log/canton_test_first_run_*.log`, PRs and merge queue only) is not read.
+1. `collect_flake_evidence.py` runs as its own step before the pipeline. It reads `test-reports/`, `found_problems.txt` and `log/canton_test.log`, and writes `evidence.json` plus an [investigation package](#investigation-package) per failing suite, `flake-pkg/<Suite>/`. Its suite log is the log from the suite's first record (a line carrying its MDC marker, its test thread name, or a LogReporter line naming it) to the end of its last record, including that record's stack trace. Lines of other suites running in parallel within that range are kept. Above 256 MB (16 MB for the log of a failing test) only the head and tail are kept, and all logs of a run's packages together are bounded by 1 GB (uncompressed); beyond that, packages have no logs. Like the issues, evidence is collected for at most 20 failing tests per run (`FAILING_TESTS_MAX`). The first-attempt log of a failed-only rerun (`log/canton_test_run1_*.log`, PRs and merge queue only) is not read. After such a rerun, the bundle holds the rerun log as `log/canton_test_run2_*.log` and has no `canton_test.log`. Logs of external node processes (`log/external-*`) are named `*.run1.log` for the first attempt and `*.run2.log` for the rerun. A node of a suite that was not rerun has a `run1` log only.
 2. `flake-pkg/` is uploaded as the `flake-pkg-*` artifact, and later the shard bundle as usual. The pipeline itself (`report_failing_tests.py`) runs after both uploads, so it can link both: their names, ids and URLs are passed as `FLAKE_PKG_ARTIFACT_NAME`/`_ID`/`_URL` and `SHARD_BUNDLE_ARTIFACT_NAME`/`_ID`/`_URL`. All names include the leg name (`job_name`), like the shard bundle, so legs that share `github.job` don't collide.
-3. `manage_flaky_issues.py` renders one comment per issue title and posts it with `gh issue comment`, then appends the table row with a link to it in the Evidence column, named after what it holds (`2 failing tests`, `log problems`). (A new issue has to exist before it can be commented on, so its first row gets the link in a second edit.) It is a comment rather than part of the body, because the body table is parsed by the streak logic and `close_stale_flake_issues.py`. A comment is posted at most once per (commit, job, shard), and failing to post it never fails the pipeline. After posting, all but the newest 10 evidence comments of the issue are deleted (`EVIDENCE_MAX_COMMENTS`), and the rows linking to them keep their label without the link. The cap is on the count, not the age, so for a test that fails often the artifacts of a deleted comment may not have expired yet. Only comments with the marker below are deleted, never human ones, and a failed deletion is only a warning.
+3. `manage_flaky_issues.py` renders one comment per issue title and posts it with `gh issue comment`, then appends the table row with a link to it in the Evidence column, named after what it holds (`2 failing tests`, `log problems`). Below the artifacts, the comment shows a `/investigate-flaky-test <artifact URL> <package directory>` command per investigation package of the issue, to paste into Claude Code (see [Investigating a flaky test](#investigating-a-flaky-test)). (A new issue has to exist before it can be commented on, so its first row gets the link in a second edit.) It is a comment rather than part of the body, because the body table is parsed by the streak logic and `close_stale_flake_issues.py`. A comment is posted at most once per (commit, job, shard), and failing to post it never fails the pipeline. After posting, all but the newest 10 evidence comments of the issue are deleted (`EVIDENCE_MAX_COMMENTS`), and the rows linking to them keep their label without the link. The cap is on the count, not the age, so for a test that fails often the artifacts of a deleted comment may not have expired yet. Only comments with the marker below are deleted, never human ones, and a failed deletion is only a warning.
 
 Each comment starts with a machine-readable marker, `<!-- flaky-evidence v1 {...json...} -->`, parsed by `collect_flake_evidence.parse_evidence_marker`. Comments stay below GitHub's 65536-character limit. CircleCI does not run step 1, so its failures get no evidence comments.
 
@@ -226,7 +229,7 @@ The rota lookup also honors an optional `ROTA_SHEET_ID` variable to point at a d
 
 ## Investigating a flaky test
 
-Run the `/investigate-flaky-test` Claude Code skill on a downloaded investigation package (the `flake-pkg-*` artifact linked from the flaky issue's evidence comment); see its [README](../../.claude/skills/investigate-flaky-test/README.md).
+Run the `/investigate-flaky-test` Claude Code skill with the command shown in the flaky issue's evidence comment. It downloads the investigation package (the `flake-pkg-*` artifact) itself; a run, a suite name or a downloaded package work too. See its [README](../../.claude/skills/investigate-flaky-test/README.md).
 
 ## Rota Slack channel topics
 
@@ -240,7 +243,7 @@ Run the `/investigate-flaky-test` Claude Code skill on a downloaded investigatio
 
 The date in each topic is the current week's Monday. It is refreshed every week even when the person on duty is unchanged, so the topic always reflects the running week.
 
-By default the script is a **dry run**: it logs the topics it would set and writes nothing. Pass `--apply` to call `conversations.setTopic`. Any slot that cannot be resolved (unreadable sheet, missing header, unknown name, absent week) falls back to a `(nobody on rota)` placeholder, so a topic is always composed and set rather than skipped, and never renders as a broken mention. A run with any placeholder still exits non-zero, and the log lists the rotations to fix in the sheet.
+By default the script is a **dry run**: it logs the topics it would set and writes nothing. Pass `--apply` to call `conversations.setTopic`. Any slot that cannot be resolved (unreadable sheet, missing header, unknown name, absent week) falls back to a `(nobody on rota)` placeholder, so a topic is always composed and set rather than skipped, and never renders as a broken mention. A rotation with nobody listed for the week is valid and shows the placeholder without failing the run. Any other placeholder cause (unreadable sheet, missing header, name not in the roster, absent week) exits non-zero, and the log lists the rotations to fix in the sheet.
 
 A failed run of either rota workflow (topics or reminders) on `main` posts the standard red-main alert to `#team-canton-internal`, pinging the CI rota, via `.github/workflows/_notify.yml`. The scripts post nothing else on failure. A manual topics dry run never alerts, and a run from another branch only shows red in Actions.
 

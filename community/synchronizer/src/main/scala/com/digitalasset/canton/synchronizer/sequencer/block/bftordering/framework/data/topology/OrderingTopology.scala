@@ -3,25 +3,19 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.topology
 
+import cats.Eq
 import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
-import com.digitalasset.canton.crypto.Signature
 import com.digitalasset.canton.logging.pretty.{
   Pretty,
   PrettyPrintingCompanion,
   PrettyPrintingFromCompanion,
 }
-import com.digitalasset.canton.protocol.DynamicSynchronizerParameters
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.bindings.canton.crypto.FingerprintKeyId
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.BftBlockOrdererConfig.DefaultEpochLength
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.integration.canton.topology.TopologyActivationTime
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.BftOrderingIdentifiers.{
   BftKeyId,
   BftNodeId,
   EpochLength,
 }
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.Miscellaneous.TestBootstrapTopologyActivationTime
-import com.digitalasset.canton.version.ProtocolVersion
-import com.google.common.annotations.VisibleForTesting
 
 import OrderingTopology.{
   NodeTopologyInfo,
@@ -82,6 +76,8 @@ final case class OrderingTopology(
 
 object OrderingTopology extends PrettyPrintingCompanion[OrderingTopology] {
 
+  implicit val eqOrderingTopology: Eq[OrderingTopology] = Eq.fromUniversalEquals
+
   override protected val pretty: Pretty[OrderingTopology] =
     prettyOfClass(
       param("activationTime", _.activationTime.value),
@@ -114,35 +110,6 @@ object OrderingTopology extends PrettyPrintingCompanion[OrderingTopology] {
         param("keyIds", _.keyIds.map(_.doubleQuoted))
       )
   }
-
-  /** A simple constructor for tests so that we don't have to provide timestamps. */
-  @VisibleForTesting
-  private[bftordering] def forTesting(
-      nodes: Set[BftNodeId],
-      sequencingParameters: Option[SequencingParameters] = None,
-      activationTime: TopologyActivationTime = TestBootstrapTopologyActivationTime,
-      areTherePendingCantonTopologyChanges: Option[Boolean] = Some(false),
-      nodesTopologyInfos: Map[BftNodeId, NodeTopologyInfo] = Map.empty,
-      epochLength: EpochLength = DefaultEpochLength,
-      // No decompression bound needed: test-only constructor.
-      maxRequestPayloadBytes: NonNegativeInt =
-        DynamicSynchronizerParameters.defaultMaxRequestSize.value,
-  )(implicit synchronizerProtocolVersion: ProtocolVersion): OrderingTopology =
-    OrderingTopology(
-      nodes.view.map { node =>
-        node -> nodesTopologyInfos.getOrElse(
-          node,
-          NodeTopologyInfo(
-            keyIds = Set(FingerprintKeyId.toBftKeyId(Signature.noSignature.authorizingLongTermKey))
-          ),
-        )
-      }.toMap,
-      epochLength,
-      sequencingParameters.getOrElse(SequencingParameters.Default),
-      maxRequestPayloadBytes,
-      activationTime,
-      areTherePendingCantonTopologyChanges,
-    )
 
   /** A strong quorum is strictly greater than `(numberOfNodes + numberOfFaults) / 2`.
     *

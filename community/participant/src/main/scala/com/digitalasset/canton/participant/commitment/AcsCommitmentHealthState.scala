@@ -91,7 +91,7 @@ final case class AcsCommitmentComponentHealthReporter(
     override protected def initialHealthState: ComponentHealthState =
       AcsCommitmentHealthState.NotInitialized.componentHealthState
 
-    override protected def associatedHasRunOnClosing: HasRunOnClosing =
+    override protected lazy val associatedHasRunOnClosing: HasRunOnClosing =
       new OnShutdownRunner.PureOnShutdownRunner(logger)
 
     override protected def logger: TracedLogger = AcsCommitmentComponentHealthReporter.this.logger

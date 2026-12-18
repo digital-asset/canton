@@ -283,7 +283,7 @@ class ProgrammableSequencer(
 
       FutureUtil.doNotAwait(
         clock
-          .scheduleAtCancelledOnShutdown(
+          .scheduleAt(
             run,
             s"${getClass.getName}: sending submission request",
             at,

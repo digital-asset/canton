@@ -4,7 +4,13 @@
 package com.digitalasset.canton.interactive
 
 import cats.data.{EitherT, NonEmptySet}
+import cats.implicits.toBifunctorOps
 import com.digitalasset.canton.LfPackageId
+import com.digitalasset.canton.interactive.InteractiveSubmissionEnricher.{
+  EnrichmentError,
+  GeneralEnrichmentError,
+  MissingLegacyKeyPackageError,
+}
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.tracing.TraceContext
@@ -40,18 +46,45 @@ class InteractiveSubmissionEnricher(engine: Engine, packageResolver: PackageReso
 
   /** Enrich FCI with type info and labels. Leave out trailing none fields.
     */
-  def enrichContract(contract: FatContractInstance, targetPackageIds: Set[LfPackageId])(implicit
+
+  private def rejectIfRequiredKeyPackageUnavailable(
+      contract: FatContractInstance,
+      enrichKeyWithCreatingPackage: Boolean,
+  )(implicit
       ec: ExecutionContext,
       traceContext: TraceContext,
-  ): EitherT[FutureUnlessShutdown, String, FatContractInstance] =
+  ): EitherT[FutureUnlessShutdown, EnrichmentError, Unit] =
+    EitherT(contract.contractKeyWithMaintainers match {
+      case Some(key) if enrichKeyWithCreatingPackage =>
+        packageResolver
+          .resolve(key.globalKey.templateId.packageId, PackageResolver.ignoreMissingPackage)
+          .map(
+            _.toRight(MissingLegacyKeyPackageError(key.globalKey.templateId.packageId)).map(_ => ())
+          )
+      case _ =>
+        FutureUnlessShutdown.pure(Right(()))
+    })
+
+  def enrichContract(
+      contract: FatContractInstance,
+      targetPackageIds: Set[LfPackageId],
+      enrichKeyWithCreatingPackage: Boolean,
+  )(implicit
+      ec: ExecutionContext,
+      traceContext: TraceContext,
+  ): EitherT[FutureUnlessShutdown, EnrichmentError, FatContractInstance] =
     for {
+      _ <- rejectIfRequiredKeyPackageUnavailable(contract, enrichKeyWithCreatingPackage)
+
       packageIds <- EitherT.fromEither[FutureUnlessShutdown](
         NonEmptySet
           .fromSet(SortedSet.from(targetPackageIds))
-          .toRight("No target package ids provided")
+          .toRight(GeneralEnrichmentError("No target package ids provided"))
       )
       enriched <- EitherT(
-        consumeEnricherResult(enricher.enrichContractWithPackages(contract, packageIds))
+        consumeEnricherResult(
+          enricher.enrichContractWithPackages(contract, packageIds, enrichKeyWithCreatingPackage)
+        ).map(_.leftMap[EnrichmentError](GeneralEnrichmentError.apply))
       )
     } yield enriched
 
@@ -79,5 +112,16 @@ class InteractiveSubmissionEnricher(engine: Engine, packageResolver: PackageReso
       }
 
     drive(result.start)
+  }
+}
+
+object InteractiveSubmissionEnricher {
+  sealed trait EnrichmentError {
+    def message: String
+  }
+  final case class GeneralEnrichmentError(message: String) extends EnrichmentError
+  final case class MissingLegacyKeyPackageError(creatingPackageId: LfPackageId)
+      extends EnrichmentError {
+    val message = s"Could not find key creation package: $creatingPackageId"
   }
 }

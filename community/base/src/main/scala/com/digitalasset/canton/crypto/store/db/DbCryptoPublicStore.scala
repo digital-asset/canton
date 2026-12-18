@@ -5,6 +5,7 @@ package com.digitalasset.canton.crypto.store.db
 
 import cats.data.OptionT
 import cats.implicits.toTraverseOps
+import cats.syntax.eq.*
 import com.daml.nameof.NameOf.functionFullName
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.crypto.*
@@ -69,7 +70,7 @@ class DbCryptoPublicStore(
               on conflict do nothing""".asUpdate,
             queryKey(key.id, key.purpose),
           )(
-            existingKey => existingKey.publicKey == key && existingKey.name == name,
+            existingKey => (existingKey.publicKey: PublicKey) === key && existingKey.name === name,
             _ => s"Existing public key for ${key.id} is different than inserted key",
           ),
           functionFullName,

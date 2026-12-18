@@ -11,12 +11,12 @@ import com.digitalasset.canton.ledger.participant.state
 import com.digitalasset.canton.ledger.participant.state.Update.TransactionAccepted.RepresentativePackageId.SameAsContractPackageId
 import com.digitalasset.canton.ledger.participant.state.Update.{
   ContractInfo,
-  RepairTransactionAccepted,
+  RepairParticipantEventUpdate,
   TopologyTransactionEffective,
-  TransactionAccepted,
 }
 import com.digitalasset.canton.ledger.participant.state.{
   IndexingWatermark,
+  ParticipantEvent,
   Reassignment,
   ReassignmentInfo,
   RepairIndex,
@@ -36,6 +36,7 @@ import com.digitalasset.canton.logging.{
 }
 import com.digitalasset.canton.metrics.LedgerApiServerMetrics
 import com.digitalasset.canton.participant.store.PersistedContractInstance
+import com.digitalasset.canton.platform.config.StringInterningConfig
 import com.digitalasset.canton.platform.indexer.ha.TestConnection
 import com.digitalasset.canton.platform.indexer.parallel.ParallelIndexerSubscription.{
   ActivationRef,
@@ -51,11 +52,19 @@ import com.digitalasset.canton.platform.store.backend.{
   DbDto,
   LedgerEnd,
   PersistentEventType,
+  PersistentParticipantEventUpdateCategory,
   ScalatestEqualityHelpers,
 }
 import com.digitalasset.canton.platform.store.cache.MutableLedgerEndCache
 import com.digitalasset.canton.platform.store.dao.DbDispatcher
 import com.digitalasset.canton.platform.store.dao.events.ContractStateEvent
+import com.digitalasset.canton.platform.store.interning.{
+  InternalIdLookup,
+  RawStringInterningReader,
+  StringInternalizingBuilderDomainForIndexing,
+  StringInternalizingBuilderForIndexing,
+  StringInterningImpl,
+}
 import com.digitalasset.canton.protocol.{
   ContractInstance,
   ExampleContractFactory,
@@ -72,12 +81,8 @@ import com.digitalasset.canton.{HasExecutionContext, RepairCounter}
 import com.digitalasset.daml.lf.crypto
 import com.digitalasset.daml.lf.crypto.Hash
 import com.digitalasset.daml.lf.data.{Ref, Time}
-import com.digitalasset.daml.lf.transaction.test.{
-  NodeIdTransactionBuilder,
-  TestNodeBuilder,
-  TransactionBuilder,
-}
-import com.digitalasset.daml.lf.transaction.{CommittedTransaction, GlobalKey}
+import com.digitalasset.daml.lf.transaction.GlobalKey
+import com.digitalasset.daml.lf.transaction.test.{NodeIdTransactionBuilder, TestNodeBuilder}
 import com.digitalasset.daml.lf.value.Value
 import com.digitalasset.daml.lf.value.Value.ContractId
 import com.digitalasset.nonempty.NonEmpty
@@ -118,6 +123,46 @@ class ParallelIndexerSubscriptionSpec
 
   implicit private val DbDtoEqual: org.scalactic.Equality[DbDto] = ScalatestEqualityHelpers.DbDtoEq
   implicit val traceContext: TraceContext = TraceContext.empty
+
+  private class TestStringInterningBuilder(
+      interned: Vector[(Int, String)],
+      lastInternedId: Int,
+  ) extends StringInternalizingBuilderForIndexing {
+    val added: AtomicReference[Vector[String]] = new AtomicReference(Vector.empty)
+    val recentlyInterned: AtomicReference[Option[Map[String, Int]]] = new AtomicReference(None)
+
+    private def recordingDomain[T]: StringInternalizingBuilderDomainForIndexing[T] =
+      new StringInternalizingBuilderDomainForIndexing[T] {
+        override def add(t: T): Unit = added.updateAndGet(_ :+ t.toString).discard
+        override def lookup(t: T): Int = ???
+      }
+
+    override val templateId: StringInternalizingBuilderDomainForIndexing[Ref.NameTypeConRef] =
+      recordingDomain
+    override val packageId: StringInternalizingBuilderDomainForIndexing[Ref.PackageId] =
+      recordingDomain
+    override val party: StringInternalizingBuilderDomainForIndexing[Ref.Party] = recordingDomain
+    override val synchronizerId: StringInternalizingBuilderDomainForIndexing[SynchronizerId] =
+      recordingDomain
+    override val userId: StringInternalizingBuilderDomainForIndexing[Ref.UserId] = recordingDomain
+    override val participantId: StringInternalizingBuilderDomainForIndexing[Ref.ParticipantId] =
+      recordingDomain
+    override val choiceName: StringInternalizingBuilderDomainForIndexing[Ref.ChoiceName] =
+      recordingDomain
+    override val interfaceId: StringInternalizingBuilderDomainForIndexing[Ref.Identifier] =
+      recordingDomain
+
+    override def resolve(implicit traceContext: TraceContext): Future[InternalIdLookup] = ???
+
+    override def internNewRawStringsForIndexing(
+        recentlyInternedNewRawStrings: scala.collection.Map[String, Int]
+    ): (Iterable[(Int, String)], Int) = {
+      recentlyInterned.set(Some(recentlyInternedNewRawStrings.toMap))
+      interned -> lastInternedId
+    }
+  }
+
+  private val noOpBuilder = new TestStringInterningBuilder(Vector.empty, lastInternedId = 0)
   private val serializableTraceContext =
     SerializableTraceContext(traceContext).toSerializedDamlProto
   override val loggerFactory: SuppressingLogger = SuppressingLogger(getClass)
@@ -188,6 +233,7 @@ class ParallelIndexerSubscriptionSpec
     create_key_hash = None,
     traffic_cost = someTrafficCost,
     notPersistedContractKey = None,
+    builder = noOpBuilder,
   )
 
   private val someEventDeactivate = DbDto.EventDeactivate(
@@ -226,6 +272,7 @@ class ParallelIndexerSubscriptionSpec
     ledger_effective_time = None,
     traffic_cost = someTrafficCost,
     notPersistedContractKey = None,
+    builder = noOpBuilder,
   )
 
   private val someEventWitnessed = DbDto.EventVariousWitnessed(
@@ -258,6 +305,7 @@ class ParallelIndexerSubscriptionSpec
     package_id = None,
     ledger_effective_time = None,
     traffic_cost = someTrafficCost,
+    builder = noOpBuilder,
   )
 
   private val someCompletion = DbDto.CommandCompletion(
@@ -280,6 +328,7 @@ class ParallelIndexerSubscriptionSpec
     is_transaction = true,
     trace_context = serializableTraceContext,
     traffic_cost = 0L,
+    builder = noOpBuilder,
   )
 
   private val someAcsCommitment = DbDto.AcsCommitment(
@@ -290,6 +339,7 @@ class ParallelIndexerSubscriptionSpec
     record_time = 1,
     payload = emptyByteArray,
     trace_context = serializableTraceContext,
+    builder = noOpBuilder,
   )
 
   private val someDynamicSynchronizerParameters = DbDto.GenericTopologyEvent(
@@ -301,6 +351,7 @@ class ParallelIndexerSubscriptionSpec
     event_type = PersistentEventType.SynchronizerParameters.asInt,
     payload = emptyByteArray,
     trace_context = serializableTraceContext,
+    builder = noOpBuilder,
   )
 
   private val someEventPartyToParticipant = DbDto.EventPartyToParticipant(
@@ -314,6 +365,7 @@ class ParallelIndexerSubscriptionSpec
     synchronizer_id = someSynchronizerId,
     record_time = 1,
     trace_context = serializableTraceContext,
+    builder = noOpBuilder,
   )
 
   private val offsetsAndUpdates =
@@ -354,28 +406,29 @@ class ParallelIndexerSubscriptionSpec
   behavior of "inputMapper"
 
   it should "provide required Batch in happy path case" in {
+    val builder = new TestStringInterningBuilder(Vector.empty, lastInternedId = 0)
+    val dbDto = someEventPartyToParticipant.copy(builder = builder)
+    val ledgerEndBeforeInputMapping = Some(ZeroLedgerEnd.copy(lastStringInterningId = 5))
     val actual = ParallelIndexerSubscription.inputMapper(
       metrics = metrics,
-      toDbDto = _ => _ => Iterator(someEventPartyToParticipant, someEventPartyToParticipant),
+      toDbDto = toDbDtoBuilder =>
+        _ =>
+          _ => {
+            toDbDtoBuilder shouldBe builder
+            Iterator(dbDto, dbDto)
+          },
       eventMetricsUpdater = _ => (),
-      _ => Vector("1", "2"),
-      logger,
+      newStringInterningBuilder = () => builder,
+      logger = logger,
     )(
       List(
         Offset.tryFromLong(1),
         Offset.tryFromLong(2),
         Offset.tryFromLong(3),
-      ).zip(offsetsAndUpdates.map(_._2))
+      ).zip(offsetsAndUpdates.map(_._2)) -> ledgerEndBeforeInputMapping
     )
-    val expected = ProcessingBatch[Vector[DbDto]](
-      batch = Vector(
-        someEventPartyToParticipant,
-        someEventPartyToParticipant,
-        someEventPartyToParticipant,
-        someEventPartyToParticipant,
-        someEventPartyToParticipant,
-        someEventPartyToParticipant,
-      ),
+    val expected = ProcessingBatch(
+      batch = Vector.fill(6)(dbDto),
       updateBatch = UpdateBatch(
         ledgerEnd = LedgerEnd(
           lastOffset = offset(3),
@@ -397,11 +450,15 @@ class ParallelIndexerSubscriptionSpec
         contractStateEvents = Vector.empty,
       ),
       missingDeactivatedActivations = Vector.empty,
-      distinctRawStrings = Vector("1", "2"),
+      ledgerEndBeforeInputMapping = ledgerEndBeforeInputMapping,
+      stringInterningBuilder = builder,
     )
     actual.copy(updateBatch =
       actual.updateBatch.copy(batchTraceContext = TraceContext.empty)
     ) shouldBe expected
+    builder.added.get() shouldBe Vector
+      .fill(6)(Vector("party", "participant", someSynchronizerId.toString))
+      .flatten
   }
 
   behavior of "seqMapperZero"
@@ -416,7 +473,7 @@ class ParallelIndexerSubscriptionSpec
         Map(deadbeefSynchronizer -> SynchronizerIndex(None, None, CantonTimestamp.Epoch)),
       )
 
-    val result = ParallelIndexerSubscription.seqMapperZero(Some(ledgerEnd))
+    val result = ParallelIndexerSubscription.seqMapperZero(Some(ledgerEnd), noOpBuilder)
     result shouldBe ProcessingBatch(
       batch = Vector.empty,
       updateBatch = UpdateBatch(
@@ -428,12 +485,13 @@ class ParallelIndexerSubscriptionSpec
         contractStateEvents = Vector.empty,
       ),
       missingDeactivatedActivations = Vector.empty,
-      distinctRawStrings = Nil,
+      ledgerEndBeforeInputMapping = None,
+      stringInterningBuilder = noOpBuilder,
     )
   }
 
   it should "provide required Batch in case starting from scratch" in {
-    ParallelIndexerSubscription.seqMapperZero(None) shouldBe ProcessingBatch(
+    ParallelIndexerSubscription.seqMapperZero(None, noOpBuilder) shouldBe ProcessingBatch(
       batch = Vector.empty,
       updateBatch = UpdateBatch(
         ledgerEnd = ZeroLedgerEnd,
@@ -444,7 +502,8 @@ class ParallelIndexerSubscriptionSpec
         contractStateEvents = Vector.empty,
       ),
       missingDeactivatedActivations = Vector.empty,
-      distinctRawStrings = Nil,
+      ledgerEndBeforeInputMapping = None,
+      stringInterningBuilder = noOpBuilder,
     )
   }
 
@@ -541,26 +600,38 @@ class ParallelIndexerSubscriptionSpec
       Ref.NameTypeConRef.assertFromString("#p:m:t"),
       Ref.Party.assertFromString("party"),
       first_per_sequential_id = false,
+      builder = noOpBuilder,
     )
-    val ledgerEndCache = MutableLedgerEndCache()
+    val builder = new TestStringInterningBuilder(Vector(0 -> "0", 1 -> "1"), lastInternedId = 1)
+    val recentRawStrings = mutable.LinkedHashMap.empty[String, Int]
+    val txMeta = DbDto.TransactionMeta(
+      update_id = emptyByteArray,
+      event_offset = 1,
+      publication_time = 0L,
+      record_time = 0L,
+      synchronizer_id = someSynchronizerId,
+      event_sequential_id_first = 0L,
+      event_sequential_id_last = 0L,
+      transaction_hash = None,
+      builder = noOpBuilder,
+    )
     val result = ParallelIndexerSubscription
       .seqMapper(
-        internize = _.zipWithIndex.map(x => x._2 -> x._2.toString).take(2),
         metrics = metrics,
         clock = simClock,
         logger = logger,
-        ledgerEndCache = ledgerEndCache,
         activeContracts = mutable.LinkedHashMap.empty,
+        recentRawStrings = recentRawStrings,
         executionContext = executionContext,
       )(
-        ParallelIndexerSubscription.seqMapperZero(Some(previousLedgerEnd)),
+        ParallelIndexerSubscription.seqMapperZero(Some(previousLedgerEnd), noOpBuilder),
         ProcessingBatch(
           batch = Vector(
             someEventPartyToParticipant,
             someEventActivate,
             filter.activateStakeholder,
             filter.activateWitness,
-            DbDto.TransactionMeta(emptyByteArray, 1, 0L, 0L, someSynchronizerId, 0L, 0L, None),
+            txMeta,
             someCompletion,
             someEventPartyToParticipant,
             someEventDeactivate,
@@ -569,17 +640,17 @@ class ParallelIndexerSubscriptionSpec
             someEventDeactivate,
             filter.deactivateStakeholder,
             filter.deactivateWitness,
-            DbDto.TransactionMeta(emptyByteArray, 1, 0L, 0L, someSynchronizerId, 0L, 0L, None),
+            txMeta,
             someEventPartyToParticipant,
             someEventWitnessed,
             filter.variousWitness,
-            DbDto.TransactionMeta(emptyByteArray, 1, 0L, 0L, someSynchronizerId, 0L, 0L, None),
+            txMeta,
             someEventPartyToParticipant,
-            DbDto.TransactionMeta(emptyByteArray, 1, 0L, 0L, someSynchronizerId, 0L, 0L, None),
+            txMeta,
             someAcsCommitment,
-            DbDto.TransactionMeta(emptyByteArray, 1, 0L, 0L, someSynchronizerId, 0L, 0L, None),
+            txMeta,
             someDynamicSynchronizerParameters,
-            DbDto.TransactionMeta(emptyByteArray, 1, 0L, 0L, someSynchronizerId, 0L, 0L, None),
+            txMeta,
             someEventPartyToParticipant,
           ),
           updateBatch = UpdateBatch(
@@ -600,7 +671,8 @@ class ParallelIndexerSubscriptionSpec
             contractStateEvents = Vector.empty,
           ),
           missingDeactivatedActivations = Vector.empty,
-          distinctRawStrings = Vector("1", "2"),
+          ledgerEndBeforeInputMapping = None,
+          stringInterningBuilder = builder,
         ),
       )
       .futureValue
@@ -614,7 +686,8 @@ class ParallelIndexerSubscriptionSpec
       someSynchronizerId -> SynchronizerIndex(None, None, CantonTimestamp.assertFromLong(10L))
     )
     result.updateBatch.eventCount shouldBe 11L
-    result.distinctRawStrings shouldBe Nil
+    builder.recentlyInterned.get() shouldBe Some(Map.empty)
+    recentRawStrings.toMap shouldBe Map("0" -> 0, "1" -> 1)
     result.batch(1).asInstanceOf[DbDto.EventActivate].event_sequential_id shouldBe 17
     result
       .batch(2)
@@ -714,15 +787,14 @@ class ParallelIndexerSubscriptionSpec
     val simClock = new SimClock(loggerFactory = loggerFactory)
     val result = ParallelIndexerSubscription
       .seqMapper(
-        internize = _ => Nil,
         metrics = metrics,
         clock = simClock,
         logger = logger,
-        ledgerEndCache = MutableLedgerEndCache(),
         activeContracts = mutable.LinkedHashMap.empty,
+        recentRawStrings = mutable.LinkedHashMap.empty,
         executionContext = executionContext,
       )(
-        ParallelIndexerSubscription.seqMapperZero(Some(previousLedgerEnd)),
+        ParallelIndexerSubscription.seqMapperZero(Some(previousLedgerEnd), noOpBuilder),
         ProcessingBatch(
           batch = Vector(
             someEventPartyToParticipant,
@@ -739,7 +811,8 @@ class ParallelIndexerSubscriptionSpec
             contractStateEvents = Vector.empty,
           ),
           missingDeactivatedActivations = Vector.empty,
-          distinctRawStrings = Nil,
+          ledgerEndBeforeInputMapping = None,
+          stringInterningBuilder = new TestStringInterningBuilder(Vector.empty, lastInternedId = 25),
         ),
       )
       .futureValue
@@ -768,15 +841,14 @@ class ParallelIndexerSubscriptionSpec
     )(
       ParallelIndexerSubscription
         .seqMapper(
-          internize = _ => Nil,
           metrics = metrics,
           clock = simClock,
           logger = logger,
-          ledgerEndCache = MutableLedgerEndCache(),
           activeContracts = mutable.LinkedHashMap.empty,
+          recentRawStrings = mutable.LinkedHashMap.empty,
           executionContext = executionContext,
         )(
-          ParallelIndexerSubscription.seqMapperZero(Some(previousLedgerEnd)),
+          ParallelIndexerSubscription.seqMapperZero(Some(previousLedgerEnd), noOpBuilder),
           ProcessingBatch(
             batch = Vector(
               someEventPartyToParticipant,
@@ -802,7 +874,8 @@ class ParallelIndexerSubscriptionSpec
               contractStateEvents = Vector.empty,
             ),
             missingDeactivatedActivations = Vector.empty,
-            distinctRawStrings = Nil,
+            ledgerEndBeforeInputMapping = None,
+            stringInterningBuilder = noOpBuilder,
           ),
         )
         .futureValue
@@ -815,17 +888,15 @@ class ParallelIndexerSubscriptionSpec
 
   it should "activations are added to the ACS" in {
     val simClock = new SimClock(now, loggerFactory = loggerFactory)
-    val zeroBatch = ParallelIndexerSubscription.seqMapperZero(Some(previousLedgerEnd))
-    val ledgerEndCache = MutableLedgerEndCache()
+    val zeroBatch = ParallelIndexerSubscription.seqMapperZero(Some(previousLedgerEnd), noOpBuilder)
     val activeContracts = mutable.LinkedHashMap.empty[SynCon, ActivationRef]
     val result = ParallelIndexerSubscription
       .seqMapper(
-        internize = _ => Nil,
         metrics = metrics,
         clock = simClock,
         logger = logger,
-        ledgerEndCache = ledgerEndCache,
         activeContracts = activeContracts,
+        recentRawStrings = mutable.LinkedHashMap.empty,
         executionContext = executionContext,
       )(
         zeroBatch,
@@ -854,7 +925,8 @@ class ParallelIndexerSubscriptionSpec
             contractStateEvents = Vector.empty,
           ),
           missingDeactivatedActivations = Vector.empty,
-          distinctRawStrings = Nil,
+          ledgerEndBeforeInputMapping = None,
+          stringInterningBuilder = noOpBuilder,
         ),
       )
       .futureValue
@@ -867,8 +939,7 @@ class ParallelIndexerSubscriptionSpec
 
   it should "double activations are reported as warnings" in {
     val simClock = new SimClock(now, loggerFactory = loggerFactory)
-    val zeroBatch = ParallelIndexerSubscription.seqMapperZero(Some(previousLedgerEnd))
-    val ledgerEndCache = MutableLedgerEndCache()
+    val zeroBatch = ParallelIndexerSubscription.seqMapperZero(Some(previousLedgerEnd), noOpBuilder)
     val activeContracts = mutable.LinkedHashMap.empty[SynCon, ActivationRef]
     activeContracts.addAll(
       Seq(
@@ -882,12 +953,11 @@ class ParallelIndexerSubscriptionSpec
       )(
         ParallelIndexerSubscription
           .seqMapper(
-            internize = _ => Nil,
             metrics = metrics,
             clock = simClock,
             logger = logger,
-            ledgerEndCache = ledgerEndCache,
             activeContracts = activeContracts,
+            recentRawStrings = mutable.LinkedHashMap.empty,
             executionContext = executionContext,
           )(
             zeroBatch,
@@ -922,7 +992,8 @@ class ParallelIndexerSubscriptionSpec
                 contractStateEvents = Vector.empty,
               ),
               missingDeactivatedActivations = Vector.empty,
-              distinctRawStrings = Nil,
+              ledgerEndBeforeInputMapping = None,
+              stringInterningBuilder = noOpBuilder,
             ),
           ),
         _.warningMessage should include(
@@ -942,17 +1013,15 @@ class ParallelIndexerSubscriptionSpec
 
   it should "deactivation is extending the missing activations if not found (but not for divulged or non-consumed contracts)" in {
     val simClock = new SimClock(now, loggerFactory = loggerFactory)
-    val zeroBatch = ParallelIndexerSubscription.seqMapperZero(Some(previousLedgerEnd))
-    val ledgerEndCache = MutableLedgerEndCache()
+    val zeroBatch = ParallelIndexerSubscription.seqMapperZero(Some(previousLedgerEnd), noOpBuilder)
     val activeContracts = mutable.LinkedHashMap.empty[SynCon, ActivationRef]
     val result = ParallelIndexerSubscription
       .seqMapper(
-        internize = _ => Nil,
         metrics = metrics,
         clock = simClock,
         logger = logger,
-        ledgerEndCache = ledgerEndCache,
         activeContracts = activeContracts,
+        recentRawStrings = mutable.LinkedHashMap.empty,
         executionContext = executionContext,
       )(
         zeroBatch,
@@ -998,7 +1067,8 @@ class ParallelIndexerSubscriptionSpec
             contractStateEvents = Vector.empty,
           ),
           missingDeactivatedActivations = Vector.empty,
-          distinctRawStrings = Nil,
+          ledgerEndBeforeInputMapping = None,
+          stringInterningBuilder = noOpBuilder,
         ),
       )
       .futureValue
@@ -1023,8 +1093,7 @@ class ParallelIndexerSubscriptionSpec
 
   it should "deactivation is computed directly from the active contracts if it has it - and also removing activeness thereof" in {
     val simClock = new SimClock(now, loggerFactory = loggerFactory)
-    val zeroBatch = ParallelIndexerSubscription.seqMapperZero(Some(previousLedgerEnd))
-    val ledgerEndCache = MutableLedgerEndCache()
+    val zeroBatch = ParallelIndexerSubscription.seqMapperZero(Some(previousLedgerEnd), noOpBuilder)
     val activeContracts = mutable.LinkedHashMap.empty[SynCon, ActivationRef]
     activeContracts
       .addAll(
@@ -1039,12 +1108,11 @@ class ParallelIndexerSubscriptionSpec
       )
     val result = ParallelIndexerSubscription
       .seqMapper(
-        internize = _ => Nil,
         metrics = metrics,
         clock = simClock,
         logger = logger,
-        ledgerEndCache = ledgerEndCache,
         activeContracts = activeContracts,
+        recentRawStrings = mutable.LinkedHashMap.empty,
         executionContext = executionContext,
       )(
         zeroBatch,
@@ -1093,7 +1161,8 @@ class ParallelIndexerSubscriptionSpec
             contractStateEvents = Vector.empty,
           ),
           missingDeactivatedActivations = Vector.empty,
-          distinctRawStrings = Nil,
+          ledgerEndBeforeInputMapping = None,
+          stringInterningBuilder = noOpBuilder,
         ),
       )
       .futureValue
@@ -1123,10 +1192,9 @@ class ParallelIndexerSubscriptionSpec
       )
   }
 
-  it should "activations pruned correctly based on actual ledger-end" in {
+  it should "activations pruned correctly based on the ledger-end before input mapping" in {
     val simClock = new SimClock(now, loggerFactory = loggerFactory)
-    val zeroBatch = ParallelIndexerSubscription.seqMapperZero(Some(previousLedgerEnd))
-    val ledgerEndCache = MutableLedgerEndCache()
+    val zeroBatch = ParallelIndexerSubscription.seqMapperZero(Some(previousLedgerEnd), noOpBuilder)
     val activeContracts = mutable.LinkedHashMap.empty[SynCon, ActivationRef]
     activeContracts
       .addAll(
@@ -1137,43 +1205,45 @@ class ParallelIndexerSubscriptionSpec
           SynCon(someSynchronizerId3, hashCid("B")) -> ActivationRef(130L, 4L),
         )
       )
-    def processSeqMapper() = ParallelIndexerSubscription
-      .seqMapper(
-        internize = _ => Nil,
-        metrics = metrics,
-        clock = simClock,
-        logger = logger,
-        ledgerEndCache = ledgerEndCache,
-        activeContracts = activeContracts,
-        executionContext = executionContext,
-      )(
-        zeroBatch,
-        ProcessingBatch(
-          batch = Vector(
-            someEventPartyToParticipant
-          ),
-          updateBatch = UpdateBatch(
-            ledgerEnd = ZeroLedgerEnd.copy(
-              lastOffset = offset(2),
-              synchronizerIndices = Map(
-                someSynchronizerId2 -> SynchronizerIndex(
-                  None,
-                  None,
-                  CantonTimestamp.assertFromLong(1L),
-                )
-              ),
+    def processSeqMapper(ledgerEndBeforeInputMapping: Option[LedgerEnd]) =
+      ParallelIndexerSubscription
+        .seqMapper(
+          metrics = metrics,
+          clock = simClock,
+          logger = logger,
+          activeContracts = activeContracts,
+          recentRawStrings = mutable.LinkedHashMap.empty,
+          executionContext = executionContext,
+        )(
+          zeroBatch,
+          ProcessingBatch(
+            batch = Vector(
+              someEventPartyToParticipant
             ),
-            batchTraceContext = TraceContext.empty,
-            batchSize = 10,
-            offsetsUpdates = offsetsAndUpdates,
-            eventCount = 0L,
-            contractStateEvents = Vector.empty,
+            updateBatch = UpdateBatch(
+              ledgerEnd = ZeroLedgerEnd.copy(
+                lastOffset = offset(2),
+                synchronizerIndices = Map(
+                  someSynchronizerId2 -> SynchronizerIndex(
+                    None,
+                    None,
+                    CantonTimestamp.assertFromLong(1L),
+                  )
+                ),
+              ),
+              batchTraceContext = TraceContext.empty,
+              batchSize = 10,
+              offsetsUpdates = offsetsAndUpdates,
+              eventCount = 0L,
+              contractStateEvents = Vector.empty,
+            ),
+            missingDeactivatedActivations = Vector.empty,
+            ledgerEndBeforeInputMapping = ledgerEndBeforeInputMapping,
+            stringInterningBuilder = noOpBuilder,
           ),
-          missingDeactivatedActivations = Vector.empty,
-          distinctRawStrings = Nil,
-        ),
-      )
-      .futureValue
+        )
+        .futureValue
+    processSeqMapper(None)
     activeContracts shouldBe Map(
       SynCon(someSynchronizerId, hashCid("A")) -> ActivationRef(100L, 1L),
       SynCon(someSynchronizerId2, hashCid("B")) -> ActivationRef(110L, 2L),
@@ -1182,16 +1252,7 @@ class ParallelIndexerSubscriptionSpec
     )
 
     // ledger end below
-    ledgerEndCache.set(
-      Some(
-        previousLedgerEnd
-          .focus(
-            _.lastEventSeqId
-          )
-          .replace(10)
-      )
-    )
-    processSeqMapper()
+    processSeqMapper(Some(previousLedgerEnd.focus(_.lastEventSeqId).replace(10L)))
     activeContracts shouldBe Map(
       SynCon(someSynchronizerId, hashCid("A")) -> ActivationRef(100L, 1L),
       SynCon(someSynchronizerId2, hashCid("B")) -> ActivationRef(110L, 2L),
@@ -1200,12 +1261,7 @@ class ParallelIndexerSubscriptionSpec
     )
 
     // ledger end on first
-    ledgerEndCache.set(
-      Some(
-        previousLedgerEnd.focus(_.lastEventSeqId).replace(100L)
-      )
-    )
-    processSeqMapper()
+    processSeqMapper(Some(previousLedgerEnd.focus(_.lastEventSeqId).replace(100L)))
     activeContracts shouldBe Map(
       SynCon(someSynchronizerId2, hashCid("B")) -> ActivationRef(110L, 2L),
       SynCon(someSynchronizerId3, hashCid("A")) -> ActivationRef(120L, 3L),
@@ -1213,15 +1269,87 @@ class ParallelIndexerSubscriptionSpec
     )
 
     // ledger end after third
-    ledgerEndCache.set(
-      Some(
-        previousLedgerEnd.focus(_.lastEventSeqId).replace(125L)
-      )
-    )
-    processSeqMapper()
+    processSeqMapper(Some(previousLedgerEnd.focus(_.lastEventSeqId).replace(125L)))
     activeContracts shouldBe Map(
       SynCon(someSynchronizerId3, hashCid("B")) -> ActivationRef(130L, 4L)
     )
+  }
+
+  it should "reuse the id of a string interned by the previous batch which is not yet visible in the database" in {
+    // the database is empty: the strings interned by batch N are not visible yet
+    val emptyDatabase = new RawStringInterningReader {
+      override def batchLookupExternalStrings(ids: Iterable[Int])(implicit
+          traceContext: TraceContext
+      ): Future[Map[Int, String]] = Future.successful(Map.empty)
+      override def batchLookupInternalIds(rawStrings: Iterable[String])(implicit
+          traceContext: TraceContext
+      ): Future[Map[String, Int]] = Future.successful(Map.empty)
+      override def lastExternalStringInRange(prefix: String, fromExclusive: String, limit: Int)(
+          implicit traceContext: TraceContext
+      ): Future[Option[String]] = Future.successful(None)
+      override def loadStringInterningEntriesRange(fromExclusive: String, toInclusive: String)(
+          implicit traceContext: TraceContext
+      ): Future[Vector[(Int, String)]] = Future.successful(Vector.empty)
+      override def loadStringInterningEntries(fromIdExclusive: Int, untilIdInclusive: Int)(implicit
+          traceContext: TraceContext
+      ): Future[Vector[(Int, String)]] = Future.successful(Vector.empty)
+    }
+    val stringInterning =
+      new StringInterningImpl(emptyDatabase, StringInterningConfig(), loggerFactory)
+    val party = Ref.Party.assertFromString("party")
+    val recentRawStrings = mutable.LinkedHashMap.empty[String, Int]
+    val seqMapper = ParallelIndexerSubscription.seqMapper(
+      metrics = metrics,
+      clock = simClock,
+      logger = logger,
+      activeContracts = mutable.LinkedHashMap.empty,
+      recentRawStrings = recentRawStrings,
+      executionContext = executionContext,
+    ) _
+    def processingBatch(
+        stringInterningBuilder: StringInternalizingBuilderForIndexing,
+        lastOffset: Long,
+    ): ProcessingBatch =
+      ProcessingBatch(
+        batch = Vector.empty,
+        updateBatch = UpdateBatch(
+          ledgerEnd = ZeroLedgerEnd.copy(lastOffset = offset(lastOffset)),
+          batchTraceContext = TraceContext.empty,
+          batchSize = 1,
+          offsetsUpdates = offsetsAndUpdates,
+          eventCount = 0L,
+          contractStateEvents = Vector.empty,
+        ),
+        missingDeactivatedActivations = Vector.empty,
+        ledgerEndBeforeInputMapping = Some(ZeroLedgerEnd),
+        stringInterningBuilder = stringInterningBuilder,
+      )
+    def stringInterningDtos(batch: ProcessingBatch): Vector[(Int, String)] =
+      batch.batch.collect { case dto: DbDto.StringInterningDto =>
+        dto.internalId -> dto.externalString
+      }
+
+    // batches N and N+1 are input mapped in parallel, both before batch N is sequentially mapped
+    val builderN = stringInterning.internalizingBuilderForIndexing
+    val builderN1 = stringInterning.internalizingBuilderForIndexing
+    builderN.party.add(party)
+    builderN1.party.add(party)
+    builderN.resolve.futureValue.discard
+    builderN1.resolve.futureValue.discard
+
+    val batchN = seqMapper(
+      ParallelIndexerSubscription.seqMapperZero(None, noOpBuilder),
+      processingBatch(builderN, lastOffset = 1),
+    ).futureValue
+    val batchN1 = seqMapper(batchN, processingBatch(builderN1, lastOffset = 2)).futureValue
+
+    stringInterningDtos(batchN) shouldBe Vector(1 -> "p|party")
+    batchN.updateBatch.ledgerEnd.lastStringInterningId shouldBe 1
+    stringInterningDtos(batchN1) shouldBe empty
+    batchN1.updateBatch.ledgerEnd.lastStringInterningId shouldBe 1
+    builderN1.party.lookup(party) shouldBe 1
+    // kept for the batches after N+1 as long as batch N is not visible in the database
+    recentRawStrings.toMap shouldBe Map("p|party" -> 1)
   }
 
   behavior of "refillMissingDeactivatedActivations"
@@ -1270,7 +1398,8 @@ class ParallelIndexerSubscriptionSpec
             contractStateEvents = Vector.empty,
           ),
           missingDeactivatedActivations = missingDeactivatedActivations.map(_._1),
-          distinctRawStrings = Nil,
+          ledgerEndBeforeInputMapping = None,
+          stringInterningBuilder = noOpBuilder,
         ),
       ) should contain theSameElementsInOrderAs Vector(
       someEventDeactivate.copy(
@@ -1337,7 +1466,8 @@ class ParallelIndexerSubscriptionSpec
               contractStateEvents = Vector.empty,
             ),
             missingDeactivatedActivations = missingDeactivatedActivations.map(_._1),
-            distinctRawStrings = Nil,
+            ledgerEndBeforeInputMapping = None,
+            stringInterningBuilder = noOpBuilder,
           ),
         ) should contain theSameElementsInOrderAs Vector(
         someEventDeactivate.copy(
@@ -1390,7 +1520,8 @@ class ParallelIndexerSubscriptionSpec
             contractStateEvents = Vector.empty,
           ),
           missingDeactivatedActivations = missingDeactivatedActivations.map(_._1),
-          distinctRawStrings = Nil,
+          ledgerEndBeforeInputMapping = None,
+          stringInterningBuilder = noOpBuilder,
         ),
       ),
       _.getMessage should include(
@@ -1447,7 +1578,8 @@ class ParallelIndexerSubscriptionSpec
         SynCon(someSynchronizerId, hashCid("#2")),
         SynCon(someSynchronizerId2, hashCid("#3")),
       ),
-      distinctRawStrings = Nil,
+      ledgerEndBeforeInputMapping = None,
+      stringInterningBuilder = noOpBuilder,
     )
 
     val outBatchF = ParallelIndexerSubscription.dbPrepare(
@@ -1562,7 +1694,8 @@ class ParallelIndexerSubscriptionSpec
           contractStateEvents = Vector.empty,
         ),
         missingDeactivatedActivations = Vector.empty,
-        distinctRawStrings = Nil,
+        ledgerEndBeforeInputMapping = None,
+        stringInterningBuilder = noOpBuilder,
       )
     )
 
@@ -1624,7 +1757,8 @@ class ParallelIndexerSubscriptionSpec
           contractStateEvents = Vector.empty,
         ),
         missingDeactivatedActivations = Vector.empty,
-        distinctRawStrings = Nil,
+        ledgerEndBeforeInputMapping = None,
+        stringInterningBuilder = noOpBuilder,
       )
     )
 
@@ -1686,7 +1820,8 @@ class ParallelIndexerSubscriptionSpec
           ),
           missingDeactivatedActivations =
             Vector(SynCon(deactivateWithoutRef.synchronizer_id, skippedContractId)),
-          distinctRawStrings = Nil,
+          ledgerEndBeforeInputMapping = None,
+          stringInterningBuilder = noOpBuilder,
         )
       ),
       _.warningMessage should include("Activation is missing for a deactivation"),
@@ -1730,7 +1865,8 @@ class ParallelIndexerSubscriptionSpec
         contractStateEvents = Vector.empty,
       ),
       missingDeactivatedActivations = Vector(SynCon(someSynchronizerId, hashCid("#1"))),
-      distinctRawStrings = Nil,
+      ledgerEndBeforeInputMapping = None,
+      stringInterningBuilder = noOpBuilder,
     )
     ParallelIndexerSubscription
       .dbPrepare(
@@ -2804,27 +2940,15 @@ class ParallelIndexerSubscriptionSpec
     )
 
   def repairUpdate(recordTime: CantonTimestamp, repairCounter: RepairCounter): Update =
-    RepairTransactionAccepted(
-      transactionMeta = TransactionMeta(
-        ledgerEffectiveTime = Time.Timestamp.assertFromLong(2),
-        workflowId = None,
-        preparationTime = Time.Timestamp.assertFromLong(3),
-        submissionSeed = crypto.Hash.assertFromString(
-          "01cf85cfeb36d628ca2e6f583fa2331be029b6b28e877e1008fb3f862306c086"
-        ),
-        timeBoundaries = LedgerTimeBoundaries.unconstrained,
-        optUsedPackages = None,
-        optNodeSeeds = None,
-        optByKeyNodes = None,
-      ),
-      transactionInfo =
-        TransactionAccepted.TransactionInfo(CommittedTransaction(TransactionBuilder.Empty)),
+    RepairParticipantEventUpdate(
       updateId = TestUpdateId("15000"),
+      workflowId = None,
       synchronizerId = someSynchronizerId,
-      repairCounter = repairCounter,
       recordTime = recordTime,
-      contractInfos = Map.empty,
+      events = Seq(),
+      category = PersistentParticipantEventUpdateCategory.AcsImportTxStyle,
       traceContext = TraceContext.empty,
+      repairCounter = repairCounter,
     )
 
   def floatingUpdate(recordTime: CantonTimestamp): Update =
@@ -2886,7 +3010,7 @@ class ParallelIndexerSubscriptionSpec
             5L -> c5,
           )
         ),
-        offset(5) -> onPrReassignment(
+        offset(5) -> onlinePartyReplication(
           Map(
             5L -> c5,
             1L -> c1,
@@ -2938,7 +3062,7 @@ class ParallelIndexerSubscriptionSpec
         offset(2) -> repairTransaction(Map(1L -> c1, 2L -> c2)),
         offset(3) -> sequencedReassignment(Map(1L -> c1, 2L -> c2)),
         offset(4) -> repairReassignment(Map(1L -> c1, 2L -> c2)),
-        offset(5) -> onPrReassignment(Map(1L -> c1, 2L -> c2)),
+        offset(5) -> onlinePartyReplication(Map(1L -> c1, 2L -> c2)),
       )
     }
     updatesFixture.map(_._2.traceContext) shouldBe List.fill(5)(updateTraceContext)
@@ -3020,7 +3144,7 @@ class ParallelIndexerSubscriptionSpec
               6L -> c6,
             )
           ),
-          offset(5) -> onPrReassignment(
+          offset(5) -> onlinePartyReplication(
             Map(
               5L -> c5,
               1L -> c1,
@@ -3058,7 +3182,7 @@ class ParallelIndexerSubscriptionSpec
           16L -> c6,
         )
       ),
-      offset(5) -> onPrReassignment(
+      offset(5) -> onlinePartyReplication(
         Map(
           5L -> c5,
           1L -> c1,
@@ -3128,7 +3252,7 @@ class ParallelIndexerSubscriptionSpec
               6L -> c6,
             )
           ),
-          offset(5) -> onPrReassignment(
+          offset(5) -> onlinePartyReplication(
             Map(
               5L -> c5,
               1L -> c1,
@@ -3166,7 +3290,7 @@ class ParallelIndexerSubscriptionSpec
           10L -> c6,
         )
       ),
-      offset(5) -> onPrReassignment(
+      offset(5) -> onlinePartyReplication(
         Map(
           5L -> c5,
           1L -> c1,
@@ -3259,7 +3383,7 @@ class ParallelIndexerSubscriptionSpec
               9L -> c9,
             )
           ),
-          offset(5) -> onPrReassignment(
+          offset(5) -> onlinePartyReplication(
             Map(
               5L -> c5,
               1L -> c1,
@@ -3304,7 +3428,7 @@ class ParallelIndexerSubscriptionSpec
           19L -> c9,
         )
       ),
-      offset(5) -> onPrReassignment(
+      offset(5) -> onlinePartyReplication(
         Map(
           5L -> c5,
           1L -> c1,
@@ -3368,16 +3492,26 @@ class ParallelIndexerSubscriptionSpec
 
   def repairTransaction(contracts: Map[Long, ContractInstance])(implicit
       traceContext: TraceContext
-  ): Update.TransactionAccepted =
-    state.Update.RepairTransactionAccepted(
-      transactionMeta = someTransactionMeta,
-      transactionInfo = transactionInfo,
+  ): Update.RepairParticipantEventUpdate =
+    RepairParticipantEventUpdate(
       updateId = updateId,
+      workflowId = None,
       synchronizerId = someSynchronizerId,
       recordTime = someRecordTime1,
-      contractInfos = contractInfos(contracts),
-      repairCounter = RepairCounter.Genesis,
+      events = contracts.zipWithIndex.map { case ((internalContractId, contract), index) =>
+        ParticipantEvent.Added(
+          nodeId = index,
+          contractInstance = PersistedContractInstance(
+            internalContractId = internalContractId,
+            inst = contract.inst,
+          ),
+          representativePackageId = SameAsContractPackageId,
+          reassignmentCounter = 0L,
+        )
+      }.toSeq,
+      category = PersistentParticipantEventUpdateCategory.AcsImportTxStyle,
       traceContext = implicitly,
+      repairCounter = RepairCounter.Genesis,
     )
 
   def reassignmentBatch(contracts: Map[Long, ContractInstance]): Reassignment.Batch =
@@ -3404,6 +3538,7 @@ class ParallelIndexerSubscriptionSpec
     targetSynchronizer = ReassignmentTag.Target(someSynchronizerId2),
     submitter = None,
     reassignmentId = ReassignmentId.tryCreate("001000000000"),
+    unassignmentRecordTime = CantonTimestamp.Epoch,
     isReassigningParticipant = true,
   )
 
@@ -3424,28 +3559,50 @@ class ParallelIndexerSubscriptionSpec
 
   def repairReassignment(contracts: Map[Long, ContractInstance])(implicit
       traceContext: TraceContext
-  ): Update.ReassignmentAccepted =
-    Update.RepairReassignmentAccepted(
+  ): Update.RepairParticipantEventUpdate =
+    Update.RepairParticipantEventUpdate(
       workflowId = None,
       updateId = updateId,
-      reassignmentInfo = reassignmentInfo,
-      reassignment = reassignmentBatch(contracts),
+      events = reassignmentBatch(contracts).reassignments.forgetNE.flatMap {
+        case reassignment: Reassignment.Assign =>
+          Some(
+            ParticipantEvent.Added(
+              nodeId = reassignment.nodeId,
+              contractInstance = reassignment.persistedContractInstance,
+              representativePackageId = SameAsContractPackageId,
+              reassignmentCounter = reassignment.reassignmentCounter,
+            )
+          )
+        case _ => None
+      },
       recordTime = someRecordTime1,
-      synchronizerId = someSynchronizerId,
+      synchronizerId = reassignmentInfo.targetSynchronizer.value,
+      category = PersistentParticipantEventUpdateCategory.AcsImport,
       repairCounter = RepairCounter.Genesis,
       traceContext = implicitly,
     )
 
-  def onPrReassignment(contracts: Map[Long, ContractInstance])(implicit
+  def onlinePartyReplication(contracts: Map[Long, ContractInstance])(implicit
       traceContext: TraceContext
-  ): Update.ReassignmentAccepted =
-    Update.OnPRReassignmentAccepted(
+  ): Update.OnlinePartyReplicationParticipantEventUpdate =
+    Update.OnlinePartyReplicationParticipantEventUpdate(
       workflowId = None,
       updateId = updateId,
-      reassignmentInfo = reassignmentInfo,
-      reassignment = reassignmentBatch(contracts),
       recordTime = someRecordTime1,
       synchronizerId = someSynchronizerId,
+      events = reassignmentBatch(contracts).reassignments.forgetNE.flatMap {
+        case reassignment: Reassignment.Assign =>
+          Some(
+            ParticipantEvent.Added(
+              nodeId = reassignment.nodeId,
+              contractInstance = reassignment.persistedContractInstance,
+              representativePackageId = SameAsContractPackageId,
+              reassignmentCounter = reassignment.reassignmentCounter,
+            )
+          )
+        case _ => None
+      },
+      category = PersistentParticipantEventUpdateCategory.OnlinePartyReplication,
       watermark = IndexingWatermark.fromTimestamp(someRecordTime1),
       acsChangeFactory = TestAcsChangeFactory(),
       traceContext = implicitly,

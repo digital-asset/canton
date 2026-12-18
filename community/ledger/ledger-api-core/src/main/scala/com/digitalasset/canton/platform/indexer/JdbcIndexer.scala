@@ -72,21 +72,20 @@ object JdbcIndexer {
       val dataSourceStorageBackend = factory.createDataSourceStorageBackend
       val ingestionStorageBackend = factory.createIngestionStorageBackend
       val parameterStorageBackend =
-        factory.createParameterStorageBackend(inMemoryState.stringInterningView)
+        factory.createParameterStorageBackend(inMemoryState.stringInterning)
       val contractStorageBackend = factory.createContractStorageBackend(
-        inMemoryState.stringInterningView,
+        inMemoryState.stringInterning,
         inMemoryState.ledgerEndCache,
       )
       val DBLockStorageBackend = factory.createDBLockStorageBackend
-      val stringInterningStorageBackend = factory.createStringInterningStorageBackend
       val completionStorageBackend =
         factory.createCompletionStorageBackend(
-          inMemoryState.stringInterningView,
+          inMemoryState.stringInterning,
           inMemoryState.ledgerEndCache,
         )
       val eventStorageBackend = factory.createEventStorageBackend(
         inMemoryState.ledgerEndCache,
-        inMemoryState.stringInterningView,
+        inMemoryState.stringInterning,
       )
       val dbConfig = dataSourceProperties
       // in case H2 backend, we share a single connection between indexer and index service
@@ -97,7 +96,6 @@ object JdbcIndexer {
         else config.ingestionParallelism.unwrap -> None
       ParallelIndexerFactory(
         inputMappingParallelism = config.inputMappingParallelism.unwrap,
-        batchingParallelism = config.batchingParallelism.unwrap,
         dbConfig = dbConfig.createDbConfig(participantDataSourceConfig),
         haConfig = highAvailability,
         metrics = metrics,
@@ -109,8 +107,7 @@ object JdbcIndexer {
           ingestionStorageBackend = ingestionStorageBackend,
           eventStorageBackend = eventStorageBackend,
           completionStorageBackend = completionStorageBackend,
-          stringInterningStorageBackend = stringInterningStorageBackend,
-          updatingStringInterningView = inMemoryState.stringInterningView,
+          updatingStringInterning = inMemoryState.stringInterning,
           postProcessor = postProcessor,
           achsStateCache = inMemoryState.achsStateCache,
           achsConfig = config.achsConfig,
@@ -121,6 +118,7 @@ object JdbcIndexer {
             timer = metrics.indexer.acquireContractPruningLock,
           ),
           metrics = metrics,
+          executionContext = executionContext,
           loggerFactory = loggerFactory,
         ),
         parallelIndexerSubscription = ParallelIndexerSubscription(

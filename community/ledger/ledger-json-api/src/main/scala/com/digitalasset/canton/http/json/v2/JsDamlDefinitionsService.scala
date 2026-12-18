@@ -3,17 +3,23 @@
 
 package com.digitalasset.canton.http.json.v2
 
+import cats.syntax.traverse.*
 import com.digitalasset.canton.auth.AuthInterceptor
 import com.digitalasset.canton.http.json.v2.Endpoints.{CallerContext, TracedInput}
-import com.digitalasset.canton.http.json.v2.damldefinitionsservice.DamlDefinitionsView
 import com.digitalasset.canton.http.json.v2.damldefinitionsservice.Schema.Codecs.*
 import com.digitalasset.canton.http.json.v2.damldefinitionsservice.Schema.{
   AllTemplatesResponse,
   TemplateDefinition,
   TypeSig,
 }
+import com.digitalasset.canton.http.json.v2.damldefinitionsservice.{
+  DamlDefinitionsBuilders,
+  DamlDefinitionsView,
+}
+import com.digitalasset.canton.ledger.error.groups.RequestValidationErrors.InvalidArgument
 import com.digitalasset.canton.logging.NamedLoggerFactory
 import com.digitalasset.canton.logging.audit.ApiRequestLogger
+import com.digitalasset.canton.tracing.TraceContext
 import sttp.tapir.path
 
 import scala.annotation.unused
@@ -54,20 +60,33 @@ class JsDamlDefinitionsService(
     )
 
   // TODO(#21695): Propagate TraceContext
-  private def getPackageSignature(@unused _callerContext: CallerContext)(
+  private def getPackageSignature(callerContext: CallerContext)(
       req: TracedInput[String]
   ): Future[Either[JsSchema.JsCantonError, Option[TypeSig]]] =
-    Future.successful(Right(damlDefinitionsView.packageSignature(req.in)))
+    Future.successful(
+      encodable(damlDefinitionsView.packageSignature(req.in))(callerContext.traceContext())
+    )
 
   private def getAllTemplates(@unused _callerContext: CallerContext)(
       @unused req: TracedInput[Unit]
   ): Future[Either[JsSchema.JsCantonError, AllTemplatesResponse]] =
     Future.successful(Right(damlDefinitionsView.allTemplates()))
 
-  private def getTemplateDefinition(@unused _callerContext: CallerContext)(
+  private def getTemplateDefinition(callerContext: CallerContext)(
       req: TracedInput[String]
   ): Future[Either[JsSchema.JsCantonError, Option[TemplateDefinition]]] =
-    Future.successful(Right(damlDefinitionsView.templateDefinition(req.in)))
+    Future.successful(
+      encodable(damlDefinitionsView.templateDefinition(req.in))(callerContext.traceContext())
+    )
+
+  // Fails instead of letting the JSON encoding of a too deeply nested definition overflow the stack
+  private def encodable[A <: Product](definition: Option[A])(implicit
+      traceContext: TraceContext
+  ): Either[JsSchema.JsCantonError, Option[A]] =
+    definition
+      .traverse(DamlDefinitionsBuilders.checkEncodable)
+      .left
+      .map(reason => JsSchema.JsCantonError.fromErrorCode(InvalidArgument.Reject(reason)))
 }
 
 object JsDamlDefinitionsService {

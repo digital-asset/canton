@@ -12,6 +12,6 @@ data:
     psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-EOSQL
         -- Create the databases
         create database sequencer;
-        create database block_reference;
+        create database block_bft;
         create database mediator;
     EOSQL

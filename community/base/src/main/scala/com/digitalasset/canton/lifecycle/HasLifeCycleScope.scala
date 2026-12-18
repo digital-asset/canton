@@ -161,6 +161,7 @@ trait ManagedLifeCycle extends HasLifeCycleScope { self =>
       scope: ContextLifeCycleScope
   ): OwnLifeCycleScope = augmentLifeCycleScope[OwnLifeCycleScopeDiscriminator]
 
+  @SuppressWarnings(Array("org.wartremover.warts.Equals"))
   private[this] def augmentLifeCycleScope[A](implicit
       scope: ContextLifeCycleScope
   ): LifeCycleScope[A] = {

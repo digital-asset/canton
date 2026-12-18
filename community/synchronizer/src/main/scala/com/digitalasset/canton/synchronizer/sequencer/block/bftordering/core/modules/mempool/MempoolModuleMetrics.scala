@@ -43,10 +43,9 @@ private[mempool] object MempoolModuleMetrics {
   def emitStateStats(metrics: BftOrderingMetrics, mempoolState: MempoolState)(implicit
       mc: MetricsContext
   ): Unit = {
-    metrics.ingress.requestsQueued.updateValue(mempoolState.receivedOrderRequests.size)
-    metrics.ingress.bytesQueued.updateValue(
-      mempoolState.receivedOrderRequests.map(_.orderRequest.tx.value.payload.size()).sum
-    )
+    metrics.ingress.requestsQueued.updateValue(mempoolState.queueSize)
+    // Fits in an Int, as it is bounded by the byte limit, which is an Int.
+    metrics.ingress.bytesQueued.updateValue(mempoolState.queuedBytes.toInt)
     metrics.mempool.requestedBatches.updateValue(mempoolState.toBeProvidedToAvailability)
   }
 }

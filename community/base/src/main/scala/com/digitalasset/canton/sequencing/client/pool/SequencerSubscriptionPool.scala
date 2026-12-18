@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.sequencing.client.pool
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
 import com.digitalasset.canton.health.{
   AtomicHealthComponent,
@@ -105,7 +106,7 @@ object SequencerSubscriptionPool {
       SequencerSubscriptionPoolConfig
 
     lazy val silentSubscriptionDetectionIsDisabled: Boolean =
-      maxTimestampDelta == NonNegativeFiniteDuration.Zero && maxOrdinalDelta == NonNegativeInt.zero
+      maxTimestampDelta === NonNegativeFiniteDuration.Zero && maxOrdinalDelta === NonNegativeInt.zero
   }
 
   object SequencerSubscriptionPoolConfig

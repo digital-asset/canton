@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.sequencing.protocol
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.logging.pretty.{
   Pretty,
   PrettyPrintingCompanion,
@@ -49,7 +50,7 @@ object SendAsyncError extends PrettyPrintingCompanion[SendAsyncError] {
     override def isOverload: Boolean = error match {
       case _: GrpcRequestRefusedByServer =>
         error.decodedCantonError.exists { decoded =>
-          decoded.code.id == SequencerErrors.Overloaded.id
+          decoded.code.id === SequencerErrors.Overloaded.id
         }
       case _ => false
     }
@@ -58,7 +59,7 @@ object SendAsyncError extends PrettyPrintingCompanion[SendAsyncError] {
     override def hasMaxSequencingTimeElapsed: Boolean = error match {
       case _: GrpcRequestRefusedByServer =>
         error.decodedCantonError.exists { decoded =>
-          decoded.code.id == ExceededMaxSequencingTime.id
+          decoded.code.id === ExceededMaxSequencingTime.id
         }
       case _ => false
     }
@@ -66,7 +67,7 @@ object SendAsyncError extends PrettyPrintingCompanion[SendAsyncError] {
     override def isMaxSequencingTimeTooFar: Boolean = error match {
       case _: GrpcRequestRefusedByServer =>
         error.decodedCantonError.exists { decoded =>
-          decoded.code.id == SequencerErrors.MaxSequencingTimeTooFar.id
+          decoded.code.id === SequencerErrors.MaxSequencingTimeTooFar.id
         }
       case _ => false
     }

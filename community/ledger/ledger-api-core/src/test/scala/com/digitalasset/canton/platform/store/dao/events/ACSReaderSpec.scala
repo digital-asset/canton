@@ -3,7 +3,6 @@
 
 package com.digitalasset.canton.platform.store.dao.events
 
-import com.digitalasset.canton.BaseTest
 import com.digitalasset.canton.platform.store.backend.EventStorageBackend.SequentialIdBatch.EventSeqIdRange
 import com.digitalasset.canton.platform.store.dao.PaginatingAsyncStream
 import com.digitalasset.canton.platform.store.dao.PaginatingAsyncStream.{
@@ -13,6 +12,7 @@ import com.digitalasset.canton.platform.store.dao.PaginatingAsyncStream.{
   PaginationInput,
 }
 import com.digitalasset.canton.platform.store.dao.events.EventIdsUtils.*
+import com.digitalasset.canton.{BaseTest, HasExecutionContext}
 import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.stream.Materializer
 import org.apache.pekko.stream.scaladsl.{Sink, Source}
@@ -21,19 +21,22 @@ import org.scalatest.{Assertion, BeforeAndAfterAll}
 
 import java.sql.Connection
 import scala.concurrent.duration.DurationInt
-import scala.concurrent.{Await, ExecutionContext, Future}
+import scala.concurrent.{Await, Future}
 
-class ACSReaderSpec extends AsyncFlatSpec with BaseTest with BeforeAndAfterAll {
+class ACSReaderSpec
+    extends AsyncFlatSpec
+    with BaseTest
+    with BeforeAndAfterAll
+    with HasExecutionContext {
 
   private val actorSystem = ActorSystem()
   private implicit val materializer: Materializer = Materializer(actorSystem)
-  private implicit val ec: ExecutionContext = actorSystem.dispatcher
 
   private val paginatingAsyncStream = new PaginatingAsyncStream(loggerFactory)
 
   override def afterAll(): Unit = {
     Await.result(actorSystem.terminate(), 10.seconds)
-    ()
+    super.afterAll()
   }
 
   behavior of "IdQueryConfiguration"

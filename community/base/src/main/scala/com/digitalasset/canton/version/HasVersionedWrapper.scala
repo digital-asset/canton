@@ -4,6 +4,7 @@
 package com.digitalasset.canton.version
 
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.{Functor, Id}
 import com.digitalasset.canton.Errors.raiseCannotSerialize
 import com.digitalasset.canton.ProtoDeserializationError.OtherError
@@ -242,7 +243,7 @@ trait HasVersionedMessageCompanionCommonF[F[_], ValueClass] {
       val (_, lowestCodec) = sortedConverters.last1
 
       require(
-        lowestCodec.fromInclusive == ProtocolVersion.minimum,
+        lowestCodec.fromInclusive === ProtocolVersion.minimum,
         s"ProtocolVersion corresponding to lowest proto version should be ${ProtocolVersion.minimum}, found ${lowestCodec.fromInclusive}",
       )
 

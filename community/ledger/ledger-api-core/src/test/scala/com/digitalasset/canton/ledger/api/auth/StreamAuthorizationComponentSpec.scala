@@ -21,7 +21,12 @@ import com.digitalasset.canton.config.ServerConfig
 import com.digitalasset.canton.data.Offset
 import com.digitalasset.canton.ledger.api.auth.services.UpdateServiceAuthorization
 import com.digitalasset.canton.ledger.api.validation.LedgerApiSizeLimitsConfig
-import com.digitalasset.canton.ledger.api.{messages, UpdateFormat as ApiUpdateFormat}
+import com.digitalasset.canton.ledger.api.{
+  FilterType,
+  TemplatePartyFilter,
+  messages,
+  UpdateFormat as ApiUpdateFormat,
+}
 import com.digitalasset.canton.ledger.localstore.{
   InMemoryIdentityProviderConfigStore,
   InMemoryUserManagementStore,
@@ -38,7 +43,7 @@ import com.digitalasset.canton.platform.store.backend.common.UpdatePointwiseQuer
 import com.digitalasset.canton.user.UserRight.CanReadAs
 import com.digitalasset.canton.user.store.UserManagementStore
 import com.digitalasset.canton.user.{IdentityProviderId, User}
-import com.digitalasset.canton.{BaseTest, UniquePortGenerator}
+import com.digitalasset.canton.{BaseTest, HasExecutionContext, UniquePortGenerator}
 import com.digitalasset.daml.lf.data.Ref
 import io.grpc.*
 import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder
@@ -52,18 +57,17 @@ import org.scalatest.matchers.should.Matchers
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicReference
 import scala.concurrent.duration.FiniteDuration
-import scala.concurrent.{ExecutionContextExecutor, Future, Promise}
+import scala.concurrent.{Future, Promise}
 import scala.util.Try
 
 class StreamAuthorizationComponentSpec
     extends AsyncFlatSpec
     with BaseTest
     with Matchers
-    with PekkoBeforeAndAfterAll {
+    with PekkoBeforeAndAfterAll
+    with HasExecutionContext {
 
   private val OngoingAuthorizationObserverLoggerName = "UserBasedOngoingAuthorization"
-
-  private implicit val ec: ExecutionContextExecutor = materializer.executionContext
 
   behavior of s"Stream authorization"
 
@@ -270,7 +274,7 @@ class StreamAuthorizationComponentSpec
         jwtTimestampLeeway = None,
         tokenExpiryGracePeriodForStreams = None,
         loggerFactory = loggerFactory,
-      )(ec, traceContext),
+      )(parallelExecutionContext, traceContext),
       jwtTimestampLeeway = None,
       loggerFactory = loggerFactory,
     )
@@ -282,7 +286,7 @@ class StreamAuthorizationComponentSpec
       override def updates(
           begin: Option[Offset],
           endAt: Option[Offset],
-          updateFormat: ApiUpdateFormat,
+          updateFormat: ApiUpdateFormat[FilterType],
           descendingOrder: Boolean,
           skipPruningChecks: Boolean,
       )(implicit
@@ -307,7 +311,7 @@ class StreamAuthorizationComponentSpec
 
       override def getUpdateBy(
           lookupKey: LookupKey,
-          updateFormat: ApiUpdateFormat,
+          updateFormat: ApiUpdateFormat[TemplatePartyFilter],
       )(implicit loggingContext: LoggingContextWithTrace): Future[Option[GetUpdateResponse]] =
         notSupported
 
@@ -339,7 +343,7 @@ class StreamAuthorizationComponentSpec
       sslContext = None,
       interceptors = List(authorizationClaimSetFixtureInterceptor),
       metrics = LedgerApiServerMetrics.ForTesting,
-      servicesExecutor = ec,
+      servicesExecutor = parallelExecutionContext,
       services = List(bindableService),
       loggerFactory = loggerFactory,
       keepAlive = None,
@@ -383,7 +387,7 @@ class StreamAuthorizationComponentSpec
                       ),
                       filtersForAnyParty = None,
                       verbose = false,
-                      filtersByContractId = Seq.empty,
+                      filtersByContractId = None,
                     )
                   ),
                   transactionShape = TRANSACTION_SHAPE_ACS_DELTA,
@@ -398,7 +402,7 @@ class StreamAuthorizationComponentSpec
         ),
       )
     }
-    implicit val resourceContext = ResourceContext(ec)
+    implicit val resourceContext = ResourceContext(parallelExecutionContext)
     transactionStreamOwner
       .use { clientStream =>
         logger.info("Server and connected client created.")

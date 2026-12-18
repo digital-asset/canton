@@ -9,8 +9,8 @@ import com.daml.ledger.api.v2.update_service.{
   GetUpdatesResponse,
 }
 import com.digitalasset.canton.data.{CantonTimestamp, Offset}
-import com.digitalasset.canton.ledger.api.UpdateFormat
 import com.digitalasset.canton.ledger.api.messages.update.GetUpdatesPageRequest
+import com.digitalasset.canton.ledger.api.{FilterType, TemplatePartyFilter, UpdateFormat}
 import com.digitalasset.canton.ledger.participant.state.AcsChange
 import com.digitalasset.canton.ledger.participant.state.index.IndexUpdateService.UpdatesResponse
 import com.digitalasset.canton.logging.LoggingContextWithTrace
@@ -31,14 +31,14 @@ trait IndexUpdateService extends LedgerEndService {
   def updates(
       begin: Option[Offset],
       endAt: Option[Offset],
-      updateFormat: UpdateFormat,
+      updateFormat: UpdateFormat[FilterType],
       descendingOrder: Boolean,
       skipPruningChecks: Boolean,
   )(implicit loggingContext: LoggingContextWithTrace): Source[UpdatesResponse, NotUsed]
 
   def getUpdateBy(
       lookupKey: LookupKey,
-      updateFormat: UpdateFormat,
+      updateFormat: UpdateFormat[TemplatePartyFilter],
   )(implicit loggingContext: LoggingContextWithTrace): Future[Option[GetUpdateResponse]]
 
   def updatesPage(

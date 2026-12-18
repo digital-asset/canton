@@ -14,7 +14,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   EpochNumber,
 }
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.ordering.iss.EpochInfo
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.topology.Membership
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.topology.MembershipForTesting
 import com.digitalasset.nonempty.NonEmpty
 import org.scalatest.wordspec.AsyncWordSpec
 
@@ -28,7 +28,7 @@ class EpochTest extends AsyncWordSpec with BftSequencerBaseTest {
 
   "Epoch.segments" should {
     "support single leader" in {
-      val membership = Membership.forTesting(myId)
+      val membership = MembershipForTesting(myId)
       val epoch =
         Epoch(
           EpochInfo.forTesting(
@@ -52,8 +52,8 @@ class EpochTest extends AsyncWordSpec with BftSequencerBaseTest {
           startBlockNumber = BlockNumber.First,
           length = 11,
         ),
-        currentMembership = Membership.forTesting(myId, otherIds),
-        previousMembership = Membership.forTesting(myId),
+        currentMembership = MembershipForTesting(myId, otherIds),
+        previousMembership = MembershipForTesting(myId),
       )
 
       epoch.segments should contain theSameElementsInOrderAs List(
@@ -69,7 +69,8 @@ class EpochTest extends AsyncWordSpec with BftSequencerBaseTest {
 
     "handle nodes without a segment" in {
       val leaderWithoutSegment = sortedLeaders(3)
-      val membership = Membership.forTesting(leaderWithoutSegment, sortedLeaders.init.toSet)
+      val membership =
+        MembershipForTesting(leaderWithoutSegment, sortedLeaders.init.toSet)
       val epoch = Epoch(
         EpochInfo.forTesting(
           number = EpochNumber.First,

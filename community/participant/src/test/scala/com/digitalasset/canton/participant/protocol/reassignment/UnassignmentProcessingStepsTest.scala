@@ -27,10 +27,15 @@ import com.digitalasset.canton.crypto.{
 import com.digitalasset.canton.data.*
 import com.digitalasset.canton.data.ViewType.UnassignmentViewType
 import com.digitalasset.canton.ledger.error.groups.ConsistencyErrors
-import com.digitalasset.canton.ledger.participant.state.Update
+import com.digitalasset.canton.ledger.participant.state.{TestAcsChangeFactory, Update}
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.lifecycle.{DefaultPromiseUnlessShutdownFactory, FutureUnlessShutdown}
-import com.digitalasset.canton.logging.{ErrorLoggingContext, LogEntry, NamedLoggingContext}
+import com.digitalasset.canton.logging.{
+  ErrorLoggingContext,
+  LogEntry,
+  NamedLoggingContext,
+  SuppressionRule,
+}
 import com.digitalasset.canton.participant.ParticipantNodeParameters
 import com.digitalasset.canton.participant.admin.party.{
   FreezingToOnboardingScheduler,
@@ -61,6 +66,7 @@ import com.digitalasset.canton.participant.protocol.reassignment.ReassignmentVal
   ContractValidationError,
   MultiSynchronizerIsNotEnabled,
   PackageIdUnknownOrUnvetted,
+  StoredContractMismatch,
 }
 import com.digitalasset.canton.participant.protocol.reassignment.UnassignmentProcessingSteps.PendingUnassignment
 import com.digitalasset.canton.participant.protocol.reassignment.UnassignmentProcessorError.*
@@ -82,6 +88,7 @@ import com.digitalasset.canton.participant.protocol.submission.{
 import com.digitalasset.canton.participant.protocol.validation.{
   AuthenticationError,
   AuthenticationValidator,
+  LegacyContractV11StoreCheck,
 }
 import com.digitalasset.canton.participant.protocol.{
   EngineController,
@@ -101,13 +108,16 @@ import com.digitalasset.canton.participant.topology.FailingOfflineTopologyLookup
 import com.digitalasset.canton.participant.util.TimeOfChange
 import com.digitalasset.canton.platform.apiserver.services.admin.PackageUpgradeValidator
 import com.digitalasset.canton.platform.apiserver.services.command.SubmissionAccounting
-import com.digitalasset.canton.platform.store.interning.StringInterningView
+import com.digitalasset.canton.platform.config.StringInterningConfig
+import com.digitalasset.canton.platform.store.interning.{
+  RawStringInterningReader,
+  StringInterningImpl,
+}
 import com.digitalasset.canton.protocol.*
 import com.digitalasset.canton.protocol.Phase37Processor.PublishUpdateViaRecordOrderPublisher
 import com.digitalasset.canton.protocol.messages.*
 import com.digitalasset.canton.sequencing.client.SendAsyncClientError
 import com.digitalasset.canton.sequencing.protocol.*
-import com.digitalasset.canton.sequencing.traffic.TrafficReceipt
 import com.digitalasset.canton.store.memory.InMemoryIndexedStringStore
 import com.digitalasset.canton.store.packagemeta.PackageMetadata
 import com.digitalasset.canton.store.packagemeta.PackageMetadata.{
@@ -155,9 +165,11 @@ import com.digitalasset.canton.{
 import com.digitalasset.daml.lf.data.Ref
 import com.digitalasset.nonempty.NonEmpty
 import monocle.macros.syntax.lens.*
+import org.apache.pekko.stream.Materializer
 import org.scalatest
 import org.scalatest.Assertion
 import org.scalatest.wordspec.AsyncWordSpec
+import org.slf4j.event.Level
 
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -220,6 +232,7 @@ final class UnassignmentProcessingStepsTest
       submissionId = None,
       LedgerUserId.assertFromString("tests"),
       workflowId = None,
+      origin = ReassignmentOrigin.Manual,
     )
 
   private def changeIdHash(submitter: LfPartyId): ChangeIdHash = {
@@ -238,7 +251,13 @@ final class UnassignmentProcessingStepsTest
   private lazy val clock = new WallClock(timeouts, loggerFactory)
   private lazy val indexedStringStore = new InMemoryIndexedStringStore(minIndex = 1, maxIndex = 1)
   private lazy val ledgerApiStore = mock[LedgerApiStore]
-  when(ledgerApiStore.stringInterningView).thenReturn(new StringInterningView(loggerFactory))
+  when(ledgerApiStore.stringInterning).thenReturn(
+    new StringInterningImpl(
+      stringInterningReader = mock[RawStringInterningReader],
+      config = StringInterningConfig(),
+      loggerFactory = loggerFactory,
+    )(ec, mock[Materializer])
+  )
   private lazy val logicalPersistentState =
     new InMemoryLogicalSyncPersistentState(
       IndexedSynchronizer.tryCreate(sourceSynchronizer.unwrap, 1),
@@ -367,7 +386,10 @@ final class UnassignmentProcessingStepsTest
   private def createReassignmentCoordination(
       cryptoSnapshot: SynchronizerSnapshotSyncCryptoApi = cryptoSnapshot,
       approximateTimestamp: CantonTimestamp = CantonTimestamp.Epoch,
-      onStaticSynchronizerParameterLookup: () => Unit = () => (),
+      unknownPsids: Set[PhysicalSynchronizerId] = Set.empty,
+      assignmentBySubmission: PhysicalSynchronizerId => Option[ReassignmentSubmissionHandle] = {
+        (_: PhysicalSynchronizerId) => None
+      },
   ) =
     TestReassignmentCoordination(
       synchronizers = Set(Target(sourceSynchronizer.unwrap), targetSynchronizer),
@@ -376,7 +398,8 @@ final class UnassignmentProcessingStepsTest
       awaitTimestampOverride = Some(None),
       loggerFactory = loggerFactory,
       packages = Seq(ExampleContractFactory.packageId),
-      onStaticSynchronizerParameterLookup = onStaticSynchronizerParameterLookup,
+      unknownPsids = unknownPsids,
+      assignmentBySubmission = assignmentBySubmission,
     )(directExecutionContext)
 
   private lazy val coordination: ReassignmentCoordination =
@@ -416,6 +439,7 @@ final class UnassignmentProcessingStepsTest
       seedGenerator,
       Source(defaultStaticSynchronizerParameters),
       contractValidator,
+      LegacyContractV11StoreCheck.Disabled,
       clock,
       Source(testedProtocolVersion),
       reassignmentMetrics,
@@ -761,7 +785,7 @@ final class UnassignmentProcessingStepsTest
             sourceSynchronizer = sourceSynchronizer,
             sourceMediator = sourceMediator,
             targetSynchronizer = targetSynchronizer,
-            targetTimestamp = targetTs,
+            submitterTargetTimestamp = targetTs,
           ),
           Set(submittingParticipant, participant1, participant2),
         )
@@ -803,7 +827,7 @@ final class UnassignmentProcessingStepsTest
             sourceSynchronizer = sourceSynchronizer,
             sourceMediator = sourceMediator,
             targetSynchronizer = targetSynchronizer,
-            targetTimestamp = targetTs,
+            submitterTargetTimestamp = targetTs,
           ),
           Set(submittingParticipant, participant1, participant2, participant3, participant4),
         )
@@ -834,7 +858,7 @@ final class UnassignmentProcessingStepsTest
           sourceSynchronizer = sourceSynchronizer,
           sourceMediator = sourceMediator,
           targetSynchronizer = targetSynchronizer,
-          targetTimestamp = targetTs,
+          submitterTargetTimestamp = targetTs,
         ),
         Set(submittingParticipant, participant1),
       )
@@ -973,7 +997,7 @@ final class UnassignmentProcessingStepsTest
           .submissionErrorTrackingData(
             SequencerRequestError(SendAsyncClientError.RequestFailed("test"))
           )
-          .rejectionEvent(CantonTimestamp.Epoch, UUID.randomUUID())(
+          .unsequencedRejectionEvent(CantonTimestamp.Epoch, UUID.randomUUID())(
             NamedLoggingContext(loggerFactory, traceContext),
             traceContext,
           )
@@ -1282,6 +1306,7 @@ final class UnassignmentProcessingStepsTest
           ),
           DummyTickRequest,
           PublishUpdateViaRecordOrderPublisher.noop,
+          submissionTopologySnapshotO = None,
         )
         .value
         .onShutdown(fail("unexpected shutdown during a test"))
@@ -1415,30 +1440,8 @@ final class UnassignmentProcessingStepsTest
       CantonTimestamp.MinValue,
       None,
     )
-    val signedResult = SignedProtocolMessage
-      .trySignAndCreate(
-        reassignmentResult,
-        cryptoSnapshot,
-        None,
-        testedProtocolVersion,
-      )
-      .futureValueUS
 
-    val deliver: Deliver[Batch[OpenEnvelope[SignedProtocolMessage[ConfirmationResultMessage]]]] = {
-      val batch: Batch[OpenEnvelope[SignedProtocolMessage[ConfirmationResultMessage]]] =
-        Batch.of(testedProtocolVersion, (signedResult, Recipients.cc(submittingParticipant)))
-      Deliver.create(
-        None,
-        CantonTimestamp.Epoch,
-        sourceSynchronizer.unwrap,
-        Some(MessageId.tryCreate("msg-0")),
-        batch,
-        Option.empty[TrafficReceipt],
-        testedProtocolVersion,
-      )
-    }
-    val signedContent =
-      AggregatedSignedContent(deliver, SymbolicCrypto.emptySignature, testedProtocolVersion)
+    val resultTs = CantonTimestamp.Epoch
 
     val assignmentExclusivity = synchronizerParameters
       .assignmentExclusivityLimitFor(targetTs.unwrap)
@@ -1462,6 +1465,7 @@ final class UnassignmentProcessingStepsTest
         submitterCheckResult = None,
         multiSynchronizerFeatureFlagCheckResult = None,
         replayCheckResult = None,
+        storeCheckResult = None,
       ),
       reassigningParticipantValidationResult =
         ReassigningParticipantValidationResult(EitherT.pure(()), errors = Nil),
@@ -1481,12 +1485,21 @@ final class UnassignmentProcessingStepsTest
       trafficCost = NonNegativeLong.tryCreate(123L),
     )
 
+    "not reject in phase 7 because of a mismatch with the contract store" in {
+      val commonValidationResult = unassignmentValidationResult.commonValidationResult.copy(
+        storeCheckResult = Some(StoredContractMismatch(ReassignmentRef(contractId), contractId))
+      )
+      unassignmentProcessingSteps
+        .checkPhase7Validations(commonValidationResult)
+        .futureValueUS shouldBe None
+    }
+
     "succeed without errors" in {
       for {
         result <- valueOrFail(
           unassignmentProcessingSteps
             .getCommitSetAndContractsToBeStoredAndEventFactory(
-              NoOpeningErrors(signedContent),
+              resultTs,
               reassignmentResult.verdict,
               pendingUnassignment,
               None,
@@ -1494,22 +1507,66 @@ final class UnassignmentProcessingStepsTest
             )
             .failOnShutdown
         )("get commit set and contract to be stored and event")
-      } yield result.commitSet.nonEmpty shouldBe true
+      } yield {
+        result.commitSet.nonEmpty shouldBe true
+
+        val update = result.maybeEvent.value(TestAcsChangeFactory())(Map.empty)
+        inside(update) { case reassignment: Update.SequencedReassignmentAccepted =>
+          reassignment.reassignmentInfo.unassignmentRecordTime shouldBe reassignment.recordTime
+        }
+      }
     }
 
     def automaticAssignmentScheduled(
-        pendingSubmissionDataO: Option[Some[PendingReassignmentSubmission]]
+        pendingSubmissionDataO: Option[Some[PendingReassignmentSubmission]],
+        targetConnected: Boolean,
     ): Future[Boolean] = {
       val scheduled = new AtomicBoolean(false)
-      val steps = createUnassignmentProcessingSteps(reassignmentCoordination =
-        createReassignmentCoordination(onStaticSynchronizerParameterLookup =
-          () => scheduled.set(true)
+      lazy val handle: ReassignmentSubmissionHandle = {
+        val h = mock[ReassignmentSubmissionHandle]
+        when(h.closeContext).thenAnswer {
+          scheduled.set(true)
+          testCloseContext
+        }
+        // Extra stubs to minimize flakiness
+        val timeTracker = mock[SynchronizerTimeTracker]
+        when(timeTracker.awaitTick(any[CantonTimestamp])(anyTraceContext)).thenReturn(None)
+        when(h.timeTracker).thenReturn(timeTracker)
+        when(
+          h.submitAssignments(
+            any[ReassignmentSubmissionInfo],
+            any[ReassignmentId],
+            any[Target[TopologySnapshot]],
+            any[SubmissionAccounting],
+          )(anyTraceContext)
+        ).thenReturn(
+          EitherT.leftT[FutureUnlessShutdown, FutureUnlessShutdown[
+            AssignmentProcessingSteps.SubmissionResult
+          ]](
+            SynchronizerNotReady(
+              targetSynchronizer.unwrap,
+              "test stub",
+            ): ReassignmentProcessorError
+          )
+        )
+        h
+      }
+
+      val assignmentBySubmission: PhysicalSynchronizerId => Option[ReassignmentSubmissionHandle] =
+        if (targetConnected) { _ =>
+          Some(handle)
+        } else { _ =>
+          None
+        }
+      val steps = createUnassignmentProcessingSteps(
+        reassignmentCoordination = createReassignmentCoordination(
+          assignmentBySubmission = assignmentBySubmission
         )
       )
       valueOrFail(
         steps
           .getCommitSetAndContractsToBeStoredAndEventFactory(
-            NoOpeningErrors(signedContent),
+            resultTs,
             reassignmentResult.verdict,
             pendingUnassignment,
             pendingSubmissionDataO,
@@ -1519,14 +1576,62 @@ final class UnassignmentProcessingStepsTest
       )("get commit set and contract to be stored and event").map(_ => scheduled.get())
     }
 
-    "schedule the automatic assignment if the participant did not submit the unassignment" in {
-      automaticAssignmentScheduled(pendingSubmissionDataO = None).map(_ shouldBe true)
+    "schedule the automatic assignment if the participant did not submit the unassignment and the target synchronizer is connected" in {
+      automaticAssignmentScheduled(
+        pendingSubmissionDataO = None,
+        targetConnected = true,
+      ).map(_ shouldBe true)
+    }
+
+    "not schedule the automatic assignment if the participant did not submit the unassignment but the target synchronizer is not connected" in {
+      automaticAssignmentScheduled(
+        pendingSubmissionDataO = None,
+        targetConnected = false,
+      ).map(_ shouldBe false)
     }
 
     "not schedule the automatic assignment if the participant submitted the unassignment" in {
       automaticAssignmentScheduled(
-        pendingSubmissionDataO = Some(Some(PendingReassignmentSubmission(_ => reassignmentId)))
+        pendingSubmissionDataO = Some(Some(PendingReassignmentSubmission(_ => reassignmentId))),
+        targetConnected = true,
       ).map(_ shouldBe false)
+    }
+
+    "not schedule the automatic assignment and report it if the target psid is unknown" in {
+      val steps = createUnassignmentProcessingSteps(
+        reassignmentCoordination = createReassignmentCoordination(
+          unknownPsids = Set(targetSynchronizer.unwrap)
+        )
+      )
+      val reassignmentId = pendingUnassignment.unassignmentValidationResult.reassignmentId
+
+      loggerFactory
+        .assertLogsSeq(
+          SuppressionRule.forLogger[UnassignmentProcessingSteps] &&
+            SuppressionRule.Level(Level.INFO)
+        )(
+          valueOrFail(
+            steps
+              .getCommitSetAndContractsToBeStoredAndEventFactory(
+                resultTs,
+                reassignmentResult.verdict,
+                pendingUnassignment,
+                None,
+                crypto.pureCrypto,
+              )
+              .failOnShutdown
+          )("get commit set and contract to be stored and event"),
+          entries =>
+            forAtLeast(1, entries) { entry =>
+              entry.message should include(
+                s"Automatic assignment of $reassignmentId is not triggered"
+              )
+              entry.message should include(
+                s"Unknown synchronizer ${targetSynchronizer.unwrap} when getting static synchronizer parameters"
+              )
+            },
+        )
+        .map(_ => succeed)
     }
 
     "fail with mediator is not active anymore" in {
@@ -1535,7 +1640,7 @@ final class UnassignmentProcessingStepsTest
           valueOrFail(
             unassignmentProcessingSteps
               .getCommitSetAndContractsToBeStoredAndEventFactory(
-                NoOpeningErrors(signedContent),
+                resultTs,
                 reassignmentResult.verdict,
                 // request used MediatorGroupIndex.zero
                 pendingUnassignment.copy(mediator = MediatorGroupRecipient(MediatorGroupIndex.one)),
@@ -1567,7 +1672,7 @@ final class UnassignmentProcessingStepsTest
     ] =
       steps
         .getCommitSetAndContractsToBeStoredAndEventFactory(
-          NoOpeningErrors(signedContent),
+          resultTs,
           reassignmentResult.verdict,
           failingActivenessValidation,
           None,
@@ -1622,7 +1727,7 @@ final class UnassignmentProcessingStepsTest
       for {
         result <- unassignmentProcessingSteps
           .getCommitSetAndContractsToBeStoredAndEventFactory(
-            NoOpeningErrors(signedContent),
+            resultTs,
             reassignmentResult.verdict,
             failingUnassignmentValidation,
             None,

@@ -21,7 +21,23 @@ runs:
         gpg --no-tty --quiet --import "$key"
       shell: bash
 
+    - name: Check if libraries are already on Maven Central
+      id: already_published
+      env:
+        RELEASE_SUFFIX: ${{ inputs.release_suffix }}
+      run: |
+        if scripts/ci/check-libs-on-maven-central.sh "$RELEASE_SUFFIX"; then
+          echo "::warning::Libraries ${RELEASE_SUFFIX} are already on Maven Central, skipping publish"
+          echo "published=true" >> "$GITHUB_OUTPUT"
+        fi
+      shell: bash
+
     - name: Publish libraries to Maven Central
+      id: publish
+      if: steps.already_published.outputs.published != 'true'
+      # The sbt publish can time out or be rejected while the Central Portal still reports PUBLISHING.
+      # The next step checks Maven Central to decide if the failure is real.
+      continue-on-error: true
       uses: ./.github/actions/nix/nix_run
       env:
         FAIL_ON_ERROR_IN_OUTPUT: "false"
@@ -30,3 +46,16 @@ runs:
         gpg_code_signing: ${{ inputs.gpg_code_signing }}
       with:
         command: ./scripts/ci/sbt-ci-wrapper.sh publishToSonatype
+
+    - name: Confirm libraries on Maven Central after a failed publish
+      if: steps.publish.outcome == 'failure'
+      env:
+        RELEASE_SUFFIX: ${{ inputs.release_suffix }}
+      run: |
+        if scripts/ci/check-libs-on-maven-central.sh "$RELEASE_SUFFIX"; then
+          echo "::warning::The publish step failed but libraries ${RELEASE_SUFFIX} are on Maven Central, continuing"
+        else
+          echo "::error::The publish step failed and libraries ${RELEASE_SUFFIX} are not on Maven Central"
+          exit 1
+        fi
+      shell: bash

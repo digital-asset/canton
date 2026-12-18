@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.store
 
+import cats.syntax.eq.*
 import cats.syntax.foldable.*
 import com.daml.nameof.NameOf.functionFullName
 import com.digitalasset.canton.LedgerParticipantId
@@ -30,6 +31,7 @@ import com.digitalasset.canton.util.ShowUtil.*
 import com.digitalasset.canton.util.retry.NoExceptionRetryPolicy
 import com.digitalasset.canton.util.{ErrorUtil, retry}
 import com.digitalasset.canton.version.ReleaseProtocolVersion
+import org.apache.pekko.stream.Materializer
 
 import java.util.concurrent.ScheduledExecutorService
 import scala.concurrent.duration.*
@@ -81,6 +83,7 @@ object ParticipantNodePersistentState extends HasLoggerName {
   )(implicit
       ec: ExecutionContextIdlenessExecutorService,
       traceContext: TraceContext,
+      materializer: Materializer,
   ): FutureUnlessShutdown[ParticipantNodePersistentState] = {
     val timeouts = parameters.processingTimeouts
     val batching = parameters.batchingConfig
@@ -111,8 +114,9 @@ object ParticipantNodePersistentState extends HasLoggerName {
         storage = storage,
         processingTimeouts = parameters.processingTimeouts,
         cacheConfig = parameters.cachingConfigs.contractStore,
-        dbQueryBatcherConfig = parameters.batchingConfig.contractStoreAggregator,
-        insertBatchAggregatorConfig = parameters.batchingConfig.aggregator,
+        readBatchAggregatorConfig = parameters.batchingConfig.contractStoreReadAggregator,
+        writeBatchAggregatorConfig = parameters.batchingConfig.contractStoreWriteAggregator,
+        insertMaxBatchSizeBytes = parameters.batchingConfig.contractStoreWriteMaxBatchSizeBytes,
         loggerFactory = loggerFactory,
       )
 
@@ -153,7 +157,7 @@ object ParticipantNodePersistentState extends HasLoggerName {
       def checkStoredMaxDedupDuration(
           storedMaxDeduplication: NonNegativeFiniteDuration
       ): FutureUnlessShutdown[Unit] = {
-        if (maxDeduplicationDuration != storedMaxDeduplication) {
+        if (maxDeduplicationDuration =!= storedMaxDeduplication) {
           logger.warn(
             show"Using the max deduplication duration $storedMaxDeduplication instead of the configured $maxDeduplicationDuration."
           )
@@ -189,6 +193,7 @@ object ParticipantNodePersistentState extends HasLoggerName {
           ledgerApiDatabaseConnectionTimeout = ledgerApiServerConfig.databaseConnectionTimeout,
           ledgerApiPostgresDataSourceConfig = ledgerApiServerConfig.postgresDataSource,
           disableMergeAndHashJoins = ledgerApiServerConfig.indexService.disableMergeAndHashJoins,
+          stringInterningConfig = ledgerApiServerConfig.stringInterning,
           timeouts = timeouts,
           loggerFactory = loggerFactory,
           metrics = metrics.ledgerApiServer,

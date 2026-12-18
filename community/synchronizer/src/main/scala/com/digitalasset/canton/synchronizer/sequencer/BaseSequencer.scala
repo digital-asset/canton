@@ -4,6 +4,7 @@
 package com.digitalasset.canton.synchronizer.sequencer
 
 import cats.data.EitherT
+import cats.syntax.eq.*
 import com.digitalasset.canton.crypto.HashPurpose
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.error.CantonBaseError
@@ -156,7 +157,7 @@ abstract class BaseSequencer(
     for {
       _ <- EitherT
         .cond[FutureUnlessShutdown](
-          localSequencerMember != member,
+          localSequencerMember =!= member,
           (),
           SequencerAdministrationError.CannotDisableLocalSequencerMember
             .Error(localSequencerMember),
@@ -170,12 +171,11 @@ abstract class BaseSequencer(
       traceContext: TraceContext
   ): FutureUnlessShutdown[SequencerHealthStatus]
 
-  protected def sendAsyncInternal(submission: SubmissionRequest)(implicit
-      traceContext: TraceContext
-  ): EitherT[FutureUnlessShutdown, CantonBaseError, Unit]
-
   /** @param signedSubmission
-    *   Submission to be sent
+    *   Submission to be sent. Its signature has already been verified by [[sendAsyncSigned]]
+    *   (unless submission checks are disabled for testing), so implementations must not re-verify
+    *   it and must only be called through [[sendAsyncSigned]] or with a request the sequencer
+    *   signed itself.
     * @param skipLsuChecks
     *   If true, skips some of the checks around LSU. Should be used only to sequence a
     *   `LsuSequencingTest` message.

@@ -3,9 +3,10 @@
 
 package com.digitalasset.canton.data
 
-import cats.Order
 import cats.instances.list.*
+import cats.syntax.eq.*
 import cats.syntax.traverse.*
+import cats.{Eq, Order}
 import com.digitalasset.canton.data.ViewPosition.MerklePathElement
 import com.digitalasset.canton.data.ViewPosition.MerkleSeqIndex.Direction
 import com.digitalasset.canton.logging.pretty.{
@@ -46,11 +47,12 @@ final case class ViewPosition(position: List[MerklePathElement])
 
 /** Same as [[ViewPosition]], with the position directed from the root to the leaf */
 final case class ViewPositionFromRoot(position: List[MerklePathElement]) extends AnyVal {
-  def isTopLevel: Boolean = position.sizeIs == 1
+  def isTopLevel: Boolean = position.sizeCompare(1) === 0
   def isEmpty: Boolean = position.isEmpty
 }
 
 object ViewPosition extends PrettyPrintingCompanion[ViewPosition] {
+  implicit val eqViewPosition: Eq[ViewPosition] = Eq.fromUniversalEquals
 
   override val pretty: Pretty[ViewPosition] = prettyOfClass(
     unnamedParam(_.position.mkShow())
@@ -103,7 +105,7 @@ object ViewPosition extends PrettyPrintingCompanion[ViewPosition] {
     override lazy val reverse: MerkleSeqIndexFromRoot = MerkleSeqIndexFromRoot(index.reverse)
 
     override def toProtoV30: v30.MerkleSeqIndex =
-      v30.MerkleSeqIndex(isRight = index.map(_ == Direction.Right))
+      v30.MerkleSeqIndex(isRight = index.map(_ === Direction.Right))
   }
 
   /** Same as [[MerkleSeqIndex]], with the position directed from the root to the leaf */
@@ -129,6 +131,8 @@ object ViewPosition extends PrettyPrintingCompanion[ViewPosition] {
   }
 
   object MerklePathElement {
+    implicit val eqMerklePathElement: Eq[MerklePathElement] = Eq.fromUniversalEquals
+
     private[data] val orderMerklePathElement: Order[MerklePathElement] = Order.from {
       case (MerkleSeqIndexFromRoot(index1), MerkleSeqIndexFromRoot(index2)) =>
         implicitly[Order[List[Direction]]].compare(index1, index2)
@@ -201,5 +205,5 @@ object ViewPosition extends PrettyPrintingCompanion[ViewPosition] {
     descendant.position.sizeIs >= ancestor.position.size &&
       descendant.position.drop(
         descendant.position.size - ancestor.position.size
-      ) == ancestor.position
+      ) === ancestor.position
 }

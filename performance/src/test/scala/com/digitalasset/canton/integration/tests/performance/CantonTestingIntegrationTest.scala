@@ -26,7 +26,8 @@ class CantonTestingIntegrationTest extends CommunityIntegrationTest with SharedE
         withRemote = true,
       )
       .addConfigTransforms(
-        ConfigTransforms.disableAdditionalConsistencyChecks
+        ConfigTransforms.disableAdditionalConsistencyChecks,
+        ConfigTransforms.updateAllCryptoConfigs_(_.focus(_.enableExperimental).replace(true)),
       )
       .updateTestingConfig(
         _.focus(_.participantsWithoutLapiVerification).replace(
@@ -57,7 +58,11 @@ class CantonTestingIntegrationTest extends CommunityIntegrationTest with SharedE
 
   "canton-testing startup scripts" should {
     "start the synchronizer" in { implicit env =>
-      CantonTesting.runSynchronizers(sequencerName = "sequencer1", mediatorName = "mediator1")
+      CantonTesting.runSynchronizers(
+        sequencerName = "sequencer1",
+        mediatorName = "mediator1",
+        enableExperimentalCrypto = true,
+      )
     }
     "start the ha synchronizer nodes" in { implicit env =>
       CantonTesting.runSynchronizersSec(

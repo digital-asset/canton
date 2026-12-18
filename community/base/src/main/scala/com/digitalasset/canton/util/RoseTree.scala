@@ -4,6 +4,7 @@
 package com.digitalasset.canton.util
 
 import cats.Apply
+import cats.syntax.eq.*
 import com.digitalasset.canton.discard.Implicits.*
 import com.digitalasset.canton.util.RoseTree.{HashCodeState, MapState, hashCodeInit}
 import com.digitalasset.nonempty.NonEmpty
@@ -62,7 +63,7 @@ final class RoseTree[+A] private (
   def zipWith[B, C](that: RoseTree[B])(f: (A, B) => C): RoseTree[C] =
     RoseTree.zipWith(this, that)(f)
 
-  @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
+  @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf", "org.wartremover.warts.Equals"))
   override def equals(other: Any): Boolean =
     if (this eq other.asInstanceOf[Object]) true
     else
@@ -86,7 +87,7 @@ final class RoseTree[+A] private (
 
   override def productArity: Int = 1 + children.size
   override def productElement(n: Int): Any =
-    if (n == 0) root else children(n - 1)
+    if (n === 0) root else children(n - 1)
   override def productPrefix: String = RoseTree.productPrefix
 
   override def toString: String = {
@@ -304,6 +305,7 @@ object RoseTree {
   )
 
   private def equals[A, B](first: RoseTree[A], second: RoseTree[B]): Boolean = {
+    @SuppressWarnings(Array("org.wartremover.warts.Equals"))
     @tailrec def go(
         stack: List[(Iterator[RoseTree[A]], Iterator[RoseTree[B]])]
     ): Boolean =
@@ -311,12 +313,12 @@ object RoseTree {
         case None => true
         case Some(stackNE) =>
           val (next1, next2) = stackNE.head1
-          if (next1.hasNext != next2.hasNext) false
+          if (next1.hasNext =!= next2.hasNext) false
           else if (!next1.hasNext) go(stackNE.tail1)
           else {
             val current1 = next1.next()
             val current2 = next2.next()
-            if (current1.size != current2.size || current1.root != current2.root) false
+            if (current1.size =!= current2.size || current1.root != current2.root) false
             else {
               val children1 = current1.children.iterator
               val children2 = current2.children.iterator

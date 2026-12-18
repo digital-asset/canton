@@ -53,12 +53,18 @@ import com.digitalasset.canton.participant.admin.data.{
   AcsReplicationStatus,
   ContractImportMode,
   ImportPartyAcsForceFlag,
+  LsuForceFlag,
   PartyReplicationStatus,
   RepresentativePackageIdOverride,
 }
 import com.digitalasset.canton.participant.admin.party.acsreplication.PartyParticipantPermission
 import com.digitalasset.canton.participant.admin.traffic.TrafficStateAdmin
 import com.digitalasset.canton.participant.commitment.DigestConsistencyCheckProcessor
+import com.digitalasset.canton.participant.protocol.messages.{
+  AcsCommitmentState,
+  ComputedAcsDigest,
+  TimeRange as TimeRangeMessage,
+}
 import com.digitalasset.canton.participant.pruning.AcsCommitmentProcessor.{
   ReceivedCmtState,
   SentCmtState,
@@ -70,7 +76,6 @@ import com.digitalasset.canton.scheduler.SafeToPruneCommitmentState
 import com.digitalasset.canton.sequencing.SequencerConnectionValidation
 import com.digitalasset.canton.sequencing.protocol.TrafficState
 import com.digitalasset.canton.serialization.ProtoConverter
-import com.digitalasset.canton.time.PositiveSeconds
 import com.digitalasset.canton.topology.transaction.{
   GrpcConnection,
   ParticipantPermission,
@@ -1366,6 +1371,7 @@ object ParticipantAdminCommands {
         upgradeTime: CantonTimestamp,
         successorConfig: InternalSynchronizerConnectionConfig,
         sequencerConnectionValidation: SequencerConnectionValidation,
+        forceFlags: Set[LsuForceFlag] = Set.empty,
     ) extends GrpcAdminCommand[
           v30.PerformLateLsuRequest,
           v30.PerformLateLsuResponse,
@@ -1377,19 +1383,22 @@ object ParticipantAdminCommands {
         v30.ParticipantRepairServiceGrpc.stub(channel)
 
       override protected def createRequest(): Either[String, v30.PerformLateLsuRequest] =
-        Right(
-          v30.PerformLateLsuRequest(
-            physicalSynchronizerId = currentPsid.toProtoPrimitive,
-            successor = v30.PerformLateLsuRequest
-              .Successor(
-                physicalSynchronizerId = successorPsid.toProtoPrimitive,
-                announcedUpgradeTime = upgradeTime.toProtoTimestamp.some,
-                config = successorConfig.toProtoV30.some,
-                sequencerConnectionValidation = sequencerConnectionValidation.toProtoV30,
-              )
-              .some,
-          )
-        )
+        LsuForceFlag
+          .checkConsecutiveSerial(currentPsid, successorPsid, forceFlags, isClientCheck = true)
+          .map { _ =>
+            v30.PerformLateLsuRequest(
+              physicalSynchronizerId = currentPsid.toProtoPrimitive,
+              successor = v30.PerformLateLsuRequest
+                .Successor(
+                  physicalSynchronizerId = successorPsid.toProtoPrimitive,
+                  announcedUpgradeTime = upgradeTime.toProtoTimestamp.some,
+                  config = successorConfig.toProtoV30.some,
+                  sequencerConnectionValidation = sequencerConnectionValidation.toProtoV30,
+                )
+                .some,
+              forceFlags = forceFlags.toSeq.map(_.toProtoV30),
+            )
+          }
 
       override protected def submitRequest(
           service: ParticipantRepairServiceStub,
@@ -1403,7 +1412,8 @@ object ParticipantAdminCommands {
     }
 
     final case class DeleteSynchronizerConfig(
-        psid: PhysicalSynchronizerId
+        psid: PhysicalSynchronizerId,
+        unregister: Boolean,
     ) extends GrpcAdminCommand[
           v30.DeleteSynchronizerConnectionConfigRequest,
           v30.DeleteSynchronizerConnectionConfigResponse,
@@ -1416,7 +1426,7 @@ object ParticipantAdminCommands {
 
       override protected def createRequest()
           : Either[String, v30.DeleteSynchronizerConnectionConfigRequest] =
-        Right(v30.DeleteSynchronizerConnectionConfigRequest(psid.toProtoPrimitive))
+        Right(v30.DeleteSynchronizerConnectionConfigRequest(psid.toProtoPrimitive, unregister))
 
       override protected def submitRequest(
           service: ParticipantRepairServiceStub,
@@ -1625,7 +1635,7 @@ object ParticipantAdminCommands {
 
     }
 
-    final case object ListActiveRegisteredSynchronizers
+    case object ListActiveRegisteredSynchronizers
         extends Base[
           v30.ListRegisteredSynchronizersRequest,
           v30.ListRegisteredSynchronizersResponse,
@@ -1852,6 +1862,7 @@ object ParticipantAdminCommands {
           Map[SequencerId, GrpcConnection],
           SynchronizerConnectionConfig,
         ],
+        forceFlags: Set[LsuForceFlag],
     ) extends Base[v30.PerformManualLsuRequest, v30.PerformManualLsuResponse, Unit] {
 
       /*
@@ -1885,13 +1896,20 @@ object ParticipantAdminCommands {
               ),
           )
 
-        confE.map(conf =>
-          v30.PerformManualLsuRequest(
-            physicalSynchronizerId = currentPsid.toProtoPrimitive,
-            successorPhysicalSynchronizerId = successorPsid.toProtoPrimitive,
-            upgradeTime = upgradeTime.map(_.toProtoTimestamp),
-            successorConnectionConfiguration = conf,
+        for {
+          _ <- LsuForceFlag.checkConsecutiveSerial(
+            currentPsid,
+            successorPsid,
+            forceFlags,
+            isClientCheck = true,
           )
+          conf <- confE
+        } yield v30.PerformManualLsuRequest(
+          physicalSynchronizerId = currentPsid.toProtoPrimitive,
+          successorPhysicalSynchronizerId = successorPsid.toProtoPrimitive,
+          upgradeTime = upgradeTime.map(_.toProtoTimestamp),
+          successorConnectionConfiguration = conf,
+          forceFlags = forceFlags.toSeq.map(_.toProtoV30),
         )
       }
 
@@ -2059,6 +2077,67 @@ object ParticipantAdminCommands {
       override def timeoutType: TimeoutType = DefaultUnboundedTimeout
     }
 
+    final case class LookupComputedAcsDigests(
+        synchronizerId: SynchronizerId,
+        validity: TimeRange,
+        counterparticipantId: ParticipantId,
+        includeIntermediateDigests: Boolean,
+    ) extends Base[
+          v30.LookupComputedAcsDigestsRequest,
+          v30.LookupComputedAcsDigestsResponse,
+          Seq[ComputedAcsDigest],
+        ] {
+      override protected def createRequest(): Either[String, v30.LookupComputedAcsDigestsRequest] =
+        Right(
+          v30.LookupComputedAcsDigestsRequest(
+            synchronizerId = synchronizerId.toProtoPrimitive,
+            timeRange = validity.toProtoV30.some,
+            counterparticipantId = counterparticipantId.toProtoPrimitive,
+            includeIntermediateDigests = includeIntermediateDigests,
+          )
+        )
+
+      override def submitRequest(
+          service: ParticipantInspectionServiceStub,
+          request: v30.LookupComputedAcsDigestsRequest,
+      ): Future[v30.LookupComputedAcsDigestsResponse] = service.lookupComputedAcsDigests(request)
+
+      override protected def handleResponse(
+          response: v30.LookupComputedAcsDigestsResponse
+      ): Either[String, Seq[ComputedAcsDigest]] =
+        response.digests.traverse(ComputedAcsDigest.fromProtoV30)
+    }
+
+    final case class LookupAcsCommitmentStates(
+        synchronizerId: SynchronizerId,
+        timeRange: TimeRange,
+        counterparticipantId: ParticipantId,
+        limit: PositiveInt,
+    ) extends Base[
+          v30.LookupAcsCommitmentStatesRequest,
+          v30.LookupAcsCommitmentStatesResponse,
+          Seq[AcsCommitmentState],
+        ] {
+      override def createRequest(): Either[String, v30.LookupAcsCommitmentStatesRequest] = Right(
+        v30.LookupAcsCommitmentStatesRequest(
+          synchronizerId = synchronizerId.toProtoPrimitive,
+          timeRange = timeRange.toProtoV30.some,
+          counterparticipantId = counterparticipantId.toProtoPrimitive,
+          limit = limit.value,
+        )
+      )
+
+      override def submitRequest(
+          service: ParticipantInspectionServiceStub,
+          request: v30.LookupAcsCommitmentStatesRequest,
+      ): Future[v30.LookupAcsCommitmentStatesResponse] = service.lookupAcsCommitmentStates(request)
+
+      override def handleResponse(
+          response: v30.LookupAcsCommitmentStatesResponse
+      ): Either[String, Seq[AcsCommitmentState]] =
+        response.acsCommitmentStates.traverse(AcsCommitmentState.fromProtoV30).leftMap(_.toString)
+    }
+
     final case class LookupReceivedAcsCommitments(
         synchronizerTimeRanges: Seq[SynchronizerTimeRange],
         counterParticipants: Seq[ParticipantId],
@@ -2075,12 +2154,7 @@ object ParticipantAdminCommands {
           synchronizerTimeRanges.map { case synchronizerTimeRange =>
             v30.SynchronizerTimeRange(
               synchronizerTimeRange.synchronizerId.toProtoPrimitive,
-              synchronizerTimeRange.timeRange.map { timeRange =>
-                v30.TimeRange(
-                  Some(timeRange.startExclusive.toProtoTimestamp),
-                  Some(timeRange.endInclusive.toProtoTimestamp),
-                )
-              },
+              synchronizerTimeRange.timeRange.map(_.toProtoV30),
             )
           },
           counterParticipants.map(_.toProtoPrimitive),
@@ -2120,7 +2194,8 @@ object ParticipantAdminCommands {
       override def timeoutType: TimeoutType = DefaultUnboundedTimeout
     }
 
-    final case class TimeRange(startExclusive: CantonTimestamp, endInclusive: CantonTimestamp)
+    type TimeRange = TimeRangeMessage
+    val TimeRange = TimeRangeMessage
 
     final case class SynchronizerTimeRange(
         synchronizerId: SynchronizerId,
@@ -2154,12 +2229,8 @@ object ParticipantAdminCommands {
             toSecond <- CantonTimestampSecond.fromCantonTimestamp(
               to.getOrElse(CantonTimestamp.MinValue)
             )
-            len <- PositiveSeconds.create(
-              java.time.Duration.ofSeconds(
-                toSecond.minusSeconds(fromSecond.getEpochSecond).getEpochSecond
-              )
-            )
-          } yield LegacyCommitmentPeriod(fromSecond, len)
+            period <- LegacyCommitmentPeriod.create(fromSecond, toSecond)
+          } yield period
       }
 
     private def fromProtoToReceivedAcsCmt(
@@ -2201,12 +2272,7 @@ object ParticipantAdminCommands {
           synchronizerTimeRanges.map { case synchronizerTimeRange =>
             v30.SynchronizerTimeRange(
               synchronizerTimeRange.synchronizerId.toProtoPrimitive,
-              synchronizerTimeRange.timeRange.map { timeRange =>
-                v30.TimeRange(
-                  Some(timeRange.startExclusive.toProtoTimestamp),
-                  Some(timeRange.endInclusive.toProtoTimestamp),
-                )
-              },
+              synchronizerTimeRange.timeRange.map(_.toProtoV30),
             )
           },
           counterParticipants.map(_.toProtoPrimitive),

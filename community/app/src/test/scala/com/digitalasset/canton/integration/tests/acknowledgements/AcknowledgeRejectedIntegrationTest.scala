@@ -86,9 +86,7 @@ sealed trait AcknowledgeRejectedP2PNotReadyIntegrationTest
             // The acknowledgement should be immediately rejected.
             // 20 seconds is below the 2-minute GRPC timeout but still long
             // enough to account for flakiness.
-            .futureValue(timeout(20.seconds))
-            .left
-            .value should include("P2P connectivity is not ready")
+            .futureValue(timeout(20.seconds)) shouldBe Right(false)
         }
       }
     }

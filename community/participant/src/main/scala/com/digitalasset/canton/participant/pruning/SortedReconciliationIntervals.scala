@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.pruning
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.data.{CantonTimestamp, CantonTimestampSecond}
 import com.digitalasset.canton.participant.pruning.SortedReconciliationIntervals.ReconciliationInterval
 import com.digitalasset.canton.protocol.SynchronizerParameters
@@ -45,7 +46,7 @@ final case class SortedReconciliationIntervals private (
     *   on a tick.
     */
   def isAtTick(ts: CantonTimestampSecond): Option[Boolean] =
-    if (ts == CantonTimestampSecond.MinValue) Some(true)
+    if (ts === CantonTimestampSecond.MinValue) Some(true)
     else if (ts > validUntil)
       None
     else
@@ -53,7 +54,7 @@ final case class SortedReconciliationIntervals private (
         .collectFirst {
           case interval if interval.isValidAt(ts.forgetRefinement) =>
             val secondsSinceEpoch = ts.getEpochSecond
-            secondsSinceEpoch % interval.intervalLength.duration.getSeconds == 0
+            secondsSinceEpoch % interval.intervalLength.duration.getSeconds === 0
         }
         .orElse(Some(false))
 
@@ -65,7 +66,7 @@ final case class SortedReconciliationIntervals private (
   def tickBeforeOrAt(
       ts: CantonTimestamp
   ): Option[CantonTimestampSecond] =
-    if (ts == CantonTimestamp.MinValue)
+    if (ts === CantonTimestamp.MinValue)
       Some(CantonTimestampSecond.MinValue)
     else if (ts > validUntil)
       None
@@ -97,7 +98,7 @@ final case class SortedReconciliationIntervals private (
     *   inside a gap (when no synchronizer parameters are valid), previous ones are used.
     */
   def tickBefore(ts: CantonTimestamp): Option[CantonTimestampSecond] =
-    if (ts == CantonTimestamp.MinValue || ts > validUntil)
+    if (ts === CantonTimestamp.MinValue || ts > validUntil)
       None
     else
       tickBeforeOrAt(ts.immediatePredecessor)
@@ -137,7 +138,11 @@ final case class SortedReconciliationIntervals private (
 
       validInterval match {
         case Some(interval) =>
-          commitmentPeriodPreceding(periodEnd, Some(periodEnd - interval.intervalLength))
+          // If the interval reaches below `MinValue`, start the period at `MinValue`
+          commitmentPeriodPreceding(
+            periodEnd,
+            periodEnd.safeSubtract(interval.intervalLength).toOption,
+          )
         case None => commitmentPeriodPreceding(periodEnd, endOfPreviousPeriod)
       }
     }

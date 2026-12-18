@@ -6,6 +6,7 @@ package com.digitalasset.canton.participant.store.db
 import cats.data.{EitherT, OptionT}
 import cats.syntax.alternative.*
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.daml.nameof.NameOf.functionFullName
 import com.digitalasset.canton.config.{BatchAggregatorConfig, ProcessingTimeout}
 import com.digitalasset.canton.data.CantonTimestamp
@@ -90,10 +91,27 @@ class DbInFlightSubmissionStore(
   ): FutureUnlessShutdown[Seq[InFlightSubmission[SequencedSubmission]]] = {
     val query =
       sql"""
-        select change_id_hash, submission_id, submission_synchronizer_id, message_id, root_hash_hex, sequencing_time, trace_context
+        select change_id_hash, submission_id, submission_synchronizer_id, message_id, root_hash_hex, sequencing_time, tracking_data, trace_context
         from par_in_flight_submission where submission_synchronizer_id = $synchronizerId and sequencing_time <= $sequencingTimeInclusive
         """.as[InFlightSubmission[SequencedSubmission]]
     storage.query(query, "lookup sequenced in-flight submission")
+  }
+
+  override def lookupSequencedTrackingData(
+      synchronizerId: SynchronizerId,
+      sequencingTime: CantonTimestamp,
+  )(implicit
+      traceContext: TraceContext
+  ): FutureUnlessShutdown[Option[SubmissionTrackingData]] = {
+    val query =
+      sql"""
+        select tracking_data
+        from par_in_flight_submission where submission_synchronizer_id = $synchronizerId and sequencing_time = $sequencingTime
+        #${storage.limit(1)}
+        """.as[Option[SubmissionTrackingData]].headOption
+    storage
+      .query(query, "lookup tracking data of sequenced in-flight submission")
+      .map(_.flatten)
   }
 
   override def lookupSomeMessageId(synchronizerId: SynchronizerId, messageId: MessageId)(implicit
@@ -166,16 +184,16 @@ class DbInFlightSubmissionStore(
 
   override def observeSequencing(
       synchronizerId: SynchronizerId,
-      submissions: Map[MessageId, SequencedSubmission],
+      submissions: Map[MessageId, CantonTimestamp],
   )(implicit traceContext: TraceContext): FutureUnlessShutdown[Unit] = {
     val updateQuery =
       """update par_in_flight_submission
-         set sequencing_timeout = null, tracking_data = null, sequencing_time = ?
+         set sequencing_timeout = null, sequencing_time = ?
          where submission_synchronizer_id = ? and message_id = ? and sequencing_timeout is not null
       """
     val batchUpdate = DbStorage.bulkOperation_(updateQuery, submissions.toSeq, storage.profile) {
       pp => submission =>
-        val (messageId, SequencedSubmission(sequencingTime)) = submission
+        val (messageId, sequencingTime) = submission
         pp >> sequencingTime
         pp >> synchronizerId
         pp >> messageId
@@ -187,11 +205,11 @@ class DbInFlightSubmissionStore(
 
   override def observeSequencedRootHash(
       rootHash: RootHash,
-      submission: SequencedSubmission,
+      sequencingTime: CantonTimestamp,
   )(implicit
       traceContext: TraceContext
   ): FutureUnlessShutdown[Unit] =
-    sequencedRootHashBatchAggregator.run(SequencedRootHash(rootHash, submission))
+    sequencedRootHashBatchAggregator.run(SequencedRootHash(rootHash, sequencingTime))
 
   private val sequencedRootHashBatchAggregator = {
     val processor: BatchAggregator.Processor[SequencedRootHash, Unit] =
@@ -205,8 +223,7 @@ class DbInFlightSubmissionStore(
             callerCloseContext: CloseContext,
         ): FutureUnlessShutdown[immutable.Iterable[Unit]] = {
           def setParams(pp: PositionedParameters)(data: Traced[SequencedRootHash]): Unit = {
-            val Traced(SequencedRootHash(rootHash, submission)) = data
-            val SequencedSubmission(ts) = submission
+            val Traced(SequencedRootHash(rootHash, ts)) = data
 
             pp >> ts
             pp >> rootHash
@@ -215,7 +232,7 @@ class DbInFlightSubmissionStore(
 
           val action = DbStorage.bulkOperation_(
             """update par_in_flight_submission
-               set sequencing_timeout = null, tracking_data = null, sequencing_time = ?
+               set sequencing_timeout = null, sequencing_time = ?
                where root_hash_hex = ? and (sequencing_timeout is not null or ? < sequencing_time)
             """,
             items,
@@ -236,7 +253,7 @@ class DbInFlightSubmissionStore(
     )
   }
 
-  case class SequencedRootHash(rootHash: RootHash, submission: SequencedSubmission)
+  case class SequencedRootHash(rootHash: RootHash, sequencingTime: CantonTimestamp)
       extends PrettyPrintingFromCompanion {
     override def prettyCompanion: PrettyPrintingCompanion[SequencedRootHash] = SequencedRootHash
   }
@@ -245,7 +262,7 @@ class DbInFlightSubmissionStore(
     override protected val pretty: Pretty[SequencedRootHash] =
       prettyOfClass(
         param("rootHash", _.rootHash),
-        param("submission", _.submission),
+        param("sequencing time", _.sequencingTime),
       )
   }
 
@@ -313,7 +330,7 @@ class DbInFlightSubmissionStore(
             s"Cannot update nonexistent submission (change ID hash $changeIdHash, message Id $messageId) on $submissionSynchronizerId.\nThis is OK if the submission has already timed out."
           )
         } { inFlight =>
-          if (inFlight.sequencingInfo == newSequencingInfo) {
+          if (inFlight.sequencingInfo === newSequencingInfo) {
             // This can happen with underreporting or during crash recovery replay / reprocessing.
             logger.debug(
               show"Looked and found unsequenced submission (change ID hash $changeIdHash, message Id $messageId) on $submissionSynchronizerId with $newSequencingInfo"
@@ -511,7 +528,7 @@ object DbInFlightSubmissionStore {
         foundData: Option[CheckData],
     )(implicit traceContext: TraceContext): Try[Result] = {
       // Retry if the conflicting submission has disappeared, i.e., `foundData == None`
-      val response = foundData.map(existing => Either.cond(existing == submission, (), existing))
+      val response = foundData.map(existing => Either.cond(existing === submission, (), existing))
       Success(response)
     }
 

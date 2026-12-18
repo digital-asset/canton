@@ -4,7 +4,12 @@
 package com.digitalasset.canton.serialization
 
 import cats.syntax.either.*
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import cats.syntax.eq.*
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.{LfPartyId, ProtoDeserializationError}
 import com.google.protobuf.ByteString
 
@@ -12,13 +17,10 @@ import java.nio.{ByteBuffer, ByteOrder}
 import java.time.Instant
 import scala.annotation.tailrec
 
-sealed trait DeserializationError extends PrettyPrinting {
+sealed trait DeserializationError extends PrettyPrintingFromCompanion {
   val message: String
 
-  override protected def pretty: Pretty[DeserializationError] =
-    prettyOfClass(
-      param("message", _.message.unquoted)
-    )
+  override def prettyCompanion: PrettyPrintingCompanion[DeserializationError] = DeserializationError
   def toProtoDeserializationError: ProtoDeserializationError =
     this match {
       case DefaultDeserializationError(message) =>
@@ -28,6 +30,12 @@ sealed trait DeserializationError extends PrettyPrinting {
       case MaxByteToDecompressExceeded(message) =>
         ProtoDeserializationError.MaxBytesToDecompressExceeded(message)
     }
+}
+
+object DeserializationError extends PrettyPrintingCompanion[DeserializationError] {
+  override protected val pretty: Pretty[DeserializationError] = prettyOfClass(
+    param("message", _.message.unquoted)
+  )
 }
 final case class DefaultDeserializationError(message: String) extends DeserializationError
 final case class MaxByteToDecompressExceeded(message: String) extends DeserializationError
@@ -117,7 +125,7 @@ object DeterministicEncoding {
         val nextByte = bytes.byteAt(index)
         val out = output | (nextByte & 0x7fL) << shift
         // the continuation MSB is set
-        if ((nextByte & 0x80) != 0) {
+        if ((nextByte & 0x80) =!= 0) {
           decodeUVarIntBytes(out, index + 1, shift + 7)
         } else {
           Right((out, index))
@@ -264,7 +272,7 @@ object DeterministicEncoding {
         num: Int,
         bytes: ByteString,
     ): Either[DeserializationError, (Seq[A], ByteString)] =
-      if (num == 0) {
+      if (num === 0) {
         Right((col, bytes))
       } else {
         decode(bytes).flatMap { case (elem, rest) =>

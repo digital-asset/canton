@@ -3,8 +3,10 @@
 
 package com.digitalasset.canton.time
 
+import cats.Eq
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.base.error.{ErrorCategory, ErrorCode, Explanation, Resolution}
 import com.digitalasset.canton.concurrent.Threading
 import com.digitalasset.canton.config.{ClientConfig, ProcessingTimeout}
@@ -181,54 +183,17 @@ abstract class Clock() extends TimeProvider with AutoCloseable with NamedLogging
       (o1: Queued[?], o2: Queued[?]) => o1.timestamp.compareTo(o2.timestamp),
     )
 
-  /** Thread-safely schedule an action to be executed in the future
+  /** Schedule an action to be performed at the given timestamp. If the `closeContext` is closed or
+    * closing, then the task is cancelled.
     *
-    * If the provided `delta` is not positive the action skips queueing and is executed immediately.
-    *
-    * Same as other schedule method, except it expects a differential time amount
-    *
-    * Prefer to use [[scheduleAfterCancellable]] or [[scheduleAfterCancelledOnShutdown]] as they
-    * clean up the task queue on shutdown of the closing context.
-    */
-  def scheduleAfter[A](
-      action: CantonTimestamp => A,
-      taskName: String,
-      delta: Duration,
-  ): FutureUnlessShutdown[A] =
-    scheduleAfterCancellable(action, taskName, delta)._1
-
-  /** Schedule an action to be performed after the given duration. Returns the future result and a
-    * handle for cancelling the scheduled task.
-    *
-    * If the provided `delta` is not positive the action skips queueing and is executed immediately,
-    * returning a Dummy handle.
-    *
-    * @param action
-    *   action to run after the given duration
-    * @param delta
-    *   duration to wait before running the task
-    * @return
-    *   Tuple of (future result, cancellation handle)
-    */
-  def scheduleAfterCancellable[A](
-      action: CantonTimestamp => A,
-      taskName: String,
-      delta: Duration,
-  ): (FutureUnlessShutdown[A], ClockHandle[A]) =
-    scheduleAtCancellable(action, taskName, now.add(delta))
-
-  /** Thread-safely schedule an action to be executed in the future actions need not execute in the
-    * order of their timestamps.
-    *
-    * If the provided timestamp is before `now`, the action skips queueing and is executed
-    * immediately.
-    *
-    * Prefer to use [[scheduleAtCancellable]] or [[scheduleAtCancelledOnShutdown]] as they clean up
-    * the task queue on shutdown of the closing context.
+    * If the provided timestamp is not after `now` and `closeContext` is not closing, the `action`
+    * skips queueing and is executed immediately.
     *
     * @param action
     *   action to run at the given timestamp (passing in the timestamp for when the task was
     *   scheduled)
+    * @param taskName
+    *   name of the task
     * @param timestamp
     *   timestamp when to run the task
     * @return
@@ -238,18 +203,22 @@ abstract class Clock() extends TimeProvider with AutoCloseable with NamedLogging
       action: CantonTimestamp => A,
       taskName: String,
       timestamp: CantonTimestamp,
-  ): FutureUnlessShutdown[A] =
+  )(implicit ec: ExecutionContext, closeContext: CloseContext): FutureUnlessShutdown[A] =
     scheduleAtCancellable(action, taskName, timestamp)._1
 
-  /** Schedule an action to be performed at the given timestamp. Returns the future result and a
-    * handle for cancelling the scheduled task.
+  /** Schedule an action to be performed at the given timestamp. If the `closeContext` is closed or
+    * closing, then the task is cancelled. Returns the future result and a handle for cancelling the
+    * scheduled task.
     *
-    * If the provided timestamp is before `now`, the action skips queueing and is executed
-    * immediately, returning a Dummy handle.
+    * If the provided timestamp is not after `now` and `closeContext` is not closing, the `action`
+    * skips queueing and is executed immediately. The returned handle is then
+    * [[Clock.ClockHandle.Dummy]], and cancelling it has no effect.
     *
     * @param action
     *   action to run at the given timestamp (passing in the timestamp for when the task was
     *   scheduled)
+    * @param taskName
+    *   name of the task
     * @param timestamp
     *   timestamp when to run the task
     * @return
@@ -259,97 +228,52 @@ abstract class Clock() extends TimeProvider with AutoCloseable with NamedLogging
       action: CantonTimestamp => A,
       taskName: String,
       timestamp: CantonTimestamp,
-  ): (FutureUnlessShutdown[A], ClockHandle[A]) = {
-    val queued = new Queued(action, timestamp, taskName)
-    val nowTime = now
-    if (!nowTime.isBefore(timestamp)) {
-      queued.run(nowTime)
-      (FutureUnlessShutdown(queued.promise.future), ClockHandle.Dummy)
-    } else {
-      addToQueue(queued)
-      (FutureUnlessShutdown(queued.promise.future), queued)
-    }
-  }
-
-  /** Schedule an action to be performed at the given timestamp. If the closeContext is closed, then
-    * the task is cancelled. Returns the future result and a handle for cancelling the scheduled
-    * task.
-    *
-    * If the provided timestamp is before `now`, the action skips queueing and is executed
-    * immediately.
-    *
-    * @param action
-    *   action to run at the given timestamp (passing in the timestamp for when the task was
-    *   scheduled)
-    * @param taskName
-    *   name of the task
-    * @param timestamp
-    *   timestamp when to run the task
-    * @return
-    *   Tuple of (future result, cancellation handle)
-    */
-  def scheduleAtCancellableCancelledOnShutdown[A](
-      action: CantonTimestamp => A,
-      taskName: String,
-      timestamp: CantonTimestamp,
   )(implicit
       ec: ExecutionContext,
       closeContext: CloseContext,
-  ): (FutureUnlessShutdown[A], ClockHandle[A]) = {
-    val (f, handle) = scheduleAtCancellable(action, taskName, timestamp)
-    val cancelTask = new RunOnClosing {
-      override def name: String = s"cancel-$taskName"
-      override def done: Boolean = f.isCompleted
-      override def run()(implicit traceContext: TraceContext): Unit = {
-        logger.debug(s"Aborting scheduled task '$taskName' due to shutdown")
-        handle.cancel(AbortedDueToShutdown)
+  ): (FutureUnlessShutdown[A], ClockHandle[A]) =
+    if (closeContext.context.isClosing) {
+      logger.debug(s"Skipping scheduling of task '$taskName' due to shutdown")(TraceContext.empty)
+      (FutureUnlessShutdown.abortedDueToShutdown, ClockHandle.Dummy)
+    } else {
+      val queued = new Queued(action, timestamp, taskName)
+      val nowTime = now
+      val actionResultFut = FutureUnlessShutdown(queued.promise.future)
+      if (!nowTime.isBefore(timestamp)) {
+        queued.run(nowTime)
+        (actionResultFut, ClockHandle.Dummy)
+      } else {
+        addToQueue(queued)
+        val cancelTask = new RunOnClosing {
+          override def name: String = s"cancel-$taskName"
+          override def done: Boolean = actionResultFut.isCompleted
+          override def run()(implicit traceContext: TraceContext): Unit = {
+            logger.debug(s"Aborting scheduled task '$taskName' due to shutdown")
+            queued.cancel(AbortedDueToShutdown)
+          }
+        }
+        // Cancel the task upon shutdown
+        val lifeCycleRegistrationHandle: LifeCycleRegistrationHandle =
+          closeContext.context.runOnOrAfterClose(cancelTask)(TraceContext.empty)
+
+        (
+          actionResultFut.thereafter { _ =>
+            // Remove the lifeCycleRegistrationHandle when the task is finished
+            lifeCycleRegistrationHandle.cancel().discard
+          },
+          queued,
+        )
       }
     }
-    // Cancel the task upon shutdown
-    val lifeCycleRegistrationHandleUS: UnlessShutdown[LifeCycleRegistrationHandle] =
-      closeContext.context.runOnClose(cancelTask)
 
-    (
-      f.thereafter { _ =>
-        // Remove the lifeCycleRegistrationHandle when the task is finished
-        lifeCycleRegistrationHandleUS.foreach(_.cancel().discard)
-      },
-      handle,
-    )
-  }
-
-  /** Schedule an action to be performed at the given timestamp. If the closeContext is closed, then
-    * the task is cancelled.
+  /** Schedule an action to be performed after the given duration. If the `closeContext` is closed
+    * or closing, then the task is cancelled.
     *
-    * If the provided timestamp is before `now`, the action skips queueing and is executed
-    * immediately.
+    * If the provided `delta` is not positive and `closeContext` is not closing, the `action` skips
+    * queueing and is executed immediately.
     *
     * @param action
-    *   action to run at the given timestamp (passing in the timestamp for when the task was
-    *   scheduled)
-    * @param taskName
-    *   name of the task
-    * @param timestamp
-    *   timestamp when to run the task
-    * @return
-    *   a future for the given task
-    */
-  def scheduleAtCancelledOnShutdown[A](
-      action: CantonTimestamp => A,
-      taskName: String,
-      timestamp: CantonTimestamp,
-  )(implicit ec: ExecutionContext, closeContext: CloseContext): FutureUnlessShutdown[A] =
-    scheduleAtCancellableCancelledOnShutdown(action, taskName, timestamp)._1
-
-  /** Schedule an action to be performed at the given timestamp. If the closeContext is closed, then
-    * the task is cancelled.
-    *
-    * If the provided timestamp is before `now`, the action skips queueing and is executed
-    * immediately.
-    *
-    * @param action
-    *   action to run at the given timestamp (passing in the timestamp for when the task was
-    *   scheduled)
+    *   action to run after the given duration
     * @param taskName
     *   name of the task
     * @param delta
@@ -357,12 +281,39 @@ abstract class Clock() extends TimeProvider with AutoCloseable with NamedLogging
     * @return
     *   a future for the given task
     */
-  def scheduleAfterCancelledOnShutdown[A](
+  def scheduleAfter[A](
       action: CantonTimestamp => A,
       taskName: String,
       delta: Duration,
   )(implicit ec: ExecutionContext, closeContext: CloseContext): FutureUnlessShutdown[A] =
-    scheduleAtCancelledOnShutdown(action, taskName, now.add(delta))
+    scheduleAfterCancellable(action, taskName, delta)._1
+
+  /** Schedule an action to be performed after the given duration. If the `closeContext` is closed
+    * or closing, then the task is cancelled. Returns the future result and a handle for cancelling
+    * the scheduled task.
+    *
+    * If the provided `delta` is not positive and `closeContext` is not closing, the `action` skips
+    * queueing and is executed immediately. The returned handle is then [[Clock.ClockHandle.Dummy]],
+    * and cancelling it has no effect.
+    *
+    * @param action
+    *   action to run after the given duration
+    * @param taskName
+    *   name of the task
+    * @param delta
+    *   duration to wait before running the task
+    * @return
+    *   Tuple of (future result, cancellation handle)
+    */
+  def scheduleAfterCancellable[A](
+      action: CantonTimestamp => A,
+      taskName: String,
+      delta: Duration,
+  )(implicit
+      ec: ExecutionContext,
+      closeContext: CloseContext,
+  ): (FutureUnlessShutdown[A], ClockHandle[A]) =
+    scheduleAtCancellable(action, taskName, timestamp = now.add(delta))
 
   // flush the task queue, stopping once we hit a task in the future
   @tailrec
@@ -429,6 +380,7 @@ object Clock extends ClockErrorGroup {
     * enabling Dummy (which handles Any) to be used universally without casting.
     */
   object ClockHandle {
+    implicit def eqClockHandle[A]: Eq[ClockHandle[A]] = Eq.fromUniversalEquals
 
     /** Dummy handle for immediately-executed tasks that don't need cancellation */
     case object Dummy extends ClockHandle[Any] {
@@ -575,7 +527,7 @@ class SimClock(
       traceContext: TraceContext
   ): Unit = {
     ErrorUtil.requireArgument(
-      now.isBefore(timestamp) || now == timestamp,
+      now.isBefore(timestamp) || now === timestamp,
       s"advanceTo failed with time going backwards: current timestamp is $now and request is $timestamp",
     )
     lazy val logMessage = s"Advancing sim clock to $timestamp"

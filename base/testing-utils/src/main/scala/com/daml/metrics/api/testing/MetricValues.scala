@@ -160,7 +160,7 @@ trait MetricValues {
       labelFilters: LabelFilter*
   ): T = {
     val matchingFilters = labelFilters.foldLeft(contextToValueMapping) { (acc, labelFilter) =>
-      acc.filter(labelFilter.value == _._1.labels.getOrElse(labelFilter.name, null))
+      acc.filter(_._1.labels.get(labelFilter.name).contains(labelFilter.value))
     }
     MetricValues.singleValueFromContexts(matchingFilters)
   }
@@ -170,11 +170,12 @@ object MetricValues extends MetricValues {
 
   def singleValueFromContexts[T](
       contextToValueMapping: Map[MetricsContext, T]
-  ): T = if (contextToValueMapping.size == 1)
-    contextToValueMapping.head._2
-  else
-    throw new IllegalArgumentException(
-      s"Cannot get value with multi context metrics. All contexts: $contextToValueMapping"
-    )
+  ): T = contextToValueMapping.values.toList match {
+    case single :: Nil => single
+    case _ =>
+      throw new IllegalArgumentException(
+        s"Cannot get value with multi context metrics. All contexts: $contextToValueMapping"
+      )
+  }
 
 }

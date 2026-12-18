@@ -33,12 +33,16 @@ import scala.concurrent.ExecutionContext
   *   The contract key state cache.
   * @param contractState
   *   The contract state cache.
+  * @param invalidateArchivals
+  *   If true, contract archivals invalidate the contract state cache entry instead of caching
+  *   `Archived`.
   * @param loggerFactory
   *   The logger factory.
   */
 class ContractStateCaches(
     private[cache] val keyState: StateCache[GlobalKey, ContractKeyStateValue],
     private[cache] val contractState: StateCache[ContractId, ContractStateStatus],
+    invalidateArchivals: Boolean,
     val loggerFactory: NamedLoggerFactory,
 ) extends NamedLogging {
 
@@ -47,6 +51,7 @@ class ContractStateCaches(
       lastEventSeqId: Long,
   )(implicit traceContext: TraceContext): Unit = {
     val contractMappingsBuilder = Map.newBuilder[ContractId, ExistingContractStatus]
+    val invalidations = Set.newBuilder[ContractId]
     val keyEventsBuilder = mutable.Map.empty[Key, VectorBuilder[ContractStateEvent]]
 
     eventsBatch.toVector.foreach {
@@ -61,7 +66,9 @@ class ContractStateCaches(
         )
       case deactivated: ContractStateEvent.Deactivated =>
         if (deactivated.isFinal) {
-          contractMappingsBuilder.addOne(deactivated.contractId -> Archived)
+          if (invalidateArchivals)
+            invalidations.addOne(deactivated.contractId)
+          else contractMappingsBuilder.addOne(deactivated.contractId -> Archived)
         }
         deactivated.globalKey.foreach(key =>
           keyEventsBuilder
@@ -78,7 +85,17 @@ class ContractStateCaches(
       keys = keyEvents.keySet,
       change = computeKeyStateChange(keyEvents, _, logger),
     )
-    contractState.putBatch(validAt, contractMappingsBuilder.result())
+
+    val contractInvalidations = invalidations.result()
+    val batchWithoutInvalidations = contractMappingsBuilder.result() -- contractInvalidations
+    contractState.putBatch(
+      validAtEventSeqId = validAt,
+      batch = batchWithoutInvalidations,
+      // Invalidations are kept even for contracts created in the same batch as their archival:
+      // the contract might already be cached as active from before, because an out-of-order
+      // assign event can appear before the create.
+      invalidations = contractInvalidations,
+    )
   }
 
   /** Reset the contract and key state caches to the specified offset. */
@@ -196,6 +213,7 @@ object ContractStateCaches {
       initialCacheEventSeqIdIndex: Long,
       maxContractsCacheSize: Long,
       maxKeyCacheSize: Long,
+      invalidateArchivals: Boolean,
       metrics: LedgerApiServerMetrics,
       loggerFactory: NamedLoggerFactory,
   )(implicit
@@ -210,6 +228,7 @@ object ContractStateCaches {
       ),
       keyState =
         ContractKeyStateCache(initialCacheEventSeqIdIndex, maxKeyCacheSize, metrics, loggerFactory),
+      invalidateArchivals = invalidateArchivals,
       loggerFactory = loggerFactory,
     )
 }

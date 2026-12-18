@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.protocol.messages
 
+import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
 import com.digitalasset.canton.crypto.*
 import com.digitalasset.canton.data.ViewType
 import com.digitalasset.canton.protocol.ViewHash
@@ -15,7 +16,8 @@ import monocle.{Lens, PLens}
 object EncryptedViewMessageUtils {
 
   /** The contents of this message are not valid, since we use the same bytes for both types of
-    * objects. It can be used where the bytes do not matter or are expected to be invalid.
+    * objects. It can be used where the bytes do not matter or are expected to be invalid. The
+    * declared decompressed size is 0, since there is no compressed view behind the bytes.
     */
   def exampleEncryptedSingleView(viewType: ViewType)(
       submittingParticipantSignature: Option[Signature],
@@ -38,6 +40,7 @@ object EncryptedViewMessageUtils {
       viewEncryptionScheme,
       submittingParticipantSignature,
       protocolVersion,
+      NonNegativeInt.zero,
     )
 
   object Optics {

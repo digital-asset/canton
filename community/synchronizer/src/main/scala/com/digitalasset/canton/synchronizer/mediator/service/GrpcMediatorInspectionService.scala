@@ -18,8 +18,8 @@ import com.digitalasset.canton.protocol.messages.InformeeMessage
 import com.digitalasset.canton.synchronizer.mediator.store.FinalizedResponseStore
 import com.digitalasset.canton.synchronizer.mediator.{FinalizedResponse, Mediator}
 import com.digitalasset.canton.tracing.{TraceContext, TraceContextGrpc}
-import com.digitalasset.canton.util.FutureUtil
 import com.digitalasset.canton.util.GrpcStreamingUtils.withServerCallStreamObserver
+import com.digitalasset.canton.util.{ErrorUtil, FutureUtil}
 import com.digitalasset.nonempty.NonEmpty
 import io.grpc.stub.{ServerCallStreamObserver, StreamObserver}
 import org.apache.pekko.stream.Materializer
@@ -113,7 +113,9 @@ class GrpcMediatorInspectionService(
         // But no request can be sequenced at upgrade time, therefore we can immediately return the completion signal and close the
         // response stream.
         case Some(successor)
-            if queryRange.fromRequestExclusive >= successor.upgradeTime.immediatePredecessor =>
+            // the predecessor of `MinValue` lies before every timestamp
+            if successor.upgradeTime.safeImmediatePredecessor
+              .forall(queryRange.fromRequestExclusive >= _) =>
           logger.info(
             s"The next event after fromRequestExclusive=${queryRange.fromRequestExclusive} would be at or after LSU upgrade time ${successor.upgradeTime}. Immediately completing the response stream."
           )
@@ -205,9 +207,16 @@ class GrpcMediatorInspectionService(
       logger.debug(
         s"Waiting to observe a time later than the current watermark $newWatermark"
       )
-      awaitWatermark(newWatermark.immediateSuccessor)(traceContext)
-        // if there is a race and in the meantime a sequenced time > `newWatermark` was observed, we just continue
-        .getOrElse(FutureUnlessShutdown.unit)
+      newWatermark.safeImmediateSuccessor match {
+        case Left(err) =>
+          ErrorUtil.invalidStateAsyncShutdown(
+            s"Cannot determine the time after the watermark $newWatermark: $err"
+          )
+        case Right(nextWatermark) =>
+          awaitWatermark(nextWatermark)(traceContext)
+            // if there is a race and in the meantime a sequenced time > `newWatermark` was observed, we just continue
+            .getOrElse(FutureUnlessShutdown.unit)
+      }
     } else {
       // no need to wait, since the watermark has moved since last we queried the store
       FutureUnlessShutdown.unit

@@ -155,11 +155,11 @@ class SubscriptionPoolTest extends AnyWordSpec with BaseTest with HasExecutionCo
 
     }
 
-    "closes expired subscriptions" in {
+    "closes expired subscriptions via periodic sweep" in {
       implicit val Env(clock, manager, metrics) = Env()
 
       val ts1 = CantonTimestamp.Epoch.plusSeconds(5)
-      val ts2 = CantonTimestamp.Epoch.plusSeconds(10)
+      val ts2 = CantonTimestamp.Epoch.plusSeconds(65)
 
       val subscription1 = manager
         .create(
@@ -178,15 +178,23 @@ class SubscriptionPoolTest extends AnyWordSpec with BaseTest with HasExecutionCo
 
       manager.activeSubscriptions() should contain.only(subscription1, subscription2)
       assertNum(1)
+      clock.numberOfScheduledTasks shouldBe 1
 
-      clock.advanceTo(ts1)
-      manager.activeSubscriptions() should contain only subscription2
-      assertNum(1)
+      val expiryInterval = java.time.Duration.ofMinutes(1)
 
-      clock.advanceTo(ts2)
-      manager.activeSubscriptions() shouldBe empty
-      assertNum(0)
+      // First sweep at 60s expires ts1 (5s), keeps ts2 (65s)
+      clock.advance(expiryInterval)
+      eventually() {
+        manager.activeSubscriptions() should contain only subscription2
+        assertNum(1)
+      }
 
+      // Second sweep at 120s expires ts2 (65s)
+      clock.advance(expiryInterval)
+      eventually() {
+        manager.activeSubscriptions() shouldBe empty
+        assertNum(0)
+      }
     }
 
     "return error if already shutdown" in {

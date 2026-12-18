@@ -5,6 +5,7 @@ package com.digitalasset.canton.sequencing.client
 
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.foldable.*
 import cats.syntax.traverse.*
 import com.digitalasset.canton.config.ProcessingTimeout
@@ -25,7 +26,11 @@ import com.digitalasset.canton.lifecycle.{
   HasCloseContext,
   UnlessShutdown,
 }
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.logging.{
   ErrorLoggingContext,
   HasLoggerName,
@@ -67,20 +72,35 @@ import com.digitalasset.canton.util.PekkoUtil.syntax.*
 import com.digitalasset.canton.util.{ErrorUtil, MaxBytesToDecompress}
 import com.digitalasset.canton.version.ProtocolVersionValidation
 import com.digitalasset.nonempty.NonEmpty
+import pprint.Tree
 
 import scala.concurrent.ExecutionContext
 
-sealed trait SequencedEventValidationError[+E] extends Product with Serializable with PrettyPrinting
+sealed trait SequencedEventValidationError[+E]
+    extends Product
+    with Serializable
+    with PrettyPrintingFromCompanion
 object SequencedEventValidationError {
   final case class UpstreamSubscriptionError[+E: Pretty](error: E)
       extends SequencedEventValidationError[E] {
-    override protected def pretty: Pretty[this.type] = prettyOfParam(_.error)
+    override def prettyCompanion: PrettyPrintingCompanion[UpstreamSubscriptionError[?]] =
+      UpstreamSubscriptionError
+    // A pretty-printing tree of the error. The evidence for
+    // `E` is only available here, so the shared companion prints through this.
+    private[client] def errorPrintTree: Tree = Pretty.PrettyOps(error).toTree
+  }
+  object UpstreamSubscriptionError extends PrettyPrintingCompanion[UpstreamSubscriptionError[?]] {
+    override protected val pretty: Pretty[UpstreamSubscriptionError[?]] =
+      prettyOfParam(_.errorPrintTree)
   }
   final case class BadSynchronizerId(
       expected: PhysicalSynchronizerId,
       received: PhysicalSynchronizerId,
   ) extends SequencedEventValidationError[Nothing] {
-    override protected def pretty: Pretty[BadSynchronizerId] = prettyOfClass(
+    override def prettyCompanion: PrettyPrintingCompanion[BadSynchronizerId] = BadSynchronizerId
+  }
+  object BadSynchronizerId extends PrettyPrintingCompanion[BadSynchronizerId] {
+    override protected val pretty: Pretty[BadSynchronizerId] = prettyOfClass(
       param("expected", _.expected),
       param("received", _.received),
     )
@@ -89,7 +109,11 @@ object SequencedEventValidationError {
       receivedPreviousTimestamp: Option[CantonTimestamp],
       expectedPreviousTimestamp: Option[CantonTimestamp],
   ) extends SequencedEventValidationError[Nothing] {
-    override protected def pretty: Pretty[PreviousTimestampMismatch] = prettyOfClass(
+    override def prettyCompanion: PrettyPrintingCompanion[PreviousTimestampMismatch] =
+      PreviousTimestampMismatch
+  }
+  object PreviousTimestampMismatch extends PrettyPrintingCompanion[PreviousTimestampMismatch] {
+    override protected val pretty: Pretty[PreviousTimestampMismatch] = prettyOfClass(
       param("received previous event timestamp", _.receivedPreviousTimestamp),
       param("expected previous event timestamp", _.expectedPreviousTimestamp),
     )
@@ -100,7 +124,11 @@ object SequencedEventValidationError {
       oldTimestamp: CantonTimestamp,
       oldPreviousTimestamp: Option[CantonTimestamp],
   ) extends SequencedEventValidationError[Nothing] {
-    override protected def pretty: Pretty[NonIncreasingTimestamp] = prettyOfClass(
+    override def prettyCompanion: PrettyPrintingCompanion[NonIncreasingTimestamp] =
+      NonIncreasingTimestamp
+  }
+  object NonIncreasingTimestamp extends PrettyPrintingCompanion[NonIncreasingTimestamp] {
+    override protected val pretty: Pretty[NonIncreasingTimestamp] = prettyOfClass(
       param("new timestamp", _.newTimestamp),
       param("new previous event timestamp", _.newPreviousTimestamp),
       param("old timestamp", _.oldTimestamp),
@@ -117,9 +145,11 @@ object SequencedEventValidationError {
         cause =
           "The sequencer responded with a different message for the same sequencing timestamp, which means the sequencer forked."
       )(SequencerSubscriptionError.ForkHappened)
-      with SequencedEventValidationError[Nothing]
-      with PrettyPrinting {
-    override protected def pretty: Pretty[ForkHappened] = prettyOfClass(
+      with SequencedEventValidationError[Nothing] {
+    override def prettyCompanion: PrettyPrintingCompanion[ForkHappened] = ForkHappened
+  }
+  object ForkHappened extends PrettyPrintingCompanion[ForkHappened] {
+    override protected val pretty: Pretty[ForkHappened] = prettyOfClass(
       param("sequencing timestamp", _.sequencingTimestamp),
       param("supplied event", _.suppliedEvent),
       paramIfDefined("expected event", _.expectedEvent),
@@ -130,7 +160,10 @@ object SequencedEventValidationError {
       usedTimestamp: CantonTimestamp,
       error: SignatureCheckError,
   ) extends SequencedEventValidationError[Nothing] {
-    override protected def pretty: Pretty[SignatureInvalid] = prettyOfClass(
+    override def prettyCompanion: PrettyPrintingCompanion[SignatureInvalid] = SignatureInvalid
+  }
+  object SignatureInvalid extends PrettyPrintingCompanion[SignatureInvalid] {
+    override protected val pretty: Pretty[SignatureInvalid] = prettyOfClass(
       unnamedParam(_.error),
       param("sequenced timestamp", _.sequencedTimestamp),
       param("used timestamp", _.usedTimestamp),
@@ -141,7 +174,11 @@ object SequencedEventValidationError {
       declaredTopologyTimestamp: CantonTimestamp,
       reason: SequencedEventValidator.TopologyTimestampVerificationError,
   ) extends SequencedEventValidationError[Nothing] {
-    override protected def pretty: Pretty[InvalidTopologyTimestamp] = prettyOfClass(
+    override def prettyCompanion: PrettyPrintingCompanion[InvalidTopologyTimestamp] =
+      InvalidTopologyTimestamp
+  }
+  object InvalidTopologyTimestamp extends PrettyPrintingCompanion[InvalidTopologyTimestamp] {
+    override protected val pretty: Pretty[InvalidTopologyTimestamp] = prettyOfClass(
       param("sequenced timestamp", _.sequencedTimestamp),
       param("declared topology timestamp", _.declaredTopologyTimestamp),
       param("reason", _.reason),
@@ -151,16 +188,24 @@ object SequencedEventValidationError {
       sequencedTimestamp: CantonTimestamp,
       declaredSigningKeyTimestamp: CantonTimestamp,
   ) extends SequencedEventValidationError[Nothing] {
-    override protected def pretty: Pretty[TimestampOfSigningKeyNotAllowed] = prettyOfClass(
+    override def prettyCompanion: PrettyPrintingCompanion[TimestampOfSigningKeyNotAllowed] =
+      TimestampOfSigningKeyNotAllowed
+  }
+  object TimestampOfSigningKeyNotAllowed
+      extends PrettyPrintingCompanion[TimestampOfSigningKeyNotAllowed] {
+    override protected val pretty: Pretty[TimestampOfSigningKeyNotAllowed] = prettyOfClass(
       param("sequenced timestamp", _.sequencedTimestamp),
-      param("decalred signing key timestamp", _.declaredSigningKeyTimestamp),
+      param("declared signing key timestamp", _.declaredSigningKeyTimestamp),
     )
   }
   final case class DecompressionFailed(
       sequencedTimestamp: CantonTimestamp,
       reason: String,
   ) extends SequencedEventValidationError[Nothing] {
-    override protected def pretty: Pretty[DecompressionFailed] = prettyOfClass(
+    override def prettyCompanion: PrettyPrintingCompanion[DecompressionFailed] = DecompressionFailed
+  }
+  object DecompressionFailed extends PrettyPrintingCompanion[DecompressionFailed] {
+    override protected val pretty: Pretty[DecompressionFailed] = prettyOfClass(
       param("sequenced timestamp", _.sequencedTimestamp),
       param("reason", _.reason.unquoted),
     )
@@ -411,7 +456,7 @@ object SequencedEventValidator extends HasLoggerName {
 
     if (topologyTimestamp > sequencingTimestamp) {
       EitherT.leftT[FutureUnlessShutdown, SyncCryptoApi](TopologyTimestampAfterSequencingTime)
-    } else if (topologyTimestamp == sequencingTimestamp) {
+    } else if (topologyTimestamp === sequencingTimestamp) {
       // If the signing timestamp is the same as the sequencing timestamp,
       // we don't need to check the tolerance because it is always non-negative.
       EitherT.right[TopologyTimestampVerificationError](snapshotF)
@@ -423,23 +468,40 @@ object SequencedEventValidator extends HasLoggerName {
   sealed trait TopologyTimestampVerificationError
       extends Product
       with Serializable
-      with PrettyPrinting
+      with PrettyPrintingFromCompanion
   case object TopologyTimestampAfterSequencingTime extends TopologyTimestampVerificationError {
-    override protected def pretty: Pretty[TopologyTimestampAfterSequencingTime] =
-      prettyOfObject[TopologyTimestampAfterSequencingTime]
+    override def prettyCompanion: PrettyPrintingCompanion[TopologyTimestampAfterSequencingTime] =
+      TopologyTimestampAfterSequencingTimePrettyPrintingCompanion
   }
   type TopologyTimestampAfterSequencingTime = TopologyTimestampAfterSequencingTime.type
 
+  private object TopologyTimestampAfterSequencingTimePrettyPrintingCompanion
+      extends PrettyPrintingCompanion[TopologyTimestampAfterSequencingTime] {
+    override protected val pretty: Pretty[TopologyTimestampAfterSequencingTime] =
+      prettyOfObject[TopologyTimestampAfterSequencingTime]
+  }
+
   final case class TopologyTimestampTooOld(tolerance: NonNegativeFiniteDuration)
       extends TopologyTimestampVerificationError {
-    override protected def pretty: Pretty[TopologyTimestampTooOld] = prettyOfClass(
+    override def prettyCompanion: PrettyPrintingCompanion[TopologyTimestampTooOld] =
+      TopologyTimestampTooOld
+  }
+
+  object TopologyTimestampTooOld extends PrettyPrintingCompanion[TopologyTimestampTooOld] {
+    override protected val pretty: Pretty[TopologyTimestampTooOld] = prettyOfClass(
       param("tolerance", _.tolerance)
     )
   }
 
   final case class NoDynamicSynchronizerParameters(error: String)
       extends TopologyTimestampVerificationError {
-    override protected def pretty: Pretty[NoDynamicSynchronizerParameters] = prettyOfClass(
+    override def prettyCompanion: PrettyPrintingCompanion[NoDynamicSynchronizerParameters] =
+      NoDynamicSynchronizerParameters
+  }
+
+  object NoDynamicSynchronizerParameters
+      extends PrettyPrintingCompanion[NoDynamicSynchronizerParameters] {
+    override protected val pretty: Pretty[NoDynamicSynchronizerParameters] = prettyOfClass(
       param("error", _.error.unquoted)
     )
   }
@@ -514,7 +576,7 @@ class SequencedEventValidatorImpl(
 
     def checkPreviousTimestamp: ValidationResult =
       Either.cond(
-        event.previousTimestamp == expectedPreviousTimestamp,
+        event.previousTimestamp === expectedPreviousTimestamp,
         (),
         PreviousTimestampMismatch(
           event.previousTimestamp,
@@ -591,7 +653,7 @@ class SequencedEventValidatorImpl(
           oldSequencedEvent: SequencedEvent[Batch[ClosedEnvelope]]
       ): Either[SequencedEventValidationError[Nothing], Unit] =
         Either.cond(
-          oldSequencedEvent == newSequencedEvent,
+          oldSequencedEvent === newSequencedEvent,
           (),
           ForkHappened(oldSequencedEvent.timestamp, newSequencedEvent, Some(oldSequencedEvent)),
         )
@@ -603,7 +665,7 @@ class SequencedEventValidatorImpl(
         case ignored: IgnoredSequencedEvent[Batch[ClosedEnvelope]] =>
           // If the event should be ignored, we nevertheless check the timestamp
           Either.cond(
-            ignored.timestamp == reconnectEvent.timestamp,
+            ignored.timestamp === reconnectEvent.timestamp,
             (),
             ForkHappened(
               ignored.timestamp,
@@ -629,7 +691,7 @@ class SequencedEventValidatorImpl(
   private def checkSynchronizerId(event: MaybeCompressedSerializedEvent): ValidationResult = {
     val receivedSynchronizerId = event.signedEvent.content.synchronizerId
     Either.cond(
-      receivedSynchronizerId == psid,
+      receivedSynchronizerId === psid,
       (),
       BadSynchronizerId(psid, receivedSynchronizerId),
     )
@@ -791,7 +853,7 @@ class SequencedEventValidatorImpl(
               // SequencerSubscriptions may stutter on reconnect, e.g., inside a resilient sequencer subscription
               val previousEventId = (previousEvent.previousTimestamp, previousEvent.timestamp)
               val currentEventId = (current.previousTimestamp, current.timestamp)
-              val stutter = previousEventId == currentEventId
+              val stutter = previousEventId === currentEventId
               if (stutter)
                 validateOnReconnect(Some(previousEvent), current, sequencerId).value
                   .map(_.traverse((_: ConnectionSerializedEvent) => None))

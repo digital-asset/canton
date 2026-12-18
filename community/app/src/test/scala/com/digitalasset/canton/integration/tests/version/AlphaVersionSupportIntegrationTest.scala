@@ -5,7 +5,7 @@ package com.digitalasset.canton.integration.tests.version
 
 import com.digitalasset.canton.console.CommandFailure
 import com.digitalasset.canton.integration.plugins.UseBftSequencer.MultiSynchronizer
-import com.digitalasset.canton.integration.plugins.{UseBftSequencer, UseH2, UsePostgres}
+import com.digitalasset.canton.integration.plugins.{UseBftSequencer, UseH2}
 import com.digitalasset.canton.integration.{
   CommunityIntegrationTest,
   EnvironmentDefinition,
@@ -22,7 +22,7 @@ import com.digitalasset.canton.version.ProtocolVersion.AlphaProtocolVersion
   *
   * This test only gets run if at least one alpha version exists
   */
-sealed trait AlphaVersionSupportIntegrationTest
+final class AlphaVersionSupportIntegrationTestH2
     extends CommunityIntegrationTest
     with SharedEnvironment
     with FlagCloseable
@@ -32,6 +32,14 @@ sealed trait AlphaVersionSupportIntegrationTest
 
   protected val sequencerGroups: MultiSynchronizer =
     DevOrAlphaSupportTestEnvironment.sequencerGroups
+
+  registerPlugin(new UseH2(loggerFactory))
+  registerPlugin(
+    new UseBftSequencer(
+      loggerFactory,
+      sequencerGroups = sequencerGroups,
+    )
+  )
 
   override lazy val environmentDefinition: EnvironmentDefinition =
     DevOrAlphaSupportTestEnvironment.createEnvironment(
@@ -83,24 +91,4 @@ sealed trait AlphaVersionSupportIntegrationTest
         participant2.health.ping(participant1.id)
     }
   }
-}
-
-final class AlphaVersionSupportIntegrationTestH2 extends AlphaVersionSupportIntegrationTest {
-  registerPlugin(new UseH2(loggerFactory))
-  registerPlugin(
-    new UseBftSequencer(
-      loggerFactory,
-      sequencerGroups = sequencerGroups,
-    )
-  )
-}
-
-final class AlphaVersionSupportIntegrationTestPostgres extends AlphaVersionSupportIntegrationTest {
-  registerPlugin(new UsePostgres(loggerFactory))
-  registerPlugin(
-    new UseBftSequencer(
-      loggerFactory,
-      sequencerGroups = sequencerGroups,
-    )
-  )
 }

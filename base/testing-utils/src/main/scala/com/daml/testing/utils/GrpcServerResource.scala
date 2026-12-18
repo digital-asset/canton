@@ -8,18 +8,21 @@ import io.grpc.*
 import java.net.SocketAddress
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 final class GrpcServerResource(
     services: () => Iterable[BindableService with AutoCloseable],
     port: Option[SocketAddress],
 ) extends ManagedResource[ServerWithChannelProvider] {
 
-  @volatile private var boundServices: Iterable[BindableService with AutoCloseable] = Nil
+  private val boundServices: AtomicReference[Iterable[BindableService with AutoCloseable]] =
+    new AtomicReference(Nil)
 
   override protected def construct(): ServerWithChannelProvider = {
-    boundServices = services()
+    val services_ = services()
+    boundServices.set(services_)
     ServerWithChannelProvider.fromServices(
-      boundServices,
+      services_,
       port,
       s"server_${UUID.randomUUID().toString}",
     )
@@ -27,8 +30,6 @@ final class GrpcServerResource(
 
   override protected def destruct(resource: ServerWithChannelProvider): Unit = {
     resource.server.shutdownNow().awaitTermination(5, TimeUnit.SECONDS)
-    boundServices.foreach(_.close())
-    boundServices = Nil
-    ()
+    boundServices.getAndSet(Nil).foreach(_.close())
   }
 }

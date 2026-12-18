@@ -44,7 +44,7 @@ object HttpServiceTestFixture {
     List("server.crt", "server.pem", "ca.crt", "client.crt", "client.pem").map { src =>
       PemFile(
         ExistingFile.tryCreate(
-          "base/daml-tls/src/test/resources/test-certificates/" + src
+          "base/security/src/test/resources/test-certificates/" + src
         )
       )
     }

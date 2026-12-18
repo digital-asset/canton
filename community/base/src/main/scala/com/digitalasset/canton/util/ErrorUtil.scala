@@ -98,6 +98,20 @@ object ErrorUtil {
   )(implicit loggingContext: ErrorLoggingContext): FutureUnlessShutdown[Nothing] =
     internalErrorAsyncShutdown(new IllegalStateException(message))
 
+  /** Returns the right value of `either` in a successful
+    * [[com.digitalasset.canton.lifecycle.FutureUnlessShutdown]]. On a left value, indicates an
+    * illegal state by logging an ERROR and returning an IllegalStateException with message
+    * `context: error` (the given context, followed by the left value) in a failed
+    * [[com.digitalasset.canton.lifecycle.FutureUnlessShutdown]].
+    */
+  def invalidStateOnLeftAsyncShutdown[E, A](either: Either[E, A])(context: => String)(implicit
+      loggingContext: ErrorLoggingContext
+  ): FutureUnlessShutdown[A] =
+    either.fold(
+      err => invalidStateAsyncShutdown(s"$context: $err"),
+      FutureUnlessShutdown.pure,
+    )
+
   /** Log a throwable at ERROR level with proper formatting.
     * @return
     *   The throwable in a failed future.

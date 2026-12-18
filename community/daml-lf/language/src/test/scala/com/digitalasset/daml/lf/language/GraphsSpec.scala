@@ -7,8 +7,10 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.prop.TableDrivenPropertyChecks
 import org.scalatest.wordspec.AnyWordSpec
 
+import scala.annotation.nowarn
 import scala.collection.immutable.HashMap
 
+@nowarn("msg=match may not be exhaustive")
 class GraphsSpec extends AnyWordSpec with Matchers with TableDrivenPropertyChecks {
 
   import Graphs.*

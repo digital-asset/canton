@@ -8,6 +8,7 @@ import cats.data.EitherT
 import cats.syntax.alternative.*
 import cats.syntax.bifunctor.*
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.option.*
 import cats.syntax.traverse.*
 import com.daml.metrics.CacheMetrics
@@ -129,7 +130,7 @@ class DbSequencerStore(
     private val all = Seq[EventTypeDiscriminator](Deliver, Error, Receipt)
 
     def fromChar(value: Char): Either[String, EventTypeDiscriminator] =
-      all.find(_.value == value).toRight(s"Event type discriminator for value [$value] not found")
+      all.find(_.value === value).toRight(s"Event type discriminator for value [$value] not found")
   }
 
   private implicit val setEventTypeDiscriminatorParameter: SetParameter[EventTypeDiscriminator] =
@@ -646,7 +647,7 @@ class DbSequencerStore(
       _ <- EitherT.right(storage.update(updateAction(), functionFullName))
       updatedWatermarkO <- EitherT.right(fetchWatermark(instanceIndex))
     } yield {
-      if (updatedWatermarkO.forall(w => w.online || w.timestamp != ts)) {
+      if (updatedWatermarkO.forall(w => w.online || w.timestamp =!= ts)) {
         logger.debug(
           s"Watermark was not reset to $ts as it is already set to an earlier date, kept $updatedWatermarkO"
         )
@@ -696,7 +697,7 @@ class DbSequencerStore(
       // which drastically limits the possibility of observing this mis-configuration scenario.
       _ <- EitherTUtil
         .condUnitET[FutureUnlessShutdown](
-          updatedWatermark.timestamp == ts,
+          updatedWatermark.timestamp === ts,
           WatermarkUnexpectedlyChanged(s"We wrote $ts but read back ${updatedWatermark.timestamp}"),
         )
         .leftWiden[SaveWatermarkError]
@@ -962,10 +963,14 @@ class DbSequencerStore(
     // fromTimestampO is an exclusive lower bound if set
     // to make inclusive we add a microsecond (the smallest unit)
     // this comparison can then be used for the absolute lower bound if unset
-    val fromTimestampInclusive =
-      fromTimestampExclusiveO
-        .map(_.immediateSuccessor)
-        .getOrElse(CantonTimestamp.MinValue) max memberRegisteredFrom.immediateSuccessor
+    val fromTimestampInclusiveE: Either[String, CantonTimestamp] =
+      for {
+        fromTimestampO <- fromTimestampExclusiveO.map(_.safeImmediateSuccessor) match {
+          case None => Right(Option.empty[CantonTimestamp])
+          case Some(successor) => successor.map(Some(_))
+        }
+        afterRegistration <- memberRegisteredFrom.safeImmediateSuccessor
+      } yield fromTimestampO.getOrElse(CantonTimestamp.MinValue) max afterRegistration
 
     def getResultFixedRecipients(
         topologyClientMemberId: SequencerMemberId
@@ -1007,6 +1012,7 @@ class DbSequencerStore(
     }
 
     def queryEventsViaRecipientsTable(
+        fromTimestampInclusive: CantonTimestamp,
         safeWatermarkO: Option[CantonTimestamp],
         topologyClientMemberId: SequencerMemberId,
     ) = {
@@ -1102,6 +1108,9 @@ class DbSequencerStore(
     }
 
     for {
+      fromTimestampInclusive <- ErrorUtil.invalidStateOnLeftAsyncShutdown(fromTimestampInclusiveE)(
+        "Cannot determine the timestamp to read from"
+      )
       topologyClientMemberId <- lookupMember(sequencerMember).map(
         _.map(_.memberId).getOrElse(
           ErrorUtil.invalidState(
@@ -1111,7 +1120,11 @@ class DbSequencerStore(
       )
       query = for {
         safeWatermark <- safeWaterMarkDBIO
-        events <- queryEventsViaRecipientsTable(safeWatermark, topologyClientMemberId)
+        events <- queryEventsViaRecipientsTable(
+          fromTimestampInclusive,
+          safeWatermark,
+          topologyClientMemberId,
+        )
       } yield {
         (events, safeWatermark)
       }
@@ -1600,6 +1613,29 @@ class DbSequencerStore(
             now,
             acknowledgements.get(registeredMember.memberId),
           )
+        }.toSet,
+      )
+    }
+
+  override def statusOfMembers(now: CantonTimestamp, members: Set[Member])(implicit
+      traceContext: TraceContext
+  ): FutureUnlessShutdown[SequencerPruningStatus] =
+    (NonEmpty.from(members.toSeq) match {
+      case None => FutureUnlessShutdown.pure(Seq.empty[(Member, RegisteredMember)])
+      case Some(nonEmptyMembers) =>
+        storage.query(
+          (sql"""select member, id, registered_ts, status from sequencer_members
+                 where (registered_ts <= $now or onboarded_ts <= $now) and """ ++
+            DbStorage.toInClause("member", nonEmptyMembers))
+            .as[(Member, RegisteredMember)],
+          functionFullName,
+        )
+    }).map { found =>
+      SequencerPruningStatus(
+        lowerBound = CantonTimestamp.Epoch,
+        now = now,
+        members = found.view.map { case (member, registeredMember) =>
+          memberStatusAt(member, registeredMember, now, lastAcknowledged = None)
         }.toSet,
       )
     }

@@ -1,0 +1,27 @@
+# Excluding migrations created before introduction of Sqlfluff
+V1_1__initial.sql
+V2__lapi_3.0.sql
+V3_0__topology_cache_add_index.sql
+V4_0__commitment_pruning_add_index.sql
+V4_1__changes_for_3_4_12.sql
+V4_2__traffic_cost_on_lapi.sql
+V4_3__traffic_cost_on_lapi_updates.sql
+V5_0__changes_for_3_5.sql
+V5_2__dabft_partitioning.sql
+V5_3__tea_initial.sql
+V5_4__cantonbft_p2p_endpoint_sequencer_id.sql
+V5_5__seq_block_height_latest_event_ts_height_index.sql
+V5_6__tea_repurpose_event_type.sql
+V6_1__drop_reassignment_contracts.sql
+V6_2__acs_commitments_on_lapi.sql
+V6_3__lookup_by_hash.sql
+V6_4__rationalize_party_entries.sql
+V6_5__generic_topology_events_in_indexer.sql
+V6_6__tea_pruning_index.sql
+V6_7__add_party_to_p2p.sql
+V6_8__acs_commitment_redesign.sql
+V6_9__topology_store_improvements.sql
+V7_0__changes_for_3_7.sql
+V7_1__traffic_enforcement_correlations.sql
+V7_2__string_interning_index.sql
+V8_0__changes_for_3_8.sql

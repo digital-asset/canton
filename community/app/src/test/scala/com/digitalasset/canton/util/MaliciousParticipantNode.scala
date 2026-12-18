@@ -143,6 +143,46 @@ class MaliciousParticipantNode(
     } yield sendResult
   }
 
+  /** Submit confirmation results in a single batch, impersonating a mediator. */
+  def submitConfirmationResults(
+      results: Seq[(ConfirmationResultMessage, Recipients)],
+      cryptoSnapshot: SynchronizerSnapshotSyncCryptoApi = defaultCryptoSnapshot(),
+      protocolVersion: ProtocolVersion = defaultProtocolVersion,
+  )(implicit
+      traceContext: TraceContext
+  ): EitherT[FutureUnlessShutdown, String, SendResult.Success] = {
+    logger.info(
+      s"Malicious participant $participantId submitting confirmation results ${results.map(_._1)}"
+    )
+
+    val now = sequencerClient().clock.now
+    val maxSequencingTime = sequencerClient().generateMaxSequencingTime(now)
+
+    for {
+      signedResults <- MonadUtil.sequentialTraverse(results) { case (result, recipients) =>
+        SignedProtocolMessage
+          .signAndCreate(
+            result,
+            cryptoSnapshot,
+            Some(
+              SigningTimestampOverrides(
+                approximateTimestamp = now,
+                validityPeriodEnd = Some(maxSequencingTime),
+              )
+            ),
+            protocolVersion,
+          )
+          .bimap(_.toString, _ -> recipients)
+      }
+      sendResult <- sendRequestBatchToSequencer(
+        Batch.of[ProtocolMessage](protocolVersion, signedResults*),
+        Some(cryptoSnapshot),
+        approximateTimestampForSigning = now,
+        maxSequencingTime = maxSequencingTime,
+      )
+    } yield sendResult
+  }
+
   def submitUnassignmentRequest(
       fullTree: FullUnassignmentTree,
       mediator: MediatorGroupRecipient = defaultMediatorGroup,
@@ -223,7 +263,7 @@ class MaliciousParticipantNode(
         rootHashMessage =
           RootHashMessage(
             rootHash,
-            fullTree.psid,
+            cryptoSnapshot.psid,
             ViewType.UnassignmentViewType,
             cryptoSnapshot.ipsSnapshot.timestamp,
             EmptyRootHashMessagePayload,
@@ -267,7 +307,7 @@ class MaliciousParticipantNode(
       s"Malicious participant $participantId submitting assignment request for $reassignmentId"
     )
     val sourceSynchronizer = reassignmentData.sourcePsid
-    val targetSynchronizer = reassignmentData.targetPsid
+    val targetPsid = Target(reassignmentData.targetPsid.unwrap.parseAsPhysical().value)
 
     val stakeholders = reassignmentData.contractsBatch.stakeholders
 
@@ -289,7 +329,7 @@ class MaliciousParticipantNode(
       UserId.assertFromString(LedgerApiCommands.defaultUserId),
       None,
       maxSequencingTime = Option.when(
-        targetSynchronizer.unwrap.protocolVersion >= ProtocolVersion.v38
+        targetPsid.unwrap.protocolVersion >= ProtocolVersion.v38
       )(maxSequencingTime),
     )
 
@@ -297,7 +337,7 @@ class MaliciousParticipantNode(
       .create(pureCrypto)(
         commonDataSalt,
         sourceSynchronizer,
-        targetSynchronizer,
+        targetPsid,
         mediator,
         stakeholders,
         assignmentUuid,
@@ -342,9 +382,8 @@ class MaliciousParticipantNode(
             ),
           )
           .leftMap(_.toString)
-        mediatorMessage = fullTree.mediatorMessage(
-          submittingParticipantSignature,
-          targetProtocolVersion,
+        mediatorMessage <- EitherT.fromEither[FutureUnlessShutdown](
+          fullTree.mediatorMessage(submittingParticipantSignature)
         )
         recipientsSet <- EitherT
           .right[String](
@@ -382,7 +421,7 @@ class MaliciousParticipantNode(
         rootHashMessage =
           RootHashMessage(
             rootHash,
-            targetSynchronizer.unwrap,
+            targetPsid.unwrap,
             ViewType.AssignmentViewType,
             cryptoSnapshot.ipsSnapshot.timestamp,
             EmptyRootHashMessagePayload,

@@ -31,8 +31,9 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   CommitCertificate,
   OrderedBlock,
 }
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.topology.Membership
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.topology.MembershipForTesting
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.ConsensusSegment.ConsensusMessage.*
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.FairBoundedQueue.BudgetProvider
 import com.digitalasset.canton.time.SimClock
 import com.digitalasset.canton.version.ProtocolVersion
 import com.digitalasset.nonempty.NonEmpty
@@ -122,6 +123,7 @@ class OriginalLeaderSegmentStateTest extends AsyncWordSpec with BftSequencerBase
             abort = fail(_),
             metrics,
             loggerFactory,
+            BudgetProvider(config.consensusQueueMaxTotalItemSizePerNodeQuota),
           )
         val leaderSegmentState =
           new OriginalLeaderSegmentState(
@@ -179,6 +181,7 @@ class OriginalLeaderSegmentStateTest extends AsyncWordSpec with BftSequencerBase
             abort = fail(_),
             metrics,
             loggerFactory,
+            BudgetProvider(config.consensusQueueMaxTotalItemSizePerNodeQuota),
           )
         val leaderSegmentState =
           new OriginalLeaderSegmentState(
@@ -195,9 +198,13 @@ class OriginalLeaderSegmentStateTest extends AsyncWordSpec with BftSequencerBase
         leaderSegmentState.nextBlockToPropose shouldBe 6L
       }
 
-      "some blocks completed via CommitCertificate with view > 0" in {
+      "some blocks are already completed via CommitCertificate with view > 0" in {
         val completedBlocks =
-          Seq(BlockNumber.First, BlockNumber(2L)).map(blockNumber =>
+          Seq(BlockNumber.First, BlockNumber(2L)).map { blockNumber =>
+            val viewNumber =
+              if (blockNumber == BlockNumber.First) ViewNumber.First
+              else ViewNumber(ViewNumber.First + 1)
+
             Block(
               EpochNumber.First,
               BlockNumber(blockNumber),
@@ -205,18 +212,17 @@ class OriginalLeaderSegmentStateTest extends AsyncWordSpec with BftSequencerBase
                 PrePrepare
                   .create(
                     BlockMetadata(EpochNumber.First, blockNumber),
-                    viewNumber =
-                      if (blockNumber == BlockNumber.First) ViewNumber.First
-                      else ViewNumber(ViewNumber.First + 1),
+                    // PrePrepare.view = 0 for all blocks, and Commits.view will vary below
+                    ViewNumber.First,
                     OrderingBlock.empty,
                     CanonicalCommitSet(Set.empty),
                     otherIds.head,
                   )
                   .fakeSign,
-                commits(blockNumber),
+                commits(blockNumber, viewNumber),
               ),
             )
-          )
+          }
         val segmentState =
           new SegmentState(
             segment = Segment(
@@ -230,6 +236,7 @@ class OriginalLeaderSegmentStateTest extends AsyncWordSpec with BftSequencerBase
             abort = fail(_),
             metrics,
             loggerFactory,
+            BudgetProvider(config.consensusQueueMaxTotalItemSizePerNodeQuota),
           )
         val leaderSegmentState =
           new OriginalLeaderSegmentState(
@@ -245,6 +252,7 @@ class OriginalLeaderSegmentStateTest extends AsyncWordSpec with BftSequencerBase
         leaderSegmentState.nextBlockToPropose shouldBe 4L
         // at least one completed block in view > 0 indicates that there was a view change,
         // and thus no more proposals should be created for the local segment in this epoch.
+        leaderSegmentState.observedOrderedBlockWithNonZeroView shouldBe true
         leaderSegmentState.canReceiveProposals shouldBe false
       }
     }
@@ -260,6 +268,7 @@ class OriginalLeaderSegmentStateTest extends AsyncWordSpec with BftSequencerBase
           abort = fail(_),
           metrics,
           loggerFactory,
+          BudgetProvider(config.consensusQueueMaxTotalItemSizePerNodeQuota),
         )
       val leaderSegmentState =
         new OriginalLeaderSegmentState(
@@ -280,7 +289,7 @@ class OriginalLeaderSegmentStateTest extends AsyncWordSpec with BftSequencerBase
     }
 
     "tell when this node is blocking progress" in {
-      val membership = Membership.forTesting(myId, otherIds)
+      val membership = MembershipForTesting(myId, otherIds)
       val epoch = Epoch(
         EpochInfo.forTesting(
           number = EpochNumber.First,
@@ -303,6 +312,7 @@ class OriginalLeaderSegmentStateTest extends AsyncWordSpec with BftSequencerBase
           abort = fail(_),
           metrics,
           loggerFactory,
+          BudgetProvider(config.consensusQueueMaxTotalItemSizePerNodeQuota),
         )
       val leaderSegmentState =
         new OriginalLeaderSegmentState(
@@ -403,6 +413,7 @@ class OriginalLeaderSegmentStateTest extends AsyncWordSpec with BftSequencerBase
       abort = fail(_),
       metrics,
       loggerFactory,
+      BudgetProvider(config.consensusQueueMaxTotalItemSizePerNodeQuota),
     )
 
   private def completeBlock(segmentState: SegmentState, blockNumber: BlockNumber): Unit = {
@@ -459,7 +470,7 @@ object OriginalLeaderSegmentStateTest {
     BftNodeId(s"node$index")
   }.toSet
   private def currentMembership(implicit pv: ProtocolVersion) =
-    Membership.forTesting(myId, otherIds)
+    MembershipForTesting(myId, otherIds)
   private def epoch(implicit pv: ProtocolVersion) =
     Epoch(
       EpochInfo.forTesting(EpochNumber.First, startBlockNumber = BlockNumber.First, 7),
@@ -468,13 +479,14 @@ object OriginalLeaderSegmentStateTest {
     )
 
   private def commits(
-      blockNumber: BlockNumber
+      blockNumber: BlockNumber,
+      viewNumber: ViewNumber = ViewNumber.First,
   )(implicit synchronizerProtocolVersion: ProtocolVersion) = (otherIds + myId)
     .map { node =>
       Commit
         .create(
           BlockMetadata.mk(EpochNumber.First, blockNumber),
-          ViewNumber.First,
+          viewNumber,
           Hash.digest(HashPurpose.BftOrderingPbftBlock, ByteString.EMPTY, HashAlgorithm.Sha256),
           CantonTimestamp.Epoch,
           from = node,

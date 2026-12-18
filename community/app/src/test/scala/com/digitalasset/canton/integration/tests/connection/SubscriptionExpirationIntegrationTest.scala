@@ -20,6 +20,8 @@ import com.digitalasset.canton.sequencing.client.pool.{
 import monocle.macros.syntax.lens.*
 import org.slf4j.event.Level.INFO
 
+import scala.concurrent.duration.*
+
 sealed trait SubscriptionExpirationIntegrationTest
     extends CommunityIntegrationTest
     with SharedEnvironment {
@@ -65,7 +67,7 @@ sealed trait SubscriptionExpirationIntegrationTest
             (SuppressionRule.forLogger[GrpcInternalSequencerConnection] ||
               SuppressionRule.forLogger[SequencerSubscriptionWrapperImpl])
         )(
-          eventually() {
+          eventually(timeUntilSuccess = 90.seconds) {
             Threading.sleep(500)
 
             // There should be at least 2 subscription restarts (for the participant and the mediator)

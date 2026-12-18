@@ -6,6 +6,7 @@ package com.digitalasset.canton.participant.store.memory
 import cats.data.{EitherT, OptionT}
 import cats.syntax.alternative.*
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.option.*
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.discard.Implicits.DiscardOps
@@ -43,6 +44,20 @@ class InMemoryInFlightSubmissionStore(override protected val loggerFactory: Name
       : concurrent.Map[ChangeIdHash, InFlightSubmission[SubmissionSequencingInfo]] =
     new TrieMap[ChangeIdHash, InFlightSubmission[SubmissionSequencingInfo]]
 
+  override def lookupSequencedTrackingData(
+      synchronizerId: SynchronizerId,
+      sequencingTime: CantonTimestamp,
+  )(implicit
+      traceContext: TraceContext
+  ): FutureUnlessShutdown[Option[SubmissionTrackingData]] =
+    FutureUnlessShutdown.pure(
+      inFlights.valuesIterator
+        .filter(_.submissionSynchronizerId === synchronizerId)
+        .flatMap(_.sequencingInfo.asSequenced)
+        .find(_.sequencingTime === sequencingTime)
+        .flatMap(_.trackingDataO)
+    )
+
   override def lookup(changeIdHash: ChangeIdHash)(implicit
       traceContext: TraceContext
   ): OptionT[FutureUnlessShutdown, InFlightSubmission[SubmissionSequencingInfo]] =
@@ -53,7 +68,7 @@ class InMemoryInFlightSubmissionStore(override protected val loggerFactory: Name
   )(implicit traceContext: TraceContext): FutureUnlessShutdown[Option[CantonTimestamp]] =
     FutureUnlessShutdown.pure {
       inFlights.valuesIterator.foldLeft(Option.empty[CantonTimestamp]) { (previousO, entry) =>
-        if (entry.submissionSynchronizerId == synchronizerId) {
+        if (entry.submissionSynchronizerId === synchronizerId) {
           val next = previousO.fold(entry.associatedTimestamp) { previous =>
             Ordering[CantonTimestamp].min(previous, entry.associatedTimestamp)
           }
@@ -68,7 +83,7 @@ class InMemoryInFlightSubmissionStore(override protected val loggerFactory: Name
     inFlights
       .putIfAbsent(submission.changeIdHash, submission)
       .fold(Either.unit[InFlightSubmission[SubmissionSequencingInfo]]) { old =>
-        Either.cond(old == submission, (), old)
+        Either.cond(old === submission, (), old)
       }
       .toEitherT[FutureUnlessShutdown]
 
@@ -78,8 +93,8 @@ class InMemoryInFlightSubmissionStore(override protected val loggerFactory: Name
   )(implicit traceContext: TraceContext): FutureUnlessShutdown[Unit] = {
     inFlights.mapValuesInPlace { (_, info) =>
       if (
-        !info.isSequenced && info.submissionSynchronizerId == submission.submissionSynchronizerId
-        && info.changeIdHash == submission.changeIdHash && info.rootHashO.isEmpty
+        !info.isSequenced && info.submissionSynchronizerId === submission.submissionSynchronizerId
+        && info.changeIdHash === submission.changeIdHash && info.rootHashO.isEmpty
       ) {
         info.copy(rootHashO = Some(rootHash))
       } else info
@@ -89,12 +104,14 @@ class InMemoryInFlightSubmissionStore(override protected val loggerFactory: Name
 
   override def observeSequencing(
       synchronizerId: SynchronizerId,
-      submissions: Map[MessageId, SequencedSubmission],
+      submissions: Map[MessageId, CantonTimestamp],
   )(implicit traceContext: TraceContext): FutureUnlessShutdown[Unit] = {
     inFlights.mapValuesInPlace { (_, info) =>
-      if (!info.isSequenced && info.submissionSynchronizerId == synchronizerId) {
-        submissions.get(info.messageId).fold(info) { sequencedInfo =>
-          info.copy(sequencingInfo = sequencedInfo)
+      if (!info.isSequenced && info.submissionSynchronizerId === synchronizerId) {
+        submissions.get(info.messageId).fold(info) { sequencingTime =>
+          info.copy(sequencingInfo =
+            SequencedSubmission(sequencingTime, info.sequencingInfo.trackingDataO)
+          )
         }
       } else info
     }
@@ -103,17 +120,19 @@ class InMemoryInFlightSubmissionStore(override protected val loggerFactory: Name
 
   override def observeSequencedRootHash(
       rootHash: RootHash,
-      submission: SequencedSubmission,
+      sequencingTime: CantonTimestamp,
   )(implicit
       traceContext: TraceContext
   ): FutureUnlessShutdown[Unit] = {
     inFlights.mapValuesInPlace { (_, info) =>
       val shouldUpdate = info.rootHashO.contains(rootHash) && (info.sequencingInfo match {
         case UnsequencedSubmission(_, _) => true
-        case SequencedSubmission(ts) => submission.sequencingTime < ts
+        case SequencedSubmission(ts, _) => sequencingTime < ts
       })
       if (shouldUpdate) {
-        info.copy(sequencingInfo = submission)
+        info.copy(sequencingInfo =
+          SequencedSubmission(sequencingTime, info.sequencingInfo.trackingDataO)
+        )
       } else info
     }
     FutureUnlessShutdown.unit
@@ -124,10 +143,14 @@ class InMemoryInFlightSubmissionStore(override protected val loggerFactory: Name
   )(implicit traceContext: TraceContext): FutureUnlessShutdown[Unit] =
     FutureUnlessShutdown.pure {
       val (byId, bySequencingInfo) = submissions.toList.map(_.toEither).separate
+      val bySequencingTime = bySequencingInfo.map {
+        case InFlightBySequencingInfo(synchronizerId, sequenced) =>
+          (synchronizerId, sequenced.sequencingTime)
+      }.toSet
       inFlights.filterInPlace { case (_, inFlightSubmission) =>
         !(inFlightSubmission.sequencingInfo.asSequenced.exists { sequenced =>
-          bySequencingInfo.contains(
-            InFlightBySequencingInfo(inFlightSubmission.submissionSynchronizerId, sequenced)
+          bySequencingTime.contains(
+            (inFlightSubmission.submissionSynchronizerId, sequenced.sequencingTime)
           )
         } || byId.contains(inFlightSubmission.referenceByMessageId))
       }
@@ -144,7 +167,7 @@ class InMemoryInFlightSubmissionStore(override protected val loggerFactory: Name
         submission.sequencingInfo.asUnsequenced match {
           case Some(unsequenced) =>
             if (
-              submission.submissionSynchronizerId != submissionSynchronizerId || submission.messageId != messageId
+              submission.submissionSynchronizerId =!= submissionSynchronizerId || submission.messageId =!= messageId
             )
               submission
             else if (unsequenced.timeout < newSequencingInfo.timeout) {
@@ -175,7 +198,7 @@ class InMemoryInFlightSubmissionStore(override protected val loggerFactory: Name
     FutureUnlessShutdown.pure {
       val unsequenced = Seq.newBuilder[InFlightSubmission[UnsequencedSubmission]]
       inFlights.values.foreach { submission =>
-        if (submission.submissionSynchronizerId == synchronizerId) {
+        if (submission.submissionSynchronizerId === synchronizerId) {
           submission
             .traverseSequencingInfo(_.asUnsequenced.filter(_.timeout <= observedSequencingTime))
             .foreach { unsequencedSubmission =>
@@ -195,7 +218,7 @@ class InMemoryInFlightSubmissionStore(override protected val loggerFactory: Name
     FutureUnlessShutdown.pure {
       val sequenced = Seq.newBuilder[InFlightSubmission[SequencedSubmission]]
       inFlights.values.foreach { submission =>
-        if (submission.submissionSynchronizerId == synchronizerId) {
+        if (submission.submissionSynchronizerId === synchronizerId) {
           submission
             .traverseSequencingInfo(
               _.asSequenced.filter(_.sequencingTime <= sequencingTimeInclusive)
@@ -214,7 +237,7 @@ class InMemoryInFlightSubmissionStore(override protected val loggerFactory: Name
     FutureUnlessShutdown.pure {
       inFlights.collectFirst {
         case (_changeIdHash, inFlight)
-            if inFlight.submissionSynchronizerId == synchronizerId && inFlight.messageId == messageId =>
+            if inFlight.submissionSynchronizerId === synchronizerId && inFlight.messageId === messageId =>
           inFlight
       }
     }

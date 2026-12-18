@@ -5,7 +5,6 @@ package com.digitalasset.canton.admin.api.client.data
 
 import cats.syntax.either.*
 import cats.syntax.foldable.*
-import cats.{Id, Monad}
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, PositiveDouble, PositiveInt}
 import com.digitalasset.canton.console.ConsoleEnvironment
 import com.digitalasset.canton.crypto.ValidatedPemCertificate
@@ -15,6 +14,7 @@ import com.digitalasset.canton.logging.pretty.{
   PrettyPrintingFromCompanion,
 }
 import com.digitalasset.canton.sequencing.{
+  PenaltyValues as PenaltyValuesInternal,
   SequencerConnectionPenaltyConfig as SequencerConnectionPenaltyConfigInternal,
   SequencerConnectionPoolDelays as SequencerConnectionPoolDelaysInternal,
   SequencerConnectionValidation as SequencerConnectionValidationInternal,
@@ -22,10 +22,13 @@ import com.digitalasset.canton.sequencing.{
   SubmissionRequestAmplification as SubmissionRequestAmplificationInternal,
   SubscriptionLivenessLimits as SubscriptionLivenessLimitsInternal,
 }
+import com.digitalasset.canton.topology.SequencerId
 import com.digitalasset.canton.{SequencerAlias, config}
 import com.digitalasset.nonempty.NonEmpty
 import io.scalaland.chimney.Transformer
 import io.scalaland.chimney.dsl.*
+import shapeless.ops.coproduct.Inject
+import shapeless.{:+:, CNil, Coproduct, Poly1}
 
 import java.net.URI
 
@@ -57,16 +60,48 @@ final case class SequencerConnections(
   def modify(
       sequencerAlias: SequencerAlias,
       m: SequencerConnection => SequencerConnection,
-  ): SequencerConnections = modifyM[Id](sequencerAlias, m)
+  ): Either[String, SequencerConnections] = modifyE(sequencerAlias, c => Right(m(c)))
 
-  private def modifyM[M[_]](
+  def modify(
+      sequencerId: SequencerId,
+      m: SequencerConnection => SequencerConnection,
+  ): Either[String, SequencerConnections] =
+    aliasForSequencerId(sequencerId).flatMap(modify(_, m))
+
+  /** Modifies the sequencer connection selected by either [[SequencerAlias]] or
+    * [[com.digitalasset.canton.topology.SequencerId]].
+    */
+  def modifySelected[S](
+      sequencerSelector: S,
+      m: SequencerConnection => SequencerConnection,
+  )(implicit
+      inj: Inject[SequencerConnections.SequencerSelector, S]
+  ): Either[String, SequencerConnections] =
+    Coproduct[SequencerConnections.SequencerSelector](sequencerSelector)
+      .fold(SequencerConnections.modifySelectedConnection)
+      .apply(this, m)
+
+  private def aliasForSequencerId(sequencerId: SequencerId): Either[String, SequencerAlias] =
+    aliasToConnection.collect {
+      case (alias, connection) if connection.sequencerId.contains(sequencerId) => alias
+    } match {
+      case Seq(alias) => Right(alias)
+      case Seq() => Left(s"Sequencer id $sequencerId not found in the sequencer connections")
+      case aliases =>
+        Left(
+          s"Multiple sequencer connections found with sequencer id $sequencerId: ${aliases.mkString(", ")}"
+        )
+    }
+
+  private def modifyE(
       sequencerAlias: SequencerAlias,
-      m: SequencerConnection => M[SequencerConnection],
-  )(implicit M: Monad[M]): M[SequencerConnections] =
+      modify: SequencerConnection => Either[String, SequencerConnection],
+  ): Either[String, SequencerConnections] =
     aliasToConnection
       .get(sequencerAlias)
-      .map { connection =>
-        M.map(m(connection)) { newSequencerConnection =>
+      .toRight(s"Sequencer alias $sequencerAlias not found in the sequencer connections")
+      .flatMap { connection =>
+        modify(connection).map { newSequencerConnection =>
           this.copy(
             aliasToConnection.updated(
               sequencerAlias,
@@ -75,7 +110,6 @@ final case class SequencerConnections(
           )
         }
       }
-      .getOrElse(M.pure(this))
 
   def addEndpoints(
       sequencerAlias: SequencerAlias,
@@ -83,7 +117,7 @@ final case class SequencerConnections(
       additionalConnections: URI*
   ): Either[String, SequencerConnections] =
     (Seq(connection) ++ additionalConnections).foldLeftM(this) { case (acc, elem) =>
-      acc.modifyM(sequencerAlias, c => c.addEndpoints(elem))
+      acc.modifyE(sequencerAlias, c => c.addEndpoints(elem))
     }
 
   def addEndpoints(
@@ -92,13 +126,13 @@ final case class SequencerConnections(
       additionalConnections: SequencerConnection*
   ): Either[String, SequencerConnections] =
     (Seq(connection) ++ additionalConnections).foldLeftM(this) { case (acc, elem) =>
-      acc.modifyM(sequencerAlias, c => c.addEndpoints(elem))
+      acc.modifyE(sequencerAlias, c => c.addEndpoints(elem))
     }
 
   def withCertificates(
       sequencerAlias: SequencerAlias,
       certificates: ValidatedPemCertificate,
-  ): SequencerConnections =
+  ): Either[String, SequencerConnections] =
     modify(sequencerAlias, _.withCertificates(certificates))
 
   def withSubmissionRequestAmplification(
@@ -141,6 +175,28 @@ final case class SequencerConnections(
 }
 
 object SequencerConnections extends PrettyPrintingCompanion[SequencerConnections] {
+
+  /** Union type of SequencerAlias and SequencerId used to select a sequencer connection.
+    *
+    * Allows a client to pass either of the above types to select the sequencer connection while
+    * preserving type safety and exhaustiveness check.
+    */
+  type SequencerSelector = SequencerAlias :+: SequencerId :+: CNil
+
+  private type SelectedConnectionModifier =
+    (
+        SequencerConnections,
+        SequencerConnection => SequencerConnection,
+    ) => Either[String, SequencerConnections]
+
+  private object modifySelectedConnection extends Poly1 {
+    implicit def caseSequencerAlias: Case.Aux[SequencerAlias, SelectedConnectionModifier] =
+      at[SequencerAlias](sequencerAlias => _.modify(sequencerAlias, _))
+
+    implicit def caseSequencerId: Case.Aux[SequencerId, SelectedConnectionModifier] =
+      at[SequencerId](sequencerId => _.modify(sequencerId, _))
+  }
+
   override protected val pretty: Pretty[SequencerConnections] =
     prettyOfClass(
       param("connections", _.aliasToConnection.forgetNE),
@@ -439,12 +495,15 @@ object SubscriptionLivenessLimits extends PrettyPrintingCompanion[SubscriptionLi
   * @param zeroThreshold
   *   Decayed penalties below this value are reset to 0 so that a sequencer whose penalty has been
   *   increased can start over after a bounded number of decays.
+  * @param penaltyValues
+  *   The penalty values applied to a sequencer for each kind of adverse event.
   */
 final case class SequencerConnectionPenaltyConfig(
     enabled: Boolean,
     decayInterval: config.PositiveFiniteDuration,
     halfLife: config.PositiveFiniteDuration,
     zeroThreshold: PositiveDouble,
+    penaltyValues: PenaltyValues,
 ) extends PrettyPrintingFromCompanion {
   override def prettyCompanion: PrettyPrintingCompanion[SequencerConnectionPenaltyConfig] =
     SequencerConnectionPenaltyConfig
@@ -460,6 +519,9 @@ final case class SequencerConnectionPenaltyConfig(
   def withZeroThreshold(zeroThreshold: PositiveDouble): SequencerConnectionPenaltyConfig =
     copy(zeroThreshold = zeroThreshold)
 
+  def withPenaltyValues(penaltyValues: PenaltyValues): SequencerConnectionPenaltyConfig =
+    copy(penaltyValues = penaltyValues)
+
   private[canton] def toInternal: SequencerConnectionPenaltyConfigInternal =
     this.transformInto[SequencerConnectionPenaltyConfigInternal]
 }
@@ -471,6 +533,7 @@ object SequencerConnectionPenaltyConfig
     param("decayInterval", _.decayInterval),
     param("halfLife", _.halfLife),
     param("zeroThreshold", _.zeroThreshold),
+    param("penaltyValues", _.penaltyValues),
   )
 
   val default: SequencerConnectionPenaltyConfig =
@@ -482,4 +545,52 @@ object SequencerConnectionPenaltyConfig
       internal: SequencerConnectionPenaltyConfigInternal
   ): SequencerConnectionPenaltyConfig =
     internal.transformInto[SequencerConnectionPenaltyConfig]
+}
+
+/** Penalty values applied to a sequencer for each kind of adverse event. A higher value makes the
+  * sequencer less preferred for longer. All values must be positive.
+  *
+  * @param sequencerOverloaded
+  *   The sequencer refused a submission request because it is overloaded.
+  * @param subscriptionError
+  *   The subscription to the sequencer failed with an error.
+  * @param subscriptionPermissionDenied
+  *   The subscription to the sequencer failed because permission was denied.
+  * @param subscriptionInactive
+  *   The subscription to the sequencer became inactive.
+  * @param subscriptionAggregationError
+  *   The sequencer's events caused an error in the aggregation of the subscriptions.
+  * @param subscriptionHandlerException
+  *   The handling of the sequencer's events raised an exception.
+  * @param subscriptionRetriableFailure
+  *   The subscription to the sequencer failed with a retriable failure.
+  * @param subscriptionNonRetriableFailure
+  *   The subscription to the sequencer failed with a non-retriable failure.
+  */
+final case class PenaltyValues(
+    sequencerOverloaded: PositiveInt,
+    subscriptionError: PositiveInt,
+    subscriptionPermissionDenied: PositiveInt,
+    subscriptionInactive: PositiveInt,
+    subscriptionAggregationError: PositiveInt,
+    subscriptionHandlerException: PositiveInt,
+    subscriptionRetriableFailure: PositiveInt,
+    subscriptionNonRetriableFailure: PositiveInt,
+) extends PrettyPrintingFromCompanion {
+  override def prettyCompanion: PrettyPrintingCompanion[PenaltyValues] = PenaltyValues
+}
+
+object PenaltyValues extends PrettyPrintingCompanion[PenaltyValues] {
+  override protected val pretty: Pretty[PenaltyValues] = prettyOfClass(
+    param("sequencerOverloaded", _.sequencerOverloaded),
+    param("subscriptionError", _.subscriptionError),
+    param("subscriptionPermissionDenied", _.subscriptionPermissionDenied),
+    param("subscriptionInactive", _.subscriptionInactive),
+    param("subscriptionAggregationError", _.subscriptionAggregationError),
+    param("subscriptionHandlerException", _.subscriptionHandlerException),
+    param("subscriptionRetriableFailure", _.subscriptionRetriableFailure),
+    param("subscriptionNonRetriableFailure", _.subscriptionNonRetriableFailure),
+  )
+
+  val default: PenaltyValues = PenaltyValuesInternal.default.transformInto[PenaltyValues]
 }

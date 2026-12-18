@@ -3,14 +3,12 @@
 
 package com.digitalasset.canton.platform.store.interning
 
-import com.digitalasset.canton.logging.NamedLoggerFactory
+import com.digitalasset.canton.tracing.TraceContext
 import org.openjdk.jmh.annotations.*
 
 import scala.concurrent.Await
 
 class UpdateTimeBenchmark extends BenchmarkState {
-
-  private val loggerFactory = NamedLoggerFactory.root
 
   // Set up some extra entries for the repeated update() calls.
   // Give a large number so that not all of the strings can be ingested
@@ -18,11 +16,11 @@ class UpdateTimeBenchmark extends BenchmarkState {
 
   @Setup(Level.Iteration)
   def setupIteration(): Unit = {
-    interning = new StringInterningView(loggerFactory)
+    interning = newStringInterning()
 
     interningEnd = stringCount
     Await.result(
-      interning.update(Some(interningEnd))(BenchmarkState.loadStringInterningEntries(entries)),
+      interning.update(Some(interningEnd))(TraceContext.empty),
       perfTestTimeout,
     )
   }
@@ -37,7 +35,7 @@ class UpdateTimeBenchmark extends BenchmarkState {
     if (interningEnd > entries.length) throw new RuntimeException("Can't ingest any more strings")
 
     Await.result(
-      interning.update(Some(interningEnd))(BenchmarkState.loadStringInterningEntries(entries)),
+      interning.update(Some(interningEnd))(TraceContext.empty),
       perfTestTimeout,
     )
   }

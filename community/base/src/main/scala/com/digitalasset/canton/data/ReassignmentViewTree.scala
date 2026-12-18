@@ -38,7 +38,7 @@ trait ReassignmentCommonData extends ProtocolVersionedMemoizedEvidence {
   def hashOps: HashOps
 
   // The admin party of the submitting participant is passed as an extra confirming party to guarantee proper authorization.
-  def confirmingParties: Set[LfPartyId] =
+  def reassignmentConfirmingParties: Set[LfPartyId] =
     stakeholders.signatories + submitterMetadata.submittingAdminParty
 }
 

@@ -64,68 +64,72 @@ class MutableCacheBackedContractStoreRaceTests
   private val unboundedExecutionContext =
     ExecutionContext.fromExecutor(Executors.newCachedThreadPool())
 
-  it should "preserve causal monotonicity under contention for key state" in {
-    val workload = generateWorkload(keysCount = 10L, contractsCount = 1000L)
-    val indexViewContractsReader = IndexViewContractsReader()(unboundedExecutionContext)
-    val inMemoryContractStore = new InMemoryContractStore(
-      timeouts = timeouts,
-      loggerFactory = loggerFactory,
-    )(unboundedExecutionContext)
-    val participantContractStore = LedgerApiContractStoreImpl(
-      inMemoryContractStore,
-      loggerFactory,
-      LedgerApiServerMetrics.ForTesting,
-    )
-    val contractStore =
-      buildContractStore(
-        indexViewContractsReader,
-        unboundedExecutionContext,
+  Seq(true, false).foreach { invalidateArchivals =>
+    it should s"preserve causal monotonicity under contention for key state (invalidateArchivals = $invalidateArchivals)" in {
+      val workload = generateWorkload(keysCount = 10L, contractsCount = 1000L)
+      val indexViewContractsReader = IndexViewContractsReader()(unboundedExecutionContext)
+      val inMemoryContractStore = new InMemoryContractStore(
+        timeouts = timeouts,
+        loggerFactory = loggerFactory,
+      )(unboundedExecutionContext)
+      val participantContractStore = LedgerApiContractStoreImpl(
+        inMemoryContractStore,
         loggerFactory,
-        participantContractStore,
+        LedgerApiServerMetrics.ForTesting,
       )
+      val contractStore =
+        buildContractStore(
+          indexViewContractsReader,
+          unboundedExecutionContext,
+          loggerFactory,
+          participantContractStore,
+          invalidateArchivals,
+        )
 
-    for {
-      _ <- test(
-        indexViewContractsReader,
-        participantContractStore,
-        workload,
-        unboundedExecutionContext,
-      ) { ec => event =>
-        assert_sync_vs_async_race_key(contractStore)(event)(ec)
-      }
-    } yield succeed
-  }
+      for {
+        _ <- test(
+          indexViewContractsReader,
+          participantContractStore,
+          workload,
+          unboundedExecutionContext,
+        ) { ec => event =>
+          assert_sync_vs_async_race_key(contractStore)(event)(ec)
+        }
+      } yield succeed
+    }
 
-  it should "preserve causal monotonicity under contention for contract state" in {
-    val workload = generateWorkload(keysCount = 10L, contractsCount = 1000L)
-    val indexViewContractsReader = IndexViewContractsReader()(unboundedExecutionContext)
-    val inMemoryContractStore = new InMemoryContractStore(
-      timeouts = timeouts,
-      loggerFactory = loggerFactory,
-    )(unboundedExecutionContext)
-    val participantContractStore = LedgerApiContractStoreImpl(
-      inMemoryContractStore,
-      loggerFactory,
-      LedgerApiServerMetrics.ForTesting,
-    )
-    val contractStore =
-      buildContractStore(
-        indexViewContractsReader,
-        unboundedExecutionContext,
+    it should s"preserve causal monotonicity under contention for contract state (invalidateArchivals = $invalidateArchivals)" in {
+      val workload = generateWorkload(keysCount = 10L, contractsCount = 1000L)
+      val indexViewContractsReader = IndexViewContractsReader()(unboundedExecutionContext)
+      val inMemoryContractStore = new InMemoryContractStore(
+        timeouts = timeouts,
+        loggerFactory = loggerFactory,
+      )(unboundedExecutionContext)
+      val participantContractStore = LedgerApiContractStoreImpl(
+        inMemoryContractStore,
         loggerFactory,
-        participantContractStore,
+        LedgerApiServerMetrics.ForTesting,
       )
+      val contractStore =
+        buildContractStore(
+          indexViewContractsReader,
+          unboundedExecutionContext,
+          loggerFactory,
+          participantContractStore,
+          invalidateArchivals,
+        )
 
-    for {
-      _ <- test(
-        indexViewContractsReader,
-        participantContractStore,
-        workload,
-        unboundedExecutionContext,
-      ) { ec => event =>
-        assert_sync_vs_async_race_contract(contractStore)(event)(ec)
-      }
-    } yield succeed
+      for {
+        _ <- test(
+          indexViewContractsReader,
+          participantContractStore,
+          workload,
+          unboundedExecutionContext,
+        ) { ec => event =>
+          assert_sync_vs_async_race_contract(contractStore)(event)(ec)
+        }
+      } yield succeed
+    }
   }
 }
 
@@ -402,6 +406,7 @@ private object MutableCacheBackedContractStoreRaceTests {
       ec: ExecutionContext,
       loggerFactory: NamedLoggerFactory,
       participantContractStore: LedgerApiContractStore,
+      invalidateArchivals: Boolean,
   ) = {
     val metrics = LedgerApiServerMetrics.ForTesting
     new MutableCacheBackedContractStore(
@@ -410,6 +415,7 @@ private object MutableCacheBackedContractStoreRaceTests {
         initialCacheEventSeqIdIndex = 0L,
         maxContractsCacheSize = 1L,
         maxKeyCacheSize = 1L,
+        invalidateArchivals = invalidateArchivals,
         metrics = metrics,
         loggerFactory = loggerFactory,
       )(ec),

@@ -4,6 +4,7 @@
 package com.digitalasset.canton.topology
 
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.topology.transaction.HostingParticipant.HostingState
 import com.digitalasset.canton.topology.transaction.ParticipantPermission
@@ -73,7 +74,7 @@ class PartyToParticipantComputations(override protected val loggerFactory: Named
       if (requiresPartyToBeOnboarded)
         NonEmpty
           .from(
-            addsSet.filter(pid => existingStates.get(pid).exists(_ != HostingState.Onboarding))
+            addsSet.filter(pid => existingStates.get(pid).exists(_ =!= HostingState.Onboarding))
           )
           .toLeft(())
           .leftMap(conflicts =>

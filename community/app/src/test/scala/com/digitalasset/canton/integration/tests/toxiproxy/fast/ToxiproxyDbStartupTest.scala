@@ -7,19 +7,24 @@ import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.config.StorageConfig.Memory
 import com.digitalasset.canton.config.{ModifiableDbConfig, StorageConfig}
 import com.digitalasset.canton.console.{CommandFailure, LocalInstanceReference}
+import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.integration.ConfigTransforms.modifyAllStorageConfigs
 import com.digitalasset.canton.integration.plugins.toxiproxy.*
 import com.digitalasset.canton.integration.plugins.toxiproxy.UseToxiproxy.ToxiproxyConfig
 import com.digitalasset.canton.integration.plugins.{UseBftSequencer, UsePostgres}
+import com.digitalasset.canton.integration.tests.health.HealthMonitoringTestUtils
 import com.digitalasset.canton.integration.tests.toxiproxy.ToxiproxyHelpers
 import com.digitalasset.canton.integration.tests.toxiproxy.fast.ToxiproxyDbStartupTest.noFailFastForNode
 import com.digitalasset.canton.integration.{
   CommunityIntegrationTest,
   ConfigTransform,
+  ConfigTransforms,
   EnvironmentDefinition,
   EnvironmentSetupPlugin,
   SharedEnvironment,
+  TestConsoleEnvironment,
 }
+import com.digitalasset.canton.{HasActorSystem, HasExecutionContext}
 import monocle.macros.syntax.lens.*
 
 import scala.concurrent.duration.*
@@ -75,7 +80,10 @@ abstract class ToxiproxyDbStartupTest extends CommunityIntegrationTest with Shar
       }
     }
 
-  def sequencerStartupSurviveDatabaseOutage(): Unit =
+  /** @param whileDatabaseDown runs while the sequencer is blocked on the unreachable database */
+  def sequencerStartupSurviveDatabaseOutage(
+      whileDatabaseDown: TestConsoleEnvironment => Unit = _ => ()
+  ): Unit =
     "the sequencer-db connection" when {
       "down" should {
         "wait for the database to come up" in { implicit env =>
@@ -104,7 +112,9 @@ abstract class ToxiproxyDbStartupTest extends CommunityIntegrationTest with Shar
           always(fastStartupTimeLimit)(assert(!startF.isCompleted))
 
           val proxy = toxiproxyPlugin.runningToxiproxy.getProxy(proxyConf.name).value
-          proxy.underlying.enable()
+          // Bring the database back even if the check fails, so the node can shut down.
+          try whileDatabaseDown(env)
+          finally proxy.underlying.enable()
 
           val () = Await.result(startF, startupCompletionTimeLimit)
 
@@ -259,11 +269,23 @@ class ToxiproxySequencerStartupFailsFastPostgres extends ToxiproxySequencerStart
   sequencerStartupFailsFast()
 }
 
-class ToxiproxySequencerStartupWaitsPostgres extends ToxiproxySequencerStartupTestPostgres {
+class ToxiproxySequencerStartupWaitsPostgres
+    extends ToxiproxySequencerStartupTestPostgres
+    with HasExecutionContext
+    with HasActorSystem
+    with HealthMonitoringTestUtils {
   override def environmentDefinition: EnvironmentDefinition =
-    super.environmentDefinition.addConfigTransform(noFailFastForNode("sequencer1"))
+    super.environmentDefinition
+      .addConfigTransform(noFailFastForNode("sequencer1"))
+      .addConfigTransforms(ConfigTransforms.addMonitoringEndpointAllNodes*)
 
-  sequencerStartupSurviveDatabaseOutage()
+  sequencerStartupSurviveDatabaseOutage { implicit env =>
+    val config = env.actualConfig.sequencersByString("sequencer1")
+    withHealthStubs(Seq(config.monitoring.grpcHealthServer.value)) { case Seq(stub) =>
+      checkNotServing(stub, Some(config))
+      checkLivenessServing(stub, Some(config))
+    }.discard
+  }
 }
 
 abstract class ToxiproxyMediatorStartupTestPostgres extends ToxiproxyDbStartupTest {

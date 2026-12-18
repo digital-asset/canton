@@ -4,6 +4,7 @@
 package com.digitalasset.canton.crypto.provider.jce
 
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.crypto.*
 import com.google.protobuf.ByteString
 import org.bouncycastle.crypto.generators.Argon2BytesGenerator
@@ -48,7 +49,7 @@ trait JcePasswordBasedEncryption extends PasswordBasedEncryptionOps {
           .leftMap(PasswordBasedEncryptionError.KeyCreationError.apply)
           .flatMap { key =>
             Either.cond(
-              keyLen == keyLength,
+              keyLen === keyLength,
               PasswordBasedEncryptionKey(key = key, salt = salt),
               PasswordBasedEncryptionError.PbkdfOutputLengthInvalid(
                 expectedLength = keyLength,

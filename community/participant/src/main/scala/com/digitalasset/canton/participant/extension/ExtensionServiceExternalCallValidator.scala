@@ -3,12 +3,14 @@
 
 package com.digitalasset.canton.participant.extension
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.data.ExternalCallKey
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.participant.protocol.validation.ExternalCallValidator
 import com.digitalasset.canton.platform.execution.ExternalCallMode
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.EqInstances.eqLfBytes
 import com.digitalasset.daml.lf.data.Bytes
 
 import scala.concurrent.ExecutionContext
@@ -43,7 +45,7 @@ class ExtensionServiceExternalCallValidator(
               ExternalCallValidator.UnableToValidate(
                 "external-call validation returned non-canonical output"
               )
-            case Right(computedOutput) if computedOutput == recordedOutput =>
+            case Right(computedOutput) if computedOutput === recordedOutput =>
               ExternalCallValidator.Matched
             case Right(computedOutput) =>
               ExternalCallValidator.Mismatched(

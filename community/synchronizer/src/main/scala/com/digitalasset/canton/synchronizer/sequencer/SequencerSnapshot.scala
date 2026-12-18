@@ -3,7 +3,9 @@
 
 package com.digitalasset.canton.synchronizer.sequencer
 
+import cats.Eq
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.traverse.*
 import com.digitalasset.canton.ProtoDeserializationError
 import com.digitalasset.canton.crypto.Signature
@@ -118,21 +120,20 @@ final case class SequencerSnapshot(
 
   // compares this snapshot with another one for contents equality
   def hasSameContentsAs(otherSnapshot: SequencerSnapshot): Boolean =
-    lastTs == otherSnapshot.lastTs && latestBlockHeight == otherSnapshot.latestBlockHeight &&
+    lastTs === otherSnapshot.lastTs && latestBlockHeight === otherSnapshot.latestBlockHeight &&
       // map comparison
-      previousTimestamps.equals(
-        otherSnapshot.previousTimestamps
-      ) && status == otherSnapshot.status &&
+      previousTimestamps === otherSnapshot.previousTimestamps && status === otherSnapshot.status &&
       // map comparison
-      inFlightAggregations.equals(otherSnapshot.inFlightAggregations) &&
-      additional == otherSnapshot.additional &&
-      trafficPurchased.toSet == otherSnapshot.trafficPurchased.toSet &&
-      trafficConsumed.toSet == otherSnapshot.trafficConsumed.toSet
+      inFlightAggregations === otherSnapshot.inFlightAggregations &&
+      additional === otherSnapshot.additional &&
+      trafficPurchased.toSet === otherSnapshot.trafficPurchased.toSet &&
+      trafficConsumed.toSet === otherSnapshot.trafficConsumed.toSet
 }
 
 object SequencerSnapshot
     extends VersioningCompanion2E[SequencerSnapshot, SequencerSnapshot]
     with PrettyPrintingCompanion[SequencerSnapshot] {
+  implicit val eqSequencerSnapshot: Eq[SequencerSnapshot] = Eq.fromUniversalEquals
 
   override protected val pretty: Pretty[SequencerSnapshot] = prettyOfClass(
     param("lastTs", _.lastTs),
@@ -188,6 +189,9 @@ object SequencerSnapshot
   }
 
   object ImplementationSpecificInfo extends PrettyPrintingCompanion[ImplementationSpecificInfo] {
+    implicit val eqImplementationSpecificInfo: Eq[ImplementationSpecificInfo] =
+      Eq.fromUniversalEquals
+
     override protected val pretty: Pretty[ImplementationSpecificInfo] = prettyOfClass(
       param("implementationName", _.implementationName),
       param("info", _.info),

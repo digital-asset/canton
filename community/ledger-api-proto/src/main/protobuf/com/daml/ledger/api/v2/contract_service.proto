@@ -48,7 +48,6 @@ message GetContractResponse {
   //
   // - offset
   // - node_id
-  // - created_event_blob
   // - interface_views
   // - acs_delta
   //

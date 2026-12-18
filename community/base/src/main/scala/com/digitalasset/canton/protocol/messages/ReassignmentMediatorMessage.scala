@@ -28,8 +28,11 @@ trait ReassignmentMediatorMessage extends MediatorConfirmationRequest with Unsig
   override def informeesAndConfirmationParamsByViewPosition
       : Map[ViewPosition, ViewConfirmationParameters] = {
     val confirmingParties =
-      commonData.confirmingParties.map(_ -> NonNegativeInt.one).toMap
-    val nonConfirmingParties = commonData.stakeholders.nonConfirming.map(_ -> NonNegativeInt.zero)
+      commonData.reassignmentConfirmingParties.map(_ -> NonNegativeInt.one).toMap
+    // The submitting admin party is a confirming party even if it is an observer of the contracts
+    val nonConfirmingParties =
+      (commonData.stakeholders.nonConfirming -- commonData.reassignmentConfirmingParties)
+        .map(_ -> NonNegativeInt.zero)
 
     val informees = confirmingParties ++ nonConfirmingParties
     val threshold = NonNegativeInt.tryCreate(confirmingParties.size)

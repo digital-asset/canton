@@ -14,8 +14,10 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 import org.scalatestplus.scalacheck.ScalaCheckPropertyChecks
 
+import scala.annotation.nowarn
 import scala.util.{Failure, Try}
 
+@nowarn("msg=match may not be exhaustive")
 class EqualitySpec extends AnyWordSpec with Inside with Matchers with ScalaCheckPropertyChecks {
 
   "Equality.areEquals" should {

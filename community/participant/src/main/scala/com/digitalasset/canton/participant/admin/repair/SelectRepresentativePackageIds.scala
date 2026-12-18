@@ -4,6 +4,7 @@
 package com.digitalasset.canton.participant.admin.repair
 
 import cats.implicits.toTraverseOps
+import cats.syntax.eq.*
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.participant.admin.data.ContractImportMode.Validation
 import com.digitalasset.canton.participant.admin.data.{
@@ -13,6 +14,7 @@ import com.digitalasset.canton.participant.admin.data.{
 }
 import com.digitalasset.canton.store.packagemeta.PackageMetadata.PackageResolution
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.EqInstances.eqLfPackageId
 import com.digitalasset.canton.util.ShowUtil.*
 import com.digitalasset.canton.{LfPackageId, LfPackageName}
 
@@ -84,8 +86,8 @@ private[admin] class SelectRepresentativePackageIds(
         show"Could not select a representative package-id for contract with id ${repairContract.contract.contractId}. No package in store for the contract's package-name '${repairContract.contract.packageName}'."
       )
       .flatMap { case RPIdSelection(selectedRpId, sourceDescription) =>
-        if (selectedRpId != repairContract.representativePackageId) {
-          if (contractImportMode == Validation) {
+        if (selectedRpId =!= repairContract.representativePackageId) {
+          if (contractImportMode === Validation) {
             logger.debug(
               show"Representative package-id changed from ${repairContract.representativePackageId} to $selectedRpId for contract ${repairContract.contract.contractId}. Reason: $sourceDescription"
             )

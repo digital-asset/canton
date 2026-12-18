@@ -17,7 +17,7 @@ trait PostgresAroundAll extends PostgresAroundSuite with BeforeAndAfterAll {
     super.beforeAll()
   }
 
-  override protected def afterAll(): Unit = {
+  override def afterAll(): Unit = {
     super.afterAll()
     disconnectFromPostgresqlServer()
   }

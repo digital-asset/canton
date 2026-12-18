@@ -3,7 +3,9 @@
 
 package com.digitalasset.canton.participant.protocol
 
+import cats.Eq
 import cats.data.OptionT
+import cats.syntax.eq.*
 import com.digitalasset.canton.RequestCounter
 import com.digitalasset.canton.data.{CantonTimestamp, Counter}
 import com.digitalasset.canton.discard.Implicits.DiscardOps
@@ -193,7 +195,7 @@ class RequestJournal(
       .fold(
         handleError,
         { _ =>
-          if (newState == Clean) decrementNumDirtyRequests()
+          if (newState === Clean) decrementNumDirtyRequests()
           pending.remove(rc)
           logger.debug(withRc(rc, s"Transitioned to state $newState"))
         },
@@ -256,6 +258,8 @@ object RequestJournal {
 
   object RequestState extends PrettyPrintingCompanion[RequestState] {
 
+    implicit val eqRequestState: Eq[RequestState] = Eq.fromUniversalEquals
+
     /** Initial state */
     case object Pending extends RequestState {
       override def index: Int = 0
@@ -303,7 +307,7 @@ object RequestJournal {
       with NoCopy {
 
     require(
-      commitTime.isEmpty == (state != RequestState.Clean),
+      commitTime.isEmpty === (state =!= RequestState.Clean),
       s"Request $rc: The commit time $commitTime must be set iff the request is clean, not for $state",
     )
     require(
@@ -323,6 +327,9 @@ object RequestJournal {
   }
 
   object RequestData extends PrettyPrintingCompanion[RequestData] {
+
+    implicit val eqRequestData: Eq[RequestData] = Eq.fromUniversalEquals
+
     def apply(
         requestCounter: RequestCounter,
         state: RequestState,

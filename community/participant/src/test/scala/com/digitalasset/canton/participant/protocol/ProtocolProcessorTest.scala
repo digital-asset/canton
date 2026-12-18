@@ -100,11 +100,13 @@ import com.digitalasset.canton.topology.MediatorGroup.MediatorGroupIndex
 import com.digitalasset.canton.topology.transaction.ParticipantPermission
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.EitherTUtil
-import com.digitalasset.canton.version.HasTestCloseContext
+import com.digitalasset.canton.version.{HasTestCloseContext, ProtocolVersion}
 import com.digitalasset.canton.{
   BaseTest,
   DefaultDamlValues,
+  HasActorSystem,
   HasExecutionContext,
+  ProtocolVersionChecksAnyWordSpec,
   RepairCounter,
   RequestCounter,
   SequencerCounter,
@@ -118,6 +120,7 @@ import org.scalatest.{Assertion, Tag}
 
 import java.time.Duration
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 import scala.collection.concurrent
 import scala.collection.concurrent.TrieMap
 import scala.concurrent.Promise
@@ -128,7 +131,9 @@ class ProtocolProcessorTest
     with BaseTest
     with SecurityTestSuite
     with HasExecutionContext
-    with HasTestCloseContext {
+    with HasActorSystem
+    with HasTestCloseContext
+    with ProtocolVersionChecksAnyWordSpec {
   import PublishUpdateViaRecordOrderPublisher.noop as publishNoop
 
   // Workaround to avoid false errors reported by IDEA.
@@ -194,10 +199,16 @@ class ProtocolProcessorTest
   }
 
   // With a cost, the processor registers and has a correlation to release.
-  private def prepared(send: Send, cost: Option[Long] = Some(1L)): Prepare =
+  private def prepared(
+      send: Send,
+      cost: Option[Long] = Some(1L),
+      multipleCopies: Boolean = false,
+  ): Prepare =
     EitherT.rightT[FutureUnlessShutdown, SendAsyncClientError](
       new SequencerClientSend.PreparedSubmission {
         override def trafficCost: Option[Long] = cost
+
+        override def mayHaveSentMultipleCopies: Boolean = multipleCopies
 
         override def sendAsync(
             callback: SendCallback,
@@ -208,13 +219,21 @@ class ProtocolProcessorTest
       }
     )
 
-  private def sendReturns(result: SendResult, cost: Option[Long] = Some(1L)): Prepare =
-    prepared(callsBack(UnlessShutdown.Outcome(result)), cost)
+  private def sendReturns(
+      result: SendResult,
+      cost: Option[Long] = Some(1L),
+      multipleCopies: Boolean = false,
+  ): Prepare =
+    prepared(callsBack(UnlessShutdown.Outcome(result)), cost, multipleCopies)
+
+  private val generatedMaxSequencingTime = CantonTimestamp.Epoch.plusSeconds(3600)
 
   private def preparingClient(prepare: Prepare): SequencerClientSend = {
     val client = mock[SequencerClientSend]
     when(client.psid).thenAnswer(psid)
     when(client.protocolVersion).thenAnswer(psid.protocolVersion)
+    when(client.generateMaxSequencingTime(any[CantonTimestamp]))
+      .thenReturn(generatedMaxSequencingTime)
     when(
       client.prepareSend(
         any[Batch[DefaultOpenEnvelope]],
@@ -337,7 +356,7 @@ class ProtocolProcessorTest
       if (isReceipt) {
         synchronizerTracker
           .observeSequencing(
-            Map(unsequencedSubmission.messageId -> SequencedSubmission(requestId.unwrap))
+            Map(unsequencedSubmission.messageId -> requestId.unwrap)
           )
           .futureValueUS
       }
@@ -361,7 +380,10 @@ class ProtocolProcessorTest
         .value
         .futureValueUS
         .value
-        .sequencingInfo shouldBe SequencedSubmission(requestId.unwrap)
+        .sequencingInfo shouldBe SequencedSubmission(
+        requestId.unwrap,
+        unsequencedSubmission.sequencingInfo.trackingDataO,
+      )
       inFlightSubmissionStore
         .lookupEarliest(psid.logical)
         .futureValueUS shouldBe Some(requestId.unwrap)
@@ -404,6 +426,9 @@ class ProtocolProcessorTest
       rejectedCommandEventO: Option[SequencedEventUpdate] = None,
       trafficEnforcementBackend: TrafficEnforcementBackend = releasingTrafficEnforcementBackend(),
       trafficRegistration: Registration = registers,
+      registeredMaxSequencingTime: AtomicReference[Option[CantonTimestamp]] = new AtomicReference(
+        None
+      ),
   )(test: (TestInstance, SyncPersistentState, SyncEphemeralState) => Assertion): Unit = {
     val clock = new WallClock(timeouts, loggerFactory)
     val testParameters = ParticipantNodeParameters.forTestingOnly(testedProtocolVersion)
@@ -555,20 +580,23 @@ class ProtocolProcessorTest
         override protected def registerTrafficCost(
             submissionParam: Int,
             trafficCost: Long,
+            maxSequencingTime: CantonTimestamp,
         )(implicit
             traceContext: TraceContext
-        ): EitherT[FutureUnlessShutdown, RpcError, Option[TrafficRegistration]] =
+        ): EitherT[FutureUnlessShutdown, RpcError, Option[TrafficRegistration]] = {
+          registeredMaxSequencingTime.set(Some(maxSequencingTime))
           trafficRegistration match {
             case None => fail("The processor must not register this submission")
             case Some(outcome) =>
               EitherT(
                 FutureUnlessShutdown.lift(
                   outcome.map(
-                    _.map(_ => Option(TrafficRegistration(changeId, subId, trafficRegisteredAt)))
+                    _.map(_ => Option(TrafficRegistration(changeId, subId, trafficRegistrationId)))
                   )
                 )
               )
           }
+        }
 
         override protected def releaseTrafficRegistration(registration: TrafficRegistration)(
             implicit traceContext: TraceContext
@@ -576,7 +604,7 @@ class ProtocolProcessorTest
           trafficEnforcementBackend.releaseSubmission(
             registration.changeId,
             registration.submissionId,
-            registration.registeredAt,
+            registration.registrationId,
           )
       }
 
@@ -587,7 +615,7 @@ class ProtocolProcessorTest
   private def releasingTrafficEnforcementBackend(): TrafficEnforcementBackend = {
     val backend = mock[TrafficEnforcementBackend]
     when(
-      backend.releaseSubmission(any[ChangeId], any[Ref.SubmissionId], any[CantonTimestamp])(
+      backend.releaseSubmission(any[ChangeId], any[Ref.SubmissionId], any[UUID])(
         anyTraceContext
       )
     ).thenReturn(FutureUnlessShutdown.unit)
@@ -595,7 +623,7 @@ class ProtocolProcessorTest
   }
 
   private lazy val rootHash = RootHash(TestHash.digest(1))
-  private lazy val trafficRegisteredAt = CantonTimestamp.Epoch.plusSeconds(1)
+  private lazy val trafficRegistrationId = UUID.randomUUID()
   private lazy val testTopologyTimestamp = CantonTimestamp.Epoch
   private lazy val viewHash = ViewHash(TestHash.digest(2))
 
@@ -647,9 +675,10 @@ class ProtocolProcessorTest
       batch: TestRequestBatch = someRequestBatch,
       ts: CantonTimestamp = requestId.unwrap,
       publishUpdate: PublishUpdateViaRecordOrderPublisher[SequencedEventUpdate] = publishNoop,
+      trafficCost: NonNegativeLong = NonNegativeLong.zero,
   ): AsyncResult[UnthrottledAsync] =
     sut
-      .processRequest(ts, rc, requestSc, batch, publishUpdate, NonNegativeLong.zero)
+      .processRequest(ts, rc, requestSc, batch, publishUpdate, trafficCost)
       .onShutdown(fail())
       .futureValue
 
@@ -687,19 +716,21 @@ class ProtocolProcessorTest
     rootHashO = Some(rootHash),
     sequencingInfo = UnsequencedSubmission(
       requestId.unwrap,
-      TransactionSubmissionTrackingData.create(
-        CompletionInfo(
-          List.empty,
-          changeId.userId,
-          changeId.commandId,
-          None,
-          Some(subId),
-          paidTrafficCost = NonNegativeLong.zero,
+      TransactionSubmissionTrackingData
+        .create(
+          CompletionInfo(
+            List.empty,
+            changeId.userId,
+            changeId.commandId,
+            None,
+            Some(subId),
+            paidTrafficCost = NonNegativeLong.zero,
+          ),
+          SubmissionTrackingData.TimeoutCause,
+          psid,
+          transactionHash = None,
+          maxSequencingTime = requestId.unwrap.plusSeconds(10),
         ),
-        SubmissionTrackingData.TimeoutCause,
-        psid,
-        transactionHash = None,
-      ),
     ),
     TraceContext.empty,
   )
@@ -721,14 +752,17 @@ class ProtocolProcessorTest
     val sendNotCalled = prepared(_ => fail("The processor must not send this submission"))
     def submitFails(error: ProcessorError): SubmitResult =
       UnlessShutdown.Outcome(Left(TestProcessorError(error)))
-    def deliverError(reason: DeliverErrorReason): DeliverError =
+    def deliverError(
+        reason: DeliverErrorReason,
+        trafficReceipt: Option[TrafficReceipt] = None,
+    ): DeliverError =
       DeliverError.create(
         None,
         CantonTimestamp.Epoch,
         psid,
         MessageId.tryCreate("error"),
         reason,
-        None,
+        trafficReceipt,
         testedProtocolVersion,
       )
 
@@ -738,6 +772,12 @@ class ProtocolProcessorTest
     val alreadyExists = SendAsyncClientError.RequestAlreadyExists("dup")
     val requestInvalid = SendAsyncClientError.RequestInvalid("invalid")
     val refused = deliverError(SequencerErrors.SubmissionRequestRefused("refused"))
+    val paidRefusal = deliverError(
+      SequencerErrors.SubmissionRequestRefused("refused"),
+      Some(
+        TrafficReceipt(NonNegativeLong.tryCreate(5L), NonNegativeLong.zero, NonNegativeLong.zero)
+      ),
+    )
     val aggregateSent = deliverError(SequencerErrors.AggregateSubmissionAlreadySent("already sent"))
     val teaRejection: RpcError = TrafficControlErrors.TrafficStateNotFound.Error()(
       ErrorLoggingContext.fromTracedLogger(logger)
@@ -769,10 +809,27 @@ class ProtocolProcessorTest
         releases = true,
       ),
       SubmitCase(
+        "the send times out after several copies",
+        sendReturns(SendResult.Timeout(CantonTimestamp.Epoch), multipleCopies = true),
+        submitFails(SequencerTimeoutError),
+        releases = true,
+      ),
+      SubmitCase(
         "the sequencer refuses the request",
         sendReturns(SendResult.Error(refused)),
         submitFails(ProtocolProcessor.SequencerDeliverError(refused)),
         releases = true,
+      ),
+      SubmitCase(
+        "the sequencer refuses the request after several copies",
+        sendReturns(SendResult.Error(refused), multipleCopies = true),
+        submitFails(ProtocolProcessor.SequencerDeliverError(refused)),
+      ),
+      // TEA charges the rejection completion and deletes the row itself.
+      SubmitCase(
+        "the sequencer charges for refusing the request",
+        sendReturns(SendResult.Error(paidRefusal)),
+        submitFails(ProtocolProcessor.SequencerDeliverError(paidRefusal)),
       ),
       SubmitCase(
         "the aggregate submission was already sent",
@@ -820,12 +877,15 @@ class ProtocolProcessorTest
         submitCase.name in {
           val submissionMap = TrieMap[Int, Unit]()
           val backend = releasingTrafficEnforcementBackend()
+          val client = preparingClient(submitCase.prepare)
+          val registeredMaxSequencingTime = new AtomicReference[Option[CantonTimestamp]](None)
 
           testProcessingSteps(
-            sequencerClient = preparingClient(submitCase.prepare),
+            sequencerClient = client,
             pendingSubmissionMap = submissionMap,
             trafficEnforcementBackend = backend,
             trafficRegistration = submitCase.registration,
+            registeredMaxSequencingTime = registeredMaxSequencingTime,
           ) { (sut, _, _) =>
             val result = loggerFactory.suppressWarnings(
               sut.submit(0, topologySnapshot).value.unwrap.futureValue
@@ -833,9 +893,12 @@ class ProtocolProcessorTest
 
             result.map(_.map(_.futureValueUS)) shouldBe submitCase.expected
             submissionMap.contains(0) shouldBe (submitCase.expected == succeeded)
+            // TEA must get the max sequencing time that the sequencer client generated.
+            if (submitCase.registration.isDefined)
+              registeredMaxSequencingTime.get shouldBe Some(generatedMaxSequencingTime)
             if (submitCase.releases)
               verify(backend)
-                .releaseSubmission(isEq(changeId), isEq(subId), isEq(trafficRegisteredAt))(
+                .releaseSubmission(isEq(changeId), isEq(subId), isEq(trafficRegistrationId))(
                   anyTraceContext
                 )
                 .discard
@@ -917,6 +980,27 @@ class ProtocolProcessorTest
   }
 
   "process request" should {
+
+    "raise an alarm if the view messages declare more than maxRequestSize in total" onlyRunWithOrGreaterThan ProtocolVersion.declaredViewDecompressedSize in {
+      val maxRequestSize = parameters.parameters.maxRequestSize.unwrap
+      val batch = requestBatch(views =
+        Seq(
+          viewMessage.copy(declaredDecompressedSize = NonNegativeInt.tryCreate(maxRequestSize + 1))
+        )
+      )
+
+      testProcessingSteps(overrideConstructedPendingRequestDataO = Some(pendingRequestData)) {
+        (sut, _, _) =>
+          loggerFactory.assertLogs(
+            waitForAsyncResult(processRequest(sut, batch)),
+            _.shouldBeCantonError(
+              SyncServiceAlarm,
+              _ shouldBe s"Request $rc (timestamp: ${requestId.unwrap}): The view messages declare a decompressed size of ${maxRequestSize + 1} bytes, which exceeds the maximum request size of $maxRequestSize bytes.",
+            ),
+          )
+          succeed
+      }
+    }
 
     "transit to confirmed" in {
       testProcessingSteps(overrideConstructedPendingRequestDataO = Some(pendingRequestData)) {
@@ -1013,6 +1097,114 @@ class ProtocolProcessorTest
       }
     }
 
+    val receiptTrafficCost = NonNegativeLong.tryCreate(7)
+
+    /** Processes this participant's receipt whose views cannot be decrypted. `beforeProcessing`
+      * runs before the request is registered, `whileProcessing` before waiting for the asynchronous
+      * part.
+      */
+    def processOwnUndecryptableReceipt(
+        beforeProcessing: SyncEphemeralState => Unit = _ => (),
+        whileProcessing: SyncEphemeralState => Unit = _ => (),
+    )(
+        check: (SyncPersistentState, SyncEphemeralState, Option[SequencedEventUpdate]) => Assertion
+    ): Unit = {
+      val inFlightSubmissionStore = new InMemoryInFlightSubmissionStore(loggerFactory)
+      val published = new AtomicReference[Option[SequencedEventUpdate]](None)
+      val publish: PublishUpdateViaRecordOrderPublisher[SequencedEventUpdate] = published.set(_)
+
+      testProcessingSteps(overrideInFlightSubmissionStoreO = Some(inFlightSubmissionStore)) {
+        (sut, persistent, ephemeral) =>
+          val synchronizerTracker = ephemeral.inFlightSubmissionSynchronizerTracker
+          synchronizerTracker
+            .register(
+              unsequencedSubmission,
+              DeduplicationDuration.create(Duration.ofSeconds(10)).value,
+            )
+            .valueOrFailShutdown("register submission")
+            .futureValue
+            .isRight shouldBe true
+          synchronizerTracker
+            .observeSequencing(
+              Map(unsequencedSubmission.messageId -> requestId.unwrap)
+            )
+            .futureValueUS
+          beforeProcessing(ephemeral)
+
+          loggerFactory.assertLogs(
+            {
+              val asyncRes = processRequest(
+                sut,
+                requestBatch(Seq(singleView(ByteString.EMPTY)), isReceipt = true),
+                publishUpdate = publish,
+                trafficCost = receiptTrafficCost,
+              )
+              whileProcessing(ephemeral)
+              waitForAsyncResult(asyncRes)
+            },
+            _.warningMessage should include(
+              s"Request $rc: Decryption error: SyncCryptoDecryptError("
+            ),
+          )
+
+          check(persistent, ephemeral, published.get())
+      }
+    }
+
+    "emit a completion for a submitted request whose views cannot be decrypted" in {
+      processOwnUndecryptableReceipt() { (_, _, published) =>
+        inside(published) { case Some(rejection: Update.SequencedCommandRejected) =>
+          rejection.recordTime shouldBe requestId.unwrap
+          rejection.completionInfo.submissionId shouldBe Some(subId)
+          rejection.completionInfo.commandId shouldBe changeId.commandId
+          rejection.completionInfo.paidTrafficCost shouldBe receiptTrafficCost
+          rejection.reasonTemplate.status.message should include(
+            TransactionProcessor.SubmissionErrors.NoProcessableView.id
+          )
+        }
+      }
+    }
+
+    "emit no completion for a submitted request whose views cannot be decrypted if a preplay of it is fresh" in {
+      val earlierRequestId = RequestId(requestId.unwrap.minusSeconds(1))
+      val earlierFreshF = new AtomicReference[Option[FutureUnlessShutdown[Boolean]]](None)
+
+      processOwnUndecryptableReceipt(
+        beforeProcessing = ephemeral => {
+          val freshF = ephemeral.submissionTracker.register(rootHash, earlierRequestId)
+          earlierFreshF.set(Some(freshF))
+        },
+        whileProcessing = ephemeral =>
+          ephemeral.submissionTracker.provideSubmissionData(
+            rootHash,
+            earlierRequestId,
+            SubmissionTrackerData(participant, requestId.unwrap.plusSeconds(10)),
+          ),
+      ) { (_, _, published) =>
+        earlierFreshF.get().value.futureValueUS shouldBe true
+        published shouldBe None
+      }
+    }
+
+    "emit no completion for a replay of a submitted request whose views cannot be decrypted" in {
+      processOwnUndecryptableReceipt() { (persistent, ephemeral, published) =>
+        published should not be empty
+        // The max sequencing time is 10 seconds after the request, so pruning keeps the request
+        persistent.submissionTrackerStore.prune(requestId.unwrap.plusSeconds(5)).futureValueUS
+
+        val replayRequestId = RequestId(requestId.unwrap.plusSeconds(6))
+        val replayFreshF = ephemeral.submissionTracker.register(rootHash, replayRequestId)
+        ephemeral.submissionTracker.provideSubmissionData(
+          rootHash,
+          replayRequestId,
+          SubmissionTrackerData(participant, requestId.unwrap.plusSeconds(10)),
+        )
+        // Not fresh, so no completion: the original request is absent from the in-memory submission
+        // tracker but present in the submission tracker store
+        replayFreshF.futureValueUS shouldBe false
+      }
+    }
+
     "check the declared mediator ID against the root hash message mediator" taggedAs {
       authenticityAttack(
         threat =
@@ -1099,7 +1291,7 @@ class ProtocolProcessorTest
       name in {
         val tracker = mock[InFlightSubmissionSynchronizerTracker]
         when(
-          tracker.observeSequencedRootHash(any[RootHash], any[SequencedSubmission])(anyTraceContext)
+          tracker.observeSequencedRootHash(any[RootHash], any[CantonTimestamp])(anyTraceContext)
         ).thenAnswer(FutureUnlessShutdown.unit)
 
         testProcessingSteps(
@@ -1111,7 +1303,7 @@ class ProtocolProcessorTest
           if (notifies)
             verify(tracker).observeSequencedRootHash(
               isEq(rootHash),
-              isEq(SequencedSubmission(requestId.unwrap)),
+              isEq(requestId.unwrap),
             )(anyTraceContext)
           else verifyZeroInteractions(tracker)
           succeed
@@ -1157,9 +1349,7 @@ class ProtocolProcessorTest
           _ <- ifst
             .observeSequencing(
               Map(
-                unsequencedSubmission.messageId -> SequencedSubmission(
-                  requestId.unwrap.plusSeconds(1)
-                )
+                unsequencedSubmission.messageId -> requestId.unwrap.plusSeconds(1)
               )
             )
             .failOnShutdown
@@ -1175,7 +1365,7 @@ class ProtocolProcessorTest
         sub.sequencingInfo.isSequenced shouldBe true
         sub.sequencingInfo match {
           // The information corresponds to the preplay
-          case SequencedSubmission(ts) => ts shouldBe requestId.unwrap
+          case SequencedSubmission(ts, _) => ts shouldBe requestId.unwrap
           case _ => fail(s"Bad information in in-flight submission tracker:\n$sub")
         }
       }
@@ -1273,13 +1463,6 @@ class ProtocolProcessorTest
         .thenReturn(EitherT.rightT(()))
       sut
         .processResultInternal1(
-          NoOpeningErrors(
-            AggregatedSignedContent(
-              mock[Deliver[Batch[DefaultOpenEnvelope]]],
-              Signature.noSignature,
-              testedProtocolVersion,
-            )
-          ),
           mockSignedProtocolMessage,
           requestId,
           timestamp,

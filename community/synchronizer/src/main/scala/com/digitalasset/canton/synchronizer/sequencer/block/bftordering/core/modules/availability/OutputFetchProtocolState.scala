@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.availability
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.BftBlockOrdererConfig
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.BftOrderingIdentifiers.{
   BftNodeId,
@@ -76,7 +77,7 @@ final class MainOutputFetchProtocolState {
       missingBatchId: BatchId
   ): Option[ProofOfAvailability] = for {
     batchesRequest <- pendingBatchesRequests.find(_.missingBatches.contains(missingBatchId))
-    proof <- batchesRequest.proofs.find(_.batchId == missingBatchId)
+    proof <- batchesRequest.proofs.find(_.batchId === missingBatchId)
   } yield proof
 
   def removeRequestsWithNoMissingBatches(): Unit = {

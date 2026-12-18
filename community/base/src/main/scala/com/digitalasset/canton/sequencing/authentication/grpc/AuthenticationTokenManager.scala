@@ -4,11 +4,13 @@
 package com.digitalasset.canton.sequencing.authentication.grpc
 
 import cats.data.EitherT
+import cats.syntax.eq.*
 import com.digitalasset.canton.concurrent.FutureSupervisor
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.lifecycle.{
+  CloseContext,
   FutureUnlessShutdown,
   PromiseUnlessShutdown,
   UnlessShutdown,
@@ -21,7 +23,9 @@ import com.digitalasset.canton.sequencing.authentication.{
 }
 import com.digitalasset.canton.sequencing.client.transports.GrpcSequencerClientAuth.TokenFetcher
 import com.digitalasset.canton.time.Clock
+import com.digitalasset.canton.time.Clock.ClockHandle
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.EqInstances.eqGrpcStatusCode
 import com.digitalasset.canton.util.Thereafter.syntax.*
 import io.grpc.Status
 
@@ -41,7 +45,7 @@ final case class AuthenticationTokenWithExpiry(
   */
 class AuthenticationTokenManager(
     obtainToken: TokenFetcher,
-    isClosed: => Boolean,
+    closeContext: CloseContext,
     config: AuthenticationTokenManagerConfig,
     clock: Clock,
     protected val loggerFactory: NamedLoggerFactory,
@@ -49,7 +53,11 @@ class AuthenticationTokenManager(
     extends NamedLogging {
   import AuthenticationTokenManager.*
 
+  private def isClosed = closeContext.context.isClosing
+
   private val state = new AtomicReference[State](NoToken)
+
+  private val scheduledRefresh = new AtomicReference[ClockHandle[Unit]](ClockHandle.Dummy)
 
   /** Request a token. If a token is immediately available the returned future will be immediately
     * completed. If there is no token it will cause a token refresh to start and be completed once
@@ -66,7 +74,7 @@ class AuthenticationTokenManager(
     */
   def invalidateToken(invalidToken: AuthenticationToken): Unit = {
     val _ = state.updateAndGet {
-      case HaveToken(AuthenticationTokenWithExpiry(token, _expiresAt)) if invalidToken == token =>
+      case HaveToken(AuthenticationTokenWithExpiry(token, _expiresAt)) if invalidToken === token =>
         NoToken
       case other => other
     }
@@ -89,7 +97,10 @@ class AuthenticationTokenManager(
     def needToRefresh(token: AuthenticationTokenWithExpiry): Boolean = {
       // We use the same logic as in `scheduleRefreshBefore` and consider the token expired
       // if we are within the configurable cutoff of the expiration time.
-      val hasExpired = now >= token.expiresAt.minus(config.refreshAuthTokenBeforeExpiry.asJava)
+      // a refresh time before `MinValue` has always passed
+      val hasExpired = token.expiresAt
+        .safeSubtract(config.refreshAuthTokenBeforeExpiry.asJava)
+        .forall(now >= _)
       if (hasExpired) {
         logger.debug("Current authentication token has expired -- refreshing")
       }
@@ -125,7 +136,7 @@ class AuthenticationTokenManager(
     val currentRefresh = promise.futureUS
     def completeRefresh(result: State): Unit =
       state.updateAndGet {
-        case Refreshing(pending) if pending.value == currentRefresh => result
+        case Refreshing(pending) if pending.value eq currentRefresh => result
         case other => other
       }.discard
 
@@ -134,7 +145,7 @@ class AuthenticationTokenManager(
       case Failure(exception) =>
         exception match {
           case ex: io.grpc.StatusRuntimeException
-              if ex.getStatus.getCode == io.grpc.Status.Code.CANCELLED =>
+              if ex.getStatus.getCode === io.grpc.Status.Code.CANCELLED =>
             logger.info("Token refresh cancelled", ex)
           case ex: io.grpc.StatusRuntimeException
               if AuthenticationTokenProvider.unavailableDueToChannelShutdown(ex.getStatus) =>
@@ -151,7 +162,7 @@ class AuthenticationTokenManager(
         logger.info(s"Token refresh aborted due to shutdown.")
         completeRefresh(NoToken)
       case Success(UnlessShutdown.Outcome(Left(error))) =>
-        if (error.getCode == Status.Code.CANCELLED)
+        if (error.getCode === Status.Code.CANCELLED)
           logger.debug("Token refresh cancelled due to shutdown")
         else
           logger.warn(s"Token refresh encountered error: $error")
@@ -172,13 +183,15 @@ class AuthenticationTokenManager(
 
   private def scheduleRefreshBefore(expiresAt: CantonTimestamp): Unit =
     if (!isClosed) {
-      clock
-        .scheduleAt(
+      val (_, nextRefreshHandle) = clock
+        .scheduleAtCancellable(
           _ => backgroundRefreshToken(),
           s"${getClass.getName}: schedule token refresh",
           expiresAt.minus(config.refreshAuthTokenBeforeExpiry.asJava),
-        )
-        .discard
+        )(executionContext, closeContext)
+
+      if (nextRefreshHandle =!= ClockHandle.Dummy)
+        scheduledRefresh.getAndSet(nextRefreshHandle).cancel(UnlessShutdown.unit)
     }
 
   private def backgroundRefreshToken(): Unit =

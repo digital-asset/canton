@@ -4,6 +4,7 @@
 package com.digitalasset.canton.participant.ledger.api
 
 import cats.implicits.toBifunctorOps
+import cats.syntax.eq.*
 import com.digitalasset.canton.LedgerParticipantId
 import com.digitalasset.canton.config.{DbConfig, StorageConfig}
 import com.digitalasset.canton.discard.Implicits.DiscardOps
@@ -12,11 +13,10 @@ import com.digitalasset.canton.participant.ledger.api.LedgerApiServer.{
   LedgerApiServerError,
 }
 import com.digitalasset.canton.util.ResourceUtil.withResource
+import org.h2.jdbcx.JdbcDataSource
 
-import java.sql.DriverManager
 import java.util.UUID.randomUUID
 import scala.concurrent.blocking
-import scala.util.Try
 
 /** Configuration and actions for the ledger-api persistence, Actions are synchronous as they use
   * the underlying jdbc driver directly and there is no simple version of async calls available.
@@ -39,17 +39,25 @@ class LedgerApiStorage private[api] (
 private[api] object DbActions {
 
   /** It's in its own h2 instance so just shut it down */
-  def shutdownH2(url: String): Unit = runSqlQuery(url, "shutdown").discard[Try[Unit]]
+  def shutdownH2(url: String): Unit = runSqlQuery(url, "shutdown")
 
   /** Do nothing. Useful comment. */
   def doNothing(url: String): Unit = ()
 
-  private def runSqlQuery(url: String, query: String): Try[Unit] =
-    Try { // TODO(#8294) - track down cause of SQLException: "No suitable driver found for jdbc:h2:mem:ledger_api_participant" upon shutdown introduced with H2 2.0.206 upgrade
-      withResource(DriverManager.getConnection(url)) { connection =>
-        withResource(connection.createStatement())(_.execute(query))
-      }.discard[Boolean]
-    }
+  /** Connect through H2's own `JdbcDataSource`, like the ledger API does when opening this
+    * database. Previously we used `java.sql.DriverManager`, but that is prone to issues due to
+    * classloader confusion (see issue #8294).
+    *
+    * `IFEXISTS=TRUE` ensures that the database exists, so that we don't silently create a new one
+    * and immediately close it in case it does not.
+    */
+  private def runSqlQuery(url: String, query: String): Unit = {
+    val dataSource = new JdbcDataSource()
+    dataSource.setUrl(s"$url;IFEXISTS=true")
+    withResource(dataSource.getConnection) { connection =>
+      withResource(connection.createStatement())(_.execute(query))
+    }.discard[Boolean]
+  }
 }
 
 object LedgerApiStorage {
@@ -82,7 +90,7 @@ object LedgerApiStorage {
       participantId: LedgerParticipantId
   ): Either[LedgerApiServerError, LedgerApiStorage] = {
     val sanitizedParticipantId = (participantId + "_" + randomUUID.toString).filter { c =>
-      (c.isLetterOrDigit || c == '_') && c.toInt <= 127
+      (c.isLetterOrDigit || c === '_') && c.toInt <= 127
     }
 
     // we know ledger-api is the sole user of the database so can shutdown on close without negatively impacting canton

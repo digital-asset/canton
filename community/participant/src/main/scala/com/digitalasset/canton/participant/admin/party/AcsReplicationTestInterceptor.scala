@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.admin.party
 
+import cats.Eq
 import com.digitalasset.canton.participant.admin.party.AcsReplicationTestInterceptor.*
 import com.digitalasset.canton.participant.admin.party.acsreplication.AcsReplicationStatus
 import com.digitalasset.canton.participant.protocol.party.SourceParticipantStore
@@ -41,6 +42,9 @@ trait AcsReplicationTestInterceptor {
 
 object AcsReplicationTestInterceptor {
   sealed trait ProceedOrWait
+  object ProceedOrWait {
+    implicit val eqProceedOrWait: Eq[ProceedOrWait] = Eq.fromUniversalEquals
+  }
   object Proceed extends ProceedOrWait
   object Wait extends ProceedOrWait
   final case class Fail(reason: String) extends ProceedOrWait

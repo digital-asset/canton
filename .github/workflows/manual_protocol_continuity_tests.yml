@@ -1,0 +1,60 @@
+# Runs protocol continuity tests across 12 shards with automatic protocol version selection,
+# excluding latest and unstable tests. Cannot be run on main.
+#
+# How to trigger:
+#   gh workflow run manual_protocol_continuity_tests.yml -R <repository> --ref <branch>
+name: Manual Protocol Continuity Tests
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pick_runner:
+    name: Pick runner
+    if: ${{ contains(fromJSON('["DACH-NY/canton", "digital-asset/canton"]'), github.repository) }}
+    runs-on: ubuntu-latest
+    outputs:
+      runner: ${{ steps.pick_runner.outputs.runner }}
+    steps:
+      - name: Reject main
+        shell: bash
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [[ "$REF" == "refs/heads/main" ]]; then
+            echo "::error::Manual protocol continuity tests cannot run on main."
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github
+
+      - id: pick_runner
+        uses: ./.github/actions/utils/pick_runner
+
+  compile:
+    name: Compile
+    needs: pick_runner
+    uses: ./.github/workflows/_compile.yml
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+      reset_classes_if_requested: true
+
+  protocol_continuity_test_all:
+    name: Manual Protocol Continuity Test All
+    needs: [pick_runner, compile]
+    uses: ./.github/workflows/_protocol_continuity_test_all.yml
+    permissions:
+      actions: write
+      contents: read
+      issues: write
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+      job_name: manual_protocol_continuity_test_all
+      failed_only_rerun: false

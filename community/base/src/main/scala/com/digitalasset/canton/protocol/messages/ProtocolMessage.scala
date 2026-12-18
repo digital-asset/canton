@@ -5,6 +5,7 @@ package com.digitalasset.canton.protocol.messages
 
 import cats.Functor
 import cats.data.EitherT
+import cats.syntax.eq.*
 import com.digitalasset.canton.crypto.signer.SyncCryptoSigner.SigningTimestampOverrides
 import com.digitalasset.canton.crypto.{
   HashPurpose,
@@ -81,7 +82,7 @@ object ProtocolMessage extends PrettyPrintingCompanion[ProtocolMessage] {
       onWrongSynchronizer: Seq[OpenEnvelope[M]] => Unit
   ): Seq[OpenEnvelope[M]] = {
     val (withCorrectPsid, withWrongPsid) =
-      envelopes.partition(_.protocolMessage.psid == psid)
+      envelopes.partition(_.protocolMessage.psid === psid)
     if (withWrongPsid.nonEmpty)
       onWrongSynchronizer(withWrongPsid)
     withCorrectPsid
@@ -187,7 +188,7 @@ case class SignedProtocolMessage[+M <: SignedProtocolMessageContent] private (
       typedSignedProtocolMessageContent = typedMessage.toByteString,
     )
 
-  @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
+  @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf", "org.wartremover.warts.Equals"))
   private[SignedProtocolMessage] def traverse[F[_], MM <: SignedProtocolMessageContent](
       f: M => F[MM]
   )(implicit F: Functor[F]): F[SignedProtocolMessage[MM]] =

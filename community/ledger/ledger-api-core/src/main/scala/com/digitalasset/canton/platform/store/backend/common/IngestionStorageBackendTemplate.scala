@@ -6,7 +6,6 @@ package com.digitalasset.canton.platform.store.backend.common
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.platform.store.backend.common.ComposableQuery.SqlStringInterpolation
 import com.digitalasset.canton.platform.store.backend.{DbDto, IngestionStorageBackend, LedgerEnd}
-import com.digitalasset.canton.platform.store.interning.StringInterning
 
 import java.sql.Connection
 
@@ -68,9 +67,6 @@ private[backend] class IngestionStorageBackendTemplate(
   ): Unit =
     schema.executeUpdate(dbBatch, connection)
 
-  override def batch(
-      dbDtos: Vector[DbDto],
-      stringInterning: StringInterning,
-  ): AppendOnlySchema.Batch =
-    schema.prepareData(dbDtos, stringInterning)
+  override def batch(dbDtos: Vector[DbDto]): AppendOnlySchema.Batch =
+    schema.prepareData(dbDtos)
 }

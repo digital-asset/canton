@@ -10,6 +10,7 @@ import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.{LfPackageId, LfPackageName, LfPartyId}
 import com.digitalasset.daml.lf.data.Ref.IdString
 import com.digitalasset.nonempty.NonEmpty
+import io.circe.Json
 
 import scala.concurrent.{ExecutionContext, Future}
 
@@ -19,11 +20,11 @@ import scala.concurrent.{ExecutionContext, Future}
   * mock produces.
   */
 object ProtocolConvertersMocks {
-  val defaultJsValue: ujson.Value = ujson.Obj("key" -> ujson.Str("value"))
+  val defaultJsValue: Json = Json.obj("key" -> Json.fromString("value"))
   val defaultLapiRecord: Record =
     Record(fields = Seq(RecordField(value = Some(Value(Value.Sum.Text("quantumly-random"))))))
   val defaultLapiValue: Value = Value(sum = Value.Sum.Record(value = defaultLapiRecord))
-  val defaultKeyJsValue: ujson.Value = ujson.Obj("key" -> ujson.Str("contract-key-marker"))
+  val defaultKeyJsValue: Json = Json.obj("key" -> Json.fromString("contract-key-marker"))
   val defaultKeyLapiValue: Value = Value(sum = Value.Sum.Text("contract-key-marker"))
 }
 
@@ -36,31 +37,31 @@ class MockSchemaProcessor()(implicit val executionContext: ExecutionContext)
   private val contractKeyJsValue = Future.successful(ProtocolConvertersMocks.defaultKeyJsValue)
   private val contractKeyLapiValue = Future.successful(ProtocolConvertersMocks.defaultKeyLapiValue)
 
-  override def contractArgFromJsonToProto(template: Identifier, jsonArgsValue: ujson.Value)(implicit
-      traceContext: TraceContext
+  override def contractArgFromJsonToProto(template: Identifier, jsonArgsValue: PreparedJson)(
+      implicit traceContext: TraceContext
   ): Future[Value] = simpleLapiValue
 
   override def contractArgFromProtoToJson(template: Identifier, protoArgs: Record)(implicit
       traceContext: TraceContext
-  ): Future[ujson.Value] = simpleJsValue
+  ): Future[Json] = simpleJsValue
 
   override def choiceArgsFromJsonToProto(
       template: Identifier,
       choiceName: IdString.Name,
-      jsonArgsValue: ujson.Value,
+      jsonArgsValue: PreparedJson,
   )(implicit traceContext: TraceContext): Future[Value] = simpleLapiValue
 
   override def choiceArgsFromProtoToJson(
       template: Identifier,
       choiceName: IdString.Name,
       protoArgs: Value,
-  )(implicit traceContext: TraceContext): Future[ujson.Value] = simpleJsValue
+  )(implicit traceContext: TraceContext): Future[Json] = simpleJsValue
 
   override def keyArgFromProtoToJson(template: Identifier, protoArgs: Value)(implicit
       traceContext: TraceContext
-  ): Future[ujson.Value] = contractKeyJsValue
+  ): Future[Json] = contractKeyJsValue
 
-  override def keyArgFromJsonToProto(template: Identifier, jsonArgsValue: ujson.Value)(implicit
+  override def keyArgFromJsonToProto(template: Identifier, jsonArgsValue: PreparedJson)(implicit
       traceContext: TraceContext
   ): Future[Value] = contractKeyLapiValue
 
@@ -68,12 +69,12 @@ class MockSchemaProcessor()(implicit val executionContext: ExecutionContext)
       template: Identifier,
       choiceName: IdString.Name,
       v: Value,
-  )(implicit traceContext: TraceContext): Future[ujson.Value] = simpleJsValue
+  )(implicit traceContext: TraceContext): Future[Json] = simpleJsValue
 
   override def exerciseResultFromJsonToProto(
       template: Identifier,
       choiceName: IdString.Name,
-      value: ujson.Value,
+      value: PreparedJson,
   )(implicit traceContext: TraceContext): Future[Option[Value]] =
     simpleLapiValue.map(Some(_))
 }

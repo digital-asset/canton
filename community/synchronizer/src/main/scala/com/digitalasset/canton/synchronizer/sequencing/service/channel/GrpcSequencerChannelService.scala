@@ -5,21 +5,26 @@ package com.digitalasset.canton.synchronizer.sequencing.service.channel
 
 import cats.syntax.either.*
 import com.digitalasset.canton.config.ProcessingTimeout
+import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
+import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.lifecycle.FlagCloseable
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.sequencer.api.v30
-import com.digitalasset.canton.synchronizer.sequencer.config.AlphaSequencerChannelConfig
+import com.digitalasset.canton.synchronizer.sequencer.config.SequencerChannelConfig
+import com.digitalasset.canton.synchronizer.sequencing.authentication.MemberAuthenticationStore
 import com.digitalasset.canton.synchronizer.sequencing.authentication.grpc.IdentityContextHelper
 import com.digitalasset.canton.synchronizer.sequencing.service.AuthenticationCheck
-import com.digitalasset.canton.synchronizer.sequencing.service.channel.SequencerChannelInternalError.PoolCapacityExhausted
+import com.digitalasset.canton.synchronizer.sequencing.service.channel.SequencerChannelInternalError.{
+  Internal,
+  Unavailable,
+}
 import com.digitalasset.canton.time.{Clock, PositiveFiniteDuration}
 import com.digitalasset.canton.topology.Member
 import com.digitalasset.canton.tracing.{TraceContext, TraceContextGrpc}
-import com.digitalasset.canton.util.LoggerUtil
+import com.digitalasset.canton.util.{LoggerUtil, SingleUseCell}
 import com.digitalasset.canton.version.ProtocolVersion
+import io.grpc.StatusException
 import io.grpc.stub.{ServerCallStreamObserver, StreamObserver}
-import io.grpc.{Status, StatusException}
-import org.slf4j.event.Level
 
 import scala.concurrent.{ExecutionContext, Future}
 
@@ -35,9 +40,16 @@ private[synchronizer] final class GrpcSequencerChannelService(
     with NamedLogging
     with FlagCloseable {
 
+  private val maxRequestSizeCell = new SingleUseCell[NonNegativeInt]
+
+  /** Sets the inbound message size limit of the sequencer's public gRPC server, which channel
+    * messages share. Must be set before the service is registered with the server.
+    */
+  def setMaxRequestSize(size: NonNegativeInt): Unit = maxRequestSizeCell.putIfAbsent(size).discard
+
   /** Create a new, uninitialized sequencer channel whose initialization occurs via the first entry
-    * of the request stream observer returned by this call. Throws a GRPC StatusException if
-    * shutting down.
+    * of the request stream observer returned by this call. Closes the call with an error if the
+    * channel cannot be created, e.g. when shutting down or when the pool is full.
     *
     * @param responseObserver
     *   GRPC response observer for messages to the client
@@ -46,28 +58,32 @@ private[synchronizer] final class GrpcSequencerChannelService(
       responseObserver: StreamObserver[v30.ConnectToSequencerChannelResponse]
   ): StreamObserver[v30.ConnectToSequencerChannelRequest] = {
     implicit val traceContext: TraceContext = TraceContextGrpc.fromGrpcContext
-    tryWithServerCallStreamObserver(responseObserver) { observer =>
+    withServerCallStreamObserver(responseObserver) { observer =>
       logger.debug("Received channel request - awaiting channel metadata.")
       for {
-        _ <- Either.cond(
-          !isClosing,
-          (),
-          Status.UNAVAILABLE.withDescription("Sequencer is being shut down.").asException(),
+        _ <- Either.cond(!isClosing, (), Unavailable("Sequencer is being shut down."))
+        maxRequestSize <- maxRequestSizeCell.get.toRight(
+          Unavailable("Sequencer channel service is not initialized.")
         )
+        // Checked before a slot is taken: without it, the slot would never be released.
+        callEnd <- GrpcSequencerChannelCallEnd
+          .current()
+          .toRight(Internal("The end of the sequencer channel call is not tracked."))
         authenticatedMemberO = authenticationCheck.lookupCurrentMember()
         authenticationTokenO = IdentityContextHelper.getCurrentStoredAuthenticationToken
+        flowControl = GrpcSequencerChannelFlowControl.install(observer)
         requestObserver <- channelPool
           .createUninitializedChannel(
-            observer,
-            authenticationTokenO.map(_.expireAt), // close channel when auth token expires
+            flowControl,
+            callEnd,
+            authenticatedMemberO,
+            authenticationTokenO,
+            // checks that the member is still authenticated when the channel is initialized
             authenticationCheck.authenticate(_, authenticatedMemberO),
+            maxRequestSize,
             timeouts,
             loggerFactory,
           )
-          .leftMap { channelErr =>
-            val runtimeError = SequencerChannelInternalError.toGrpcError(channelErr)
-            new StatusException(runtimeError.getStatus, runtimeError.getTrailers)
-          }
       } yield requestObserver
     }
   }
@@ -75,12 +91,15 @@ private[synchronizer] final class GrpcSequencerChannelService(
   override def ping(request: v30.PingRequest): Future[v30.PingResponse] = {
     implicit val traceContext: TraceContext = TraceContextGrpc.fromGrpcContext
     // Used to determine which sequencers support channels, and whether a connection
-    // can be re-established after a disconnect. Fails if the pool has no free connection slot.
-    if (channelPool.numOfAvailableSlots > 0) {
-      Future.successful(v30.PingResponse())
-    } else {
-      logger.debug("Rejecting ping: the sequencer channel pool has no free connection slot.")
-      Future.failed(SequencerChannelInternalError.toGrpcError(PoolCapacityExhausted))
+    // can be re-established after a disconnect. Fails if a call of this member would not get a
+    // slot, by the pool's or by the member's limit. Ping does not know the call's channel, so
+    // a call can still be rejected when it opens one: by the pool's maximum of channels, or by
+    // the member's limit if only channels opened to the member gave it a slot.
+    channelPool.checkFreeSlotForPing(authenticationCheck.lookupCurrentMember()) match {
+      case Right(()) => Future.successful(v30.PingResponse())
+      case Left(error) =>
+        logger.debug(s"Rejecting ping: ${error.message}")
+        Future.failed(SequencerChannelInternalError.toGrpcError(error))
     }
   }
 
@@ -90,40 +109,42 @@ private[synchronizer] final class GrpcSequencerChannelService(
   def disconnectAllMembers()(implicit traceContext: TraceContext): Unit =
     channelPool.closeChannels()
 
-  /** Ensure response observer provided by GRPC is a ServerCallStreamObserver and that we are not
-    * shutting down.
+  /** Ensure response observer provided by GRPC is a ServerCallStreamObserver.
+    *
+    * If the handler rejects the call, logs the rejection at the error's level, closes the call with
+    * the error and returns a request observer that ignores the rest of the call. Throwing instead
+    * would make the server interceptors and gRPC close the already closed call again.
     *
     * @param observer
     *   response observer
     * @param handler
     *   handler requiring a ServerCallStreamObserver
     */
-  private def tryWithServerCallStreamObserver[Response, Request](
+  private def withServerCallStreamObserver[Response, Request](
       observer: StreamObserver[Response]
   )(
-      handler: ServerCallStreamObserver[Response] => Either[StatusException, StreamObserver[
-        Request
-      ]]
+      handler: ServerCallStreamObserver[Response] => Either[
+        SequencerChannelInternalError,
+        StreamObserver[Request],
+      ]
   )(implicit traceContext: TraceContext): StreamObserver[Request] =
     (observer match {
       case serverCallStreamObserver: ServerCallStreamObserver[Response] =>
         handler(serverCallStreamObserver)
-      case _ =>
-        Left(
-          Status.INTERNAL
-            .withDescription("Unexpected non-server stream observer type")
-            .asException()
-        )
-    }).valueOr { statusException =>
-      LoggerUtil.logThrowableAtLevel(
-        Level.WARN,
-        s"Failed to create sequencer channel: ${statusException.getMessage}",
-        statusException,
-      )
-      // Notify client of error and throw instead of returning a dummy StreamObserver
-      // as GRPC would otherwise expect us to produce a (dummy) request handler.
-      observer.onError(statusException)
-      throw statusException
+      case _ => Left(Internal("Unexpected non-server stream observer type"))
+    }).valueOr { error =>
+      val grpcError = SequencerChannelInternalError.toGrpcError(error)
+      val message = s"Failed to create sequencer channel: ${grpcError.getMessage}"
+      error match {
+        case Internal(_, Some(cause)) => LoggerUtil.logThrowableAtLevel(error.level, message, cause)
+        case _ => LoggerUtil.logAtLevel(error.level, message)
+      }
+      observer.onError(new StatusException(grpcError.getStatus, grpcError.getTrailers))
+      new StreamObserver[Request] {
+        override def onNext(value: Request): Unit = ()
+        override def onError(t: Throwable): Unit = ()
+        override def onCompleted(): Unit = ()
+      }
     }
 
   override def onClosed(): Unit =
@@ -134,19 +155,22 @@ object GrpcSequencerChannelService {
 
   def apply(
       authenticationCheck: AuthenticationCheck,
+      memberAuthenticationStore: MemberAuthenticationStore,
       clock: Clock,
       protocolVersion: ProtocolVersion,
       timeouts: ProcessingTimeout,
-      config: AlphaSequencerChannelConfig,
+      config: SequencerChannelConfig,
       loggerFactory: NamedLoggerFactory,
   )(implicit executionContext: ExecutionContext): GrpcSequencerChannelService =
     new GrpcSequencerChannelService(
       authenticationCheck,
       new GrpcSequencerChannelPool(
         clock,
+        memberAuthenticationStore,
         protocolVersion,
         timeouts,
         config.maxActiveSequencerChannels,
+        config.maxActiveSequencerChannelsPerMember,
         PositiveFiniteDuration.fromConfig(config.sequencerChannelTtl),
         PositiveFiniteDuration.fromConfig(config.maxMetadataWaitingTime),
         loggerFactory,

@@ -6,6 +6,7 @@ package com.digitalasset.canton.participant.admin.grpc
 import cats.Eval
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.traverse.*
 import com.daml.ledger.api.v2.topology_transaction.TopologyTransaction as LapiTopologyTransaction
 import com.digitalasset.canton.ProtoDeserializationError.OtherError
@@ -238,7 +239,7 @@ class GrpcPartyManagementService(
   private def ensureOnlinePartyReplicationEnabled() = partyReplicatorO
     .toRight(
       toStatusRuntimeException(Status.UNIMPLEMENTED)(
-        "Online party replication commands require the `alpha-online-party-replication-support` and `alpha-acs-replication-support` configurations"
+        "Online party replication commands require the `alpha-online-party-replication-support` and `acs-replication-support` configurations"
       )
     )
 
@@ -264,7 +265,7 @@ class GrpcPartyManagementService(
   private def ensureSequencerChannelAcsReplicationEnabled() = acsReplicatorO
     .toRight(
       toStatusRuntimeException(Status.UNIMPLEMENTED)(
-        "ACS replication commands require the `alpha-acs-replication-support` configuration"
+        "ACS replication commands require the `acs-replication-support` configuration"
       )
     )
 
@@ -467,14 +468,14 @@ class GrpcPartyManagementService(
         .apply[Future, PartyManagementServiceError, LapiTopologyTransaction](
           indexService
             .topologyTransactions(party.toLf, beginOffsetExclusive)
-            .filter(_.synchronizerId == synchronizerId.toProtoPrimitive)
+            .filter(_.synchronizerId === synchronizerId.toProtoPrimitive)
             .filter { topologyTransaction =>
               topologyTransaction.events.exists { event =>
                 // Search for onboarding or added event and let caller decide whether we found the right event
                 (event.event.isParticipantAuthorizationOnboarding &&
-                  event.getParticipantAuthorizationOnboarding.participantId == targetParticipant.uid.toProtoPrimitive)
+                  event.getParticipantAuthorizationOnboarding.participantId === targetParticipant.uid.toProtoPrimitive)
                 || (event.event.isParticipantAuthorizationAdded &&
-                  event.getParticipantAuthorizationAdded.participantId == targetParticipant.uid.toProtoPrimitive)
+                  event.getParticipantAuthorizationAdded.participantId === targetParticipant.uid.toProtoPrimitive)
               }
             }
             .take(1)
@@ -726,7 +727,7 @@ class GrpcPartyManagementService(
       freezing = effectiveTxs.result.exists(_.mapping match {
         case ptp: PartyToParticipant =>
           ptp.participants.exists(p =>
-            p.participantId == participantId && p.state == HostingState.Freezing
+            p.participantId === participantId && p.state === HostingState.Freezing
           )
         case _ => false
       })
@@ -734,7 +735,7 @@ class GrpcPartyManagementService(
       importTarget <-
         if (freezing)
           EitherT.cond[FutureUnlessShutdown](
-            contractImportMode == ContractImportMode.Validation,
+            contractImportMode === ContractImportMode.Validation,
             ImportTarget.Freezing: ImportTarget,
             PartyManagementServiceError.InvalidArgument.Error(
               s"The import of the ACS of party $partyId, for which this participant is Freezing, requires the contract import mode Validation."
@@ -777,7 +778,7 @@ class GrpcPartyManagementService(
       onboardingTxs = allTxs.filter { tx =>
         tx.mapping match {
           case ptp: PartyToParticipant =>
-            ptp.participants.exists(p => p.participantId == participantId && p.onboarding)
+            ptp.participants.exists(p => p.participantId === participantId && p.onboarding)
           case _ => false
         }
       }
@@ -895,7 +896,7 @@ class GrpcPartyManagementService(
           synchronizerOffsetBeforeOrAtRequestedTimestamp =
             synchronizerOffsetBeforeOrAtRequestedTimestamp,
           forceFlag = forceFlag,
-          cleanSynchronizerTimestamp = lastSynchronizerOffset.syncrhonizerIndex.recordTime,
+          cleanSynchronizerTimestamp = lastSynchronizerOffset.synchronizerIndex.recordTime,
           ledgerEnd = lastSynchronizerOffset.ledgerEnd,
           synchronizerId = synchronizerId,
         )
@@ -903,7 +904,7 @@ class GrpcPartyManagementService(
       (foundOffset, foundRecordTime) = foundOffsetAndRecordTime
 
       _ <- EitherT.cond[FutureUnlessShutdown](
-        forceFlag || foundRecordTime == timestamp,
+        forceFlag || foundRecordTime === timestamp,
         (),
         PartyManagementServiceError.ExactRecordTimeMatchNotFound.Error(
           foundOffset,
@@ -1231,6 +1232,13 @@ class GrpcPartyManagementService(
         sync.readyConnectedSynchronizerById(synchronizerId),
         PartyManagementServiceError.InvalidState.Error(
           s"A connection to synchronizer $synchronizerId is required to perform this operation."
+        ): PartyManagementServiceError,
+      )
+      _ <- EitherT.cond[FutureUnlessShutdown](
+        connectedSynchronizer.psid.protocolVersion >= ProtocolVersion.v38,
+        (),
+        PartyManagementServiceError.InvalidState.Error(
+          s"get_remote_acs requires protocol version 38 or higher, but synchronizer $synchronizerId runs ${connectedSynchronizer.psid.protocolVersion}"
         ): PartyManagementServiceError,
       )
 

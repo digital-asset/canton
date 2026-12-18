@@ -7,5 +7,7 @@ package com.digitalasset.canton.logging.pretty
 class PrettyPrintingImplicitResolutionTest {
   def testImplicitResolution[A: Pretty](x: A): Unit = ()
 
-  def testImplicitResultion2[A <: PrettyPrinting](x: A): Unit = testImplicitResolution(x)
+  def testImplicitResultion2[A <: PrettyPrintingFromCompanion](x: A): Unit = testImplicitResolution(
+    x
+  )
 }

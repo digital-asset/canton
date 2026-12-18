@@ -4,7 +4,7 @@
 package com.digitalasset.canton.participant.protocol.validation
 
 import com.digitalasset.canton.crypto.TestHash
-import com.digitalasset.canton.data.ViewPosition.MerkleSeqIndex
+import com.digitalasset.canton.data.ViewPosition.{MerklePathElement, MerkleSeqIndex}
 import com.digitalasset.canton.data.{CantonTimestamp, ViewPosition}
 import com.digitalasset.canton.participant.protocol.ProtocolProcessor.{
   WrongRecipients,
@@ -22,6 +22,7 @@ import com.digitalasset.canton.sequencing.protocol.{
 import com.digitalasset.canton.topology.client.TopologySnapshot
 import com.digitalasset.canton.topology.transaction.ParticipantPermission
 import com.digitalasset.canton.topology.{Member, ParticipantId, TestingTopology}
+import com.digitalasset.canton.version.ProtocolVersion
 import com.digitalasset.canton.{BaseTestWordSpec, HasExecutionContext, LfPartyId}
 import com.digitalasset.nonempty.NonEmpty
 
@@ -31,7 +32,8 @@ class RecipientsValidatorTest extends BaseTestWordSpec with HasExecutionContext 
 
   case class TestInput(viewTree: TestViewTree, recipients: Recipients)
 
-  lazy val validator = new RecipientsValidator[TestInput](_.viewTree, _.recipients, loggerFactory)
+  def mkValidator(protocolVersion: ProtocolVersion): RecipientsValidator[TestInput] =
+    new RecipientsValidator[TestInput](_.viewTree, _.recipients, protocolVersion, loggerFactory)
 
   lazy val requestId: RequestId = RequestId(CantonTimestamp.Epoch)
 
@@ -107,7 +109,29 @@ class RecipientsValidatorTest extends BaseTestWordSpec with HasExecutionContext 
     TestInput(viewTree, recipients)
   }
 
-  "The recipients validator" when {
+  // Before PV`transparency`, an invalid recipients group discards the view at that position with all
+  // its ancestors. From PV`transparency`+, it affects only the copy of the view that carries it: the
+  // copy is discarded if the group is for its own position, and otherwise is kept but is only valid
+  // below the position of the group.
+  private val checkPerCopy: Boolean =
+    testedProtocolVersion >= ProtocolVersion.transparencyAndCiphertextId
+
+  val validator: RecipientsValidator[TestInput] = mkValidator(testedProtocolVersion)
+
+  def discarding(
+      mainViewPosition: List[MerklePathElement],
+      viewPosition: List[MerklePathElement],
+  ): String =
+    if (!checkPerCopy) s"Discarding $viewPosition with all ancestors..."
+    else if (mainViewPosition == viewPosition)
+      s"Discarding this copy of the view at $mainViewPosition..."
+    else s"Using this copy of the view at $mainViewPosition only below $viewPosition..."
+
+  // Inputs that are retained without restriction.
+  def kept(inputs: TestInput*): Seq[(TestInput, ViewPosition)] =
+    inputs.map(_ -> ViewPosition.root)
+
+  s"The recipients validator for $testedProtocolVersion" when {
     "a single view is ok" must {
       "retain the view" in {
         val input = mkInput1(Seq(party1, party2), NonEmpty(Seq, participant1, participant2))
@@ -116,7 +140,7 @@ class RecipientsValidatorTest extends BaseTestWordSpec with HasExecutionContext 
           .retainInputsWithValidRecipients(requestId, Seq(input), snapshot, None)
           .futureValueUS
 
-        goodInputs shouldBe Seq(input)
+        goodInputs shouldBe kept(input)
         wrongRecipients shouldBe empty
       }
     }
@@ -126,7 +150,9 @@ class RecipientsValidatorTest extends BaseTestWordSpec with HasExecutionContext 
         val parentInput = mkInput1(Seq(party1), NonEmpty(Seq, participant1), viewDepth = 1)
         val childInput = mkInput2(
           Seq(party1, party2),
-          mkRecipients(Seq(NonEmpty(Set, participant1, participant2), NonEmpty(Set, participant1))),
+          mkRecipients(
+            Seq(NonEmpty(Set, participant1, participant2), NonEmpty(Set, participant1))
+          ),
           viewDepth = 2,
         )
 
@@ -139,7 +165,7 @@ class RecipientsValidatorTest extends BaseTestWordSpec with HasExecutionContext 
           )
           .futureValueUS
 
-        goodInputs shouldBe Seq(parentInput, childInput)
+        goodInputs shouldBe kept(parentInput, childInput)
         wrongRecipients shouldBe empty
       }
     }
@@ -147,6 +173,7 @@ class RecipientsValidatorTest extends BaseTestWordSpec with HasExecutionContext 
     "a view has a party without an active participant" must {
       "discard the view" in {
         val input = mkInput1(Seq(inactive, party1), NonEmpty(Seq, participant1))
+        val viewPosition = input.viewTree.viewPosition
 
         val (wrongRecipients, goodInputs) = loggerFactory.assertLogs(
           validator
@@ -154,7 +181,7 @@ class RecipientsValidatorTest extends BaseTestWordSpec with HasExecutionContext 
             .futureValueUS,
           _.shouldBeCantonError(
             SyncServiceAlarm,
-            _ shouldBe s"""Received a request with id $requestId where the view at ViewPosition("") has informees without an active participant: Set(inactive::default). Discarding ViewPosition("")...""",
+            _ shouldBe s"""Received a request with id $requestId where the view at $viewPosition has informees without an active participant: Set(inactive::default). Discarding $viewPosition...""",
           ),
         )
 
@@ -220,6 +247,8 @@ class RecipientsValidatorTest extends BaseTestWordSpec with HasExecutionContext 
           viewDepth = 2,
         )
 
+        val childViewPosition = childInput.viewTree.viewPosition
+
         val (wrongRecipients, goodInputs) = loggerFactory.assertLogs(
           validator
             .retainInputsWithValidRecipients(
@@ -231,7 +260,7 @@ class RecipientsValidatorTest extends BaseTestWordSpec with HasExecutionContext 
             .futureValueUS,
           _.shouldBeCantonError(
             SyncServiceAlarm,
-            _ shouldBe s"""Received a request with id $requestId where the view at ViewPosition("", "") has informees without an active participant: Set(inactive::default). Discarding ViewPosition("", "")...""",
+            _ shouldBe s"""Received a request with id $requestId where the view at $childViewPosition has informees without an active participant: Set(inactive::default). Discarding $childViewPosition...""",
           ),
         )
 
@@ -285,6 +314,7 @@ class RecipientsValidatorTest extends BaseTestWordSpec with HasExecutionContext 
     "a view has a missing recipient" must {
       "discard the view" in {
         val input = mkInput1(Seq(party1, party2), NonEmpty(Seq, participant1))
+        val viewPosition = input.viewTree.viewPosition.position
 
         val (wrongRecipients, goodInputs) = loggerFactory.assertLogs(
           validator
@@ -292,7 +322,10 @@ class RecipientsValidatorTest extends BaseTestWordSpec with HasExecutionContext 
             .futureValueUS,
           _.shouldBeCantonError(
             SyncServiceAlarm,
-            _ shouldBe s"""Received a request with id $requestId where the view at List("") has missing recipients Set(MemberRecipient(PAR::participant2::default)) for the view at List(""). Discarding List("") with all ancestors...""",
+            _ shouldBe s"""Received a request with id $requestId where the view at $viewPosition has missing recipients Set(MemberRecipient(PAR::participant2::default)) for the view at $viewPosition. ${discarding(
+                mainViewPosition = viewPosition,
+                viewPosition = viewPosition,
+              )}""",
           ),
         )
 
@@ -333,15 +366,22 @@ class RecipientsValidatorTest extends BaseTestWordSpec with HasExecutionContext 
     }
 
     "a parent view has a missing recipient" must {
-      "discard the view" in {
+      "discard the parent view or restrict the copy of the child view" in {
         val parentInput =
-          mkInput1(Seq(party1, party2), NonEmpty(Seq, participant1, participant2), viewDepth = 1)
+          mkInput1(
+            Seq(party1, party2),
+            NonEmpty(Seq, participant1, participant2),
+            viewDepth = 1,
+          )
 
         val childInput = mkInput2(
           Seq(party1),
           mkRecipients(Seq(NonEmpty(Set, participant1), NonEmpty(Set, participant1))),
           viewDepth = 2,
         )
+
+        val parentViewPosition = parentInput.viewTree.viewPosition.position
+        val childViewPosition = childInput.viewTree.viewPosition.position
 
         val (wrongRecipients, goodInputs) = loggerFactory.assertLogs(
           validator
@@ -354,20 +394,93 @@ class RecipientsValidatorTest extends BaseTestWordSpec with HasExecutionContext 
             .futureValueUS,
           _.shouldBeCantonError(
             SyncServiceAlarm,
-            _ shouldBe s"""Received a request with id $requestId where the view at List("", "") has missing recipients Set(MemberRecipient(PAR::participant2::default)) for the view at List(""). Discarding List("") with all ancestors...""",
+            _ shouldBe s"""Received a request with id $requestId where the view at $childViewPosition has missing recipients Set(MemberRecipient(PAR::participant2::default)) for the view at $parentViewPosition. ${discarding(
+                mainViewPosition = childViewPosition,
+                viewPosition = parentViewPosition,
+              )}""",
           ),
         )
 
-        goodInputs.loneElement shouldBe childInput
-        wrongRecipients.loneElement shouldBe WrongRecipients(parentInput.viewTree)
+        if (checkPerCopy) {
+          // The parent stays valid, and the child copy is only valid below the parent.
+          goodInputs shouldBe Seq(
+            parentInput -> ViewPosition.root,
+            childInput -> parentInput.viewTree.viewPosition,
+          )
+          wrongRecipients shouldBe empty
+        } else {
+          // The parent is discarded, and the child is kept.
+          goodInputs shouldBe kept(childInput)
+          wrongRecipients.loneElement shouldBe WrongRecipients(parentInput.viewTree)
+        }
       }
 
       // This cannot be due to a topology change, because it would affect all views
     }
 
+    "one of several copies of a view has a missing recipient for the parent view" must {
+      "discard the parent view or restrict only that copy" in {
+        val parentInput =
+          mkInput1(
+            Seq(party1, party2),
+            NonEmpty(Seq, participant1, participant2),
+            viewDepth = 1,
+          )
+
+        // Two envelopes carry the same child view. The first one is missing participant2 at the
+        // parent's level, the second one is correct.
+        val badChildInput = mkInput2(
+          Seq(party1),
+          mkRecipients(Seq(NonEmpty(Set, participant1), NonEmpty(Set, participant1))),
+          viewDepth = 2,
+        )
+        val goodChildInput = mkInput2(
+          Seq(party1),
+          mkRecipients(
+            Seq(NonEmpty(Set, participant1), NonEmpty(Set, participant1, participant2))
+          ),
+          viewDepth = 2,
+        )
+
+        val parentViewPosition = parentInput.viewTree.viewPosition.position
+        val goodChildViewPosition = goodChildInput.viewTree.viewPosition.position
+
+        val (wrongRecipients, goodInputs) = loggerFactory.assertLogs(
+          validator
+            .retainInputsWithValidRecipients(
+              requestId,
+              Seq(parentInput, badChildInput, goodChildInput),
+              snapshot,
+              None,
+            )
+            .futureValueUS,
+          _.shouldBeCantonError(
+            SyncServiceAlarm,
+            _ shouldBe s"""Received a request with id $requestId where the view at $goodChildViewPosition has missing recipients Set(MemberRecipient(PAR::participant2::default)) for the view at $parentViewPosition. ${discarding(
+                mainViewPosition = goodChildViewPosition,
+                viewPosition = parentViewPosition,
+              )}""",
+          ),
+        )
+
+        if (checkPerCopy) {
+          goodInputs shouldBe Seq(
+            parentInput -> ViewPosition.root,
+            badChildInput -> parentInput.viewTree.viewPosition,
+            goodChildInput -> ViewPosition.root,
+          )
+          wrongRecipients shouldBe empty
+        } else {
+          goodInputs shouldBe kept(badChildInput, goodChildInput)
+          wrongRecipients.loneElement shouldBe WrongRecipients(parentInput.viewTree)
+        }
+      }
+    }
+
     "a view has an extra recipient" must {
       "alarm and process the view" in {
         val input = mkInput1(Seq(party1), NonEmpty(Seq, participant1, participant2))
+        val viewPosition = input.viewTree.viewPosition.position
 
         val (wrongRecipients, goodInputs) = loggerFactory.assertLogs(
           validator
@@ -375,11 +488,11 @@ class RecipientsValidatorTest extends BaseTestWordSpec with HasExecutionContext 
             .futureValueUS,
           _.shouldBeCantonError(
             SyncServiceAlarm,
-            _ shouldBe s"""Received a request with id $requestId where the view at List("") has extra recipients Set(MemberRecipient(PAR::participant2::default)) for the view at List(""). Continue processing...""",
+            _ shouldBe s"""Received a request with id $requestId where the view at $viewPosition has extra recipients Set(MemberRecipient(PAR::participant2::default)) for the view at $viewPosition. Continue processing...""",
           ),
         )
 
-        goodInputs.loneElement shouldBe input
+        goodInputs.loneElement shouldBe (input -> ViewPosition.root)
         wrongRecipients shouldBe empty
       }
 
@@ -413,7 +526,7 @@ class RecipientsValidatorTest extends BaseTestWordSpec with HasExecutionContext 
             // No assertion to explicitly check that no warning is emitted
         )
 
-        goodInputs.loneElement shouldBe input
+        goodInputs.loneElement shouldBe (input -> ViewPosition.root)
         wrongRecipients shouldBe empty
       }
     }
@@ -423,9 +536,14 @@ class RecipientsValidatorTest extends BaseTestWordSpec with HasExecutionContext 
         val parentInput = mkInput1(Seq(party1), NonEmpty(Seq, participant1), viewDepth = 1)
         val childInput = mkInput2(
           Seq(party1),
-          mkRecipients(Seq(NonEmpty(Set, participant1), NonEmpty(Set, participant1, participant2))),
+          mkRecipients(
+            Seq(NonEmpty(Set, participant1), NonEmpty(Set, participant1, participant2))
+          ),
           viewDepth = 2,
         )
+
+        val parentViewPosition = parentInput.viewTree.viewPosition.position
+        val childViewPosition = childInput.viewTree.viewPosition.position
 
         val (wrongRecipients, goodInputs) = loggerFactory.assertLogs(
           validator
@@ -438,11 +556,11 @@ class RecipientsValidatorTest extends BaseTestWordSpec with HasExecutionContext 
             .futureValueUS,
           _.shouldBeCantonError(
             SyncServiceAlarm,
-            _ shouldBe s"""Received a request with id $requestId where the view at List("", "") has extra recipients Set(MemberRecipient(PAR::participant2::default)) for the view at List(""). Continue processing...""",
+            _ shouldBe s"""Received a request with id $requestId where the view at $childViewPosition has extra recipients Set(MemberRecipient(PAR::participant2::default)) for the view at $parentViewPosition. Continue processing...""",
           ),
         )
 
-        goodInputs shouldBe Seq(parentInput, childInput)
+        goodInputs shouldBe kept(parentInput, childInput)
         wrongRecipients shouldBe empty
       }
 
@@ -451,12 +569,14 @@ class RecipientsValidatorTest extends BaseTestWordSpec with HasExecutionContext 
 
     "the recipients have an extra group" must {
       "discard the group" in {
-        val recipients = mkRecipients(Seq(NonEmpty(Set, participant1), NonEmpty(Set, participant2)))
+        val recipients =
+          mkRecipients(Seq(NonEmpty(Set, participant1), NonEmpty(Set, participant2)))
         val input = mkInput2(
           Seq(party1),
           recipients,
           viewDepth = 0,
         )
+        val viewPosition = input.viewTree.viewPosition.position
 
         val (wrongRecipients, goodInputs) = loggerFactory.assertLogs(
           validator
@@ -465,19 +585,22 @@ class RecipientsValidatorTest extends BaseTestWordSpec with HasExecutionContext 
           _.shouldBeCantonError(
             SyncServiceAlarm,
             _ shouldBe
-              s"""Received a request with id $requestId where the view at List() has too many levels of recipients. Continue processing...\n$recipients""",
+              s"""Received a request with id $requestId where the view at $viewPosition has too many levels of recipients. Continue processing...\n$recipients""",
           ),
         )
 
-        goodInputs.loneElement shouldBe input
+        goodInputs.loneElement shouldBe (input -> ViewPosition.root)
         wrongRecipients shouldBe empty
       }
     }
 
     "the recipients for a parent view are missing" must {
-      "discard the parent view" in {
+      "discard the parent view or restrict the copy of the child view" in {
         val parentInput = mkInput1(Seq(party1), NonEmpty(Seq, participant1), viewDepth = 1)
         val childInput = mkInput1(Seq(party1), NonEmpty(Seq, participant1), viewDepth = 2)
+
+        val parentViewPosition = parentInput.viewTree.viewPosition.position
+        val childViewPosition = childInput.viewTree.viewPosition.position
 
         val (wrongRecipients, goodInputs) = loggerFactory.assertLogs(
           validator
@@ -490,17 +613,30 @@ class RecipientsValidatorTest extends BaseTestWordSpec with HasExecutionContext 
             .futureValueUS,
           _.shouldBeCantonError(
             SyncServiceAlarm,
-            _ shouldBe s"""Received a request with id $requestId where the view at List("", "") has no recipients group for List(""). Discarding List("") with all ancestors...""",
+            _ shouldBe s"""Received a request with id $requestId where the view at $childViewPosition has no recipients group for $parentViewPosition. ${discarding(
+                mainViewPosition = childViewPosition,
+                viewPosition = parentViewPosition,
+              )}""",
           ),
         )
 
-        goodInputs.loneElement shouldBe childInput
-        wrongRecipients.loneElement shouldBe WrongRecipients(parentInput.viewTree)
+        if (checkPerCopy) {
+          // The parent stays valid, and the child copy is only valid below the parent.
+          goodInputs shouldBe Seq(
+            parentInput -> ViewPosition.root,
+            childInput -> parentInput.viewTree.viewPosition,
+          )
+          wrongRecipients shouldBe empty
+        } else {
+          // The parent is discarded, and the child is kept.
+          goodInputs shouldBe kept(childInput)
+          wrongRecipients.loneElement shouldBe WrongRecipients(parentInput.viewTree)
+        }
       }
     }
 
     "the view corresponding to a recipients group is missing" must {
-      "discard all ancestors of the missing view" in {
+      "discard all ancestors of the missing view or restrict the copy" in {
         val parentInput = mkInput1(Seq(party1), NonEmpty(Seq, participant1), viewDepth = 0)
         val childInput = mkInput2(
           Seq(party1),
@@ -513,6 +649,8 @@ class RecipientsValidatorTest extends BaseTestWordSpec with HasExecutionContext 
           ),
           viewDepth = 2,
         )
+        val missingViewPosition = mkViewPosition(1).position
+        val childViewPosition = childInput.viewTree.viewPosition.position
 
         val (wrongRecipients, goodInputs) = loggerFactory.assertLogs(
           validator
@@ -525,20 +663,42 @@ class RecipientsValidatorTest extends BaseTestWordSpec with HasExecutionContext 
             .futureValueUS,
           _.shouldBeCantonError(
             SyncServiceAlarm,
-            _ shouldBe s"""Received a request with id $requestId where the view at List("") is missing. Discarding all ancestors of List("")...""",
+            _ shouldBe (
+              (if (checkPerCopy)
+                 s"""Received a request with id $requestId where the view at $childViewPosition has a recipients group for the missing view at $missingViewPosition. """
+               else
+                 s"""Received a request with id $requestId where the view at $missingViewPosition is missing. """) +
+                s"""${discarding(
+                    mainViewPosition = childViewPosition,
+                    viewPosition = missingViewPosition,
+                  )}"""
+            ),
           ),
         )
 
-        goodInputs.loneElement shouldBe childInput
-        wrongRecipients.loneElement shouldBe WrongRecipients(parentInput.viewTree)
+        // The recipients group is for the missing view at depth 1, not for the parent at depth 0.
+        if (checkPerCopy) {
+          goodInputs shouldBe Seq(
+            parentInput -> ViewPosition.root,
+            childInput -> mkViewPosition(1),
+          )
+          wrongRecipients shouldBe empty
+        } else {
+          goodInputs shouldBe kept(childInput)
+          wrongRecipients.loneElement shouldBe WrongRecipients(parentInput.viewTree)
+        }
       }
     }
 
     "a recipients tree has a non-linear structure" when {
       "there are problems on all paths" must {
-        "discard all views" in {
+        "discard all views or restrict the copy of the child view" in {
           val parentInput =
-            mkInput1(Seq(party1, party2), NonEmpty(Seq, participant1, participant2), viewDepth = 1)
+            mkInput1(
+              Seq(party1, party2),
+              NonEmpty(Seq, participant1, participant2),
+              viewDepth = 1,
+            )
 
           val childRecipients =
             Recipients(
@@ -558,6 +718,9 @@ class RecipientsValidatorTest extends BaseTestWordSpec with HasExecutionContext 
             )
           val childInput = mkInput2(Seq(party1, party2), childRecipients, viewDepth = 2)
 
+          val parentViewPosition = parentInput.viewTree.viewPosition.position
+          val childViewPosition = childInput.viewTree.viewPosition.position
+
           val (wrongRecipients, goodInputs) = loggerFactory.assertLogs(
             validator
               .retainInputsWithValidRecipients(
@@ -570,25 +733,42 @@ class RecipientsValidatorTest extends BaseTestWordSpec with HasExecutionContext 
             _.shouldBeCantonError(
               SyncServiceAlarm,
               _ should startWith(
-                s"""Received a request with id $requestId where the view at ViewPosition("", "") has a non-linear recipients tree. Processing all paths of the tree.
+                s"""Received a request with id $requestId where the view at $childViewPosition has a non-linear recipients tree. Processing all paths of the tree.
                    |Recipients""".stripMargin
               ),
             ),
             _.shouldBeCantonError(
               SyncServiceAlarm,
-              _ shouldBe s"""Received a request with id $requestId where the view at List("", "") has missing recipients Set(MemberRecipient(PAR::participant2::default)) for the view at List(""). Discarding List("") with all ancestors...""",
+              _ shouldBe s"""Received a request with id $requestId where the view at $childViewPosition has missing recipients Set(MemberRecipient(PAR::participant2::default)) for the view at $parentViewPosition. ${discarding(
+                  mainViewPosition = childViewPosition,
+                  viewPosition = parentViewPosition,
+                )}""",
             ),
           )
 
-          goodInputs.loneElement shouldBe childInput
-          wrongRecipients.loneElement shouldBe WrongRecipients(parentInput.viewTree)
+          if (checkPerCopy) {
+            // The parent stays valid, and the child copy is only valid below the parent.
+            goodInputs shouldBe Seq(
+              parentInput -> ViewPosition.root,
+              childInput -> parentInput.viewTree.viewPosition,
+            )
+            wrongRecipients shouldBe empty
+          } else {
+            // The parent is discarded, and the child is kept.
+            goodInputs shouldBe kept(childInput)
+            wrongRecipients.loneElement shouldBe WrongRecipients(parentInput.viewTree)
+          }
         }
       }
 
       "there is a path without problems" must {
         "process all views" in {
           val parentInput =
-            mkInput1(Seq(party1, party2), NonEmpty(Seq, participant1, participant2), viewDepth = 1)
+            mkInput1(
+              Seq(party1, party2),
+              NonEmpty(Seq, participant1, participant2),
+              viewDepth = 1,
+            )
 
           val childRecipients =
             Recipients(
@@ -608,6 +788,8 @@ class RecipientsValidatorTest extends BaseTestWordSpec with HasExecutionContext 
             )
           val childInput = mkInput2(Seq(party1, party2), childRecipients, viewDepth = 2)
 
+          val childViewPosition = childInput.viewTree.viewPosition.position
+
           val (wrongRecipients, goodInputs) = loggerFactory.assertLogs(
             validator
               .retainInputsWithValidRecipients(
@@ -620,13 +802,13 @@ class RecipientsValidatorTest extends BaseTestWordSpec with HasExecutionContext 
             _.shouldBeCantonError(
               SyncServiceAlarm,
               _ should startWith(
-                s"""Received a request with id $requestId where the view at ViewPosition("", "") has a non-linear recipients tree. Processing all paths of the tree.
+                s"""Received a request with id $requestId where the view at $childViewPosition has a non-linear recipients tree. Processing all paths of the tree.
                    |Recipients""".stripMargin
               ),
             ),
           )
 
-          goodInputs shouldBe Seq(parentInput, childInput)
+          goodInputs shouldBe kept(parentInput, childInput)
           wrongRecipients shouldBe empty
         }
       }

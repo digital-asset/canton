@@ -3,16 +3,20 @@
 
 package com.digitalasset.daml.lf.archive
 
-import com.daml.crypto.MessageDigestPrototype
+import com.digitalasset.daml.lf.data.support.crypto.MessageDigestPrototype
 import com.google.protobuf
 import org.scalatest.*
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
 import java.util.zip.ZipInputStream
+import scala.annotation.nowarn
 import scala.jdk.CollectionConverters.*
 
+@nowarn("msg=match may not be exhaustive")
 class DarReaderTest extends AnyWordSpec with Matchers with Inside with Inspectors with TryValues {
+
+  private val DarReader = TestReaders.DarReader
 
   private def resource(path: String): ZipInputStream = {
     val stream = getClass.getClassLoader.getResourceAsStream(path)
@@ -202,19 +206,18 @@ class DarReaderTest extends AnyWordSpec with Matchers with Inside with Inspector
   )(testCases: DamlLf.Archive => (protobuf.ByteString, protobuf.ByteString)) = {
     val (negativeTestCase, positiveTestCase) = testCases(archive)
 
-    s"ArchiveReader should reject $messageName with unknown fields" in {
-      ArchiveReader.fromByteString(negativeTestCase) shouldBe a[Right[?, ?]]
-      inside(ArchiveReader.fromByteString(positiveTestCase)) { case Left(Error.Parsing(err)) =>
-        err should include(s"$messageName contains unknown field")
+    s"archive reader should reject $messageName with unknown fields" in {
+      TestReaders.readArchivePayloadFromBytes(negativeTestCase, false) shouldBe a[Right[?, ?]]
+      inside(TestReaders.readArchivePayloadFromBytes(positiveTestCase, false)) {
+        case Left(Error.Parsing(err)) =>
+          err should include(s"$messageName contains unknown field")
       }
     }
-
-    s"ArchiveSchemaReader should accept $messageName with unknown fields" in {
-      ArchiveSchemaReader.fromByteString(negativeTestCase) shouldBe a[Right[?, ?]]
-      ArchiveSchemaReader.fromByteString(positiveTestCase) shouldBe a[Right[?, ?]]
+    s"archive reader in schema mode should accept $messageName with unknown fields" in {
+      TestReaders.readArchivePayloadFromBytes(negativeTestCase, true) shouldBe a[Right[?, ?]]
+      TestReaders.readArchivePayloadFromBytes(positiveTestCase, true) shouldBe a[Right[?, ?]]
     }
   }
-
   testRejectUnknownFields("Archive") { archive =>
     val negativeTestCase = archive.toByteString
     val positiveTestCase = addUnknownField(archive, 42, extraData).toByteString

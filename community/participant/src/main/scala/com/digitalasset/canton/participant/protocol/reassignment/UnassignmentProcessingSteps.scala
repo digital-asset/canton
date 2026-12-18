@@ -5,6 +5,7 @@ package com.digitalasset.canton.participant.protocol.reassignment
 
 import cats.data.*
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.functor.*
 import com.digitalasset.canton.config.RequireTypes.NonNegativeLong
 import com.digitalasset.canton.crypto.signer.SyncCryptoSigner.SigningTimestampOverrides
@@ -41,6 +42,7 @@ import com.digitalasset.canton.participant.protocol.submission.{
   EncryptedViewMessageFactory,
   SeedGenerator,
 }
+import com.digitalasset.canton.participant.protocol.validation.LegacyContractV11StoreCheck
 import com.digitalasset.canton.participant.protocol.{EngineController, ProcessingSteps}
 import com.digitalasset.canton.participant.store.*
 import com.digitalasset.canton.participant.store.ActiveContractStore.{
@@ -68,7 +70,7 @@ import com.digitalasset.canton.topology.client.TopologySnapshot
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.EitherTUtil.condUnitET
 import com.digitalasset.canton.util.ReassignmentTag.{Source, Target}
-import com.digitalasset.canton.util.{ContractValidator, MonadUtil, ReassignmentTag}
+import com.digitalasset.canton.util.{ContractValidator, EitherTUtil, MonadUtil, ReassignmentTag}
 import com.digitalasset.canton.version.{ProtocolVersion, ProtocolVersionValidation}
 import com.digitalasset.canton.{LfPackageId, LfPartyId, RequestCounter, SequencerCounter, checked}
 import com.digitalasset.nonempty.{NonEmpty, NonEmptyUtil}
@@ -92,6 +94,7 @@ private[reassignment] class UnassignmentProcessingSteps(
     seedGenerator: SeedGenerator,
     staticSynchronizerParameters: Source[StaticSynchronizerParameters],
     override protected val contractValidator: ContractValidator,
+    legacyContractV11StoreCheck: LegacyContractV11StoreCheck,
     clock: Clock,
     val protocolVersion: Source[ProtocolVersion],
     reassignmentMetrics: ReassignmentMetrics,
@@ -190,7 +193,7 @@ private[reassignment] class UnassignmentProcessingSteps(
 
     for {
       _ <- condUnitET[FutureUnlessShutdown](
-        targetSynchronizer.unwrap != psid.unwrap,
+        targetSynchronizer.unwrap =!= psid.unwrap,
         TargetSynchronizerIsSourceSynchronizer(psid.unwrap, contractIds),
       )
 
@@ -409,10 +412,12 @@ private[reassignment] class UnassignmentProcessingSteps(
       )
 
       _ = reassignmentMetrics.submitted.inc()(
-        ReassignmentMetrics.unassignment(
-          psid.map(_.logical),
-          submissionParam.targetSynchronizer.map(_.logical),
-        )
+        ReassignmentMetrics
+          .unassignment(
+            psid.map(_.logical),
+            submissionParam.targetSynchronizer.map(_.logical),
+          )
+          .withExtraLabels("origin" -> submissionParam.submissionInfo.origin.label)
       )
     } yield submission
 
@@ -487,7 +492,7 @@ private[reassignment] class UnassignmentProcessingSteps(
       )(deserializeTree)
       .flatMap { multiView =>
         EitherT.cond[FutureUnlessShutdown](
-          multiView.viewTrees.lengthIs == 1,
+          multiView.viewTrees.length === 1,
           (
             WithRecipients(multiView.viewTrees.head1, envelope.recipients),
             message.submittingParticipantSignature,
@@ -504,7 +509,7 @@ private[reassignment] class UnassignmentProcessingSteps(
   )(implicit
       traceContext: TraceContext
   ): Either[ReassignmentProcessorError, ActivenessSet] =
-    if (parsedRequest.fullViewTree.psid == psid.unwrap) {
+    if (parsedRequest.fullViewTree.psid === psid.unwrap.opaque) {
       val contractIdS = parsedRequest.fullViewTree.contracts.contractIds.toSet
       // Either check contracts for activeness and lock them normally or lock them knowing the
       // contracts may not be known to the participant (e.g. due to party onboarding).
@@ -550,6 +555,7 @@ private[reassignment] class UnassignmentProcessingSteps(
       engineController: EngineController,
       decisionTimeTickRequest: SynchronizerTimeTracker.TickRequest,
       publishUpdate: PublishUpdateViaRecordOrderPublisher[SequencedEventUpdate],
+      submissionTopologySnapshotO: Option[TopologySnapshot],
   )(implicit
       traceContext: TraceContext
   ): EitherT[
@@ -573,6 +579,7 @@ private[reassignment] class UnassignmentProcessingSteps(
     val unassignmentValidation = new UnassignmentValidation(
       participantId,
       contractValidator,
+      legacyContractV11StoreCheck,
       reassignmentCoordination,
       reassignmentMetrics,
     )
@@ -638,7 +645,7 @@ private[reassignment] class UnassignmentProcessingSteps(
   }
 
   override def getCommitSetAndContractsToBeStoredAndEventFactory(
-      event: WithOpeningErrors[AggregatedSignedContent[Deliver[Batch[DefaultOpenEnvelope]]]],
+      resultTs: CantonTimestamp,
       verdict: Verdict,
       pendingRequestData: PendingUnassignment,
       pendingSubmissionDataO: Option[PendingSubmissionData],
@@ -679,7 +686,7 @@ private[reassignment] class UnassignmentProcessingSteps(
         )
         _ = reassignmentCoordination.completeUnassignment(
           unassignmentValidationResult.reassignmentId,
-          unassignmentValidationResult.sourceSynchronizer,
+          unassignmentValidationResult.sourceSynchronizer.map(_.logical),
         )
       } yield CommitAndStoreContractsAndPublishEvent(
         None,
@@ -704,7 +711,6 @@ private[reassignment] class UnassignmentProcessingSteps(
       // Additional validation requested during security audit as DIA-003-013.
       // Activeness of the mediator already gets checked in Phase 3,
       // this additional validation covers the case that the mediator gets deactivated between Phase 3 and Phase 7.
-      resultTs = event.event.content.timestamp
       topologySnapshotAtTs <- EitherT(
         sourceCrypto.ips.awaitSnapshot(resultTs).map(snapshot => Either.right(Source(snapshot)))
       )
@@ -748,7 +754,7 @@ private[reassignment] class UnassignmentProcessingSteps(
               else EitherT.pure[FutureUnlessShutdown, ReassignmentProcessorError](false)
             _ = reassignmentCoordination.completeUnassignment(
               unassignmentValidationResult.reassignmentId,
-              unassignmentValidationResult.sourceSynchronizer,
+              unassignmentValidationResult.sourceSynchronizer.map(_.logical),
             )
             _ = if (storedInReassignmentStore)
               reassignmentMetrics.finalized.inc()(
@@ -804,7 +810,7 @@ private[reassignment] class UnassignmentProcessingSteps(
     EitherT.rightT(
       reassignmentCoordination.completeUnassignment(
         parsedRequest.reassignmentId,
-        parsedRequest.fullViewTree.sourceSynchronizer,
+        parsedRequest.fullViewTree.sourceSynchronizer.map(_.logical),
       )
     )
 
@@ -813,31 +819,53 @@ private[reassignment] class UnassignmentProcessingSteps(
   )(implicit
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, ReassignmentProcessorError, Unit] = {
-
-    val targetSynchronizer = pendingRequestData.unassignmentValidationResult.targetSynchronizer
-    val t0 = pendingRequestData.unassignmentValidationResult.targetTimestamp
+    val validationResult = pendingRequestData.unassignmentValidationResult
+    val reassignmentId = validationResult.reassignmentId
+    val declaredTarget = validationResult.targetSynchronizer
+    val t0 = validationResult.targetTimestamp
 
     for {
-      targetStaticSynchronizerParameters <- EitherT.fromEither[FutureUnlessShutdown](
-        reassignmentCoordination
-          .getStaticSynchronizerParameter(targetSynchronizer)
+      targetSynchronizer <- EitherT.fromEither[FutureUnlessShutdown](
+        declaredTarget.unwrap
+          .parseAsPhysical()
+          .map(Target(_))
+          .leftMap[ReassignmentProcessorError](
+            UnsupportedProtocolVersion(declaredTarget.unwrap, _)
+          )
       )
-
-      automaticAssignment <- AutomaticAssignment
-        .perform(
-          pendingRequestData.unassignmentValidationResult.reassignmentId,
-          targetSynchronizer,
-          targetStaticSynchronizerParameters,
-          reassignmentCoordination,
-          pendingRequestData.unassignmentValidationResult.stakeholders,
-          participantId,
-          t0,
-          pendingRequestData.requestId.unwrap,
-          participantNodeParameters.reassignmentsConfig,
-          clock,
-        )
-
-    } yield automaticAssignment
+      // Order matters!
+      // Look up the static parameters before the close context. An unknown target psid (e.g. one
+      // forged by a malicious submitter) has no submission handle either, so checking the close
+      // context first would defer it silently to a reconnect that never happens. The lookup
+      // instead fails it, and the caller logs that the automatic assignment is not triggered.
+      targetStaticSynchronizerParameters <- EitherT.fromEither[FutureUnlessShutdown](
+        reassignmentCoordination.getStaticSynchronizerParameter(targetSynchronizer)
+      )
+      _ <- reassignmentCoordination.targetCloseContext(targetSynchronizer) match {
+        case None =>
+          logger.debug(
+            s"Not triggering automatic assignment of $reassignmentId: " +
+              s"not connected to target $targetSynchronizer. " +
+              "It will be triggered when the participant connects to the target."
+          )
+          EitherTUtil.unitUS[ReassignmentProcessorError]
+        case Some(targetCloseContext) =>
+          AutomaticAssignment
+            .perform(
+              reassignmentId,
+              targetSynchronizer,
+              targetStaticSynchronizerParameters,
+              reassignmentCoordination,
+              validationResult.stakeholders,
+              participantId,
+              t0,
+              pendingRequestData.requestId.unwrap,
+              participantNodeParameters.reassignmentsConfig,
+              clock,
+              targetCloseContext,
+            )
+      }
+    } yield ()
   }
 
   /** An unknown target synchronizer looks like malicious behaviour: alarm and skip the write rather
@@ -873,7 +901,7 @@ private[reassignment] class UnassignmentProcessingSteps(
     ): Option[String] = {
       val actualStatus = Some(Some(ActiveContractStore.Active(declaredReassignmentCounter - 1)))
       val expectedStatus = activenessResult.contracts.priorStates.get(contractId)
-      Option.when(expectedStatus != actualStatus)(
+      Option.when(expectedStatus =!= actualStatus)(
         s"Expected: $expectedStatus, actual: $actualStatus"
       )
     }

@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.topology.client
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.SequencerCounter
 import com.digitalasset.canton.concurrent.FutureSupervisor
 import com.digitalasset.canton.config.{ProcessingTimeout, TopologyConfig}
@@ -35,7 +36,7 @@ import com.google.common.annotations.VisibleForTesting
 import java.time.Duration as JDuration
 import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
 import scala.concurrent.duration.Duration
-import scala.concurrent.{ExecutionContext, Future, Promise}
+import scala.concurrent.{ExecutionContext, Promise}
 import scala.math.Ordering.Implicits.*
 import scala.util.Success
 import scala.util.control.NonFatal
@@ -96,7 +97,7 @@ trait TopologyAwaiter extends FlagCloseable with HasCloseContext {
     if (!isClosing) {
       if (timeout.isFinite) {
         clock
-          .scheduleAfterCancelledOnShutdown(
+          .scheduleAfter(
             _ => waiter.promise.trySuccess(UnlessShutdown.Outcome(false)).discard,
             s"${getClass.getName}: scheduled await",
             JDuration.ofMillis(timeout.toMillis),
@@ -216,7 +217,7 @@ class StoreBasedSynchronizerTopologyClient(
   )(implicit
       traceContext: TraceContext
   ): Unit = {
-    logger.debug(
+    logger.trace(
       s"Head update requested: sequenced=$sequencedTimestamp, effective=$effectiveTimestamp, approx=$approximateTimestamp, topologyChange=$topologyChange"
     )
     val curHead =
@@ -240,10 +241,6 @@ class StoreBasedSynchronizerTopologyClient(
       sequencerCounter: SequencerCounter,
       transactions: Seq[GenericSignedTopologyTransaction],
   )(implicit traceContext: TraceContext): FutureUnlessShutdown[Unit] = {
-    logger.debug(
-      s"Observed: sequenced=$sequencedTimestamp, effective=$effectiveTimestamp, numTransactions=${transactions.size}"
-    )
-
     // Advance the head timestamps; the head approximate timestamp can be advanced to the observed sequenced timestamp.
     updateHeadInternal(
       sequencedTimestamp,
@@ -261,7 +258,7 @@ class StoreBasedSynchronizerTopologyClient(
       FutureUnlessShutdownUtil.doNotAwaitUnlessShutdown(
         updateHeadAndCheckAwaitingConditionsAtEffectiveTime(sequencedTimestamp, effectiveTimestamp)
           .map { _ =>
-            if (pendingChanges.decrementAndGet() == 0) {
+            if (pendingChanges.decrementAndGet() === 0) {
               logger.debug(
                 s"Effective at $effectiveTimestamp, there are no more pending topology changes (last were from $sequencedTimestamp)"
               )
@@ -420,16 +417,6 @@ class StoreBasedSynchronizerTopologyClient(
     super.onClosed()
   }
 
-  override def await(condition: TopologySnapshot => Future[Boolean], timeout: Duration)(implicit
-      traceContext: TraceContext
-  ): FutureUnlessShutdown[Boolean] =
-    scheduleAwait(
-      currentSnapshotApproximation.flatMap(snapshot =>
-        FutureUnlessShutdown.outcomeF(condition(snapshot))
-      ),
-      timeout,
-    )
-
   override def awaitUS(
       condition: TopologySnapshot => FutureUnlessShutdown[Boolean],
       timeout: Duration,
@@ -520,8 +507,8 @@ class StoreBasedSynchronizerTopologyClient(
           val adjustedStoreMaxTimestamp = storeMaxTimestamp.map {
             case (sequencingTime, effectiveTime) =>
               if (
-                sequencingTime.value == SignedTopologyTransaction.InitialTopologySequencingTime &&
-                effectiveTime.value == SignedTopologyTransaction.InitialTopologySequencingTime
+                sequencingTime.value === SignedTopologyTransaction.InitialTopologySequencingTime &&
+                effectiveTime.value === SignedTopologyTransaction.InitialTopologySequencingTime
               ) {
                 // the genesis topology state does not have the topology change delay applied yet, but code like
                 // com.digitalasset.canton.crypto.SyncCryptoClient.computeTimestampForValidation assumes that it can always

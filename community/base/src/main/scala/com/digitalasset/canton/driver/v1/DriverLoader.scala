@@ -4,6 +4,7 @@
 package com.digitalasset.canton.driver.v1
 
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.driver.api
 import com.digitalasset.canton.logging.NamedLoggerFactory
 import com.digitalasset.canton.util.ThrowableUtil
@@ -96,7 +97,7 @@ object DriverFactoryLoader {
   def load[Factory <: api.v1.DriverFactory: ClassTag, BaseFactory <: api.DriverFactory: ClassTag](
       driverName: String
   ): Either[String, Factory] =
-    loadFactories[Factory].find(_.name == driverName).toRight {
+    loadFactories[Factory].find(_.name === driverName).toRight {
       // Try to load all factories for a particular kind, but not a specific version
       val drivers =
         loadFactories[BaseFactory].map(f => "'" + f.name + " v" + f.version + "'").mkString(", ")

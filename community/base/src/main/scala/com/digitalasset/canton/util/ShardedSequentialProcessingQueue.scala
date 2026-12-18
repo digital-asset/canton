@@ -15,11 +15,16 @@ import com.digitalasset.canton.lifecycle.{
   LifeCycle,
   PromiseUnlessShutdown,
 }
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.Thereafter.syntax.ThereafterOps
 import com.google.common.annotations.VisibleForTesting
+import pprint.Tree
 
 import scala.collection.concurrent.TrieMap
 import scala.concurrent.ExecutionContext
@@ -133,7 +138,7 @@ class NonGarbageCollectedShardedSequentialProcessingQueue[Ident: Pretty](
     private val logTaskTiming: Boolean,
     failureMode: FailureMode,
 ) extends ShardedSequentialProcessingQueue[Ident]
-    with PrettyPrinting
+    with PrettyPrintingFromCompanion
     with NamedLogging
     with FlagCloseable {
 
@@ -165,13 +170,22 @@ class NonGarbageCollectedShardedSequentialProcessingQueue[Ident: Pretty](
     queue.executeUS(action, taskName)
   }
 
-  override protected def pretty
-      : Pretty[NonGarbageCollectedShardedSequentialProcessingQueue[Ident]] =
-    prettyOfClass(
-      param("tasks", _.processingQueues)
-    )
+  override def prettyCompanion
+      : PrettyPrintingCompanion[NonGarbageCollectedShardedSequentialProcessingQueue[?]] =
+    NonGarbageCollectedShardedSequentialProcessingQueue
+
+  // A pretty-printing tree of the per-id queues. The evidence for `Ident` is only available here, so the shared companion prints through this.
+  private[util] def tasksPrintTree: Tree = Pretty.PrettyOps(processingQueues).toTree
 
   override protected def onClosed(): Unit =
     // close() (not onClosed()) so each shard queue flushes and runs its close hooks
     LifeCycle.close(processingQueues.readOnlySnapshot().values)(logger)
+}
+
+object NonGarbageCollectedShardedSequentialProcessingQueue
+    extends PrettyPrintingCompanion[NonGarbageCollectedShardedSequentialProcessingQueue[?]] {
+  override protected val pretty: Pretty[NonGarbageCollectedShardedSequentialProcessingQueue[?]] =
+    prettyOfClass(
+      param[NonGarbageCollectedShardedSequentialProcessingQueue[?], Tree]("tasks", _.tasksPrintTree)
+    )
 }

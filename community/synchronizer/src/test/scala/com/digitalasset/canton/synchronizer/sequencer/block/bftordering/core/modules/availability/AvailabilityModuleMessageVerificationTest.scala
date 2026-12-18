@@ -4,7 +4,7 @@
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.availability
 
 import cats.syntax.either.*
-import com.digitalasset.canton.crypto.{Signature, SignatureCheckError}
+import com.digitalasset.canton.crypto.{SignatureCheckError, TestSignatures}
 import com.digitalasset.canton.logging.LogEntry
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.BftSequencerBaseTest
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.BftSequencerBaseTest.FakeSigner
@@ -62,7 +62,7 @@ class AvailabilityModuleMessageVerificationTest
 
           verify(messageAuthorizer).isAuthorized(
             Node0,
-            FingerprintKeyId.toBftKeyId(Signature.noSignature.authorizingLongTermKey),
+            FingerprintKeyId.toBftKeyId(TestSignatures.noSignature.authorizingLongTermKey),
           )
 
           context.runPipedMessages() shouldBe empty
@@ -77,8 +77,9 @@ class AvailabilityModuleMessageVerificationTest
         val availability = createAndStartAvailability[ProgrammableUnitTestEnv](
           cryptoProvider = cryptoProvider,
           otherNodes = Set(Node1),
-          otherNodesCustomKeys =
-            Map(Node1 -> FingerprintKeyId.toBftKeyId(Signature.noSignature.authorizingLongTermKey)),
+          otherNodesCustomKeys = Map(
+            Node1 -> FingerprintKeyId.toBftKeyId(TestSignatures.noSignature.authorizingLongTermKey)
+          ),
         )
 
         val underlyingMessage = mock[Availability.RemoteProtocolMessage]
@@ -106,8 +107,9 @@ class AvailabilityModuleMessageVerificationTest
         val availability = createAndStartAvailability[ProgrammableUnitTestEnv](
           cryptoProvider = cryptoProvider,
           otherNodes = Set(Node1),
-          otherNodesCustomKeys =
-            Map(Node1 -> FingerprintKeyId.toBftKeyId(Signature.noSignature.authorizingLongTermKey)),
+          otherNodesCustomKeys = Map(
+            Node1 -> FingerprintKeyId.toBftKeyId(TestSignatures.noSignature.authorizingLongTermKey)
+          ),
         )
 
         val underlyingMessage = mock[Availability.RemoteProtocolMessage]

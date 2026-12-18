@@ -10,7 +10,8 @@ import com.digitalasset.canton.integration.tests.ProtobufCompatibilityTest.{
   protobufImageFileName,
   runCommand,
 }
-import com.digitalasset.canton.integration.tests.manual.{DataContinuityTest, S3Synchronization}
+import com.digitalasset.canton.integration.tests.manual.DataContinuityTest
+import com.digitalasset.canton.integration.util.S3Synchronization
 import com.digitalasset.canton.version.{AlphaProtoVersion, ReleaseVersion}
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec

@@ -3,16 +3,34 @@
 
 package com.digitalasset.canton.crypto
 
+import cats.Eq
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.config.{CacheConfig, CachingConfigs}
 import com.digitalasset.canton.crypto.CryptoPureApiError.KeyParseAndValidateError
 import com.digitalasset.canton.crypto.SigningKeyUsage.compatibleUsageForSignAndVerify
 import com.digitalasset.canton.crypto.provider.jce.{JceJavaKeyConverter, JceSecurityProvider}
+import com.digitalasset.canton.util.EqInstances.{
+  eqASN1ObjectIdentifier,
+  eqASN1Primitive,
+  eqBigInteger,
+  eqECCurve,
+  eqECPoint,
+  eqMLDSAParameterSpec,
+}
 import com.digitalasset.canton.util.{EitherUtil, ThrowableUtil}
 import com.digitalasset.nonempty.NonEmpty
 import com.github.blemale.scaffeine.Cache
 import com.google.common.annotations.VisibleForTesting
 import com.google.protobuf.ByteString
+import org.bouncycastle.asn1.edec.EdECObjectIdentifiers
+import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo
+import org.bouncycastle.asn1.x9.{
+  ECNamedCurveTable,
+  X962Parameters,
+  X9ECParameters,
+  X9ObjectIdentifiers,
+}
 import org.bouncycastle.jcajce.interfaces.{MLDSAPrivateKey, MLDSAPublicKey}
 import org.bouncycastle.jcajce.provider.asymmetric.edec.{BCEdDSAPrivateKey, BCEdDSAPublicKey}
 import org.bouncycastle.jcajce.spec.MLDSAParameterSpec
@@ -37,11 +55,14 @@ import scala.annotation.nowarn
 
 object CryptoKeyValidation {
 
+  @VisibleForTesting
+  private[crypto] val maxCachedPublicKeySizeInBytes: Int = 4 * 1024
+
   private val cacheConfig = CacheConfig(
     maximumSize = CachingConfigs.defaultPublicKeyConversionCache.maximumSize
   )
 
-  // Keeps track of the public keys that have been validated.
+  // Stores validation results for public keys within maxCachedPublicKeySizeInBytes.
   // NOTE: Keyed by the whole public key, as keys with the same fingerprint can declare different key specs
   private lazy val validatedPublicKeys: Cache[PublicKey, Either[KeyParseAndValidateError, Unit]] =
     cacheConfig
@@ -60,6 +81,12 @@ object CryptoKeyValidation {
     validatedPrivateKeys.invalidateAll()
   }
 
+  @VisibleForTesting
+  private[crypto] def getCachedPublicKeyValidation(
+      publicKey: PublicKey
+  ): Option[Either[KeyParseAndValidateError, Unit]] =
+    validatedPublicKeys.getIfPresent(publicKey)
+
   /** Validates a symmetric key by checking:
     *   - Symmetric key format
     *   - Symmetric key has the correct length
@@ -71,7 +98,7 @@ object CryptoKeyValidation {
 
     def validateAes128Key(): Either[KeyParseAndValidateError, Unit] =
       EitherUtil.condUnit(
-        symmetricKey.key.size() == SymmetricKeyScheme.Aes128Gcm.keySizeInBytes,
+        symmetricKey.key.size() === SymmetricKeyScheme.Aes128Gcm.keySizeInBytes,
         KeyParseAndValidateError(
           s"AES128 key size ${symmetricKey.key.size()} does not match expected " +
             s"size ${SymmetricKeyScheme.Aes128Gcm.keySizeInBytes}."
@@ -126,7 +153,7 @@ object CryptoKeyValidation {
         ByteString.copyFrom(edPrivateKey.getEncoded)
       )
       _ <- EitherUtil.condUnit(
-        rawPrivateKey.length == SECRET_KEY_SIZE,
+        rawPrivateKey.length === SECRET_KEY_SIZE,
         KeyParseAndValidateError(
           s"Ed25519 private key seed should be $SECRET_KEY_SIZE bytes, " +
             s"got ${rawPrivateKey.length}"
@@ -170,6 +197,12 @@ object CryptoKeyValidation {
       )
     } yield ()
 
+  /** Describes how two values of the same curve parameter differ, if they do. */
+  private def curveParameterMismatch[A](name: String, actual: A, expected: A): Option[String] = {
+    implicit val eqA: Eq[A] = Eq.fromUniversalEquals
+    Option.when(actual =!= expected)(s"$name: actual = $actual, expected = $expected")
+  }
+
   /** Validates the private key by making sure the private scalar lies within the valid range for
     * the curve.
     */
@@ -200,14 +233,11 @@ object CryptoKeyValidation {
 
       // Compare the curve parameters
       mismatches = Seq(
-        "curve" -> (curveFromKey.getCurve, curveFromSpec.getCurve),
-        "generator" -> (curveFromKey.getGenerator, curveFromSpec.getGenerator),
-        "order" -> (curveFromKey.getOrder, curveFromSpec.getOrder),
-        "cofactor" -> (curveFromKey.getCofactor, curveFromSpec.getCofactor),
-      ).collect {
-        case (name, (actual, expected)) if actual != expected =>
-          s"$name: actual = $actual, expected = $expected"
-      }
+        curveParameterMismatch("curve", curveFromKey.getCurve, curveFromSpec.getCurve),
+        curveParameterMismatch("generator", curveFromKey.getGenerator, curveFromSpec.getGenerator),
+        curveParameterMismatch("order", curveFromKey.getOrder, curveFromSpec.getOrder),
+        curveParameterMismatch("cofactor", curveFromKey.getCofactor, curveFromSpec.getCofactor),
+      ).flatten
 
       _ <- EitherUtil.condUnit(
         mismatches.isEmpty,
@@ -271,9 +301,76 @@ object CryptoKeyValidation {
       )
     } yield ()
 
+  /** Whether an EC public key in DER-encoded SPKI format uses the curve of its key spec:
+    *   - ECDSA and ECIES keys use `id-ecPublicKey` with the OID of the named curve (RFC 5480) or,
+    *     if allowed, explicit parameters equal to the named curve's: field, coefficients, base
+    *     point, order and cofactor.
+    *   - Ed25519 keys use `id-Ed25519` without parameters (RFC 8410).
+    *   - Not checked, so always accepted: RSA and ML-DSA keys, which have no curve, and symbolic
+    *     test keys, which are not in SPKI format.
+    *
+    * @param publicKey
+    *   the key to check
+    * @param allowExplicitParameters
+    *   whether explicit parameters equal to the named curve's are accepted
+    */
+  private[crypto] def matchesCurveOfKeySpec(
+      publicKey: PublicKey,
+      allowExplicitParameters: Boolean,
+  ): Boolean = {
+    val ecKeySpecO: Option[EcKeySpec] = publicKey match {
+      case signKey: SigningPublicKey =>
+        signKey.keySpec match {
+          case ks: EcKeySpec => Some(ks)
+          case _ => None
+        }
+      case encKey: EncryptionPublicKey =>
+        encKey.keySpec match {
+          case ks: EcKeySpec => Some(ks)
+          case _ => None
+        }
+      case _ => None
+    }
+    ecKeySpecO.forall { ecKeySpec =>
+      publicKey.format =!= CryptoKeyFormat.DerX509Spki ||
+      Either
+        .catchNonFatal(SubjectPublicKeyInfo.getInstance(publicKey.key.toByteArray).getAlgorithm)
+        .exists { algorithm =>
+          ecKeySpec match {
+            case SigningKeySpec.EcCurve25519 =>
+              algorithm.getAlgorithm === EdECObjectIdentifiers.id_Ed25519 &&
+              Option(algorithm.getParameters).isEmpty
+            case _ =>
+              algorithm.getAlgorithm === X9ObjectIdentifiers.id_ecPublicKey &&
+              Either
+                .catchNonFatal(X962Parameters.getInstance(algorithm.getParameters))
+                .exists { parameters =>
+                  if (parameters.isNamedCurve)
+                    parameters.getParameters === ECNamedCurveTable.getOID(ecKeySpec.jcaCurveName)
+                  else
+                    // NOTE: a key with explicit parameters is only accepted if all of them equal
+                    // the named curve's; a different base point would let a forged key verify.
+                    allowExplicitParameters && !parameters.isImplicitlyCA &&
+                    // The base point is decoded lazily and throws on an invalid encoding.
+                    Either
+                      .catchNonFatal {
+                        val explicit = X9ECParameters.getInstance(parameters.getParameters)
+                        val named = ECNamedCurveTable.getByName(ecKeySpec.jcaCurveName)
+                        explicit.getCurve === named.getCurve &&
+                        explicit.getG === named.getG &&
+                        explicit.getN === named.getN &&
+                        explicit.getH === named.getH
+                      }
+                      .getOrElse(false)
+                }
+          }
+        }
+    }
+  }
+
   private def checkRsaModulus(modulus: BigInteger) =
     EitherUtil.condUnit(
-      modulus.bitLength == EncryptionKeySpec.Rsa2048.keySizeInBits,
+      modulus.bitLength === EncryptionKeySpec.Rsa2048.keySizeInBits,
       KeyParseAndValidateError(
         s"RSA key modulus size ${modulus.bitLength} does not match expected " +
           s"size ${EncryptionKeySpec.Rsa2048.keySizeInBits}"
@@ -318,7 +415,7 @@ object CryptoKeyValidation {
 
     def checkPublicExponent(publicExponent: BigInteger) =
       EitherUtil.condUnit(
-        publicExponent == RSAKeyGenParameterSpec.F4,
+        publicExponent === RSAKeyGenParameterSpec.F4,
         KeyParseAndValidateError(
           s"RSA public exponent $publicExponent does not match expected value " +
             s"${RSAKeyGenParameterSpec.F4}"
@@ -347,7 +444,7 @@ object CryptoKeyValidation {
           Left(KeyParseAndValidateError(s"Public key is not an ML-DSA public key"))
       }
       _ <- EitherUtil.condUnit(
-        mlDsaPublicKey.getParameterSpec == MLDSAParameterSpec.ml_dsa_65,
+        mlDsaPublicKey.getParameterSpec === MLDSAParameterSpec.ml_dsa_65,
         KeyParseAndValidateError(
           s"ML-DSA public key does not have the correct parameter spec for ML-DSA-65"
         ),
@@ -365,7 +462,7 @@ object CryptoKeyValidation {
           Left(KeyParseAndValidateError(s"Private key is not an ML-DSA private key"))
       }
       _ <- EitherUtil.condUnit(
-        mlDsaPrivateKey.getParameterSpec == MLDSAParameterSpec.ml_dsa_65,
+        mlDsaPrivateKey.getParameterSpec === MLDSAParameterSpec.ml_dsa_65,
         KeyParseAndValidateError(
           s"ML-DSA private key does not have the correct parameter spec for ML-DSA-65"
         ),
@@ -424,7 +521,7 @@ object CryptoKeyValidation {
     *   - Elliptic curve public key point on the curve
     *   - RSA public key is valid (e.g. correct modulus length)
     *
-    * Validation results are cached.
+    * Both successful and failed validations are cached for keys within the size limit.
     */
   private[crypto] def parseAndValidatePublicKey[E](
       publicKey: PublicKey,
@@ -460,8 +557,8 @@ object CryptoKeyValidation {
         Left(KeyParseAndValidateError(s"Invalid format for public key: $format"))
     }
 
-    // If the result is already in the cache it means the key has already been validated.
-    (if (cacheValidation)
+    val canCache = cacheValidation && publicKey.key.size() <= maxCachedPublicKeySizeInBytes
+    (if (canCache)
        validatedPublicKeys.get(publicKey, _ => parseRes)
      else parseRes).leftMap(err =>
       errFn(

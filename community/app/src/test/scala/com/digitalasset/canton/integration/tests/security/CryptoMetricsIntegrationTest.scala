@@ -16,7 +16,6 @@ import com.digitalasset.canton.integration.{
   CommunityIntegrationTest,
   ConfigTransform,
   ConfigTransforms,
-  EnvironmentSetupPlugin,
   SharedEnvironment,
 }
 import monocle.macros.syntax.lens.*
@@ -124,7 +123,7 @@ class MockKmsCryptoMetricsIntegrationTestPostgres
     super.otherConfigTransforms ++ Seq(disableSessionKeysConfigTransform)
   setupPlugins(
     withAutoInit = true,
-    storagePlugin = Option.empty[EnvironmentSetupPlugin],
+    storagePlugin = Some(new UsePostgres(loggerFactory)),
     sequencerPlugin = new UseBftSequencer(loggerFactory),
   )
 }

@@ -35,6 +35,8 @@ message BftOrderingMessageBody {
 }
 
 message SignedMessage {
+  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.StableProtoVersion";
+
   bytes message = 1;
   string from = 2;
   com.digitalasset.canton.crypto.v30.Signature signature = 3;

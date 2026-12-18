@@ -4,6 +4,7 @@
 package com.digitalasset.canton.participant.store.memory
 
 import cats.data.{EitherT, OptionT}
+import cats.syntax.eq.*
 import com.digitalasset.canton.RequestCounter
 import com.digitalasset.canton.concurrent.DirectExecutionContext.directExecutionContext
 import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
@@ -37,7 +38,7 @@ class InMemoryRequestJournalStore(protected val loggerFactory: NamedLoggerFactor
     val result: Try[Unit] =
       lock.exclusive({
         val isInvalidChange = requestTable.values
-          .exists(rd => rd.rc != data.rc && rd.requestTimestamp == data.requestTimestamp)
+          .exists(rd => rd.rc =!= data.rc && rd.requestTimestamp === data.requestTimestamp)
         if (isInvalidChange) {
           Failure(
             new IllegalStateException(
@@ -48,7 +49,7 @@ class InMemoryRequestJournalStore(protected val loggerFactory: NamedLoggerFactor
           Try(MapsUtil.tryPutIdempotent(requestTable, data.rc, data))
         }
       })
-    FutureUnlessShutdown.outcomeF(Future.fromTry(result))
+    FutureUnlessShutdown.fromTry(result)
   }
 
   override def query(rc: RequestCounter)(implicit
@@ -88,15 +89,15 @@ class InMemoryRequestJournalStore(protected val loggerFactory: NamedLoggerFactor
     else {
       val resultE = requestTable.updateWith(rc) {
         case old @ Some(oldResult) =>
-          if (oldResult.requestTimestamp != requestTimestamp) old
-          else if (oldResult.state == newState && oldResult.commitTime == commitTime) old
+          if (oldResult.requestTimestamp =!= requestTimestamp) old
+          else if (oldResult.state === newState && oldResult.commitTime === commitTime) old
           else Some(oldResult.tryAdvance(newState, commitTime))
         case None => None
       } match {
         case None => Left(UnknownRequestCounter(rc))
         case Some(possiblyNewResult) =>
           Either.cond(
-            possiblyNewResult.requestTimestamp == requestTimestamp,
+            possiblyNewResult.requestTimestamp === requestTimestamp,
             (),
             InconsistentRequestTimestamp(rc, possiblyNewResult.requestTimestamp, requestTimestamp),
           )

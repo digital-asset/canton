@@ -5,10 +5,14 @@ package com.digitalasset.canton.crypto.admin.grpc
 
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.parallel.*
 import cats.syntax.traverse.*
 import com.digitalasset.base.error.{ErrorCategory, ErrorCode, Explanation, Resolution, RpcError}
-import com.digitalasset.canton.ProtoDeserializationError.ProtoDeserializationFailure
+import com.digitalasset.canton.ProtoDeserializationError.{
+  InvariantViolation,
+  ProtoDeserializationFailure,
+}
 import com.digitalasset.canton.ProtoSerDesUtils
 import com.digitalasset.canton.ProtoSerializationError.ProtoSerializationFailure
 import com.digitalasset.canton.config.CantonRequireTypes.String300
@@ -83,13 +87,13 @@ class GrpcVaultService(
   ): Seq[PublicKeyWithName] = {
 
     def filterFingerprint(key: PublicKeyWithName): Boolean =
-      filter.fingerprint.fold(true)(f => key.publicKey.fingerprint == f)
+      filter.fingerprint.fold(true)(f => key.publicKey.fingerprint === f)
 
     def filterName(key: PublicKeyWithName): Boolean =
       key.name.map(_.unwrap).getOrElse("").contains(filter.name)
 
     def filterPurpose(key: PublicKeyWithName): Boolean =
-      filter.purpose.fold(true)(purposes => purposes.contains(key.publicKey.purpose))
+      filter.purpose.fold(true)(purposes => purposes.exists(_ === key.publicKey.purpose))
 
     def filterUsage(key: PublicKeyWithName): Boolean =
       filter.usage.fold(true)(filterUsage =>
@@ -146,7 +150,9 @@ class GrpcVaultService(
               ProtoValidation.MaxCollectionSize,
             )(SigningKeyUsage.fromProtoEnumV30)
             .map(keyUsageList => NonEmpty.from(keyUsageList.flatten.toSet))
-          _ = if (purposeO.exists(_.contains(KeyPurpose.Encryption)) && usageO.exists(_.nonEmpty))
+          _ = if (
+            purposeO.exists(_.exists(_ === KeyPurpose.Encryption)) && usageO.exists(_.nonEmpty)
+          )
             throw ProtoDeserializationFailure
               .WrapNoLoggingStr("Cannot specify a usage when listing encryption keys")
               .toGrpcError
@@ -678,11 +684,11 @@ class GrpcVaultService(
           Right(v30.ExportKeyPairResponse(keyPair = serializedKeyPair))
       }
 
-      result <- FutureUnlessShutdown.outcomeF(resultE.toFuture { err =>
+      result <- resultE.toFutureUS { err =>
         Status.FAILED_PRECONDITION
           .withDescription(s"Failed to encrypt exported keypair with password: $err")
           .asRuntimeException()
-      })
+      }
     } yield result
   }.failOnShutdownTo(AbortedDueToShutdown.Error().asGrpcError)
 
@@ -695,16 +701,24 @@ class GrpcVaultService(
         keyPairBytes: ByteString
     ): Either[DeserializationError, CryptoKeyPair[PublicKey, PrivateKey]] =
       CryptoKeyPair
-        .fromTrustedByteString(keyPairBytes)
-        .leftFlatMap { firstErr =>
-          // Fallback to parse the old protobuf message format
-          ProtoConverter
-            .parse(
-              cryptoproto.CryptoKeyPair.parseFrom,
-              CryptoKeyPair.fromProtoCryptoKeyPairV30,
-              keyPairBytes,
-            )
-            .leftMap(secondErr => s"Failed to parse crypto key pair: $firstErr, $secondErr")
+        .fromByteString(ProtocolVersionValidation.AlwaysValidation, keyPairBytes)
+        .leftFlatMap {
+          case InvariantViolation(Some("key_pair"), msg) =>
+            // Length limit exceeded (or unsupported version) — do not fall back to legacy parser
+            Left(msg)
+          case firstErr =>
+            // Fallback to parse the old protobuf message format
+            ProtoConverter
+              .parse(
+                cryptoproto.CryptoKeyPair.parseFrom,
+                (kp: com.digitalasset.canton.crypto.v30.CryptoKeyPair) =>
+                  CryptoKeyPair.fromProtoCryptoKeyPairV30(
+                    ProtocolVersionValidation.AlwaysValidation,
+                    kp,
+                  ),
+                keyPairBytes,
+              )
+              .leftMap(secondErr => s"Failed to parse crypto key pair: $firstErr, $secondErr")
         }
         .leftMap(err => DefaultDeserializationError(err))
 

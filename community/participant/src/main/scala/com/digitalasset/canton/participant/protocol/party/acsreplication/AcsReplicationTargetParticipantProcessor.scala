@@ -5,6 +5,7 @@ package com.digitalasset.canton.participant.protocol.party.acsreplication
 
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.concurrent.FutureSupervisor
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.config.RequireTypes.NonNegativeLong
@@ -16,7 +17,7 @@ import com.digitalasset.canton.logging.NamedLoggerFactory
 import com.digitalasset.canton.participant.admin.party.AcsReplicationTestInterceptor
 import com.digitalasset.canton.participant.admin.party.acsreplication.AcsReplicationStatus.EphemeralSequencerChannelProgress
 import com.digitalasset.canton.participant.admin.party.acsreplication.AcsReplicator.AcsReplicationRequestId
-import com.digitalasset.canton.participant.config.AlphaAcsReplicationTargetConfig
+import com.digitalasset.canton.participant.config.AcsReplicationTargetConfig
 import com.digitalasset.canton.participant.protocol.party.*
 import com.digitalasset.canton.participant.protocol.party.AcsReplicationContractHandler.AcsTransferCheckpoint
 import com.digitalasset.canton.participant.protocol.party.acsreplication.AcsReplicationSourceParticipantMessage.GetAcsArguments
@@ -82,7 +83,7 @@ class AcsReplicationTargetParticipantProcessor(
     protected val onError: String => Unit,
     protected val onDisconnect: (String, TraceContext) => Unit,
     acsReplicationContractHandler: AcsReplicationContractHandler,
-    config: AlphaAcsReplicationTargetConfig,
+    config: AcsReplicationTargetConfig,
     protected val futureSupervisor: FutureSupervisor,
     protected val exitOnFatalFailures: Boolean,
     protected val timeouts: ProcessingTimeout,
@@ -194,10 +195,20 @@ class AcsReplicationTargetParticipantProcessor(
             _ = acsDigestHelper.applyDelta(deltaAcsDigest)
             _ = processorStore.setProcessedContractsCount(checkpoint.processedContractCount)
           } yield ()
+        case AcsReplicationSourceParticipantMessage.Error(reason) =>
+          val cause =
+            s"Source participant $sourceParticipantId cannot send the ACS: ${reason
+                .map(c => if (c.isControl) ' ' else c)}"
+          if (replicationProgress.fullyProcessedAcs)
+            logger.info(s"Ignoring error after the end of the ACS. $cause")
+          else
+            // Fail this attempt without ending the channel: the source participant ends it.
+            onError(cause)
+          EitherTUtil.unitUS[String]
         // Used in test where TP restarts ACS replication after SP has sent all ACS.
         case _: AcsReplicationSourceParticipantMessage.EndOfAcs
             if testOnlyInterceptor
-              .onTargetParticipantReceivedEndOfAcs() != AcsReplicationTestInterceptor.Proceed =>
+              .onTargetParticipantReceivedEndOfAcs() =!= AcsReplicationTestInterceptor.Proceed =>
           logger.info("Test interceptor ignores EndOfAcs received from source participant")
           EitherTUtil.unitUS[String]
         case AcsReplicationSourceParticipantMessage.EndOfAcs(
@@ -238,7 +249,7 @@ class AcsReplicationTargetParticipantProcessor(
   ): Either[String, Unit] = {
     val expectedAcsDigest = acsDigestHelper.extractAcsDigest()
     Either.cond(
-      expectedAcsDigest == acsDigestReceived,
+      expectedAcsDigest === acsDigestReceived,
       (),
       s"Received ACS digest from source participant $acsDigestReceived does not match expected ACS digest $expectedAcsDigest",
     )
@@ -252,7 +263,9 @@ class AcsReplicationTargetParticipantProcessor(
       cryptoClient <- EitherT.fromEither[FutureUnlessShutdown](
         getCryptoClient.toRight(s"Need crypto client for signature verification")
       )
-      // Use signing key valid at the ACS snapshot asOf timestamp.
+      // Use the signing key valid at the ACS snapshot timestamp, which both participants agree on,
+      // so that a key rotation during the replication does not fail it. The digest is sent only
+      // over the authenticated channel, which uses the participants' current keys.
       snapshot <- EitherT.right[String](cryptoClient.snapshot(partyOnboardingAt))
       acsDigestHash = Hash
         .build(HashPurpose.AcsReplicationDigest, HashAlgorithm.Sha256)
@@ -329,7 +342,7 @@ class AcsReplicationTargetParticipantProcessor(
           processorStore.setRequestedContractsCount(replicatedContractCount)
           progressAcsReplication()
         }
-      } else if (replicatedContractCount == processorStore.requestedContractsCount) {
+      } else if (replicatedContractCount === processorStore.requestedContractsCount) {
         logger.debug(
           s"Target participant has received all the contracts requested before ordinal ${replicatedContractCount.unwrap}. " +
             s"Requesting ${config.acsBatchSize.unwrap} more contracts from source participant"

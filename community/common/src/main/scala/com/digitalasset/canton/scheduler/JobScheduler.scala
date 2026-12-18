@@ -8,7 +8,11 @@ import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.lifecycle.{FutureUnlessShutdown, UnlessShutdown}
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
+import com.digitalasset.canton.logging.pretty.{
+  Pretty,
+  PrettyPrintingCompanion,
+  PrettyPrintingFromCompanion,
+}
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.scheduler.JobSchedule.NextRun
 import com.digitalasset.canton.scheduler.JobScheduler.*
@@ -195,13 +199,22 @@ abstract class JobScheduler(
 }
 
 object JobScheduler {
-  sealed trait ScheduledRunResult extends PrettyPrinting
+  sealed trait ScheduledRunResult extends PrettyPrintingFromCompanion
 
   case object Done extends ScheduledRunResult {
-    override protected def pretty: Pretty[Done.type] = prettyOfObject[Done.type]
+    override def prettyCompanion: PrettyPrintingCompanion[Done.type] = DonePrettyPrintingCompanion
   }
+  private object DonePrettyPrintingCompanion extends PrettyPrintingCompanion[Done.type] {
+    override protected val pretty: Pretty[Done.type] = prettyOfObject[Done.type]
+  }
+
   case object MoreWorkToPerform extends ScheduledRunResult {
-    override protected def pretty: Pretty[MoreWorkToPerform.type] =
+    override def prettyCompanion: PrettyPrintingCompanion[MoreWorkToPerform.type] =
+      MoreWorkToPerformPrettyPrintingCompanion
+  }
+  private object MoreWorkToPerformPrettyPrintingCompanion
+      extends PrettyPrintingCompanion[MoreWorkToPerform.type] {
+    override protected val pretty: Pretty[MoreWorkToPerform.type] =
       prettyOfObject[MoreWorkToPerform.type]
   }
 
@@ -210,7 +223,11 @@ object JobScheduler {
       backoff: NonNegativeFiniteDuration = defaultBackoffAfterSchedulerJobError,
       logAsInfo: Boolean = false,
   ) extends ScheduledRunResult {
-    override protected def pretty: Pretty[Error] = prettyOfClass(
+    override def prettyCompanion: PrettyPrintingCompanion[Error] = Error
+  }
+
+  object Error extends PrettyPrintingCompanion[Error] {
+    override protected val pretty: Pretty[Error] = prettyOfClass(
       param("message", _.message.unquoted),
       param("backoff", _.backoff),
       paramIfTrue("log as info", _.logAsInfo),

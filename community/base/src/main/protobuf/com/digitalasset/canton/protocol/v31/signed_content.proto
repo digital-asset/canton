@@ -1,0 +1,47 @@
+// Copyright (c) 2026 Digital Asset (Switzerland) GmbH and/or its affiliates. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+syntax = "proto3";
+
+package com.digitalasset.canton.protocol.v31;
+
+import "com/digitalasset/canton/crypto/v30/crypto.proto";
+import "scalapb/scalapb.proto";
+
+// Content signed by a single member, e.g. a request sent by a member or a sequenced event sent by a sequencer.
+//
+// Compared to v30.SignedContent:
+//  - Exactly one signature instead of a repeated field
+message SignedContent {
+  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.AlphaProtoVersion";
+
+  // The content of the request or sequenced event, which is signed by the sender.
+  // may be empty
+  bytes content = 1;
+
+  // The signature of the sender on the content.
+  // required
+  com.digitalasset.canton.crypto.v30.Signature signature = 2;
+
+  // The timestamp of the topology snapshot that was used for signing the content.
+  // Set on requests, never on sequenced events.
+  // optional
+  optional int64 timestamp_of_signing_key = 3;
+}
+
+// A sequenced event with the signatures of the sequencers it was received from,
+// aggregated by the sequencer client.
+//
+// Compared to v30.SignedContent:
+//  - Removed timestamp_of_signing_key, which was never set on aggregated sequenced events
+message AggregatedSignedContent {
+  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.StorageProtoVersion";
+
+  // The content of the sequenced event, which is signed by the sequencers.
+  // may be empty
+  bytes content = 1;
+
+  // The signatures of the sequencers that signed the content.
+  // Must contain at least one signature.
+  repeated com.digitalasset.canton.crypto.v30.Signature signatures = 2;
+}

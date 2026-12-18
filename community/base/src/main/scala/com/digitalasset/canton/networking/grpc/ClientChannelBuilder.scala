@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.networking.grpc
 
+import cats.syntax.eq.*
 import com.daml.tls.TlsClientConfig
 import com.daml.tls.TlsServerConfig.logTlsProtocolsAndCipherSuites
 import com.daml.tls.TlsVersion.TlsVersion
@@ -123,7 +124,7 @@ class ClientChannelBuilder private (protected val loggerFactory: NamedLoggerFact
       builder.initialFlowControlWindow(initialFlowControlWindow.value).discard
     }
 
-    if (params.traceContextPropagation == Propagation.Enabled)
+    if (params.traceContextPropagation === Propagation.Enabled)
       builder.intercept(TraceContextGrpc.clientInterceptor()).discard
 
     // TODO(#33984) Apply default TLS cipher suites to the gRPC client
@@ -227,7 +228,7 @@ object ClientChannelBuilder {
     config.flowControlWindow.map(_.value).map(builder.flowControlWindow).discard
     config.initialFlowControlWindow.map(_.value).map(builder.initialFlowControlWindow).discard
 
-    if (config.traceContextPropagation == Propagation.Enabled)
+    if (config.traceContextPropagation === Propagation.Enabled)
       builder
         .intercept(TraceContextGrpc.clientInterceptor())
         .discard

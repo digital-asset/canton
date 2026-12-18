@@ -5,9 +5,10 @@ package com.digitalasset.canton.data
 
 import cats.syntax.traverse.*
 import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
-import com.digitalasset.canton.crypto.{CryptoPureApi, HashPurpose}
+import com.digitalasset.canton.crypto.{CryptoPureApi, HashPurpose, SecureRandomness}
 import com.digitalasset.canton.data.GenTransactionTree.ViewWithWitnessesAndRecipients
 import com.digitalasset.canton.data.LightTransactionViewTree.{
+  ByCiphertextIdAndKey,
   InvalidLightTransactionViewTree,
   SubviewReferenceAndKey,
   ToFullViewTreesResult,
@@ -67,11 +68,20 @@ final class GenTransactionTreeTest
       tvt: FullTransactionViewTree,
       allViewHashes: Seq[ViewHash],
       pureCrypto: CryptoPureApi,
-  ): Either[String, LightTransactionViewTree] = {
-    // we are not interested in the correctness of the subtree keys
-    val randomnesses = generateRandomKeysForSubviewHashes(tvt.subviewHashes, pureCrypto)
-      .map(_.viewEncryptionKeyRandomness)
+  ): Either[String, LightTransactionViewTree] =
+    lightTransactionViewTreeWithKeys(
+      tvt,
+      allViewHashes,
+      // we are not interested in the correctness of the subtree keys
+      generateRandomKeysForSubviewHashes(tvt.subviewHashes, pureCrypto)
+        .map(_.viewEncryptionKeyRandomness),
+    )
 
+  private def lightTransactionViewTreeWithKeys(
+      tvt: FullTransactionViewTree,
+      allViewHashes: Seq[ViewHash],
+      randomnesses: Seq[SecureRandomness],
+  ): Either[String, LightTransactionViewTree] =
     if (testedProtocolVersion < ProtocolVersion.transparencyAndCiphertextId) {
       LightTransactionViewTree.fromTransactionViewTreeUsingViewHashReference(
         tvt,
@@ -95,7 +105,6 @@ final class GenTransactionTreeTest
         testedProtocolVersion,
       )
     }
-  }
 
   private def allLightTransactionViewTreesWithRandomKeys(
       allTransactionViewTrees: Seq[FullTransactionViewTree]
@@ -130,17 +139,36 @@ final class GenTransactionTreeTest
     (tree, viewPosTree)
   }
 
-  // Attach the optional ciphertext ID lookup.
-  // It is only done from the transparency protocol version onwards.
+  // Attaches to each view:
+  // - its ciphertext ID and the key that its parent lists (for the root view, we generate a random key).
+  // - the position strictly below which the view is valid (if it is the root, the view is valid at all levels).
+  // For PV`transparency`<, we do not use a ciphertext ID to refer to a view, and a view is always valid at all levels.
   private def attachCiphertextIdLookup(
       withViewPosition: Seq[(LightTransactionViewTree, ViewPosition)]
-  ): Seq[((LightTransactionViewTree, ViewPosition), Option[ByCiphertextId])] =
+  ): Seq[
+    ((LightTransactionViewTree, ViewPosition), Option[ByCiphertextIdAndKey], ViewPosition)
+  ] =
     if (testedProtocolVersion < ProtocolVersion.transparencyAndCiphertextId)
-      withViewPosition.map(ltv => ltv -> None)
-    else
-      withViewPosition.map(ltv =>
-        ltv -> Some(ByCiphertextId(ltv._1.viewHash.unwrap, NonNegativeInt.zero))
+      withViewPosition.map(ltv => (ltv, None, ViewPosition.root))
+    else {
+      val keyByReference: Map[ViewReference, SecureRandomness] = withViewPosition.flatMap {
+        case (ltv, _) =>
+          ltv.subviewReferencesAndKeys.map(subview =>
+            subview.subviewReference -> subview.viewEncryptionKeyRandomness
+          )
+      }.toMap
+      lazy val rootKey = ExampleTransactionFactory.pureCrypto.generateSecureRandomness(
+        EncryptedViewMessage.computeRandomnessLength(ExampleTransactionFactory.pureCrypto)
       )
+      withViewPosition.map { ltv =>
+        val reference = ByCiphertextId(ltv._1.viewHash.unwrap, NonNegativeInt.zero)
+        (
+          ltv,
+          Some(ByCiphertextIdAndKey(reference, keyByReference.getOrElse(reference, rootKey))),
+          ViewPosition.root,
+        )
+      }
+    }
 
   // Returns the root view trees in the sequence by filtering out any view
   // that is referenced as a subview by another view in the same sequence.
@@ -164,7 +192,6 @@ final class GenTransactionTreeTest
               expectedTransactionViewTree.viewHash.toRootHash
             ) shouldEqual expectedTransactionViewTree
           }
-
           s"yield the correct view for the $index-th transaction view tree" in {
             expectedTransactionViewTree.view shouldEqual expectedView
           }
@@ -348,11 +375,19 @@ final class GenTransactionTreeTest
       }
 
       "correctly process duplicate views" in {
-        val allLightTrees = allLightTransactionViewTreesWithRandomKeys(
-          example.transactionTree.allTransactionViewTrees
-        )
         val allFullTrees = example.transactionTree.allTransactionViewTrees
+        val allLightTrees = allLightTransactionViewTreesWithRandomKeys(allFullTrees)
 
+        // For PV`transparency`+, copies of a subview (same ciphertext ID and key) are dropped
+        // silently: they yield the same view, so dropping them cannot make nodes disagree.
+        // Copies of a root view are still reported, as they may differ in signature or recipients
+        // (see TODO(#37604) in toFullViewTrees).
+        val expectedDuplicates =
+          if (testedProtocolVersion < ProtocolVersion.transparencyAndCiphertextId)
+            allLightTrees
+          else
+            // in this case depth 1 stands in for "not used as a subview"
+            allLightTrees.filter(_.viewPosition.position.sizeIs == 1)
         val inputLightTrees1 = allLightTrees.flatMap(tree => Seq(tree, tree))
         LightTransactionViewTree.toFullViewTrees(
           idLens,
@@ -362,7 +397,7 @@ final class GenTransactionTreeTest
         ) shouldBe ToFullViewTreesResult(
           topLevelViews(allFullTrees).map(withViewPositions),
           Seq.empty,
-          allLightTrees.map(withViewPosition),
+          expectedDuplicates.map(withViewPosition),
         )
 
         val inputLightTrees2 = allLightTrees ++ allLightTrees
@@ -374,8 +409,122 @@ final class GenTransactionTreeTest
         ) shouldBe ToFullViewTreesResult(
           topLevelViews(allFullTrees).map(withViewPositions),
           Seq.empty,
-          allLightTrees.map(withViewPosition),
+          expectedDuplicates.map(withViewPosition),
         )
+      }
+
+      if (testedProtocolVersion >= ProtocolVersion.transparencyAndCiphertextId) {
+        // All pairs of a view and the position of one of its ancestors.
+        // Each test makes the view valid only strictly below that ancestor (see `tag`),
+        // so the view cannot be used as a subview at the ancestor or above.
+        def viewsWithAncestors(
+            lightTrees: Seq[LightTransactionViewTree]
+        ): Seq[(LightTransactionViewTree, ViewPosition)] =
+          for {
+            view <- lightTrees
+            ancestor <- lightTrees.map(_.viewPosition)
+            if ancestor != view.viewPosition && ViewPosition.isDescendant(
+              view.viewPosition,
+              ancestor,
+            )
+          } yield view -> ancestor
+
+        // Tags the copies of `view` as valid only below `validOnlyBelow`.
+        def tag(
+            inputs: Seq[
+              (
+                  (LightTransactionViewTree, ViewPosition),
+                  Option[ByCiphertextIdAndKey],
+                  ViewPosition,
+              )
+            ],
+            view: LightTransactionViewTree,
+            validOnlyBelow: ViewPosition,
+        ): Seq[
+          ((LightTransactionViewTree, ViewPosition), Option[ByCiphertextIdAndKey], ViewPosition)
+        ] = inputs.map {
+          case (ltv, ref, _) if ltv._1 == view => (ltv, ref, validOnlyBelow)
+          case other => other
+        }
+
+        // Example:
+        //
+        //   A
+        //   └── B
+        //       └── C  <-- valid only below A.
+        //
+        // Resolution:
+        //   1. B is below A so B can use C and is rebuilt.
+        //      Because B now depends on C, B also becomes valid only below A.
+        //   2. A is not below A so it cannot use B, and it is not rebuilt.
+        //      It reports missing descendants.
+        //
+        // Result:
+        //   - Top-level complete tree: B (-> C)
+        //   - Incomplete view: A
+        "reject the views at and above the position where a subview is not valid" in {
+          val allFullTrees = example.transactionTree.allTransactionViewTrees
+          val allLightTrees = allLightTransactionViewTreesWithRandomKeys(allFullTrees)
+          val inputs = attachCiphertextIdLookup(allLightTrees.map(withViewPosition))
+
+          forEvery(viewsWithAncestors(allLightTrees)) { case (view, ancestor) =>
+            // The views at `ancestor` and above cannot be rebuilt: they depend on a
+            // copy that is not valid at `ancestor`. The views in between can be rebuilt.
+            def isAtOrAboveAncestor(tree: TransactionViewTree): Boolean =
+              ViewPosition.isDescendant(ancestor, tree.viewPosition)
+
+            LightTransactionViewTree.toFullViewTrees(
+              idLens,
+              testedProtocolVersion,
+              factory.cryptoOps,
+              // Restrict `view` to be valid only strictly below `ancestor`.
+              tag(inputs, view, ancestor),
+            ) shouldBe ToFullViewTreesResult(
+              // The views that are below `ancestor` can be rebuilt.
+              convertedFullViews =
+                topLevelViews(allFullTrees.filterNot(isAtOrAboveAncestor)).map(withViewPositions),
+              // Missing descendants: `ancestor` and the views above it.
+              lightViewsWithMissingDescendants =
+                allLightTrees.filter(isAtOrAboveAncestor).map(withViewPosition),
+              duplicateLightViews = Seq.empty,
+            )
+          }
+        }
+
+        "use the copy of a subview that is valid highest up" in {
+          val allFullTrees = example.transactionTree.allTransactionViewTrees
+          val allLightTrees = allLightTransactionViewTreesWithRandomKeys(allFullTrees)
+          val inputs = attachCiphertextIdLookup(allLightTrees.map(withViewPosition))
+
+          forEvery(viewsWithAncestors(allLightTrees)) { case (view, ancestor) =>
+            val copyOfView = inputs.filter { case (ltv, _, _) => ltv._1 == view }
+            // Each input holds two copies of `view`:
+            // - in `tag(inputs, view, ancestor)`, a copy valid only strictly below `ancestor`;
+            // - in `copyOfView`, an unrestricted copy, valid at all levels.
+            //
+            // The unrestricted copy must be used, so the whole transaction is rebuilt, with no view
+            // missing descendants. Neither copy is reported as a duplicate because `view` is
+            // always a subview.
+            // Both orders are tested, so the result does not depend on which copy comes first.
+            forEvery(
+              Seq(
+                tag(inputs, view, ancestor) ++ copyOfView,
+                copyOfView ++ tag(inputs, view, ancestor),
+              )
+            ) { input =>
+              LightTransactionViewTree.toFullViewTrees(
+                idLens,
+                testedProtocolVersion,
+                factory.cryptoOps,
+                input,
+              ) shouldBe ToFullViewTreesResult(
+                topLevelViews(allFullTrees).map(withViewPositions),
+                Seq.empty,
+                Seq.empty,
+              )
+            }
+          }
+        }
       }
 
       "correctly process views in an unusual order" in {
@@ -395,6 +544,117 @@ final class GenTransactionTreeTest
           Seq.empty,
           Seq.empty,
         )
+      }
+    }
+  }
+
+  "Reconstructing full view trees from malformed light view trees" when {
+    val pureCrypto = ExampleTransactionFactory.pureCrypto
+    val singleExercise = factory.SingleExercise(ExampleTransactionFactory.lfHash(0))
+    val baseView = singleExercise.rootViews.headOption.value
+
+    // A view with the given subviews. Views with different indices have different hashes.
+    def view(index: Int, subviews: TransactionView*): TransactionView =
+      baseView.tryCopy(
+        viewCommonData =
+          baseView.viewCommonData.tryUnwrap.copy(salt = factory.commonDataSalt(index)),
+        viewParticipantData =
+          baseView.viewParticipantData.tryUnwrap.copy(salt = factory.participantDataSalt(index)),
+        subviews = TransactionSubviews(subviews)(testedProtocolVersion, factory.cryptoOps),
+      )
+
+    // Creates malicious light view trees from the given root views. Each light view tree is
+    // well-formed on its own, but their subview references may repeat views.
+    def maliciousLightTreesOf(rootViews: Seq[TransactionView]): Seq[LightTransactionViewTree] = {
+      // `copy` skips the validation, which rejects a transaction tree that repeats a view.
+      val fullTrees = singleExercise.transactionTree
+        .copy(rootViews = MerkleSeq.fromSeq(factory.cryptoOps, testedProtocolVersion)(rootViews))
+        .allTransactionViewTrees
+      // A malicious submitter sends each view only once, even if the tree references it several times.
+      val sentViews = fullTrees.distinctBy(_.viewHash)
+      val viewHashes = sentViews.map(_.viewHash)
+      val keyByViewHash = viewHashes
+        .map(
+          _ -> pureCrypto.generateSecureRandomness(
+            EncryptedViewMessage.computeRandomnessLength(pureCrypto)
+          )
+        )
+        .toMap
+      val lightTrees = sentViews
+        .traverse(tvt =>
+          lightTransactionViewTreeWithKeys(tvt, viewHashes, tvt.subviewHashes.map(keyByViewHash))
+        )
+        .valueOrFail("failed to create light view tree")
+      // Each light view tree on its own is well-formed, so the participant does deserialize it.
+      forEvery(lightTrees)(_.tree.validated should matchPattern { case Right(_) => })
+      lightTrees
+    }
+
+    def toFullViewTrees(lightTrees: Seq[LightTransactionViewTree]): ToFullViewTreesResult[
+      (LightTransactionViewTree, ViewPosition),
+      (FullTransactionViewTree, RoseTree[ViewPosition]),
+    ] = LightTransactionViewTree.toFullViewTrees(
+      idLens,
+      testedProtocolVersion,
+      factory.cryptoOps,
+      attachCiphertextIdLookup(lightTrees.map(withViewPosition)),
+    )
+
+    // All the views of the reconstructed full view trees. A view that occurs several times is
+    // listed several times.
+    def reconstructedViews(
+        result: ToFullViewTreesResult[?, (FullTransactionViewTree, RoseTree[ViewPosition])]
+    ): Seq[TransactionView] =
+      result.convertedFullViews.flatMap { case (fullTree, _) => fullTree.view.flatten }
+
+    def lightTreesWithViewHash(
+        lightTrees: Seq[LightTransactionViewTree],
+        view: TransactionView,
+    ): Seq[(LightTransactionViewTree, ViewPosition)] =
+      lightTrees.filter(_.viewHash == view.viewHash).map(withViewPosition)
+
+    val shared = view(0)
+
+    // Repeats the `shared` subview.
+    val repeatingParent = view(1, shared, view(2), shared, view(3))
+
+    // Shares the `shared` subview between multiple parents.
+    val sharingParents = Seq(view(4, shared), view(5, shared))
+
+    // Repeats `repeatingParent`, which itself repeats `shared`.
+    val nestedRepeatingParent = view(6, repeatingParent, view(7), repeatingParent, view(8))
+
+    "a parent lists the same subview reference several times" must {
+      "report the parent and not use the subview twice" in {
+        forEvery(
+          Seq(
+            repeatingParent -> Seq(repeatingParent),
+            nestedRepeatingParent -> Seq(nestedRepeatingParent, repeatingParent),
+          )
+        ) { case (parent, expectedMissing) =>
+          val lightTrees = maliciousLightTreesOf(Seq(parent))
+          val result = toFullViewTrees(lightTrees)
+
+          result.lightViewsWithMissingDescendants shouldBe
+            expectedMissing.flatMap(lightTreesWithViewHash(lightTrees, _))
+          val views = reconstructedViews(result)
+          views shouldBe views.distinct
+          views.size should be <= lightTrees.size
+        }
+      }
+    }
+
+    "a view references a subview located under another parent" must {
+      "report the view and not use the subview twice" in {
+        val lightTrees = maliciousLightTreesOf(sharingParents)
+        val result = toFullViewTrees(lightTrees)
+
+        result.lightViewsWithMissingDescendants shouldBe
+          lightTreesWithViewHash(lightTrees, sharingParents(1))
+        result.convertedFullViews.map(_._1.view) shouldBe Seq(sharingParents(0))
+        val views = reconstructedViews(result)
+        views shouldBe Seq(sharingParents(0), shared)
+        views.size should be <= lightTrees.size
       }
     }
   }
@@ -440,13 +700,12 @@ final class GenTransactionTreeTest
         val childViewCommonData =
           singleExerciseView.viewCommonData.tryUnwrap.copy(salt = factory.commonDataSalt(1))
         val childView = singleExerciseView.tryCopy(
-          validateKeys = true,
-          viewCommonData = childViewCommonData,
+          viewCommonData = childViewCommonData
         )
         val subviews =
           TransactionSubviews(Seq(childView))(testedProtocolVersion, factory.cryptoOps)
         val parentView =
-          singleExerciseView.tryCopy(validateKeys = true, subviews = subviews)
+          singleExerciseView.tryCopy(subviews = subviews)
 
         GenTransactionTree.create(factory.cryptoOps)(
           factory.submitterMetadata,
@@ -582,10 +841,10 @@ final class GenTransactionTreeTest
 
     forEvery(example.transactionViewTrees.zipWithIndex) { case (tvt, index) =>
       val viewWithBlindedSubviews =
-        tvt.view.tryCopy(validateKeys = true, subviews = tvt.view.subviews.blindFully)
+        tvt.view.tryCopy(subviews = tvt.view.subviews.blindFully)
       val genTransactionTree =
         tvt.tree.mapUnblindedRootViews(
-          _.replace(tvt.viewHash, viewWithBlindedSubviews, validateKeys = true)
+          _.replace(tvt.viewHash, viewWithBlindedSubviews)
         )
 
       val dummyViewHash = ViewHash(
@@ -674,8 +933,7 @@ final class GenTransactionTreeTest
 
         val view1WithParticipantDataUnblinded =
           view1.tryCopy(
-            validateKeys = true,
-            viewParticipantData = view1Unblinded.viewParticipantData,
+            viewParticipantData = view1Unblinded.viewParticipantData
           )
         val rootViews = MerkleSeq.fromSeq(factory.cryptoOps, testedProtocolVersion)(
           Seq(view1WithParticipantDataUnblinded)
@@ -732,8 +990,7 @@ final class GenTransactionTreeTest
         val rootViewsWithCommonDataBlinded =
           rootViews.map(view =>
             view.tryCopy(
-              validateKeys = true,
-              viewCommonData = ExampleTransactionFactory.blinded(view.viewCommonData),
+              viewCommonData = ExampleTransactionFactory.blinded(view.viewCommonData)
             )
           )
 

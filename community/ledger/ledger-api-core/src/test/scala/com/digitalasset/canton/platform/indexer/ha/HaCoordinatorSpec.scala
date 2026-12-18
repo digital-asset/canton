@@ -7,32 +7,24 @@ import com.daml.testing.utils.PekkoBeforeAndAfterAll
 import com.digitalasset.canton.concurrent.Threading
 import com.digitalasset.canton.config.NonNegativeFiniteDuration
 import com.digitalasset.canton.config.RequireTypes.NonNegativeLong
-import com.digitalasset.canton.logging.{SuppressingLogger, TracedLogger}
 import com.digitalasset.canton.platform.store.backend.DBLockStorageBackend
-import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.{BaseTest, HasExecutionContext}
 import org.apache.pekko.stream.KillSwitch
 import org.apache.pekko.testkit.TestProbe
-import org.scalatest.concurrent.Eventually
 import org.scalatest.flatspec.AsyncFlatSpec
-import org.scalatest.matchers.should.Matchers
 
 import java.sql.Connection
 import java.util.Timer
 import java.util.concurrent.atomic.AtomicInteger
 import scala.concurrent.duration.FiniteDuration
-import scala.concurrent.{ExecutionContext, Future, Promise, blocking}
+import scala.concurrent.{Future, Promise, blocking}
 import scala.util.{Random, Try}
 
 class HaCoordinatorSpec
     extends AsyncFlatSpec
-    with Matchers
+    with BaseTest
     with PekkoBeforeAndAfterAll
-    with Eventually {
-  implicit val ec: ExecutionContext =
-    system.dispatcher // we need this to not use the default EC which is coming from AsyncTestSuite, and which is serial
-  private val loggerFactory: SuppressingLogger = SuppressingLogger(getClass)
-  private implicit val traceContext: TraceContext = TraceContext.empty
-  private val logger = TracedLogger(loggerFactory.getLogger(getClass))
+    with HasExecutionContext {
   private val timer = new Timer(true)
 
   private val mainLockAcquireRetryTimeout = NonNegativeFiniteDuration.ofMillis(20)
@@ -901,7 +893,7 @@ class HaCoordinatorSpec
       .databaseLockBasedHaCoordinator(
         mainConnectionFactory = connectionFactory,
         storageBackend = dbLock,
-        executionContext = system.dispatcher,
+        executionContext = parallelExecutionContext,
         timer = timer,
         haConfig = HaConfig(
           mainLockAcquireRetryTimeout = mainLockAcquireRetryTimeout,

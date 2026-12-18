@@ -87,7 +87,7 @@ object InternalConsistencyChecker {
       participantId: ParticipantId,
       loggerFactory: NamedLoggerFactory,
   ): InternalConsistencyChecker =
-    new NextGenInternalConsistencyChecker(participantId, loggerFactory)
+    new InternalConsistencyCheckerImpl(participantId, loggerFactory)
 
   trait Error extends PrettyPrintingFromCompanion
 

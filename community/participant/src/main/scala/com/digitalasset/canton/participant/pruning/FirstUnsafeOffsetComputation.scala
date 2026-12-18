@@ -6,6 +6,7 @@ package com.digitalasset.canton.participant.pruning
 import cats.Eval
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.foldable.*
 import cats.syntax.parallel.*
 import cats.syntax.traverse.*
@@ -88,10 +89,15 @@ class FirstUnsafeOffsetComputation(
       .traverseFilter { lsid =>
         synchronizerConnectionConfigStore.getAllStatusesFor(lsid) match {
           case Left(_: UnknownId) =>
-            Left(LedgerPruningInternalError(s"No synchronizer status for $lsid"))
+            Left(
+              LedgerPruningRegisteredSynchronizerWithoutConfig(
+                lsid,
+                synchronizerConnectionConfigStore.aliasResolution.physicalSynchronizerIds(lsid),
+              )
+            )
 
           case Right(configs) =>
-            val hasAllInactive = configs.forall(_ == Inactive)
+            val hasAllInactive = configs.forall(_ === Inactive)
 
             if (hasAllInactive)
               Right(None)

@@ -173,7 +173,7 @@ sealed trait OfflinePartyMigrationAcsCommitmentIntegrationTest
             .ephemeral
             .ledgerApiIndexer
             .ledgerApiStore
-            .stringInterningView
+            .stringInterning
           val internedPid1 = stringInterning2.participantId.internalize(participant1.id.toLf)
           val toLookup2 = Seq(internedPid1 -> period)
           val matched = participant2.underlying.value.sync.syncPersistentStateManager

@@ -139,6 +139,12 @@ class GcpKms(
           TraceContext.empty
         )
         kmsErrorGen(ThrowableUtil.messageWithStacktrace(err), true)
+      case unauthenticated: com.google.api.gax.rpc.UnauthenticatedException
+          if GcpKms.isTransientCredentialRefreshFailure(unauthenticated) =>
+        logger.info(
+          "Got UnauthenticatedException caused by a failed subject token fetch, treating it as retryable"
+        )(TraceContext.empty)
+        kmsErrorGen(ThrowableUtil.messageWithStacktrace(err), true)
       case apiErr: ApiException if apiErr.isRetryable =>
         kmsErrorGen(ThrowableUtil.messageWithStacktrace(err), true)
       case _ =>
@@ -166,6 +172,7 @@ class GcpKms(
   private def wrapKmsCall[A](
       kmsErrorGen: (String, Boolean) => KmsError,
       functionName: String,
+      invalidCiphertextErrGen: Option[String => KmsError] = None,
   )(
       kmsCall: => ApiFuture[A]
   )(implicit ec: ExecutionContext, tc: TraceContext): EitherT[FutureUnlessShutdown, KmsError, A] =
@@ -177,14 +184,30 @@ class GcpKms(
             Left(runtimeException)
           }
       }
-    }.leftMap[KmsError](err =>
-      errorHandler(err, (errStr, retryable) => kmsErrorGen(errStr, retryable))
-    )
+    }.leftMap[KmsError] { err =>
+      // GCP has no structured signal for a bad ciphertext. Observed against a real GCP KMS:
+      // AsymmetricDecrypt on a malformed ciphertext fails with
+      // `INVALID_ARGUMENT: Decryption failed.`
+      // Only that is reported as an invalid ciphertext. Everything else, in particular a
+      // misconfigured key, is a local failure.
 
-  // NOTE: GCP KMS supports Ed25519 only with software protection
+      lazy val isDecryptionFailed = err match {
+        case invalidArg: com.google.api.gax.rpc.InvalidArgumentException =>
+          Option(invalidArg.getMessage).exists(_.contains("Decryption failed"))
+        case _ => false
+      }
+      invalidCiphertextErrGen match {
+        case Some(gen) if isDecryptionFailed => gen(ThrowableUtil.messageWithStacktrace(err))
+        case _ => errorHandler(err, (errStr, retryable) => kmsErrorGen(errStr, retryable))
+      }
+    }
+
+  // NOTE: GCP KMS supports Ed25519 and ML-DSA-65 only with software protection
   private def protectionLevel(algorithm: CryptoKeyVersionAlgorithm): gcp.ProtectionLevel =
     algorithm match {
-      case CryptoKeyVersionAlgorithm.EC_SIGN_ED25519 => gcp.ProtectionLevel.SOFTWARE
+      case CryptoKeyVersionAlgorithm.EC_SIGN_ED25519 |
+          CryptoKeyVersionAlgorithm.PQ_SIGN_ML_DSA_65 =>
+        gcp.ProtectionLevel.SOFTWARE
       case _ => gcp.ProtectionLevel.HSM
     }
 
@@ -574,6 +597,7 @@ class GcpKms(
         wrapKmsCall(
           kmsErrorGen = (errStr, retryable) => KmsDecryptError(keyId, errStr, retryable),
           functionName = functionFullName,
+          invalidCiphertextErrGen = Some(KmsInvalidCiphertextError(keyId, _)),
         )(
           kmsClient.asymmetricDecryptCallable.futureCall(
             AsymmetricDecryptRequest
@@ -761,6 +785,14 @@ class GcpKms(
 }
 
 object GcpKms extends Kms.SupportedSchemes {
+
+  private val subjectTokenFailureMessage = "Error getting subject token from metadata server"
+
+  /** The outer message of an UNAUTHENTICATED error does not name the reason. A failed token fetch,
+    * for example a 504 from the GitHub OIDC endpoint, only shows in the causes of the stack trace.
+    */
+  private[gcp] def isTransientCredentialRefreshFailure(err: Throwable): Boolean =
+    ThrowableUtil.messageWithStacktrace(err).contains(subjectTokenFailureMessage)
 
   val supportedSigningKeySpecs: NonEmpty[Set[SigningKeySpec]] =
     NonEmpty.mk(

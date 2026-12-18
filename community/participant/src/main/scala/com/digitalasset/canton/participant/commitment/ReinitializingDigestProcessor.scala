@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.commitment
 
+import cats.syntax.eq.*
 import cats.syntax.functor.*
 import cats.syntax.parallel.*
 import com.digitalasset.canton.config.ProcessingTimeout
@@ -221,7 +222,7 @@ class ReinitializingDigestProcessorImpl(
     acsDigestUpdates.map { acsDigestUpdate =>
       val newReplacesOffsetTime =
         // When we already have an update at the tombstone offset we need to point back properly to the last update
-        if (tombstoneTimepoint.offset == acsDigestUpdate.digestUpdate.offset)
+        if (tombstoneTimepoint.offset === acsDigestUpdate.digestUpdate.offset)
           acsDigestUpdate.replacesOffset
         // otherwise it is a past update so we are good to use the digest's offset
         else Some(acsDigestUpdate.digestUpdate.offset)

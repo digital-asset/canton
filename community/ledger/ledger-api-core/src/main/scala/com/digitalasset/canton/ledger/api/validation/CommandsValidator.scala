@@ -20,7 +20,7 @@ import com.daml.ledger.api.v2.interactive.interactive_submission_service.{
 import com.daml.ledger.api.v2.reassignment_commands.{ReassignmentCommand, ReassignmentCommands}
 import com.digitalasset.canton.config.NonNegativeFiniteDuration
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
-import com.digitalasset.canton.data.{DeduplicationPeriod, Offset}
+import com.digitalasset.canton.data.{CantonTimestamp, DeduplicationPeriod, Offset}
 import com.digitalasset.canton.ledger.api.messages.command.submission
 import com.digitalasset.canton.ledger.api.util.{DurationConversion, TimestampConversion}
 import com.digitalasset.canton.ledger.api.validation.CommandsValidator.{
@@ -29,12 +29,14 @@ import com.digitalasset.canton.ledger.api.validation.CommandsValidator.{
   validateCommandsSizeLimits,
 }
 import com.digitalasset.canton.ledger.api.{CommandId, Commands}
+import com.digitalasset.canton.ledger.error.LedgerApiErrors
 import com.digitalasset.canton.ledger.error.groups.RequestValidationErrors
 import com.digitalasset.canton.logging.ErrorLoggingContext
 import com.digitalasset.canton.platform.config.CommandServiceConfig
 import com.digitalasset.canton.protocol.ReassignmentId
 import com.digitalasset.canton.util.OptionUtil
 import com.digitalasset.canton.util.ReassignmentTag.{Source, Target}
+import com.digitalasset.canton.version.ProtocolVersionValidation
 import com.digitalasset.daml.lf.command.*
 import com.digitalasset.daml.lf.data.*
 import com.digitalasset.daml.lf.value.Value as Lf
@@ -216,7 +218,10 @@ final class CommandsValidator(
               sourceSynchronizerId <- requireSynchronizerId(assignCommand.value.source, "source")
               targetSynchronizerId <- requireSynchronizerId(assignCommand.value.target, "target")
               reassignmentId <- ReassignmentId
-                .fromProtoPrimitive(assignCommand.value.reassignmentId)
+                .fromProtoPrimitive(
+                  assignCommand.value.reassignmentId,
+                  ProtocolVersionValidation.AlwaysValidation,
+                )
                 .left
                 .map(_ =>
                   ValidationErrors.invalidField("reassignment_id", "Invalid reassignment ID")
@@ -284,9 +289,30 @@ final class CommandsValidator(
       ledgerEffectiveTime <- (minLedgerTimeAbs, minLedgerTimeRel) match {
         case (None, None) => Right(currentTime)
         case (Some(minAbs), None) =>
-          bounded("min_ledger_time_abs", TimestampConversion.toInstant(minAbs)).map(currentTime.max)
+          val fieldName = "min_ledger_time_abs"
+          TimestampConversion
+            .toInstant(minAbs)
+            .leftMap(err => invalidField(fieldName, err.message))
+            .flatMap(bounded(fieldName, _))
+            .map(_.max(currentTime))
         case (None, Some(minRel)) =>
-          bounded("min_ledger_time_rel", currentTime.plus(DurationConversion.fromProto(minRel)))
+          val fieldName = "min_ledger_time_rel"
+          for {
+            currentInstant <- CantonTimestamp
+              .fromInstant(currentTime)
+              .leftMap(err =>
+                LedgerApiErrors.InternalError
+                  .Generic(s"Current ledger time $currentTime is not a valid timestamp: $err")
+                  .asGrpcError
+              )
+            minRelInternal <- DurationConversion
+              .fromProto(minRel)
+              .leftMap(err => invalidField(fieldName, err.message))
+            minLedgerTime <- currentInstant
+              .safeAdd(minRelInternal)
+              .leftMap(err => invalidField(fieldName, err))
+            bounded <- bounded(fieldName, minLedgerTime.toInstant)
+          } yield bounded
         case (Some(_), Some(_)) =>
           Left(
             invalidArgument(
@@ -466,14 +492,15 @@ final class CommandsValidator(
           .leftMap(error => invalidField("deduplication_period", error))
 
       case ProtoCommands.DeduplicationPeriod.DeduplicationDuration(duration) =>
-        val deduplicationDuration = DurationConversion.fromProto(duration)
-        DeduplicationPeriodValidator
-          .validateNonNegativeDuration(deduplicationDuration)
-          .flatMap(duration =>
-            DeduplicationPeriod.DeduplicationDuration
-              .create(duration)
-              .leftMap(error => invalidField("deduplication_period", error))
-          )
+        for {
+          deduplicationDuration <- DurationConversion
+            .fromProto(duration)
+            .leftMap(err => invalidField("deduplication_period", err.message))
+          _ <- DeduplicationPeriodValidator.validateNonNegativeDuration(deduplicationDuration)
+          deduplicationPeriod <- DeduplicationPeriod.DeduplicationDuration
+            .create(deduplicationDuration)
+            .leftMap(error => invalidField("deduplication_period", error))
+        } yield deduplicationPeriod
 
       case ProtoCommands.DeduplicationPeriod.DeduplicationOffset(offset) =>
         if (offset < 0L)

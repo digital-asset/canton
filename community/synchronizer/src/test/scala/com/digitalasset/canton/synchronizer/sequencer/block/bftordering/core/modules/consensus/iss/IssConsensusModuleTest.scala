@@ -5,7 +5,7 @@ package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.mo
 
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.HasExecutionContext
-import com.digitalasset.canton.crypto.{Hash, HashAlgorithm, HashPurpose, Signature}
+import com.digitalasset.canton.crypto.{Hash, HashAlgorithm, HashPurpose, TestSignatures}
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.logging.{LogEntry, NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.synchronizer.metrics.SequencerMetrics
@@ -66,7 +66,8 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
 }
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.topology.{
   Membership,
-  OrderingTopology,
+  MembershipForTesting,
+  OrderingTopologyForTesting,
   OrderingTopologyInfo,
 }
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.*
@@ -91,6 +92,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
 }
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.dependencies.ConsensusModuleDependencies
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.FairBoundedQueue
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.FairBoundedQueue.BudgetProvider
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.Miscellaneous.TestBootstrapTopologyActivationTime
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.{
   BftSequencerBaseTest,
@@ -226,7 +228,7 @@ class IssConsensusModuleTest
               EpochNumber(1L),
               Membership(
                 myId,
-                OrderingTopology.forTesting(
+                OrderingTopologyForTesting(
                   nodes = nodes.toSet,
                   activationTime = nextTopologyActivationTime,
                 ),
@@ -275,7 +277,7 @@ class IssConsensusModuleTest
 
         val newMembership = Membership(
           myId,
-          OrderingTopology.forTesting(
+          OrderingTopologyForTesting(
             nodes = allIds.toSet,
             activationTime = TopologyActivationTime(aTimestamp.immediateSuccessor),
           ),
@@ -548,7 +550,7 @@ class IssConsensusModuleTest
                   EpochNumber(1L),
                   Membership(
                     myId,
-                    OrderingTopology.forTesting(
+                    OrderingTopologyForTesting(
                       nodes = nodes.toSet,
                       activationTime = nextTopologyActivationTime,
                     ),
@@ -698,6 +700,7 @@ class IssConsensusModuleTest
           new FairBoundedQueue(
             BftBlockOrdererConfig.DefaultConsensusQueueMaxSize,
             BftBlockOrdererConfig.DefaultConsensusQueuePerNodeQuota,
+            budgetProvider = BudgetProvider.NoLimitBudgetProvider,
           )
         val aDummyMessage = Consensus.ConsensusMessage.PbftUnverifiedNetworkMessage(
           ConsensusSegment.ConsensusMessage.ViewChange
@@ -714,6 +717,7 @@ class IssConsensusModuleTest
           new FairBoundedQueue[Consensus.Message[ProgrammableUnitTestEnv]](
             BftBlockOrdererConfig.DefaultConsensusQueueMaxSize,
             BftBlockOrdererConfig.DefaultConsensusQueuePerNodeQuota,
+            budgetProvider = BudgetProvider.NoLimitBudgetProvider,
           )
         postponedConsensusMessageQueue.enqueue(otherIds.head, aDummyMessage)
 
@@ -736,7 +740,7 @@ class IssConsensusModuleTest
               EpochNumber(1L),
               Membership(
                 myId,
-                OrderingTopology.forTesting(
+                OrderingTopologyForTesting(
                   nodes = allIds.toSet,
                   activationTime = nextTopologyActivationTime,
                 ),
@@ -1054,30 +1058,61 @@ class IssConsensusModuleTest
             futurePbftMessageQueue = new FairBoundedQueue(
               maxQueueSize = 2,
               perNodeQuota = 1,
+              budgetProvider = BudgetProvider.NoLimitBudgetProvider,
             )
           )
         implicit val ctx: ContextType = context
 
-        def underlyingMessage(from: BftNodeId) = {
+        def underlyingMessage(from: BftNodeId, epochNumber: EpochNumber) = {
           val msg = mock[ConsensusSegment.ConsensusMessage.PbftNetworkMessage]
-          when(msg.blockMetadata).thenReturn(BlockMetadata(EpochNumber(10L), BlockNumber.First))
+          when(msg.blockMetadata).thenReturn(BlockMetadata(epochNumber, BlockNumber.First))
           when(msg.from).thenReturn(from)
           when(msg.viewNumber).thenReturn(ViewNumber.First)
           when(msg.actualSender).thenReturn(Some(from))
           msg
         }
+        val epochInTheFutureWithinWindow = EpochNumber(
+          -1L + IssConsensusModule.futurePbftMessagesHowManyEpochsToKeep
+        ) // consensus is currently at epoch -1, window size is 5
+        val epochInTheFutureOutsideWindow = EpochNumber(epochInTheFutureWithinWindow + 1)
 
         consensus.receive(Consensus.Start)
-        consensus.receive(PbftUnverifiedNetworkMessage(underlyingMessage(otherIds(0)).fakeSign))
-
-        // we can only take 1 future messages per node, so the second one is refused
-        consensus.receive(PbftUnverifiedNetworkMessage(underlyingMessage(otherIds(0)).fakeSign))
+        consensus.receive(
+          PbftUnverifiedNetworkMessage(
+            underlyingMessage(otherIds(0), epochInTheFutureWithinWindow).fakeSign
+          )
+        )
         consensus.futurePbftMessageQueue.size shouldBe 1
 
-        consensus.receive(PbftUnverifiedNetworkMessage(underlyingMessage(otherIds(1)).fakeSign))
+        // we can only take 1 future messages per node, so the second one is refused
+        consensus.receive(
+          PbftUnverifiedNetworkMessage(
+            underlyingMessage(otherIds(0), epochInTheFutureWithinWindow).fakeSign
+          )
+        )
+        consensus.futurePbftMessageQueue.size shouldBe 1
+
+        // we don't take future messages that are too far in the future, so this one is refused
+        consensus.receive(
+          PbftUnverifiedNetworkMessage(
+            underlyingMessage(otherIds(1), epochInTheFutureOutsideWindow).fakeSign
+          )
+        )
+        consensus.futurePbftMessageQueue.size shouldBe 1
+
+        consensus.receive(
+          PbftUnverifiedNetworkMessage(
+            underlyingMessage(otherIds(1), epochInTheFutureWithinWindow).fakeSign
+          )
+        )
+        consensus.futurePbftMessageQueue.size shouldBe 2
 
         // we can only take 2 future messages in total, so the third one is refused
-        consensus.receive(PbftUnverifiedNetworkMessage(underlyingMessage(otherIds(2)).fakeSign))
+        consensus.receive(
+          PbftUnverifiedNetworkMessage(
+            underlyingMessage(otherIds(2), epochInTheFutureWithinWindow).fakeSign
+          )
+        )
         consensus.futurePbftMessageQueue.size shouldBe 2
 
         succeed
@@ -1144,7 +1179,7 @@ class IssConsensusModuleTest
         Table[ProtocolMessage](
           "message",
           PbftUnverifiedNetworkMessage(
-            SignedMessage(
+            SignedMessage.create(
               PrePrepare.create( // Just to trigger the catch-up check
                 blockMetadata4Nodes(1),
                 ViewNumber.First,
@@ -1153,8 +1188,8 @@ class IssConsensusModuleTest
                 from = allIds(1),
                 actualSender = Some(allIds(1)),
               ),
-              Signature.noSignature,
-            )
+              TestSignatures.noSignature,
+            )(synchronizerProtocolVersion)
           ),
           RetransmissionsMessage.VerifiedNetworkMessage(
             RetransmissionsMessage.RetransmissionRequest(
@@ -1213,7 +1248,7 @@ class IssConsensusModuleTest
       "not start catch-up" when {
         "we get future messages that are retransmitted" in {
           val futureMessageToTriggerDetector = PbftUnverifiedNetworkMessage(
-            SignedMessage(
+            SignedMessage.create(
               PrePrepare.create( // Just to trigger the catch-up check
                 BlockMetadata.mk(EpochNumber(7L), BlockNumber(100L)),
                 ViewNumber.First,
@@ -1222,8 +1257,8 @@ class IssConsensusModuleTest
                 from = allIds(1),
                 actualSender = Some(allIds(2)), // actual sender is different
               ),
-              Signature.noSignature,
-            )
+              TestSignatures.noSignature,
+            )(synchronizerProtocolVersion)
           )
 
           val catchupDetectorMock = mock[CatchupDetector]
@@ -1249,7 +1284,7 @@ class IssConsensusModuleTest
         "the detector says so but we are advancing epoch" in {
           val epochOfFutureMessage = EpochNumber(7L)
           val futureMessageToTriggerDetector = PbftUnverifiedNetworkMessage(
-            SignedMessage(
+            SignedMessage.create(
               PrePrepare.create( // Just to trigger the catch-up check
                 BlockMetadata.mk(epochOfFutureMessage, BlockNumber(100L)),
                 ViewNumber.First,
@@ -1258,8 +1293,8 @@ class IssConsensusModuleTest
                 from = allIds(1),
                 actualSender = Some(allIds(1)),
               ),
-              Signature.noSignature,
-            )
+              TestSignatures.noSignature,
+            )(synchronizerProtocolVersion)
           )
           val currentEpochState = EpochStore.Epoch(
             EpochInfo(
@@ -1326,7 +1361,7 @@ class IssConsensusModuleTest
         "the detector says so but we are storing a new epoch" in {
           val epochOfFutureMessage = EpochNumber(7L)
           val futureMessageToTriggerDetector = PbftUnverifiedNetworkMessage(
-            SignedMessage(
+            SignedMessage.create(
               PrePrepare.create( // Just to trigger the catch-up check
                 BlockMetadata.mk(epochOfFutureMessage, BlockNumber(100L)),
                 ViewNumber.First,
@@ -1335,8 +1370,8 @@ class IssConsensusModuleTest
                 from = allIds(1),
                 actualSender = Some(allIds(1)),
               ),
-              Signature.noSignature,
-            )
+              TestSignatures.noSignature,
+            )(synchronizerProtocolVersion)
           )
           val currentEpochState = EpochStore.Epoch(
             Bootstrap.bootstrapEpochInfo(TopologyActivationTime(aTimestamp)),
@@ -1497,7 +1532,7 @@ class IssConsensusModuleTest
       segmentModuleFactoryFunction: EpochState.Epoch => ModuleRef[ConsensusSegment.Message] = _ =>
         fakeIgnoringModule,
   ): EpochState[ProgrammableUnitTestEnv] = {
-    val membership = Membership.forTesting(myId)
+    val membership = MembershipForTesting(myId)
     val epochStateEpoch =
       EpochState.Epoch(
         latestCompletedEpochFromStore.info,
@@ -1550,11 +1585,13 @@ class IssConsensusModuleTest
       ] = new FairBoundedQueue(
         BftBlockOrdererConfig.DefaultConsensusQueueMaxSize,
         BftBlockOrdererConfig.DefaultConsensusQueuePerNodeQuota,
+        budgetProvider = BudgetProvider.NoLimitBudgetProvider,
       ),
       postponedConsensusMessageQueue: FairBoundedQueue[Consensus.Message[ProgrammableUnitTestEnv]] =
         new FairBoundedQueue(
           BftBlockOrdererConfig.DefaultConsensusQueueMaxSize,
           BftBlockOrdererConfig.DefaultConsensusQueuePerNodeQuota,
+          budgetProvider = BudgetProvider.NoLimitBudgetProvider,
         ),
   ): (ContextType, IssConsensusModule[ProgrammableUnitTestEnv]) = {
     implicit val context: ContextType = new ProgrammableUnitTestContext(resolveAwaits)
@@ -1671,7 +1708,7 @@ private[iss] object IssConsensusModuleTest {
   )
 
   private def anOrderingTopology(implicit pv: ProtocolVersion) =
-    OrderingTopology.forTesting(allIds.toSet)
+    OrderingTopologyForTesting(allIds.toSet)
   private def aMembership(implicit pv: ProtocolVersion) =
     Membership(myId, anOrderingTopology, allIds, Seq.empty)
   private val aFakeCryptoProviderInstance1: CryptoProvider[ProgrammableUnitTestEnv] =

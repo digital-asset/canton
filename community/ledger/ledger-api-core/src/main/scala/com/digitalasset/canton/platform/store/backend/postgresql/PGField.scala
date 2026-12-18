@@ -4,7 +4,6 @@
 package com.digitalasset.canton.platform.store.backend.postgresql
 
 import com.digitalasset.canton.platform.store.backend.common.Field
-import com.digitalasset.canton.platform.store.interning.StringInterning
 
 private[postgresql] trait PGStringArrayBase[From, To] extends Field[From, To, String] {
   override def selectFieldExpression(inputFieldName: String): String =
@@ -20,13 +19,13 @@ private[postgresql] trait PGStringArrayBase[From, To] extends Field[From, To, St
 }
 
 private[postgresql] final case class PGStringArray[From](
-    extract: StringInterning => From => Iterable[String]
+    extract: From => Iterable[String]
 ) extends PGStringArrayBase[From, Iterable[String]] {
   override def convert: Iterable[String] => String = convertBase
 }
 
 private[postgresql] final case class PGSmallint[From](
-    extract: StringInterning => From => Int
+    extract: From => Int
 ) extends Field[From, Int, java.lang.Integer] {
   override def selectFieldExpression(inputFieldName: String): String =
     s"$inputFieldName::smallint"
@@ -35,7 +34,7 @@ private[postgresql] final case class PGSmallint[From](
 }
 
 private[postgresql] final case class PGSmallintOptional[From](
-    extract: StringInterning => From => Option[Int]
+    extract: From => Option[Int]
 ) extends Field[From, Option[Int], java.lang.Integer] {
   override def selectFieldExpression(inputFieldName: String): String =
     s"$inputFieldName::smallint"

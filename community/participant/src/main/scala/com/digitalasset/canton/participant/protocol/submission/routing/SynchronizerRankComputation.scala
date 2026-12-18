@@ -6,6 +6,7 @@ package com.digitalasset.canton.participant.protocol.submission.routing
 import cats.data.EitherT
 import cats.implicits.catsSyntaxAlternativeSeparate
 import cats.syntax.bifunctor.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.LfPartyId
 import com.digitalasset.canton.concurrent.Threading
 import com.digitalasset.canton.data.ReassignmentRef
@@ -27,7 +28,7 @@ import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.canton.util.ReassignmentTag.{Source, Target}
 import com.digitalasset.nonempty.NonEmpty
 
-import scala.concurrent.{ExecutionContext, Future}
+import scala.concurrent.ExecutionContext
 
 import TransactionRoutingError.AutomaticReassignmentForTransactionFailure
 
@@ -51,7 +52,7 @@ private[routing] class SynchronizerRankComputation(
       // The stakeholders do not depend on the candidate, so one lookup serves all of them.
       stakeholdersOfContractsToReassign <- getStakeholdersOfContracts(
         synchronizerState,
-        contracts.filter(c => synchronizerIds.exists(_ != c.synchronizerId)),
+        contracts.filter(c => synchronizerIds.exists(_ =!= c.synchronizerId)),
       )
       rank <- computeBestSynchronizerRank(
         synchronizerState,
@@ -128,7 +129,7 @@ private[routing] class SynchronizerRankComputation(
     for {
       stakeholdersOfContractsToReassign <- getStakeholdersOfContracts(
         synchronizerState,
-        contracts.filter(_.synchronizerId != targetSynchronizer.unwrap),
+        contracts.filter(_.synchronizerId =!= targetSynchronizer.unwrap),
       )
       rank <- compute(
         contracts,
@@ -151,7 +152,7 @@ private[routing] class SynchronizerRankComputation(
   ): EitherT[FutureUnlessShutdown, TransactionRoutingError, SynchronizerRank] = {
     type SingleReassignment = ((LfPartyId, PhysicalSynchronizerId, Stakeholders), LfContractId)
 
-    val contractsToReassign = contracts.filter(_.synchronizerId != targetSynchronizer.unwrap)
+    val contractsToReassign = contracts.filter(_.synchronizerId =!= targetSynchronizer.unwrap)
 
     for {
       targetSnapshot <- EitherT.fromEither[FutureUnlessShutdown](
@@ -185,7 +186,7 @@ private[routing] class SynchronizerRankComputation(
               contract = c,
               stakeholders = stakeholders,
               readers = readers,
-            ).mapK(FutureUnlessShutdown.outcomeK)
+            )
           } yield ((submitter, contractAssignation, stakeholders) -> c.id): SingleReassignment
         }
     } yield SynchronizerRank(
@@ -207,7 +208,9 @@ private[routing] class SynchronizerRankComputation(
       contract: ContractData,
       stakeholders: Stakeholders,
       readers: Set[LfPartyId],
-  )(implicit traceContext: TraceContext): EitherT[Future, TransactionRoutingError, LfPartyId] = {
+  )(implicit
+      traceContext: TraceContext
+  ): EitherT[FutureUnlessShutdown, TransactionRoutingError, LfPartyId] = {
     logger.debug(
       s"Computing submitter that can submit reassignment of ${contract.id} with stakeholders $stakeholders from $sourceSynchronizerId to $targetSynchronizerId. Candidates are: $readers"
     )
@@ -216,7 +219,7 @@ private[routing] class SynchronizerRankComputation(
     def go(
         readers: List[LfPartyId],
         errAccum: List[String] = List.empty,
-    ): EitherT[Future, String, LfPartyId] =
+    ): EitherT[FutureUnlessShutdown, String, LfPartyId] =
       readers match {
         case Nil =>
           EitherT.leftT(
@@ -240,8 +243,11 @@ private[routing] class SynchronizerRankComputation(
                 targetSnapshot,
               ).compute.leftWiden[ReassignmentValidationError]
             } yield ()
-          result
-            .onShutdown(Left(ReassignmentValidationError.AbortedDueToShutdownOut(contract.id)))
+          EitherT(
+            result.value.transformOnShutdown(
+              Left(ReassignmentValidationError.AbortedDueToShutdownOut(contract.id))
+            )
+          )
             .biflatMap(
               left => go(rest, errAccum :+ show"Read $reader cannot reassign: $left"),
               _ => EitherT.rightT(reader),

@@ -17,14 +17,15 @@ Without arguments, this script asserts that every job outside an explicit allowl
 an `if` with both parts, selecting it by its own id. It exits non-zero (listing the
 offenders) when it does not. Both parts are matched as substrings of the
 whitespace-stripped `if`, so this catches drift from the usual pattern rather than
-parsing it: a condition that merely mentions both passes.
+parsing it: a condition that merely mentions both passes. It also fails when
+`validate_jobs` has a job-level `if`, because a skipped job skips every job below it.
 
 With `--validate JOBS`, it checks a dispatch's `jobs` input instead (the `validate_jobs`
 job runs it): every id must name a selectable job, and each selected job's `needs` must
 be selected too or run always. Otherwise the job is skipped and the run goes green with
 nothing executed. Jobs whose `if` checks `!cancelled()` handle skipped upstream jobs
-themselves (e.g. `unstable_test_slow_36` after `toxiproxy_test_slow_36`), so their
-`needs` may stay unselected.
+themselves (e.g. `unstable_test_slow_37` after `nightly_toxiproxy_test_slow_37`), so
+their `needs` may stay unselected.
 
 Run locally with:  python3 scripts/ci/check_canton_nightly_dispatch_filter.py [--validate JOBS]
 """
@@ -41,9 +42,16 @@ WORKFLOW = Path(__file__).parents[2] / ".github/workflows/canton_nightly.yml"
 # validation of the input itself, and `notify`, which reports on whatever ran.
 ALWAYS_RUN = {"pick_runner", "validate_jobs", "compile", "package_community", "notify"}
 
+# Jobs that run only when selected through `jobs` (the scheduler dispatches them on their
+# own cadence), never in a full nightly.
+SELECTED_ONLY = {"nightly_cn_topology_cilr_snapshot_test_only"}
+
 FULL_RUN = "inputs.jobs==''"
 SELECTOR = "contains(format(',{{0}},',inputs.jobs),',{job},')"
 TOLERATES_SKIPPED_NEEDS = "!cancelled()"
+# Jobs that must have no job-level `if`. A skipped job skips every job below it that relies
+# on success(), so validate_jobs guards its steps instead.
+NO_JOB_CONDITION = {"validate_jobs"}
 
 
 def _condition(job):
@@ -63,8 +71,20 @@ def _unselectable(jobs):
         key
         for key, job in jobs.items()
         if key not in ALWAYS_RUN
-        and not (FULL_RUN in _condition(job) and SELECTOR.format(job=key) in _condition(job))
+        and not (
+            SELECTOR.format(job=key) in _condition(job)
+            and (
+                (FULL_RUN not in _condition(job))
+                if key in SELECTED_ONLY
+                else (FULL_RUN in _condition(job))
+            )
+        )
     )
+
+
+def _conditional_always_jobs(jobs):
+    """Return the ids of NO_JOB_CONDITION jobs that have a job-level `if`."""
+    return sorted(key for key in NO_JOB_CONDITION if "if" in (jobs.get(key) or {}))
 
 
 def _selection_problems(jobs, selection):
@@ -110,6 +130,15 @@ def main():
         print(f"Selected jobs: {args.validate}")
         return
 
+    conditional = _conditional_always_jobs(jobs)
+    if conditional:
+        print(
+            f"Jobs in {WORKFLOW.name} that must not have a job-level `if` (a skipped job "
+            "skips every job below it, so guard its steps instead):"
+        )
+        print("\n".join(f"  - {job}" for job in conditional))
+        sys.exit(1)
+
     missing = _unselectable(jobs)
     if missing:
         print(
@@ -149,6 +178,17 @@ JOBS = {
 
 def test_jobs_with_full_run_clause_and_own_selector_pass():
     assert _unselectable(JOBS) == []
+
+
+def test_job_condition_on_validate_jobs_fails():
+    assert _conditional_always_jobs({"validate_jobs": {"if": "inputs.jobs != ''"}}) == [
+        "validate_jobs"
+    ]
+
+
+def test_validate_jobs_with_step_conditions_only_passes():
+    jobs = {"validate_jobs": {"steps": [{"if": "inputs.jobs != ''"}]}}
+    assert _conditional_always_jobs(jobs) == []
 
 
 def test_job_without_filter_fails():

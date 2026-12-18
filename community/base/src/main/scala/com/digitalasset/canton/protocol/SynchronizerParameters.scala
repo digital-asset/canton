@@ -3,13 +3,14 @@
 
 package com.digitalasset.canton.protocol
 
+import cats.Eq
 import cats.instances.option.*
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.traverse.*
 import com.digitalasset.canton.ProtoDeserializationError.{InvariantViolation, OtherError}
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, PositiveInt}
-import com.digitalasset.canton.crypto.*
-import com.digitalasset.canton.crypto.v30 as cryptoV30
+import com.digitalasset.canton.crypto.{v30 as cryptoV30, *}
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.logging.pretty.{
@@ -20,21 +21,21 @@ import com.digitalasset.canton.logging.pretty.{
 import com.digitalasset.canton.protocol.DynamicSynchronizerParameters.InvalidDynamicSynchronizerParameters
 import com.digitalasset.canton.protocol.StaticSynchronizerParameters.InvalidStaticSynchronizerParameters
 import com.digitalasset.canton.protocol.SynchronizerParameters.MaxRequestSize
-import com.digitalasset.canton.protocol.{v30, v31}
 import com.digitalasset.canton.sequencing.TrafficControlParameters
 import com.digitalasset.canton.serialization.ProtoConverter
 import com.digitalasset.canton.serialization.ProtoConverter.{ParsingResult, parseRequired}
 import com.digitalasset.canton.time.{NonNegativeFiniteDuration, PositiveSeconds}
 import com.digitalasset.canton.topology.transaction.ParticipantSynchronizerLimits
-import com.digitalasset.canton.util.EitherUtil
 import com.digitalasset.canton.util.EitherUtil.RichEither
-import com.digitalasset.canton.validation.{ProtoUnvalidatedSeq, ProtoValidation}
+import com.digitalasset.canton.util.{EitherUtil, MonadUtil}
+import com.digitalasset.canton.validation.{
+  ProtoUnvalidatedDuration,
+  ProtoUnvalidatedSeq,
+  ProtoValidation,
+}
 import com.digitalasset.canton.version.*
 import com.digitalasset.canton.{ProtoDeserializationError, checked}
 import com.digitalasset.nonempty.NonEmpty
-import com.google.protobuf.duration.Duration as ProtoDuration
-
-import scala.concurrent.Future
 
 object SynchronizerParameters {
 
@@ -61,6 +62,25 @@ object SynchronizerParameters {
 
   final case class MaxRequestSize(value: NonNegativeInt) extends AnyVal {
     def unwrap: Int = value.unwrap
+
+    /** Checks that `sizes` sum to at most this size. The error gives the sum, or the operands of
+      * the addition that overflows.
+      */
+    def checkSum(sizes: Iterable[NonNegativeInt]): Either[String, Unit] =
+      for {
+        sum <- MonadUtil.foldLeftM(0L, sizes.iterator)((sum, size: NonNegativeInt) =>
+          Either
+            .catchOnly[ArithmeticException](Math.addExact(sum, size.unwrap.toLong))
+            .leftMap(_ =>
+              s"decompressed sizes that overflow a Long after adding ${size.unwrap} bytes to $sum bytes"
+            )
+        )
+        _ <- Either.cond(
+          sum <= unwrap.toLong,
+          (),
+          s"a decompressed size of $sum bytes, which exceeds the maximum request size of $unwrap bytes",
+        )
+      } yield ()
   }
 }
 
@@ -185,6 +205,8 @@ object StaticSynchronizerParameters
     extends VersioningCompanion[StaticSynchronizerParameters]
     with ProtocolVersionedCompanionDbHelpers[StaticSynchronizerParameters]
     with PrettyPrintingCompanion[StaticSynchronizerParameters] {
+  implicit val eqStaticSynchronizerParameters: Eq[StaticSynchronizerParameters] =
+    Eq.fromUniversalEquals
 
   override protected val pretty: Pretty[StaticSynchronizerParameters] = prettyOfClass(
     param("required signing specs", _.requiredSigningSpecs),
@@ -227,7 +249,7 @@ object StaticSynchronizerParameters
       supportedProtoVersion(_)(fromProtoV32),
       _.toProtoV32,
     ),
-    ProtoVersion(33) -> VersionedProtoCodec(ProtocolVersion.nextValidationBoundPV)(
+    ProtoVersion(33) -> VersionedProtoCodec(ProtocolVersion.v38)(
       v33.StaticSynchronizerParameters
     )(
       supportedProtoVersion(_)(fromProtoV33),
@@ -243,11 +265,11 @@ object StaticSynchronizerParameters
   // carries them too, so PV37 is the boundary from which these fields can be configured.
   private lazy val rpvForNewBoundsOnPV37
       : RepresentativeProtocolVersion[StaticSynchronizerParameters.type] =
-    protocolVersionRepresentativeFor(ProtocolVersion.newBoundsOnPV37)
+    protocolVersionRepresentativeFor(ProtocolVersion.v37)
 
   private lazy val rpvForNextValidationBoundPV
       : RepresentativeProtocolVersion[StaticSynchronizerParameters.type] =
-    protocolVersionRepresentativeFor(ProtocolVersion.nextValidationBoundPV)
+    protocolVersionRepresentativeFor(ProtocolVersion.v38)
 
   // Proto v30 carries no limits: before PV36 they are the default that fromProtoV30 fills in,
   // so a configured value cannot be silently dropped.
@@ -317,6 +339,18 @@ object StaticSynchronizerParameters
     BftOrdererLimits.default,
   )
 
+  // Only v33 (and later) of the proto carries max_sequencers_per_synchronizer
+  private[protocol] val defaultMaxSequencersPerSynchronizerUntil = DefaultValueUntilExclusive[
+    StaticSynchronizerParameters,
+    StaticSynchronizerParameters.type,
+    PositiveInt,
+  ](
+    _.synchronizerLimits.maxSequencersPerSynchronizer,
+    "synchronizerLimits.maxSequencersPerSynchronizer",
+    rpvForNextValidationBoundPV,
+    SynchronizerLimits.DefaultMaxSequencersPerSynchronizer,
+  )
+
   // Only v33 (and later) of the proto carries max_vetted_packages_per_participant
   private[protocol] val defaultMaxVettedPackagesPerParticipantUntil = DefaultValueUntilExclusive[
     StaticSynchronizerParameters,
@@ -327,18 +361,6 @@ object StaticSynchronizerParameters
     "synchronizerLimits.topologyLimits.maxVettedPackagesPerParticipant",
     rpvForNextValidationBoundPV,
     TopologyLimits.default.maxVettedPackagesPerParticipant,
-  )
-
-  // Only v33 (and later) of the proto carries max_sequencers_per_synchronizer
-  private[protocol] val defaultMaxSequencersPerSynchronizerUntil = DefaultValueUntilExclusive[
-    StaticSynchronizerParameters,
-    StaticSynchronizerParameters.type,
-    PositiveInt,
-  ](
-    _.synchronizerLimits.topologyLimits.maxSequencersPerSynchronizer,
-    "synchronizerLimits.topologyLimits.maxSequencersPerSynchronizer",
-    rpvForNextValidationBoundPV,
-    TopologyLimits.default.maxSequencersPerSynchronizer,
   )
 
   // Only v33 (and later) of the proto carries max_mediators_per_group
@@ -415,6 +437,30 @@ object StaticSynchronizerParameters
     TransactionProtocolLimits.default.maxViewsPerMessage,
   )
 
+  // Only v33 (and later) of the proto carries max_contracts_per_view
+  private[protocol] val defaultMaxContractsPerViewUntil = DefaultValueUntilExclusive[
+    StaticSynchronizerParameters,
+    StaticSynchronizerParameters.type,
+    PositiveInt,
+  ](
+    _.synchronizerLimits.transactionProtocolLimits.maxContractsPerView,
+    "synchronizerLimits.transactionProtocolLimits.maxContractsPerView",
+    rpvForNextValidationBoundPV,
+    TransactionProtocolLimits.default.maxContractsPerView,
+  )
+
+  // Only v33 (and later) of the proto carries max_external_call_results_per_view
+  private[protocol] val defaultMaxExternalCallResultsPerViewUntil = DefaultValueUntilExclusive[
+    StaticSynchronizerParameters,
+    StaticSynchronizerParameters.type,
+    PositiveInt,
+  ](
+    _.synchronizerLimits.transactionProtocolLimits.maxExternalCallResultsPerView,
+    "synchronizerLimits.transactionProtocolLimits.maxExternalCallResultsPerView",
+    rpvForNextValidationBoundPV,
+    TransactionProtocolLimits.default.maxExternalCallResultsPerView,
+  )
+
   override val invariants = Seq(
     defaultSynchronizerLimitsUntil,
     defaultTopologyLimitsUntil,
@@ -422,14 +468,16 @@ object StaticSynchronizerParameters
     defaultMaxSignaturesPerEnvelopeLimitUntil,
     defaultMaxQuorumSizeUntil,
     defaultBftOrdererLimitsUntil,
-    defaultMaxVettedPackagesPerParticipantUntil,
     defaultMaxSequencersPerSynchronizerUntil,
+    defaultMaxVettedPackagesPerParticipantUntil,
     defaultMaxMediatorsPerGroupUntil,
     defaultMaxSignaturesPerTransactionUntil,
     defaultMaxTransactionHashesPerMultiSignatureUntil,
     defaultMaxTransactionsPerBroadcastUntil,
     defaultMaxEndpointsPerSequencerConnectionUntil,
     defaultMaxViewsPerMessageUntil,
+    defaultMaxContractsPerViewUntil,
+    defaultMaxExternalCallResultsPerViewUntil,
   )
 
   override def name: String = "static synchronizer parameters"
@@ -488,7 +536,7 @@ object StaticSynchronizerParameters
       protocolVersionP: Int,
       serialP: Int,
       enableTransparencyChecks: Boolean,
-      topologyChangeDelayP: Option[ProtoDuration],
+      topologyChangeDelayP: Option[ProtoUnvalidatedDuration],
       synchronizerLimitsP: => ParsingResult[SynchronizerLimits],
   ): ParsingResult[StaticSynchronizerParameters] = {
 
@@ -535,11 +583,9 @@ object StaticSynchronizerParameters
         requiredSignatureFormatsP,
         SignatureFormat.fromProtoEnum,
       )
-      topologyChangeDelay <- ProtoConverter.parseRequired(
-        NonNegativeFiniteDuration.fromProtoPrimitive("topology_change_delay")(_),
-        "topology_change_delay",
-        topologyChangeDelayP,
-      )
+      topologyChangeDelay <- ProtoConverter
+        .required("topology_change_delay", topologyChangeDelayP)
+        .flatMap(NonNegativeFiniteDuration.fromProtoPrimitive(pvv, "topology_change_delay", _))
       serial <- ProtoConverter.parseNonNegativeInt("serial", serialP)
       synchronizerLimits <- synchronizerLimitsP
 
@@ -651,7 +697,7 @@ object StaticSynchronizerParameters
       expectedProtoVersion <- protoVersionFor(protocolVersion).leftMap(OtherError(_))
 
       _ <- EitherUtil.condUnit(
-        expectedProtoVersion == protoVersion,
+        expectedProtoVersion === protoVersion,
         InvariantViolation(
           "protocol_version",
           s"Synchronizer parameters with PV $protocolVersion cannot be deserialized from $protoVersion",
@@ -848,14 +894,7 @@ final case class DynamicSynchronizerParameters private (
   @inline def confirmationRequestsMaxRate: NonNegativeInt =
     participantSynchronizerLimits.confirmationRequestsMaxRate
 
-  // https://docs.google.com/document/d/1tpPbzv2s6bjbekVGBn6X5VZuw0oOTHek5c30CBo4UkI/edit#bookmark=id.jtqcu52qpf82
-  if (
-    preparationTimeRecordTimeTolerance * NonNegativeInt.tryCreate(2) > mediatorDeduplicationTimeout
-  )
-    throw new InvalidDynamicSynchronizerParameters(
-      s"The preparationTimeRecordTimeTolerance ($preparationTimeRecordTimeTolerance) must be at most half of the " +
-        s"mediatorDeduplicationTimeout ($mediatorDeduplicationTimeout)."
-    )
+  validateInstance().valueOr(err => throw new InvalidDynamicSynchronizerParameters(err))
 
   /** In some situations, the sequencer processes submission requests with a slightly outdated
     * topology snapshot. This is to allow recipients to verify sequencer signatures when the
@@ -992,10 +1031,36 @@ object DynamicSynchronizerParameters
     ProtoVersion(30) -> VersionedProtoCodec(ProtocolVersion.minimum)(
       v30.DynamicSynchronizerParameters
     )(
-      supportedProtoVersion(_)(fromProtoV30),
+      supportedProtoVersionPVV(_)(fromProtoV30),
       _.toProtoV30,
     )
   )
+
+  // https://docs.google.com/document/d/1tpPbzv2s6bjbekVGBn6X5VZuw0oOTHek5c30CBo4UkI/edit#bookmark=id.jtqcu52qpf82
+  private val preparationTimeRecordTimeToleranceAtMostHalfMediatorDeduplicationTimeout
+      : Invariant[DynamicSynchronizerParameters, DynamicSynchronizerParameters.type] =
+    (
+        v: DynamicSynchronizerParameters,
+        _: RepresentativeProtocolVersion[DynamicSynchronizerParameters.type],
+    ) =>
+      Either.cond(
+        try {
+          v.preparationTimeRecordTimeTolerance * NonNegativeInt.tryCreate(
+            2
+          ) <= v.mediatorDeduplicationTimeout
+        } catch {
+          case _: ArithmeticException => false
+        },
+        (),
+        s"The preparationTimeRecordTimeTolerance (${v.preparationTimeRecordTimeTolerance}) must be at most half of the " +
+          s"mediatorDeduplicationTimeout (${v.mediatorDeduplicationTimeout}).",
+      )
+
+  override val invariants
+      : Seq[Invariant[DynamicSynchronizerParameters, DynamicSynchronizerParameters.this.type]] =
+    Seq(
+      preparationTimeRecordTimeToleranceAtMostHalfMediatorDeduplicationTimeout
+    )
 
   override def name: String = "dynamic synchronizer parameters"
 
@@ -1191,7 +1256,8 @@ object DynamicSynchronizerParameters
     )
 
   def fromProtoV30(
-      synchronizerParametersP: v30.DynamicSynchronizerParameters
+      pvv: ProtocolVersionValidation,
+      synchronizerParametersP: v30.DynamicSynchronizerParameters,
   ): ParsingResult[DynamicSynchronizerParameters] = {
     val v30.DynamicSynchronizerParameters(
       confirmationResponseTimeoutP,
@@ -1210,50 +1276,49 @@ object DynamicSynchronizerParameters
     ) = synchronizerParametersP
 
     for {
-      confirmationResponseTimeout <- NonNegativeFiniteDuration.fromProtoPrimitiveO(
-        "confirmationResponseTimeout"
-      )(
-        confirmationResponseTimeoutP
-      )
-      mediatorReactionTimeout <- NonNegativeFiniteDuration.fromProtoPrimitiveO(
-        "mediatorReactionTimeout"
-      )(
-        mediatorReactionTimeoutP
-      )
-      assignmentExclusivityTimeout <- NonNegativeFiniteDuration.fromProtoPrimitiveO(
-        "assignmentExclusivityTimeout"
-      )(
-        assignmentExclusivityTimeoutP
-      )
-      ledgerTimeRecordTimeTolerance <- NonNegativeFiniteDuration.fromProtoPrimitiveO(
-        "ledgerTimeRecordTimeTolerance"
-      )(
-        ledgerTimeRecordTimeToleranceP
-      )
+      confirmationResponseTimeout <- ProtoConverter
+        .required("confirmationResponseTimeout", confirmationResponseTimeoutP)
+        .flatMap(
+          NonNegativeFiniteDuration.fromProtoPrimitive(pvv, "confirmationResponseTimeout", _)
+        )
+      mediatorReactionTimeout <- ProtoConverter
+        .required("mediatorReactionTimeout", mediatorReactionTimeoutP)
+        .flatMap(NonNegativeFiniteDuration.fromProtoPrimitive(pvv, "mediatorReactionTimeout", _))
+      assignmentExclusivityTimeout <- ProtoConverter
+        .required("assignmentExclusivityTimeout", assignmentExclusivityTimeoutP)
+        .flatMap(
+          NonNegativeFiniteDuration.fromProtoPrimitive(pvv, "assignmentExclusivityTimeout", _)
+        )
+      ledgerTimeRecordTimeTolerance <- ProtoConverter
+        .required("ledgerTimeRecordTimeTolerance", ledgerTimeRecordTimeToleranceP)
+        .flatMap(
+          NonNegativeFiniteDuration.fromProtoPrimitive(pvv, "ledgerTimeRecordTimeTolerance", _)
+        )
 
-      reconciliationInterval <- PositiveSeconds.fromProtoPrimitiveO(
-        "reconciliationInterval"
-      )(
-        reconciliationIntervalP
-      )
-      mediatorDeduplicationTimeout <- NonNegativeFiniteDuration.fromProtoPrimitiveO(
-        "mediatorDeduplicationTimeout"
-      )(
-        mediatorDeduplicationTimeoutP
-      )
+      reconciliationInterval <- ProtoConverter
+        .required("reconciliationInterval", reconciliationIntervalP)
+        .flatMap(PositiveSeconds.fromProtoPrimitive(pvv, "reconciliationInterval", _))
+      mediatorDeduplicationTimeout <- ProtoConverter
+        .required("mediatorDeduplicationTimeout", mediatorDeduplicationTimeoutP)
+        .flatMap(
+          NonNegativeFiniteDuration.fromProtoPrimitive(pvv, "mediatorDeduplicationTimeout", _)
+        )
 
       maxRequestSize <- NonNegativeInt
         .create(maxRequestSizeP)
         .map(MaxRequestSize.apply)
         .leftMap(InvariantViolation.toProtoDeserializationError("max_request_size", _))
 
-      sequencerAggregateSubmissionTimeout <- NonNegativeFiniteDuration.fromProtoPrimitiveO(
-        "sequencerAggregateSubmissionTimeout"
-      )(
-        sequencerAggregateSubmissionTimeoutP
-      )
+      sequencerAggregateSubmissionTimeout <- ProtoConverter
+        .required("sequencerAggregateSubmissionTimeout", sequencerAggregateSubmissionTimeoutP)
+        .flatMap(
+          NonNegativeFiniteDuration
+            .fromProtoPrimitive(pvv, "sequencerAggregateSubmissionTimeout", _)
+        )
 
-      trafficControlConfig <- trafficControlConfigP.traverse(TrafficControlParameters.fromProtoV30)
+      trafficControlConfig <- trafficControlConfigP.traverse(
+        TrafficControlParameters.fromProtoV30(pvv, _)
+      )
 
       onboardingRestriction <- OnboardingRestriction.fromProtoV30(onboardingRestrictionP)
       rpv <- protocolVersionRepresentativeFor(ProtoVersion(30))
@@ -1269,7 +1334,9 @@ object DynamicSynchronizerParameters
       preparationTimeRecordTimeTolerance <- preparationTimeRecordTimeToleranceP
         .traverse(
           NonNegativeFiniteDuration.fromProtoPrimitive(
-            "preparationTimeRecordTimeTolerance"
+            pvv,
+            "preparationTimeRecordTimeTolerance",
+            _,
           )
         )
         .map(_.getOrElse(ledgerTimeRecordTimeTolerance))
@@ -1331,10 +1398,10 @@ final case class DynamicSynchronizerParametersWithValidity(
     *   otherwise
     */
   def decisionTimeFor(activenessTime: CantonTimestamp): Either[String, CantonTimestamp] =
-    checkValidity(activenessTime, "decision time").map(_ =>
+    checkValidity(activenessTime, "decision time").flatMap(_ =>
       activenessTime
-        .add(parameters.confirmationResponseTimeout.unwrap)
-        .add(parameters.mediatorReactionTimeout.unwrap)
+        .safeAdd(parameters.confirmationResponseTimeout)
+        .flatMap(_.safeAdd(parameters.mediatorReactionTimeout))
     )
 
   /** Computes the decision time for the given activeness time.
@@ -1360,8 +1427,8 @@ final case class DynamicSynchronizerParametersWithValidity(
     *   Left if the synchronizer parameters are not valid at `timestamp`.
     */
   def participantResponseDeadlineFor(timestamp: CantonTimestamp): Either[String, CantonTimestamp] =
-    checkValidity(timestamp, "participant response deadline").map(_ =>
-      timestamp.add(parameters.confirmationResponseTimeout.unwrap)
+    checkValidity(timestamp, "participant response deadline").flatMap(_ =>
+      timestamp.safeAdd(parameters.confirmationResponseTimeout)
     )
 
   /** Computes the participant response time for the given timestamp.
@@ -1369,8 +1436,10 @@ final case class DynamicSynchronizerParametersWithValidity(
     * @throws java.lang.IllegalStateException
     *   if the synchronizer parameters are not valid at `timestamp`.
     */
-  def participantResponseDeadlineForF(timestamp: CantonTimestamp): Future[CantonTimestamp] =
-    participantResponseDeadlineFor(timestamp).toFuture(new IllegalStateException(_))
+  def participantResponseDeadlineForF(
+      timestamp: CantonTimestamp
+  ): FutureUnlessShutdown[CantonTimestamp] =
+    participantResponseDeadlineFor(timestamp).toFutureUS(new IllegalStateException(_))
 
   def automaticAssignmentEnabled: Boolean = parameters.automaticAssignmentEnabled
   def mediatorDeduplicationTimeout: NonNegativeFiniteDuration =
@@ -1507,7 +1576,7 @@ final case class AcsCommitmentsCatchUpParameters private (
 
   // the catch-up mode is effectively disabled when the nr of intervals is Int.MaxValue
   def isCatchUpEnabled(): Boolean =
-    !(catchUpIntervalSkip.value == 1 && nrIntervalsToTriggerCatchUp.value == Int.MaxValue)
+    !(catchUpIntervalSkip.value === 1 && nrIntervalsToTriggerCatchUp.value === Int.MaxValue)
 }
 
 object AcsCommitmentsCatchUpParameters
@@ -1535,7 +1604,7 @@ object AcsCommitmentsCatchUpParameters
         s"Catch up parameters ($catchUpIntervalSkip, $nrIntervalsToTriggerCatchUp) are too large and cause overflow when computing the catch-up interval",
       )
       _ <- Either.cond(
-        catchUpIntervalSkip.value != 1 || nrIntervalsToTriggerCatchUp.value != 1,
+        catchUpIntervalSkip.value =!= 1 || nrIntervalsToTriggerCatchUp.value =!= 1,
         (),
         s"Catch up config ($catchUpIntervalSkip, $nrIntervalsToTriggerCatchUp) is ambiguous. " +
           s"It is not possible to catch up with a single interval. Did you intend to disable catch-up " +

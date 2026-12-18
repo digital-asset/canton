@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.traffic
 
+import cats.Eq
 import cats.implicits.toTraverseOps
 import com.digitalasset.canton.sequencer.admin.v30
 import com.digitalasset.canton.sequencing.protocol.TrafficState
@@ -32,6 +33,8 @@ final case class LsuTrafficState(membersTraffic: Map[Member, TrafficState])(
 }
 
 object LsuTrafficState extends VersioningCompanion[LsuTrafficState] {
+  implicit val eqLsuTrafficState: Eq[LsuTrafficState] = Eq.fromUniversalEquals
+
   override def name: String = "lsu traffic state"
 
   val versioningTable: VersioningTable = VersioningTable(

@@ -4,6 +4,7 @@
 package com.digitalasset.canton.participant.store.db
 
 import cats.Eval
+import cats.syntax.eq.*
 import cats.syntax.foldable.*
 import cats.syntax.functor.*
 import cats.syntax.parallel.*
@@ -124,7 +125,7 @@ class DbAcsCommitmentPeriodStore(
     if (enableConsistencyChecks)
       hashes.foreach { hs =>
         ErrorUtil.requireArgument(
-          hs.sizeCompare(periods) == 0,
+          hs.sizeCompare(periods) === 0,
           s"periods and hashes must have the same size, but got ${periods.size} vs. ${hs.size}",
         )
       }

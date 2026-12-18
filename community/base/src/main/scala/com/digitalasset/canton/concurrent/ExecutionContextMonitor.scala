@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.concurrent
 
+import cats.syntax.eq.*
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.lifecycle.FlagCloseable
@@ -105,7 +106,7 @@ class ExecutionContextMonitor(
       }
       val traces = StackTraceUtil.formatStackTrace(_.getName.startsWith(ec.name))
       val msg = s"Here is the stack-trace of threads for ${ec.name}:\n$traces"
-      if (current == 0)
+      if (current === 0)
         logger.info(msg)
       else
         logger.debug(msg)

@@ -30,6 +30,12 @@ trait LeaderSelectionPolicy[E <: Env[E]] {
       epochNumber: EpochNumber,
   ): Seq[BftNodeId]
 
+  /** Called by the Output module on every unique block ordered by Consensus. The block metadata
+    * (epoch number, block number, view number) is provided so that the active leader selection can
+    * update its internal state accordingly. For example, the BlacklistLeaderSelectionPolicy uses
+    * this information to determine if a leader should be punished (blacklisted) for failing to
+    * order all blocks quickly enough in the first view number.
+    */
   def addBlock(
       epochNumber: EpochNumber,
       orderedBlockNumber: BlockNumber,

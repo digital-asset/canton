@@ -19,7 +19,7 @@ import com.daml.ledger.api.v2.update_service.GetUpdateResponse
 import com.digitalasset.base.error.ErrorCode.LoggedApiException
 import com.digitalasset.base.error.RpcError
 import com.digitalasset.canton.LfTimestamp
-import com.digitalasset.canton.config.NonNegativeFiniteDuration
+import com.digitalasset.canton.config.{NonNegativeFiniteDuration, PositiveFiniteDuration}
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.interactive.InteractiveSubmissionEnricher
 import com.digitalasset.canton.ledger.api.services.InteractiveSubmissionService
@@ -65,6 +65,7 @@ import com.digitalasset.canton.platform.apiserver.services.command.interactive.c
 import com.digitalasset.canton.platform.apiserver.services.command.{
   CommandServiceImpl,
   SubmissionAccounting,
+  SubmittedExercises,
   TrafficEnforcementBackend,
 }
 import com.digitalasset.canton.platform.apiserver.services.tracking.SubmissionTracker.SubmissionKey
@@ -103,6 +104,7 @@ private[apiserver] object InteractiveSubmissionServiceImpl {
       packagePreferenceBackend: PackagePreferenceBackend,
       transactionSubmissionTracker: SubmissionTracker,
       defaultTrackingTimeout: NonNegativeFiniteDuration,
+      maxTrackingTimeout: PositiveFiniteDuration,
       trafficEnforcementBackendO: Option[TrafficEnforcementBackend],
       loggerFactory: NamedLoggerFactory,
   )(implicit
@@ -119,9 +121,10 @@ private[apiserver] object InteractiveSubmissionServiceImpl {
     contractStore,
     packagePreferenceBackend,
     transactionSubmissionTracker,
-    defaultTrackingTimeout,
-    trafficEnforcementBackendO,
-    loggerFactory,
+    defaultTrackingTimeout = defaultTrackingTimeout,
+    maxTrackingTimeout = maxTrackingTimeout,
+    trafficEnforcementBackendO = trafficEnforcementBackendO,
+    loggerFactory = loggerFactory,
   )
 
 }
@@ -138,6 +141,7 @@ private[apiserver] final class InteractiveSubmissionServiceImpl private[services
     packagePreferenceService: PackagePreferenceBackend,
     transactionSubmissionTracker: SubmissionTracker,
     defaultTrackingTimeout: NonNegativeFiniteDuration,
+    maxTrackingTimeout: PositiveFiniteDuration,
     trafficEnforcementBackendO: Option[TrafficEnforcementBackend],
     val loggerFactory: NamedLoggerFactory,
 )(implicit executionContext: ExecutionContext, tracer: Tracer)
@@ -271,7 +275,7 @@ private[apiserver] final class InteractiveSubmissionServiceImpl private[services
       estimations <- estimationHints.traverse(doCostEstimations(commandExecutionResult, _))
       estimate = estimations.fold(CostEstimateWithReassignments.empty) {
         case (transaction, reassignments) =>
-          CostEstimateWithReassignments(transaction.totalCost, reassignments)
+          CostEstimateWithReassignments.from(transaction, reassignments)
       }
       _ <- trafficEnforcementBackendO.traverse(trafficEnforcementBackend =>
         trafficEnforcementBackend
@@ -282,6 +286,9 @@ private[apiserver] final class InteractiveSubmissionServiceImpl private[services
               adminParty = trafficEnforcementBackend.adminParty,
             ),
             estimate = estimate,
+            exercisesO = Some(
+              SubmittedExercises(commandExecutionResult.commandInterpretationResult.transaction)
+            ),
           )
       )
       scale = trafficEnforcementBackendO.fold[Long => Long](x => x)(_.scaleEstimate)
@@ -488,7 +495,8 @@ private[apiserver] final class InteractiveSubmissionServiceImpl private[services
                 deadlineO,
                 commandId,
                 submissionId,
-                defaultTrackingTimeout,
+                defaultTrackingTimeout = defaultTrackingTimeout,
+                maxTrackingTimeout = maxTrackingTimeout,
               )(errorLoggingContext)
             )
           )

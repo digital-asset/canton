@@ -2,7 +2,6 @@ import BuildCommon.*
 import Dependencies.*
 import coursierapi.shaded.commonscompress.archivers.ArchiveOutputStream
 import sbt.Def
-import sbtassembly.AssemblyKeys.assembly
 import sbtassembly.{MergeStrategy, PathList}
 import better.files.{File => BetterFile, _}
 
@@ -12,6 +11,7 @@ import org.apache.commons.compress.archivers.tar.*
 
 BuildCommon.sbtSettings
 Release.releaseChecksSettings
+CiTestSelection.settings
 
 addCommandAlias(
   "packageDocsWithExistingRelease",
@@ -75,7 +75,7 @@ lazy val testManyTimesCommand =
     val testQualifier = args.drop(1).mkString(" ")
 
     // Remove the log directory first so that we only have the last logs
-    List.fill(runCount)(s"truncateLogs; testOnly $testQualifier; checkErrors") ::: state
+    List.fill(runCount)(s"truncateLogs; testOnly $testQualifier; checkErrorsIfLogExists") ::: state
   }
 
 lazy val licenseFileMappings =
@@ -247,7 +247,8 @@ lazy val transcodeLibraries = Seq(
 /*
  * Root project
  */
-lazy val root = (project in file("."))
+lazy val root = BuildCommon.project
+  .in(file("."))
   .enablePlugins(ScalaUnidocPlugin)
   .disablePlugins(BufPlugin, GcsPlugin, WartRemover)
   .aggregate(
@@ -285,7 +286,8 @@ val sphinxSettings: Seq[Def.Setting[_]] = Seq(
 )
 
 val docsBuild = DocsOpenBuild // alias
-lazy val `docs-open` = project
+lazy val `docs-open` = BuildCommon
+  .projectWith(SitePlugin)
   .settings(
     sharedCantonCommunitySettings,
     sphinxSettings,
@@ -393,7 +395,8 @@ lazy val `docs-open` = project
   )
   .enablePlugins(SphinxPlugin)
 
-lazy val docs = project
+lazy val docs = BuildCommon
+  .projectWith(SitePlugin)
   .enablePlugins(SphinxPlugin)
   .settings(
     sharedCantonSettings,
@@ -419,6 +422,20 @@ checkErrors := {
     sys.error("canton_test.log contains problems.")
   }
 }
+
+// testManyTimes runs only the selected tests, and tests that do not use Canton logging (e.g.
+// daml-lf tests) write no log. check-logs.sh then warns and skips the check, and the sbt output
+// check fails the CI job on that warning. Other jobs keep the warning: there a missing log means
+// that Canton test logging is broken.
+lazy val checkErrorsIfLogExists =
+  taskKey[Unit]("Run checkErrors if log/canton_test.log exists, skip it otherwise")
+checkErrorsIfLogExists := Def.taskDyn {
+  if (file("log/canton_test.log").exists()) Def.task(checkErrors.value)
+  else
+    Def.task(
+      streams.value.log.info("No log/canton_test.log, the tests wrote no Canton log: check skipped")
+    )
+}.value
 
 // Generation/packaging of openapi yaml documentation
 val packageJsonApiDocsArtifacts =
@@ -475,8 +492,6 @@ lazy val blake2b = CommunityProjects.blake2b
 lazy val `slick-fork` = CommunityProjects.`slick-fork`
 lazy val `magnolify-addon` = CommunityProjects.`magnolify-addon`
 lazy val `scalatest-addon` = CommunityProjects.`scalatest-addon`
-lazy val `util-external` = CommunityProjects.`util-external`
-lazy val `util-observability` = CommunityProjects.`util-observability`
 lazy val `wartremover-extension` = CommunityProjects.`wartremover-extension`
 lazy val `wartremover-annotations` = CommunityProjects.`wartremover-annotations`
 lazy val `google-common-protos-scala` = DamlProjects.`google-common-protos-scala`
@@ -486,12 +501,6 @@ lazy val `ledger-api-proto` = DamlProjects.`ledger-api-proto`
 lazy val `ledger-api-scala` = DamlProjects.`ledger-api-scala`
 lazy val `bindings-java` = DamlProjects.`bindings-java`
 lazy val `ledger-common-dars` = CommunityProjects.`ledger-common-dars`
-lazy val `base-errors` = CommunityProjects.`base-errors`
-lazy val `base-validation` = CommunityProjects.`base-validation`
-lazy val `daml-jwt` = DamlProjects.`daml-jwt`
-lazy val `daml-tls` = CommunityProjects.`daml-tls`
-lazy val `dam-grpc-utils` = CommunityProjects.`daml-grpc-utils`
-lazy val `daml-adjustable-clock` = CommunityProjects.`daml-adjustable-clock`
 lazy val `kms-driver-api` = CommunityProjects.`kms-driver-api`
 lazy val `kms-driver-testing` = CommunityProjects.`kms-driver-testing`
 lazy val `aws-kms-driver` = CommunityProjects.`aws-kms-driver`
@@ -528,28 +537,16 @@ lazy val `traffic-enforcement-api` =
 lazy val `traffic-enforcement-component` =
   CommunityProjects.`traffic-enforcement-component`
 
+lazy val `base-util` = DamlProjects.`base-util`
+lazy val `base-observability` = DamlProjects.`base-observability`
+lazy val `base-runtime` = DamlProjects.`base-runtime`
+lazy val `base-security` = DamlProjects.`base-security`
 lazy val `scalatest-utils` = DamlProjects.`scalatest-utils`
-lazy val `scala-utils` = DamlProjects.`scala-utils`
-lazy val `nonempty` = DamlProjects.`nonempty`
-lazy val `rs-grpc-bridge` = DamlProjects.`rs-grpc-bridge`
-lazy val `rs-grpc-pekko` = DamlProjects.`rs-grpc-pekko`
-lazy val `logging-entries` = DamlProjects.`logging-entries`
-lazy val `contextualized-logging` = DamlProjects.`contextualized-logging`
-lazy val `daml-resources` = DamlProjects.`daml-resources`
-lazy val `resources-pekko` = DamlProjects.`resources-pekko`
-lazy val `resources-grpc` = DamlProjects.`resources-grpc`
-lazy val `ledger-resources` = DamlProjects.`ledger-resources`
-lazy val `timer-utils` = DamlProjects.`timer-utils`
-lazy val crypto = DamlProjects.crypto
-lazy val nameof = DamlProjects.nameof
+lazy val `logback-test` = DamlProjects.`logback-test`
 lazy val `testing-utils` = DamlProjects.`testing-utils`
 lazy val `test-evidence-tag` = DamlProjects.`test-evidence-tag`
 lazy val `test-evidence-generator` = DamlProjects.`test-evidence-generator`
 lazy val `test-evidence-scalatest` = DamlProjects.`test-evidence-scalatest`
-lazy val `ports` = DamlProjects.`ports`
-lazy val `executors` = DamlProjects.`executors`
-lazy val `observability-metrics` = DamlProjects.`observability-metrics`
-lazy val `observability-tracing` = DamlProjects.`observability-tracing`
 lazy val `daml-lf-data` = DamlProjects.`daml-lf-data`
 lazy val `daml-lf-data-scalacheck` = DamlProjects.`daml-lf-data-scalacheck`
 lazy val `daml-lf-data-tests` = DamlProjects.`daml-lf-data-tests`

@@ -22,8 +22,8 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.time.{Seconds, Span}
 import org.scalatest.wordspec.AnyWordSpec
 
-import scala.concurrent.Future
 import scala.concurrent.duration.DurationInt
+import scala.concurrent.{ExecutionContext, Future}
 
 /** Ported from splice's
   * `apps/common/src/test/scala/org/lfdecentralizedtrust/splice/util/SpliceRateLimiterTest.scala`.
@@ -219,7 +219,7 @@ object TokenBucketRateLimiterTest {
   )(implicit
       mat: Materializer
   ): Future[Seq[Boolean]] = {
-    import mat.executionContext
+    implicit val executionContext: ExecutionContext = directExecutionContext
     Source
       .repeat(())
       .take(elementsToRun.longValue())

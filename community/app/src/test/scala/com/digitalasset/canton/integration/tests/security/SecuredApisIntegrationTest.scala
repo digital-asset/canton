@@ -3,7 +3,7 @@
 
 package com.digitalasset.canton.integration.tests.security
 
-import com.daml.jwt.JwtTimestampLeeway
+import com.daml.jwt.{JwtTimestampLeeway, WithExecuteUnsafe}
 import com.daml.test.evidence.scalatest.AccessTestScenario
 import com.daml.test.evidence.scalatest.ScalaTestSupport.Implicits.*
 import com.daml.test.evidence.tag.Security.*
@@ -18,6 +18,7 @@ import com.daml.tls.{
 import com.digitalasset.canton.BigDecimalImplicits.*
 import com.digitalasset.canton.config.*
 import com.digitalasset.canton.config.CantonRequireTypes.{InstanceName, NonEmptyString}
+import com.digitalasset.canton.config.Confidential.Implicits.*
 import com.digitalasset.canton.config.RequireTypes.ExistingFile
 import com.digitalasset.canton.console.{
   CommandFailure,
@@ -52,11 +53,14 @@ import scala.jdk.CollectionConverters.*
   *   - participant3 uses TLS server side authentication
   *     - but remote fail3 client has invalid certificate
   */
-trait SecuredApisIntegrationTest
+final class SecuredApisIntegrationTestPostgres
     extends CommunityIntegrationTest
     with SharedEnvironment
     with SecurityTestSuite
     with AccessTestScenario {
+
+  registerPlugin(new UsePostgres(loggerFactory))
+  registerPlugin(new UseBftSequencer(loggerFactory))
 
   private val mySecret = NonEmptyString.tryCreate("pyjama")
   private val audience = "ledger-api-audience"
@@ -469,8 +473,8 @@ trait SecuredApisIntegrationTest
         // will fail (as party endpoint requires admin privs and the expired token is not covered by the leeway)
         loggerFactory.assertThrowsAndLogs[CommandFailure](
           expiredLeewayNotCoveredParticipant.ledger_api.parties.list(),
-          _.warningMessage should include("The Token has expired"),
-          _.warningMessage should include("The Token has expired"),
+          _.warningMessage should include(WithExecuteUnsafe.TokenExpiredMessage),
+          _.warningMessage should include(WithExecuteUnsafe.TokenExpiredMessage),
           _.warningMessage should include regex
             """UNAUTHENTICATED\(6,.{8}\): The command is missing a \(valid\) JWT token""".r,
           _.commandFailureMessage should include("UNAUTHENTICATED"),
@@ -493,8 +497,8 @@ trait SecuredApisIntegrationTest
         // will fail (as party endpoint requires admin privs)
         loggerFactory.assertThrowsAndLogs[CommandFailure](
           invalid1.ledger_api.parties.list(),
-          _.warningMessage should include("The Token's Signature resulted invalid "),
-          _.warningMessage should include("The Token's Signature resulted invalid "),
+          _.warningMessage should include(WithExecuteUnsafe.InvalidSignatureMessage),
+          _.warningMessage should include(WithExecuteUnsafe.InvalidSignatureMessage),
           _.warningMessage should include regex
             """UNAUTHENTICATED\(6,.{8}\): The command is missing a \(valid\) JWT token""".r,
           _.commandFailureMessage should include("UNAUTHENTICATED"),
@@ -643,13 +647,4 @@ trait SecuredApisIntegrationTest
     }
 
   }
-}
-
-class SecuredApisIntegrationTestInMemory extends SecuredApisIntegrationTest {
-  registerPlugin(new UseBftSequencer(loggerFactory))
-}
-
-class SecuredApisIntegrationTestPostgres extends SecuredApisIntegrationTest {
-  registerPlugin(new UsePostgres(loggerFactory))
-  registerPlugin(new UseBftSequencer(loggerFactory))
 }

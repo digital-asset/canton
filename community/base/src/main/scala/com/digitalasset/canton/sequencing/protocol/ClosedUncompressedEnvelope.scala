@@ -11,9 +11,10 @@ import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, PositiveInt}
 import com.digitalasset.canton.crypto.{HashOps, Signature, SignatureCheckError, SyncCryptoApi}
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
-import com.digitalasset.canton.logging.pretty.Pretty
+import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrintingCompanion}
 import com.digitalasset.canton.protocol.messages.{
   DefaultOpenEnvelope,
+  EncryptedViewMessage,
   EnvelopeContent,
   EnvelopeContentDeserializationContext,
   LegacyAcsCommitment,
@@ -48,6 +49,7 @@ final case class ClosedUncompressedEnvelope private[protocol] (
     override val bytes: ByteString,
     override val recipients: Recipients,
     signatures: Seq[Signature],
+    override val decompressedSize: NonNegativeInt,
 )(
     pvv: ProtocolVersionValidation
 ) extends ClosedEnvelope {
@@ -70,7 +72,7 @@ final case class ClosedUncompressedEnvelope private[protocol] (
       case None =>
         EnvelopeContent
           .fromByteString(
-            EnvelopeContentDeserializationContext(hashOps, synchronizerLimits),
+            EnvelopeContentDeserializationContext(hashOps, synchronizerLimits, decompressedSize),
             protocolVersion,
           )(bytes)
           .flatMap { envelopeContent =>
@@ -97,10 +99,8 @@ final case class ClosedUncompressedEnvelope private[protocol] (
           }
     }
 
-  override protected def pretty: Pretty[ClosedUncompressedEnvelope] = prettyOfClass(
-    param("recipients", _.recipients),
-    paramIfNonEmpty("signatures", _.signatures),
-  )
+  override def prettyCompanion: PrettyPrintingCompanion[ClosedUncompressedEnvelope] =
+    ClosedUncompressedEnvelope
 
   override def forRecipient(
       member: Member,
@@ -125,12 +125,13 @@ final case class ClosedUncompressedEnvelope private[protocol] (
 
   override def toClosedCompressedEnvelope: ClosedCompressedEnvelope = {
     val uncompressed = checkedToByteString(toEnvelopeWithoutRecipientsProto)
-    ClosedCompressedEnvelope.create(
-      bytes = ByteStringUtil.compressZstd(uncompressed),
-      recipients = recipients,
-    )(
-      DecompressionBudget(
-        MaxBytesToDecompress(NonNegativeInt.tryCreate(uncompressed.size))
+    val compressed = ByteStringUtil.compressZstd(uncompressed)
+    ClosedCompressedEnvelope(compressed, recipients, decompressedSize)(
+      DeferredDecompression(
+        compressed,
+        DecompressionBudget(
+          MaxBytesToDecompress(NonNegativeInt.tryCreate(uncompressed.size))
+        ),
       ),
       pvv,
       // Not enforced for serialization
@@ -151,12 +152,7 @@ final case class ClosedUncompressedEnvelope private[protocol] (
       recipients: Recipients = this.recipients,
       signatures: Seq[Signature] = this.signatures,
   ): ClosedUncompressedEnvelope =
-    ClosedUncompressedEnvelope.create(
-      bytes,
-      recipients,
-      signatures,
-      pvv,
-    )
+    ClosedUncompressedEnvelope(bytes, recipients, signatures, decompressedSize)(pvv)
 
   def verifySignatures(
       snapshot: SyncCryptoApi,
@@ -183,7 +179,12 @@ final case class ClosedUncompressedEnvelope private[protocol] (
     copy(recipients = newRecipients)
 }
 
-object ClosedUncompressedEnvelope {
+object ClosedUncompressedEnvelope extends PrettyPrintingCompanion[ClosedUncompressedEnvelope] {
+  override protected val pretty: Pretty[ClosedUncompressedEnvelope] = prettyOfClass(
+    param("recipients", _.recipients),
+    paramIfNonEmpty("signatures", _.signatures),
+  )
+
   val recipientsLens: Lens[ClosedUncompressedEnvelope, Recipients] =
     Lens[ClosedUncompressedEnvelope, Recipients](_.recipients)(newRecipients =>
       envelope => envelope.withRecipients(newRecipients)
@@ -200,12 +201,12 @@ object ClosedUncompressedEnvelope {
           s"You cannot have envelopes containing internal types such as ${internal.showType}."
         )
       case unsignedProtocolMessage: UnsignedProtocolMessage =>
-        ClosedUncompressedEnvelope.create(
+        ClosedUncompressedEnvelope(
           EnvelopeContent(unsignedProtocolMessage, protocolVersion).toByteString,
           recipients,
           Seq.empty,
-          protocolVersion,
-        )
+          declaredDecompressedSize(unsignedProtocolMessage, protocolVersion),
+        )(ProtocolVersionValidation.PV(protocolVersion))
       case SignedProtocolMessage(typedMessage, signatures) =>
         typedMessage.content match {
           case acsCommitment: LegacyAcsCommitment =>
@@ -228,13 +229,35 @@ object ClosedUncompressedEnvelope {
         }
     }
 
+  private def declaredDecompressedSize(
+      message: UnsignedProtocolMessage,
+      protocolVersion: ProtocolVersion,
+  ): NonNegativeInt =
+    message match {
+      case evm: EncryptedViewMessage[?]
+          if protocolVersion >= ProtocolVersion.declaredViewDecompressedSize =>
+        evm.declaredDecompressedSize
+      case _ => NonNegativeInt.zero
+    }
+
+  def create(
+      bytes: ByteString,
+      recipients: Recipients,
+      signatures: Seq[Signature],
+      decompressedSize: NonNegativeInt,
+      pvv: ProtocolVersionValidation,
+  ): Either[String, ClosedUncompressedEnvelope] =
+    ClosedEnvelope
+      .checkDecompressedSize(decompressedSize, pvv)
+      .map(_ => ClosedUncompressedEnvelope(bytes, recipients, signatures, decompressedSize)(pvv))
+
   def create(
       bytes: ByteString,
       recipients: Recipients,
       signatures: Seq[Signature],
       pvv: ProtocolVersionValidation,
   ): ClosedUncompressedEnvelope =
-    ClosedUncompressedEnvelope(bytes, recipients, signatures)(pvv)
+    ClosedUncompressedEnvelope(bytes, recipients, signatures, NonNegativeInt.zero)(pvv)
 
   def create(
       bytes: ByteString,

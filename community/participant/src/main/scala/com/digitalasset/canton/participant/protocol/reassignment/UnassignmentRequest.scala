@@ -26,7 +26,7 @@ import scala.concurrent.ExecutionContext
   *
   * @param reassigningParticipants
   *   The list of reassigning participants
-  * @param targetTimestamp
+  * @param submitterTargetTimestamp
   *   The timestamp of the target synchronizer topology on which the submitter declares it built the
   *   request.
   */
@@ -37,7 +37,7 @@ final case class UnassignmentRequest(
     sourceSynchronizer: Source[PhysicalSynchronizerId],
     sourceMediator: MediatorGroupRecipient,
     targetSynchronizer: Target[PhysicalSynchronizerId],
-    targetTimestamp: Target[CantonTimestamp],
+    submitterTargetTimestamp: Target[CantonTimestamp],
 ) {
   private val sourceProtocolVersion = sourceSynchronizer.map(_.protocolVersion)
 
@@ -73,8 +73,8 @@ final case class UnassignmentRequest(
       .create(hashOps)(
         viewSalt,
         contracts,
-        targetSynchronizer,
-        targetTimestamp,
+        targetSynchronizer.map(_.opaque),
+        submitterTargetTimestamp,
         sourceProtocolVersion,
       )
 

@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.store
 
+import cats.Eq
 import cats.data.OptionT
 import cats.syntax.either.*
 import cats.syntax.option.*
@@ -228,6 +229,9 @@ final case class DefiniteAnswerEvent(
 }
 
 object DefiniteAnswerEvent extends PrettyPrintingCompanion[DefiniteAnswerEvent] {
+
+  implicit val eqDefiniteAnswerEvent: Eq[DefiniteAnswerEvent] = Eq.fromUniversalEquals
+
   implicit def getResultDefiniteAnswerEvent(implicit
       getResultByteArray: GetResult[Array[Byte]]
   ): GetResult[DefiniteAnswerEvent] = GetResult { r =>

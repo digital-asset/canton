@@ -7,7 +7,6 @@ import cats.data.EitherT
 import cats.syntax.bifunctor.*
 import com.digitalasset.canton.config.RequireTypes.NonNegativeLong
 import com.digitalasset.canton.crypto.DecryptionError.FailedToDecrypt
-import com.digitalasset.canton.crypto.SyncCryptoError.SyncCryptoDecryptionError
 import com.digitalasset.canton.crypto.{
   Hash,
   HashOps,
@@ -50,8 +49,8 @@ import com.digitalasset.canton.topology.client.TopologySnapshot
 import com.digitalasset.canton.topology.{
   DefaultTestIdentities,
   Member,
+  OpaquePhysicalSynchronizerId,
   ParticipantId,
-  PhysicalSynchronizerId,
 }
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.version.HasToByteString
@@ -197,10 +196,7 @@ class TestProcessingSteps(
       val hashE = Hash.fromByteString(message.encryptedViews.viewTrees.ciphertext)
 
       hashE.bimap(
-        err =>
-          SyncCryptoDecryptError(
-            SyncCryptoDecryptionError(FailedToDecrypt(err.toString))
-          ),
+        err => SyncCryptoDecryptError(FailedToDecrypt(err.toString)),
         hash => WithRecipients(treeFor(message.viewHashes.head1, hash), envelope.recipients),
       )
     }
@@ -276,6 +272,7 @@ class TestProcessingSteps(
       engineController: EngineController,
       decisionTimeTickRequest: SynchronizerTimeTracker.TickRequest,
       publishUpdate: PublishUpdateViaRecordOrderPublisher[SequencedEventUpdate],
+      submissionTopologySnapshotO: Option[TopologySnapshot],
   )(implicit
       traceContext: TraceContext
   ): EitherT[
@@ -330,7 +327,7 @@ class TestProcessingSteps(
     Right(None)
 
   override def getCommitSetAndContractsToBeStoredAndEventFactory(
-      event: WithOpeningErrors[AggregatedSignedContent[Deliver[Batch[DefaultOpenEnvelope]]]],
+      resultTs: CantonTimestamp,
       verdict: Verdict,
       pendingRequestData: RequestType#PendingRequestData,
       pendingSubmissionDataO: Option[PendingSubmissionData],
@@ -363,7 +360,7 @@ object TestProcessingSteps {
       rootHash: RootHash,
       informees: Set[LfPartyId] = Set.empty,
       viewPosition: ViewPosition = ViewPosition(List(MerkleSeqIndex(List.empty))),
-      psid: PhysicalSynchronizerId = DefaultTestIdentities.physicalSynchronizerId,
+      psid: OpaquePhysicalSynchronizerId = DefaultTestIdentities.physicalSynchronizerId.opaque,
       mediator: MediatorGroupRecipient = MediatorGroupRecipient(MediatorGroupIndex.zero),
   ) extends ViewTree
       with HasToByteString {

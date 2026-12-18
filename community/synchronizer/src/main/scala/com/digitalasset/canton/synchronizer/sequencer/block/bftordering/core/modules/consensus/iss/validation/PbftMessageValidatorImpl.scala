@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.validation
 
+import cats.syntax.eq.*
 import cats.syntax.traverse.*
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.synchronizer.metrics.BftOrderingMetrics
@@ -12,7 +13,11 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.mod
   Segment,
 }
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.IssConsensusModuleMetrics.emitNonCompliance
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.BftOrderingIdentifiers.EpochNumber
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.data.Bootstrap
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.BftOrderingIdentifiers.{
+  BlockNumber,
+  EpochNumber,
+}
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.OrderingRequestBatch
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.availability.AvailabilityAck.ValidationError
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.availability.ProofOfAvailability
@@ -45,7 +50,7 @@ final class PbftMessageValidatorImpl(
     val prePrepareEpochNumber = prePrepare.blockMetadata.epochNumber
     val validatorEpochNumber = epoch.info.number
 
-    if (validatorEpochNumber != prePrepareEpochNumber) {
+    if (validatorEpochNumber =!= prePrepareEpochNumber) {
       // Messages/PrePrepares from wrong/different epochs are filtered out at the Consensus module level.
       //  Getting here means a programming bug, where likely the validator is created for a wrong epoch.
       abort(
@@ -56,7 +61,7 @@ final class PbftMessageValidatorImpl(
 
     // The first blocks proposed by each genesis leader should be empty so that actual transactions are not assigned
     //  inaccurate timestamps due to empty canonical commit sets.
-    val blockCanBeNonEmpty = prePrepareEpochNumber != EpochNumber.First || !blockFirstInSegment
+    val blockCanBeNonEmpty = prePrepareEpochNumber =!= EpochNumber.First || !blockFirstInSegment
 
     for {
       _ <- Either.cond(
@@ -101,6 +106,16 @@ final class PbftMessageValidatorImpl(
               s"${poa.epochNumber} (current epoch is ${epoch.info.number})"
           },
         )
+        // Defense in depth: parsing already rejects such proofs of availability, but this keeps the bound
+        //  next to the validity window checks and covers messages that are not parsed (e.g., in simulation tests).
+        _ <- Either.cond(
+          Bootstrap.isValidEpochNumber(poa.epochNumber),
+          (), {
+            emitNonComplianceMetrics(prePrepare)
+            s"The PrePrepare for block ${prePrepare.blockMetadata} has a proof of availability at epoch " +
+              s"${poa.epochNumber}, which is below the bootstrap epoch number ${Bootstrap.BootstrapEpochNumber}."
+          },
+        )
         _ <- Either.cond(
           poa.epochNumber > epoch.info.number - OrderingRequestBatch.BatchValidityDurationEpochs,
           (), {
@@ -111,7 +126,7 @@ final class PbftMessageValidatorImpl(
           },
         )
         _ <- Either.cond(
-          fromSequencers.sizeIs == fromSequencers.distinct.size,
+          fromSequencers.size === fromSequencers.distinct.size,
           (), {
             emitNonComplianceMetrics(prePrepare)
             s"The proof of availability for batch ${poa.batchId} in PrePrepare for block ${prePrepare.blockMetadata} " +
@@ -199,7 +214,7 @@ final class PbftMessageValidatorImpl(
 
       senderIds = canonicalCommitSet.map(_.from)
       _ <- Either.cond(
-        senderIds.distinct.sizeIs == canonicalCommitSet.size,
+        senderIds.distinct.size === canonicalCommitSet.size,
         (), {
           emitNonComplianceMetrics(prePrepare)
           s"The canonical commit set for block ${prePrepare.blockMetadata} contains duplicate senders: $senderIds"
@@ -208,7 +223,7 @@ final class PbftMessageValidatorImpl(
 
       distinctEpochNumbers = canonicalCommitSetEpochNumbers.distinct
       _ <- Either.cond(
-        canonicalCommitSet.isEmpty || distinctEpochNumbers.sizeIs == 1,
+        canonicalCommitSet.isEmpty || distinctEpochNumbers.size === 1,
         (), {
           emitNonComplianceMetrics(prePrepare)
           s"The canonical commit set refers to multiple epochs $distinctEpochNumbers, " +
@@ -218,7 +233,7 @@ final class PbftMessageValidatorImpl(
 
       distinctBlockNumbers = canonicalCommitSetBlockNumbers.distinct
       _ <- Either.cond(
-        canonicalCommitSet.isEmpty || distinctBlockNumbers.sizeIs == 1,
+        canonicalCommitSet.isEmpty || distinctBlockNumbers.size === 1,
         (), {
           emitNonComplianceMetrics(prePrepare)
           s"The canonical commit set refers to multiple block numbers $distinctBlockNumbers, " +
@@ -229,7 +244,7 @@ final class PbftMessageValidatorImpl(
       canonicalCommitSetFirstEpochNumber = canonicalCommitSetEpochNumbers.headOption
       _ <- Either.cond(
         canonicalCommitSetFirstEpochNumber.forall(epochNumber =>
-          firstInSegment || epochNumber == prePrepareEpochNumber
+          firstInSegment || epochNumber === prePrepareEpochNumber
         ),
         (), {
           emitNonComplianceMetrics(prePrepare)
@@ -238,10 +253,10 @@ final class PbftMessageValidatorImpl(
         },
       )
 
-      previousEpochNumber = prePrepareEpochNumber - 1
+      previousEpochNumber = EpochNumber(prePrepareEpochNumber - 1)
       _ <- Either.cond(
         canonicalCommitSetFirstEpochNumber.forall(epochNumber =>
-          !firstInSegment || epochNumber == previousEpochNumber
+          !firstInSegment || epochNumber === previousEpochNumber
         ),
         (), {
           emitNonComplianceMetrics(prePrepare)
@@ -252,10 +267,10 @@ final class PbftMessageValidatorImpl(
       )
 
       canonicalCommitSetFirstBlockNumber = canonicalCommitSetBlockNumbers.headOption
-      lastBlockFromPreviousEpoch = epoch.info.startBlockNumber - 1
+      lastBlockFromPreviousEpoch = BlockNumber(epoch.info.startBlockNumber - 1)
       _ <- Either.cond(
         canonicalCommitSetFirstBlockNumber.forall(blockNumber =>
-          !firstInSegment || blockNumber == lastBlockFromPreviousEpoch
+          !firstInSegment || blockNumber === lastBlockFromPreviousEpoch
         ),
         (), {
           emitNonComplianceMetrics(prePrepare)
@@ -314,12 +329,12 @@ final class PbftMessageValidatorImpl(
       .map(_.message.blockMetadata.epochNumber)
       .headOption
       .map { canonicalCommitSetEpoch =>
-        val previousEpochNumber = epochNumber - 1
+        val previousEpochNumber = EpochNumber(epochNumber - 1)
 
-        if (canonicalCommitSetEpoch == epochNumber) {
+        if (canonicalCommitSetEpoch === epochNumber) {
           val topology = epoch.currentMembership.orderingTopology
           validate(topology)
-        } else if (canonicalCommitSetEpoch == previousEpochNumber) {
+        } else if (canonicalCommitSetEpoch === previousEpochNumber) {
           val topology = epoch.previousMembership.orderingTopology
           validate(topology)
         } else {

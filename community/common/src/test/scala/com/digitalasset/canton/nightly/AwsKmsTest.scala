@@ -30,6 +30,8 @@ class AwsKmsTest extends FixtureAsyncWordSpec with ExternalKmsTest with HasPrede
 
   override protected def supportedSchemes: Kms.SupportedSchemes = AwsKms
 
+  override protected def reportsInvalidCiphertext: Boolean = true
+
   override protected def defaultKmsConfig: KmsConfig.Aws =
     KmsConfig.Aws.defaultTestConfig
 
@@ -121,6 +123,16 @@ class AwsKmsTest extends FixtureAsyncWordSpec with ExternalKmsTest with HasPrede
             },
             LogEntry.assertLogSeq(
               Seq(
+                (
+                  le => {
+                    // Logged by the KMS retry wrapper once the failed delete bubbles up
+                    le.warningMessage should (include("KMS operation") and include(
+                      "deleting key"
+                    ) and include("key_wrong_id"))
+                    checkTraceId(le)
+                  },
+                  "failed delete operation",
+                ),
                 (
                   le => {
                     le.infoMessage should (include(
@@ -217,6 +229,13 @@ class AwsKmsTest extends FixtureAsyncWordSpec with ExternalKmsTest with HasPrede
                     checkTraceId(le)
                   },
                   "failed delete response",
+                ),
+                (
+                  le => {
+                    // Logged by `kms.close()` above, which is inside the suppression window
+                    le.infoMessage should (include("aws-kms") and include("Component is closed"))
+                  },
+                  "component closed",
                 ),
               )
             ),

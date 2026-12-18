@@ -4,6 +4,7 @@
 package com.digitalasset.canton.participant.admin
 
 import cats.implicits.{toBifunctorOps, toFunctorFilterOps}
+import cats.syntax.eq.*
 import com.daml.ledger.api.v2.commands.Commands
 import com.daml.ledger.api.v2.commands.Commands.DeduplicationPeriod.DeduplicationDuration
 import com.daml.ledger.api.v2.event.CreatedEvent as ScalaCreatedEvent
@@ -61,6 +62,7 @@ import io.opentelemetry.api.trace.Tracer
 import java.time.{Duration, Instant}
 import java.util.UUID
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
+import scala.annotation.nowarn
 import scala.collection.concurrent.TrieMap
 import scala.concurrent.*
 import scala.concurrent.duration.{DurationLong, FiniteDuration}
@@ -437,7 +439,7 @@ object PingService {
       }
       FutureUtil.doNotAwait(
         clock
-          .scheduleAtCancelledOnShutdown(
+          .scheduleAt(
             _ => {
               // vacuum created contracts
               created.foreach(_.vacuum())
@@ -451,6 +453,7 @@ object PingService {
     }
 
     /** Process a reassignment */
+    @nowarn("msg=Marked as deprecated in proto file")
     override private[admin] def processReassignment(tx: Reassignment): Unit = {
       implicit val traceContext: TraceContext =
         LedgerClient.traceContextFromLedgerApi(tx.traceContext)
@@ -735,7 +738,7 @@ object PingService {
 
       def submit(): Unit = {
         val (name, command) =
-          if (validators.isEmpty && targetParties.sizeIs == 1 && maxLevel.value == 0) {
+          if (validators.isEmpty && targetParties.size === 1 && maxLevel.value === 0) {
             logger.info(show"Starting ping ${this}")
             (
               "ping",
@@ -831,7 +834,7 @@ object PingService {
         override protected def prettyData: String = ping.data.id
 
         override def respond(): Unit =
-          if (ping.data.responder == adminPartyId.toProtoPrimitive) {
+          if (ping.data.responder === adminPartyId.toProtoPrimitive) {
             logger.info(s"$adminPartyId responding to a ping from ${ping.data.initiator}")
             submitInBackground(
               ping.data.id,
@@ -878,7 +881,7 @@ object PingService {
         getRequest(bong.data.id).foreach(_.observed())
 
         override def respond(): Unit =
-          if (bong.data.initiator == adminPartyId.toProtoPrimitive && !activeSubmission.get()) {
+          if (bong.data.initiator === adminPartyId.toProtoPrimitive && !activeSubmission.get()) {
             logger.info(s"$adminPartyId acknowledging completed bong")
             submitInBackground(
               bong.data.id,
@@ -1092,7 +1095,7 @@ object PingService {
     )(implicit traceContext: TraceContext): Unit = {
       val now = clock.now
       val items = acs.collect {
-        case (_, value) if value.synchronizerId == synchronizerId && value.expire < now => value
+        case (_, value) if value.synchronizerId === synchronizerId && value.expire < now => value
       }
       if (items.nonEmpty) {
         logger.info(s"Vacuuming ${items.size} stale contracts for $synchronizerId")

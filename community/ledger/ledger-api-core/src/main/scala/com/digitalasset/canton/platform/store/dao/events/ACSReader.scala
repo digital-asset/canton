@@ -21,6 +21,7 @@ import com.digitalasset.canton.ledger.api.messages.state.{
   AcsRangeInfo,
 }
 import com.digitalasset.canton.ledger.api.util.PageTokenUtils.Checksum
+import com.digitalasset.canton.ledger.api.util.TimestampConversion
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.logging.LoggingContextWithTrace.implicitExtractTraceContext
@@ -64,8 +65,14 @@ import com.digitalasset.canton.platform.store.utils.{
   QueueBasedConcurrencyLimiter,
   Telemetry,
 }
-import com.digitalasset.canton.platform.{FatContract, TemplatePartiesFilter}
+import com.digitalasset.canton.platform.{
+  ContractIdEventFilter,
+  EventFilter,
+  FatContract,
+  TemplatePartyFilter,
+}
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.ErrorUtil
 import com.digitalasset.canton.util.PekkoUtil.syntax.*
 import com.digitalasset.daml.lf.data.Ref
 import com.digitalasset.daml.lf.data.Ref.FullIdentifier
@@ -114,7 +121,7 @@ class ACSReader(
   private val paginatingAsyncStream = new PaginatingAsyncStream(loggerFactory)
 
   def streamActiveContracts(
-      filteringConstraints: TemplatePartiesFilter,
+      filter: EventFilter,
       activeAt: (Offset, Long),
       eventProjectionProperties: EventProjectionProperties,
       rangeInfo: AcsRangeInfo,
@@ -123,6 +130,15 @@ class ACSReader(
   )(implicit
       loggingContext: LoggingContextWithTrace
   ): Source[GetActiveContractsResponse, NotUsed] = {
+    val filteringConstraints = filter match {
+      case (f: TemplatePartyFilter) => f
+      case (_: ContractIdEventFilter) =>
+        ErrorUtil.internalError(
+          new IllegalArgumentException(
+            "This should not happen as ACS queries validation rejects contract id filters"
+          )
+        )
+    }
     val (activeAtOffset, activeAtLong) = activeAt
     val span =
       Telemetry.Updates.createSpan(tracer, activeAtOffset)(qualifiedNameOfCurrentFunc)
@@ -144,7 +160,7 @@ class ACSReader(
   }
 
   private def doStreamActiveContracts(
-      filter: TemplatePartiesFilter,
+      filter: TemplatePartyFilter,
       activeAt: (Offset, Long),
       eventProjectionProperties: EventProjectionProperties,
       rangeInfo: AcsRangeInfo,
@@ -180,7 +196,9 @@ class ACSReader(
         )
     }
     val allFilterParties = filter.allFilterParties
-    val decomposedFilters = FilterUtils.decomposeFilters(filter).toVector
+    val decomposedFilters = FilterUtils
+      .decomposeTemplatePartyFilters(filter)
+      .toVector
     val activeIdQueriesLimiter =
       new QueueBasedConcurrencyLimiter(effectiveConfig.maxParallelActiveIdQueries, executionContext)
     val localPayloadQueriesLimiter =
@@ -202,12 +220,11 @@ class ACSReader(
     def achsIsValid: Boolean = activeAtEventSeqId >= achsStateCache.get().validAt
 
     def fetchAchsIdFilterPageQuery(
-        filter: DecomposedFilter
+        filter: DecomposedTemplatePartyFilter
     ): IdFilterPageQuery = {
       val achsQuery: IdFilterPageQuery =
         eventStorageBackend.updateStreamingQueries.fetchAchsIds(
-          stakeholderO = filter.party,
-          templateIdO = filter.templateId,
+          templatePartyFilter = filter,
           activeAtEventSeqId = activeAtEventSeqId,
         )
 
@@ -219,7 +236,7 @@ class ACSReader(
     }
 
     def fetchActiveIds(initialFromIdInclusive: Long)(
-        filter: DecomposedFilter
+        filter: DecomposedTemplatePartyFilter
     ): Source[Long, NotUsed] =
       if (achsStateCache.get().lastPointers.lastPopulated == 0 || !achsIsValid) {
         if (!achsIsValid) {
@@ -301,7 +318,7 @@ class ACSReader(
         achsLastInput: Option[PaginationInput],
         initialFromIdInclusive: Long,
     )(
-        filter: DecomposedFilter
+        filter: DecomposedTemplatePartyFilter
     ): Source[(PaginationInput, Vector[Long]), NotUsed] = {
       val startInclusive = achsLastInput
         .map(_.fromTo.eventSeqIdRange.endInclusive + 1)
@@ -324,8 +341,7 @@ class ACSReader(
               descendingOrder = false,
             )(
               eventStorageBackend.updateStreamingQueries.fetchActiveIds(
-                stakeholderO = filter.party,
-                templateIdO = filter.templateId,
+                templatePartyFilter = filter,
                 activeAtEventSeqId = activeAtEventSeqId,
               )
             )(
@@ -529,9 +545,7 @@ class ACSReader(
                   s"unassignEventBatch returned $resultSize/$idsSize $last"
                 }
               )
-              .map(_.collect { case raw: RawUnassignEvent =>
-                raw
-              })
+              .map(_.collect { case raw: RawUnassignEvent => raw })
           )
         )
       )
@@ -722,6 +736,7 @@ class ACSReader(
                   synchronizerId = rawActiveContract.commonEventProperties.synchronizerId,
                   reassignmentCounter =
                     rawActiveContract.fatCreatedEventProperties.thinCreatedEventProperties.reassignmentCounter,
+                  recordTime = Some(TimestampConversion.fromLf(rawActiveContract.recordTime)),
                 )
               ),
               streamContinuationToken = AcsContinuationToken.activeContracts(
@@ -760,7 +775,11 @@ class ACSReader(
                 .getOrElse(""),
               contractEntry = GetActiveContractsResponse.ContractEntry.IncompleteAssigned(
                 IncompleteAssigned(
-                  Some(UpdateReader.toAssignedEvent(rawFatAssign, createdEvent))
+                  assignedEvent = Some(
+                    UpdateReader.toAssignedEvent(rawFatAssign, createdEvent)
+                  ),
+                  synchronizerId = rawFatAssign.synchronizerId,
+                  recordTime = Some(TimestampConversion.fromLf(rawFatAssign.recordTime)),
                 )
               ),
               streamContinuationToken = AcsContinuationToken.incompleteReassignments(
@@ -804,6 +823,8 @@ class ACSReader(
                 unassignedEvent = Some(
                   UpdateReader.toUnassignedEvent(rawUnassignEvent)
                 ),
+                synchronizerId = rawUnassignEvent.synchronizerId,
+                recordTime = Some(TimestampConversion.fromLf(rawUnassignEvent.recordTime)),
               )
             ),
             streamContinuationToken = AcsContinuationToken.incompleteReassignments(
@@ -849,15 +870,19 @@ object ACSReader {
       if (!achsIsValid()) None // this completes the stream
       else {
         val lastPopulated = getLastPopulated()
-        val adjustedInput = input.copy(
-          // pin the upper bound to the moving target of last populated - as soon we were able to catch up, the stream completes
-          fromTo = input.fromTo.withEndInclusive(lastPopulated)
-        )
-        achsQuery.fetchPageBounds(connection)(adjustedInput).map { bounds =>
-          if (bounds.lastPage) {
-            // on last page, pin endInclusive to lastPopulated so filter table continuation starts from here
-            bounds.copy(fromTo = bounds.fromTo.withEndInclusive(lastPopulated))
-          } else bounds
+        // nothing populated in the requested range yet, this completes the stream
+        if (lastPopulated < input.fromTo.eventSeqIdRange.startInclusive) None
+        else {
+          val adjustedInput = input.copy(
+            // pin the upper bound to the moving target of last populated - as soon we were able to catch up, the stream completes
+            fromTo = input.fromTo.withEndInclusive(lastPopulated)
+          )
+          achsQuery.fetchPageBounds(connection)(adjustedInput).map { bounds =>
+            if (bounds.lastPage) {
+              // on last page, pin endInclusive to lastPopulated so filter table continuation starts from here
+              bounds.copy(fromTo = bounds.fromTo.withEndInclusive(lastPopulated))
+            } else bounds
+          }
         }
       }
 

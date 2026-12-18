@@ -18,9 +18,11 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
 import java.util.zip.ZipInputStream
+import scala.annotation.nowarn
 
 class NodeSeedsTestV2 extends NodeSeedsTest(LanguageVersion.Major.V2)
 
+@nowarn("msg=match may not be exhaustive")
 class NodeSeedsTest(majorLanguageVersion: LanguageVersion.Major)
     extends AnyWordSpec
     with Matchers

@@ -6,6 +6,7 @@ package com.digitalasset.canton.participant.store.db
 import cats.Monad
 import cats.data.EitherT
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.functor.*
 import cats.syntax.traverse.*
 import com.daml.nameof.NameOf.functionFullName
@@ -157,7 +158,7 @@ class DbReassignmentStore(
       traceContext: TraceContext
   ): FutureUnlessShutdown[Unit] = {
     ErrorUtil.requireArgument(
-      unassignmentData.targetPsid.map(_.logical) == targetSynchronizerId,
+      unassignmentData.targetPsid.map(_.logical) === targetSynchronizerId,
       s"Synchronizer $targetSynchronizerId: Reassignment store cannot store reassignment for synchronizer ${unassignmentData.targetPsid
           .map(_.logical)}",
     )
@@ -491,7 +492,7 @@ class DbReassignmentStore(
     val doneE = EitherT[FutureUnlessShutdown, ReassignmentStoreError, Unit](
       storage.update(updateSameOrUnset, functionFullName).flatMap { changed =>
         if (changed > 0) {
-          if (changed != 1)
+          if (changed =!= 1)
             logger.error(
               s"Reassignment completion query changed $changed lines. It should only change 1."
             )

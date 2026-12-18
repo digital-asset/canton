@@ -7,11 +7,12 @@ import com.digitalasset.daml.lf.archive.DarSchemaDecoder
 import com.digitalasset.daml.lf.data.ImmArray
 import com.digitalasset.transcode.DamlExamples
 import com.digitalasset.transcode.schema.*
-import zio.test.*
+import org.scalatest.freespec.AnyFreeSpec
+import org.scalatest.matchers.should.Matchers
 
 // Packages can carry types nested far deeper than the stack allows (e.g. through chains of
 // interned types); processing them must not overflow.
-object DeepTypeSpec extends ZIOSpecDefault:
+class DeepTypeSpec extends AnyFreeSpec, Matchers:
   private val depth = 100_000
 
   private val packages =
@@ -48,7 +49,7 @@ object DeepTypeSpec extends ZIOSpecDefault:
     )
     packages.updated(pkgId, pkg.copy(modules = pkg.modules.updated(templateModule, newMod)))
 
-  private def processes(fieldType: Ast.Type) =
+  private def processes(fieldType: Ast.Type): Unit =
     val result =
       LfSchemaProcessor.process(packagesWithField(fieldType), IdentifierFilter.AcceptAll)(
         new SchemaVisitor.Unit {
@@ -56,12 +57,12 @@ object DeepTypeSpec extends ZIOSpecDefault:
           def collect(entities: Seq[Template[Unit]]) = entities
         }
       )
-    assertTrue(result.isRight)
+    result.left.toOption shouldBe None
 
-  override def spec = suite("LfSchemaProcessor on deeply nested types")(
-    test("List")(processes(nested(builtinApp(Ast.BTList, _)))),
-    test("Optional")(processes(nested(builtinApp(Ast.BTOptional, _)))),
-    test("TextMap")(processes(nested(builtinApp(Ast.BTTextMap, _)))),
-    test("GenMap")(processes(nested(builtinApp(Ast.BTGenMap, Ast.TBuiltin(Ast.BTText), _)))),
-    test("type application")(processes(nested(Ast.TApp(Ast.TTyCon(diyOptional), _)))),
-  )
+  "LfSchemaProcessor on deeply nested types" - {
+    "List" in processes(nested(builtinApp(Ast.BTList, _)))
+    "Optional" in processes(nested(builtinApp(Ast.BTOptional, _)))
+    "TextMap" in processes(nested(builtinApp(Ast.BTTextMap, _)))
+    "GenMap" in processes(nested(builtinApp(Ast.BTGenMap, Ast.TBuiltin(Ast.BTText), _)))
+    "type application" in processes(nested(Ast.TApp(Ast.TTyCon(diyOptional), _)))
+  }

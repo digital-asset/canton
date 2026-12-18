@@ -3,6 +3,8 @@
 
 package com.digitalasset.canton.ledger.api.util
 
+import com.digitalasset.canton.serialization.ProtoConverter
+import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.google.protobuf.duration.Duration as PDuration
 
 import java.time.Duration as JDuration
@@ -11,6 +13,6 @@ object DurationConversion {
 
   def toProto(jDuration: JDuration): PDuration = PDuration(jDuration.getSeconds, jDuration.getNano)
 
-  def fromProto(pDuration: PDuration): JDuration =
-    JDuration.ofSeconds(pDuration.seconds, pDuration.nanos.toLong)
+  def fromProto(pDuration: PDuration): ParsingResult[JDuration] =
+    ProtoConverter.DurationConverter.fromProtoPrimitive(pDuration)
 }

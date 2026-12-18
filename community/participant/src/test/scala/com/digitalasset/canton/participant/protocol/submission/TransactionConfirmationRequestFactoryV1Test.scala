@@ -101,7 +101,7 @@ class TransactionConfirmationRequestFactoryV1Test
         .map(cryptoSnapshot.ipsSnapshot.activeParticipantsOf(_).futureValueUS)
         .flatMap(_.keySet)
 
-      val encryptedViews = EncryptedMultipleViews
+      val (encryptedViews, decompressedSize) = EncryptedMultipleViews
         .compressAndEncryptViews(
           cryptoPureApi,
           sessionKey,
@@ -125,6 +125,7 @@ class TransactionConfirmationRequestFactoryV1Test
           viewEncryptionScheme = SymmetricKeyScheme.Aes128Gcm,
           submittingParticipantSignature = signature,
           protocolVersion = testedProtocolVersion,
+          declaredDecompressedSize = decompressedSize,
         )
       )
 
@@ -133,9 +134,8 @@ class TransactionConfirmationRequestFactoryV1Test
 
   }
 
-  "A ConfirmationRequestFactory version 1 (uses ViewHash-based references)" must {
-    if (testedProtocolVersion < ProtocolVersion.transparencyAndCiphertextId)
-      behave like transactionConfirmationRequestFactoryTest()
+  "A ConfirmationRequestFactory version 1 (uses ViewHash-based references)" onlyRunLessThan ProtocolVersion.transparencyAndCiphertextId when {
+    behave like transactionConfirmationRequestFactoryTest()
   }
 
 }

@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.health.admin.data
 
+import cats.syntax.eq.*
 import cats.syntax.functor.*
 import cats.syntax.option.*
 import com.digitalasset.canton.ProtoDeserializationError.UnrecognizedEnum
@@ -12,7 +13,6 @@ import com.digitalasset.canton.config.RequireTypes.Port
 import com.digitalasset.canton.health.ComponentStatus
 import com.digitalasset.canton.logging.pretty.{
   Pretty,
-  PrettyPrinting,
   PrettyPrintingCompanion,
   PrettyPrintingFromCompanion,
 }
@@ -23,7 +23,7 @@ import com.digitalasset.canton.version.{ProtocolVersion, ReleaseVersion}
 import java.time.Duration
 
 sealed trait NodeStatus[+S <: NodeStatus.Status]
-    extends PrettyPrinting
+    extends PrettyPrintingFromCompanion
     with Product
     with Serializable {
   def trySuccess: S
@@ -38,7 +38,8 @@ object NodeStatus {
 
   /** A failure to query the node's status */
   final case class Failure(msg: String) extends NodeStatus[Nothing] {
-    override protected def pretty: Pretty[Failure] = prettyOfString(_.msg)
+    override def prettyCompanion: PrettyPrintingCompanion[Failure] = Failure
+
     override def trySuccess: Nothing =
       sys.error(s"Status did not complete successfully. Error: $msg")
     override def successOption: Option[Nothing] = None
@@ -52,12 +53,8 @@ object NodeStatus {
       waitingFor: Option[WaitingForExternalInput],
       version: ReleaseVersion,
   ) extends NodeStatus[Nothing] {
-    override protected def pretty: Pretty[NotInitialized] =
-      prettyOfClass(
-        param("active", _.active),
-        paramIfDefined("waitingFor", _.waitingFor),
-        param("version", _.version),
-      )
+    override def prettyCompanion: PrettyPrintingCompanion[NotInitialized] = NotInitialized
+
     override def trySuccess: Nothing = sys.error(s"Node is not yet initialized.")
     override def successOption: Option[Nothing] = None
 
@@ -83,13 +80,31 @@ object NodeStatus {
 
   final case class Success[S <: Status](status: S) extends NodeStatus[S] {
     override def trySuccess: S = status
-    override protected def pretty: Pretty[Success.this.type] = prettyOfParam(_.status)
+    override def prettyCompanion: PrettyPrintingCompanion[Success[? <: Status]] = Success
     override def successOption: Option[S] = status.some
 
     override def isActive: Option[Boolean] = Some(status.active)
   }
 
-  trait Status extends PrettyPrinting with Product with Serializable {
+  object Failure extends PrettyPrintingCompanion[Failure] {
+    override protected val pretty: Pretty[Failure] = prettyOfString(_.msg)
+  }
+
+  object NotInitialized extends PrettyPrintingCompanion[NotInitialized] {
+    override protected val pretty: Pretty[NotInitialized] =
+      prettyOfClass(
+        param("active", _.active),
+        paramIfDefined("waitingFor", _.waitingFor),
+        param("version", _.version),
+      )
+  }
+
+  object Success extends PrettyPrintingCompanion[Success[? <: Status]] {
+    override protected val pretty: Pretty[Success[? <: Status]] =
+      prettyOfParam[Success[? <: Status], Status](_.status)
+  }
+
+  trait Status extends PrettyPrintingFromCompanion with Product with Serializable {
     def uid: UniqueIdentifier
     def uptime: Duration
     def ports: Map[String, Port]
@@ -123,28 +138,46 @@ object NodeStatus {
     Seq(s"Supported protocol version(s): ${pvs.mkString(", ")}")
 }
 
-sealed abstract class WaitingForExternalInput extends PrettyPrinting {
+sealed abstract class WaitingForExternalInput extends PrettyPrintingFromCompanion {
   def toProtoV30: V30WaitingForExternalInput
 }
 case object WaitingForId extends WaitingForExternalInput {
-  override protected def pretty: Pretty[WaitingForId.this.type] = prettyOfString(_ => "ID")
+  override def prettyCompanion: PrettyPrintingCompanion[WaitingForId.type] =
+    WaitingForIdPrettyPrintingCompanion
 
   override def toProtoV30: V30WaitingForExternalInput =
     V30WaitingForExternalInput.WAITING_FOR_EXTERNAL_INPUT_ID
 }
 case object WaitingForNodeTopology extends WaitingForExternalInput {
-  override protected def pretty: Pretty[WaitingForNodeTopology.this.type] =
-    prettyOfString(_ => "Node Topology")
+  override def prettyCompanion: PrettyPrintingCompanion[WaitingForNodeTopology.type] =
+    WaitingForNodeTopologyPrettyPrintingCompanion
 
   override def toProtoV30: V30WaitingForExternalInput =
     V30WaitingForExternalInput.WAITING_FOR_EXTERNAL_INPUT_NODE_TOPOLOGY
 }
 case object WaitingForInitialization extends WaitingForExternalInput {
-  override protected def pretty: Pretty[WaitingForInitialization.this.type] =
-    prettyOfString(_ => "Initialization")
+  override def prettyCompanion: PrettyPrintingCompanion[WaitingForInitialization.type] =
+    WaitingForInitializationPrettyPrintingCompanion
 
   override def toProtoV30: V30WaitingForExternalInput =
     V30WaitingForExternalInput.WAITING_FOR_EXTERNAL_INPUT_INITIALIZATION
+}
+
+private object WaitingForIdPrettyPrintingCompanion
+    extends PrettyPrintingCompanion[WaitingForId.type] {
+  override protected val pretty: Pretty[WaitingForId.type] = prettyOfString(_ => "ID")
+}
+
+private object WaitingForNodeTopologyPrettyPrintingCompanion
+    extends PrettyPrintingCompanion[WaitingForNodeTopology.type] {
+  override protected val pretty: Pretty[WaitingForNodeTopology.type] =
+    prettyOfString(_ => "Node Topology")
+}
+
+private object WaitingForInitializationPrettyPrintingCompanion
+    extends PrettyPrintingCompanion[WaitingForInitialization.type] {
+  override protected val pretty: Pretty[WaitingForInitialization.type] =
+    prettyOfString(_ => "Initialization")
 }
 
 object WaitingForExternalInput {
@@ -177,7 +210,7 @@ final case class TopologyQueueStatus(manager: Int, dispatcher: Int, clients: Int
   def toProtoV30: v30.TopologyQueueStatus =
     v30.TopologyQueueStatus(manager = manager, dispatcher = dispatcher, clients = clients)
 
-  def isIdle: Boolean = Seq(manager, dispatcher, clients).forall(_ == 0)
+  def isIdle: Boolean = Seq(manager, dispatcher, clients).forall(_ === 0)
 
   override def prettyCompanion: PrettyPrintingCompanion[TopologyQueueStatus] =
     TopologyQueueStatus
