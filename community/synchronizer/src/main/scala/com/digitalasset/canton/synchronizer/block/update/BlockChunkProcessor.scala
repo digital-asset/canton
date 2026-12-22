@@ -710,8 +710,10 @@ final class BlockChunkProcessor(
           SequencerError.InvalidAcknowledgementTimestamp.Error(member, timestamp, state.lastBlockTs)
         (member, timestamp, error)
       })
-      sigChecks <- FutureUnlessShutdown.sequence(
-        goodTsAcks.map(prevalidatedEvent =>
+      // The number of acknowledgements follows the block chunk. As for the submissions of the chunk, the
+      // checks run with limited parallelism.
+      sigChecks <- MonadUtil.parTraverseWithLimit(parameters.parallelism)(goodTsAcks)(
+        prevalidatedEvent =>
           {
             implicit val traceContext: TraceContext = prevalidatedEvent.traceContext
             val signedAck = prevalidatedEvent.value
@@ -751,7 +753,6 @@ final class BlockChunkProcessor(
                   .map(_ => (ack.member, ack.timestamp))
             } yield acksR
           }.value
-        )
       )
       (invalidSigAcks, validSigAcks) = sigChecks.separate
       acksByMember = validSigAcks

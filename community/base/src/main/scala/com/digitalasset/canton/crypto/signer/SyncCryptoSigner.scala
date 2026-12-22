@@ -5,7 +5,6 @@ package com.digitalasset.canton.crypto.signer
 
 import cats.data.EitherT
 import cats.syntax.either.*
-import cats.syntax.parallel.*
 import com.digitalasset.canton.concurrent.FutureSupervisor
 import com.digitalasset.canton.config.{CacheConfig, CryptoConfig, ProcessingTimeout}
 import com.digitalasset.canton.crypto.signer.SyncCryptoSigner.SigningTimestampOverrides
@@ -31,6 +30,7 @@ import com.digitalasset.canton.time.Clock
 import com.digitalasset.canton.topology.client.TopologySnapshot
 import com.digitalasset.canton.topology.{Member, SynchronizerId}
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.nonempty.NonEmpty
 import com.google.common.annotations.VisibleForTesting
 
@@ -68,10 +68,12 @@ trait SyncCryptoSigner extends NamedLogging with AutoCloseable {
   ): EitherT[FutureUnlessShutdown, SyncCryptoError, SigningPublicKey] =
     for {
       signingKeys <- EitherT.right(topologySnapshot.signingKeys(member, usage))
-      existingKeys <- signingKeys.toList
-        // TODO(#33650) - replace with unboundedFilterA; safe because a member typically has a very small number of active keys (single digit)
-        // and `existsSigningKey` resolves against fast local caches or read-locks.
-        .parFilterA(pk => cryptoPrivateStore.existsSigningKey(pk.fingerprint))
+      // Unbounded parallelism is deliberate: one existence check per signing key of the member,
+      // and the topology caps the keys of a member (`KeyMapping.maxKeys`).
+      existingKeys <- MonadUtil
+        .parFilterAUnbounded(signingKeys.toList)(pk =>
+          cryptoPrivateStore.existsSigningKey(pk.fingerprint)
+        )
         .leftMap[SyncCryptoError](SyncCryptoError.StoreError.apply)
       kk <- NonEmpty
         .from(existingKeys)

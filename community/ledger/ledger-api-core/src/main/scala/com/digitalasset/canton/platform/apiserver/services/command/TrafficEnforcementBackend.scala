@@ -25,8 +25,11 @@ import com.digitalasset.canton.metrics.*
 import com.digitalasset.canton.networking.grpc.GrpcError
 import com.digitalasset.canton.platform.apiserver.client.RichTrafficServiceClient
 import com.digitalasset.canton.platform.apiserver.services.metrics.TrafficEnforcementMetrics
-import com.digitalasset.canton.platform.config.{TopUpConfig, TrafficEnforcementServerConfig}
-import com.digitalasset.canton.tea.TrafficEnforcementErrors
+import com.digitalasset.canton.platform.config.{
+  AccountSynchronizerRule,
+  TopUpConfig,
+  TrafficEnforcementServerConfig,
+}
 import com.digitalasset.canton.tea.v1.CheckEstimatedCostRequest.CoveredBy.AvailableBalance
 import com.digitalasset.canton.tea.v1.RegisterSubmissionRequest.ChargedAccount
 import com.digitalasset.canton.tea.v1.RegisterSubmissionRequest.ChargedAccount.CoveredBy
@@ -40,9 +43,13 @@ import com.digitalasset.canton.tea.v1.{
   ReleaseSubmissionRequest,
   TransactionExercise,
 }
+import com.digitalasset.canton.tea.{AccountId, TrafficEnforcementErrors}
+import com.digitalasset.canton.topology.PhysicalSynchronizerId
+import com.digitalasset.canton.topology.client.TopologySnapshot
 import com.digitalasset.canton.tracing.Spanning.SpanWrapper
 import com.digitalasset.canton.tracing.{Spanning, TraceContext}
 import com.digitalasset.canton.util.ShowUtil.*
+import com.digitalasset.canton.util.{EitherTUtil, EitherUtil, MonadUtil}
 import com.digitalasset.daml.lf.data.Ref
 import com.digitalasset.nonempty.NonEmpty
 import io.opentelemetry.api.trace.Tracer
@@ -107,6 +114,20 @@ trait TrafficEnforcementBackend {
       traceContext: TraceContext
   ): FutureUnlessShutdown[Unit]
 
+  /** Rejects the request if any of these synchronizers has traffic control enabled and the selected
+    * account isn't allowed to use it, or if we can't check whether traffic control is enabled.
+    * Requests using the admin fallback or no account always pass.
+    */
+  def checkAccountSynchronizerPermissions(
+      accounting: SubmissionAccounting,
+      synchronizers: Set[PhysicalSynchronizerId],
+      trafficControlEnabled: PhysicalSynchronizerId => EitherT[
+        FutureUnlessShutdown,
+        String,
+        Boolean,
+      ],
+  )(implicit traceContext: TraceContext): EitherT[FutureUnlessShutdown, RpcError, Unit]
+
   /** Whether we need to check the balance in [[checkEstimatedCost]] and [[reserveRoutingBudget]].
     * If not, callers can skip estimation.
     */
@@ -148,6 +169,8 @@ trait TrafficEnforcementBackend {
   *   TEA can take those credits into account.
   * @param trafficServiceClient
   *   The traffic service client used to communicate with the traffic enforcement server.
+  * @param accountSynchronizerPermissions
+  *   The synchronizers each account may submit to. Accounts without a rule are unrestricted.
   */
 class TrafficEnforcementBackendImpl(
     override val enforceCostOnSubmissions: Boolean,
@@ -157,6 +180,7 @@ class TrafficEnforcementBackendImpl(
     selfFundedPurchases: Boolean,
     override val trafficServiceClient: RichTrafficServiceClient,
     override val adminParty: LfPartyId,
+    accountSynchronizerPermissions: Map[AccountId, AccountSynchronizerRule],
     metrics: TrafficEnforcementMetrics,
     override val timeouts: ProcessingTimeout,
     override val loggerFactory: NamedLoggerFactory,
@@ -500,6 +524,57 @@ class TrafficEnforcementBackendImpl(
       .min(BigDecimal(Long.MaxValue))
       .toLong
 
+  override def checkAccountSynchronizerPermissions(
+      accounting: SubmissionAccounting,
+      synchronizers: Set[PhysicalSynchronizerId],
+      trafficControlEnabled: PhysicalSynchronizerId => EitherT[
+        FutureUnlessShutdown,
+        String,
+        Boolean,
+      ],
+  )(implicit traceContext: TraceContext): EitherT[FutureUnlessShutdown, RpcError, Unit] = {
+    implicit val errorLoggingContext: ErrorLoggingContext =
+      ErrorLoggingContext.fromTracedLogger(logger)
+
+    def checkTrafficControl(
+        accountId: AccountId,
+        psid: PhysicalSynchronizerId,
+    ): EitherT[FutureUnlessShutdown, RpcError, Unit] = {
+      def lookupFailed(reason: String, throwableO: Option[Throwable]): RpcError =
+        TrafficEnforcementErrors.TrafficControlLookupFailed
+          .Reject(psid.toProtoPrimitive, reason, throwableO)
+
+      // We handle lookup failures here so the error log includes the synchronizer ID.
+      EitherTUtil
+        .liftFailedFuture(
+          trafficControlEnabled(psid).leftMap(lookupFailed(_, None)).value,
+          error => lookupFailed(error.toString, Some(error)),
+        )
+        .subflatMap(enabled =>
+          EitherUtil.condUnit(
+            !enabled,
+            TrafficEnforcementErrors.AccountSynchronizerPermissionDenied
+              .Reject(accountId.unwrap, psid.logical.toProtoPrimitive),
+          )
+        )
+    }
+
+    def checkAccount(accountId: AccountId): EitherT[FutureUnlessShutdown, RpcError, Unit] =
+      accountSynchronizerPermissions.get(accountId) match {
+        case None => EitherTUtil.unitUS
+        case Some(rule) =>
+          val excluded = synchronizers.view.filterNot(psid => rule.permits(psid.logical))
+          MonadUtil.sequentialTraverse_(excluded)(checkTrafficControl(accountId, _))
+      }
+
+    accounting.selection match {
+      case TrafficAccountSelection.Explicit(accountId) => checkAccount(accountId)
+      case TrafficAccountSelection.FallbackParty(party) => checkAccount(AccountId.tryCreate(party))
+      case _: TrafficAccountSelection.AdminFallback | TrafficAccountSelection.NoAccount =>
+        EitherTUtil.unitUS
+    }
+  }
+
   private sealed trait BalanceCheck {
     def amount: Long
     def description: String
@@ -772,6 +847,18 @@ object TrafficEnforcementBackend {
     case Right(_) => "success"
   }
 
+  def trafficControlEnabled(
+      topologySnapshot: PhysicalSynchronizerId => Either[String, TopologySnapshot]
+  )(implicit
+      ec: ExecutionContext,
+      traceContext: TraceContext,
+  ): PhysicalSynchronizerId => EitherT[FutureUnlessShutdown, String, Boolean] =
+    psid =>
+      for {
+        snapshot <- EitherT.fromEither[FutureUnlessShutdown](topologySnapshot(psid))
+        parameters <- EitherT(snapshot.findDynamicSynchronizerParameters())
+      } yield parameters.parameters.trafficControl.isDefined
+
   def registerIfEnabled(
       backendO: Option[TrafficEnforcementBackend],
       changeId: ChangeId,
@@ -808,6 +895,7 @@ object TrafficEnforcementBackend {
       allowSubmissionsOnDegradation: Boolean,
       estimateMultiplier: PositiveDouble,
       trafficEnforcementServerConfig: TrafficEnforcementServerConfig,
+      accountSynchronizerPermissions: Map[AccountId, AccountSynchronizerRule],
       instanceName: InstanceName,
       ledgerApiPort: Port,
       adminParty: LfPartyId,
@@ -844,6 +932,7 @@ object TrafficEnforcementBackend {
       selfFundedPurchases,
       trafficServiceClient,
       adminParty,
+      accountSynchronizerPermissions,
       metrics,
       processingTimeout,
       loggerFactory,

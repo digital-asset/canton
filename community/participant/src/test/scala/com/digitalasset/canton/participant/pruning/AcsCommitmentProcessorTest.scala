@@ -5,7 +5,6 @@ package com.digitalasset.canton.participant.pruning
 
 import cats.syntax.functor.*
 import cats.syntax.option.*
-import cats.syntax.parallel.*
 import com.digitalasset.canton.annotations.UnstableTest
 import com.digitalasset.canton.concurrent.Threading
 import com.digitalasset.canton.config.RequireTypes.{
@@ -77,6 +76,7 @@ import com.digitalasset.canton.time.{PositiveSeconds, SimClock}
 import com.digitalasset.canton.topology.*
 import com.digitalasset.canton.topology.transaction.ParticipantPermission
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.canton.util.ReassignmentTag.{Source, Target}
 import com.digitalasset.canton.version.{HasTestCloseContext, ProtocolVersion}
 import com.digitalasset.canton.{protocol, *}
@@ -166,9 +166,11 @@ sealed trait AcsCommitmentProcessorBaseTest
   ): FutureUnlessShutdown[ActiveContractSnapshot] = {
     val acs =
       new InMemoryActiveContractStore(indexedStringStore, loggerFactory)
-    contracts.toList
-      .flatMap { case (cid, seq) => seq.forgetNE.map(lifespan => (cid, lifespan)) }
-      .parTraverse_ { case (cid, lifespan) =>
+    MonadUtil
+      .parTraverseUnbounded_(
+        contracts.toList
+          .flatMap { case (cid, seq) => seq.forgetNE.map(lifespan => (cid, lifespan)) }
+      ) { case (cid, lifespan) =>
         for {
           _ <- {
             if (lifespan.reassignmentCounterAtActivation == ReassignmentCounter.Genesis)
@@ -1401,7 +1403,7 @@ class AcsCommitmentProcessorTest
 
       (for {
         processor <- proc
-        remote <- remoteCommitments.parTraverse(commitmentMsg)
+        remote <- MonadUtil.parTraverseUnbounded(remoteCommitments)(commitmentMsg)
         delivered = remote.map(cmt =>
           (
             cmt.message.period.toInclusive.plusSeconds(1),
@@ -1409,10 +1411,9 @@ class AcsCommitmentProcessorTest
           )
         )
         // First ask for the remote commitments to be processed, and then compute locally
-        _ <- delivered
-          .parTraverse_ { case (ts, batch) =>
-            processor.processBatchInternal(ts.forgetRefinement, batch).flatMap(_.unwrap)
-          }
+        _ <- MonadUtil.parTraverseUnbounded_(delivered) { case (ts, batch) =>
+          processor.processBatchInternal(ts.forgetRefinement, batch).flatMap(_.unwrap)
+        }
         _ <- processChanges(processor, store, changes)
 
         computed <- store.searchComputedBetween(CantonTimestamp.Epoch, timeProofs.lastOption.value)
@@ -1494,7 +1495,7 @@ class AcsCommitmentProcessorTest
 
       (for {
         processor <- proc
-        remote <- remoteCommitments.parTraverse(commitmentMsg)
+        remote <- MonadUtil.parTraverseUnbounded(remoteCommitments)(commitmentMsg)
         delivered = remote.map(cmt =>
           (
             cmt.message.period.toInclusive.plusSeconds(1),
@@ -1502,10 +1503,9 @@ class AcsCommitmentProcessorTest
           )
         )
         // First ask for the remote commitments to be processed, and then compute locally
-        _ <- delivered
-          .parTraverse_ { case (ts, batch) =>
-            processor.processBatchInternal(ts.forgetRefinement, batch).flatMap(_.unwrap)
-          }
+        _ <- MonadUtil.parTraverseUnbounded_(delivered) { case (ts, batch) =>
+          processor.processBatchInternal(ts.forgetRefinement, batch).flatMap(_.unwrap)
+        }
 
         _ <- processor.flush()
 
@@ -2525,7 +2525,7 @@ class AcsCommitmentProcessorTest
         (for {
           processor <- proc
           _ <- checkCatchUpModeCfgCorrect(processor, timeProofs.head)
-          remote <- remoteCommitments.parTraverse(commitmentMsg)
+          remote <- MonadUtil.parTraverseUnbounded(remoteCommitments)(commitmentMsg)
           delivered = remote.map(cmt =>
             (
               cmt.message.period.toInclusive.plusSeconds(1),
@@ -2534,7 +2534,7 @@ class AcsCommitmentProcessorTest
           )
           // First ask for the remote commitments to be processed, and then compute locally
           // This triggers catch-up mode
-          _ <- delivered.parTraverse_ { case (ts, batch) =>
+          _ <- MonadUtil.parTraverseUnbounded_(delivered) { case (ts, batch) =>
             processor.processBatchInternal(ts.forgetRefinement, batch).flatMap(_.unwrap)
           }
           _ <- processChanges(processor, store, changes)
@@ -2630,7 +2630,7 @@ class AcsCommitmentProcessorTest
         (for {
           processor <- proc
           _ <- checkCatchUpModeCfgCorrect(processor, timeProofs.head)
-          remote <- remoteCommitments.parTraverse(commitmentMsg)
+          remote <- MonadUtil.parTraverseUnbounded(remoteCommitments)(commitmentMsg)
           delivered = remote.map(cmt =>
             (
               cmt.message.period.toInclusive.plusSeconds(1),
@@ -2639,7 +2639,7 @@ class AcsCommitmentProcessorTest
           )
           // First ask for the remote commitments to be processed, and then compute locally
           // This triggers catch-up mode
-          _ <- delivered.parTraverse_ { case (ts, batch) =>
+          _ <- MonadUtil.parTraverseUnbounded_(delivered) { case (ts, batch) =>
             processor.processBatchInternal(ts.forgetRefinement, batch).flatMap(_.unwrap)
           }
           _ <- processChanges(processor, store, changes)
@@ -3002,7 +3002,7 @@ class AcsCommitmentProcessorTest
         (for {
           processor <- proc
           _ <- checkCatchUpModeCfgCorrect(processor, timeProofs.head)
-          remote <- remoteCommitments.parTraverse(commitmentMsg)
+          remote <- MonadUtil.parTraverseUnbounded(remoteCommitments)(commitmentMsg)
           delivered = remote.map(cmt =>
             (
               cmt.message.period.toInclusive.plusSeconds(1),
@@ -3013,7 +3013,7 @@ class AcsCommitmentProcessorTest
           // because the remote participants are catching up
           _ <- processChanges(processor, store, changes)
 
-          _ <- delivered.parTraverse_ { case (ts, batch) =>
+          _ <- MonadUtil.parTraverseUnbounded_(delivered) { case (ts, batch) =>
             processor
               .processBatchInternal(ts.forgetRefinement, batch)
               .flatMap(_.unwrap)
@@ -3115,7 +3115,7 @@ class AcsCommitmentProcessorTest
         (for {
           processor <- proc
           _ <- checkCatchUpModeCfgCorrect(processor, timeProofs.head)
-          remote <- remoteCommitments.parTraverse(commitmentMsg)
+          remote <- MonadUtil.parTraverseUnbounded(remoteCommitments)(commitmentMsg)
           delivered = remote.map(cmt =>
             (
               cmt.message.period.toInclusive.plusSeconds(1),
@@ -3123,7 +3123,7 @@ class AcsCommitmentProcessorTest
             )
           )
           // First ask for the remote commitments to be processed, and then compute locally
-          _ <- delivered.parTraverse_ { case (ts, batch) =>
+          _ <- MonadUtil.parTraverseUnbounded_(delivered) { case (ts, batch) =>
             processor.processBatchInternal(ts.forgetRefinement, batch).flatMap(_.unwrap)
           }
 
@@ -3583,7 +3583,7 @@ class AcsCommitmentProcessorTest
             )
           )
         for {
-          remote <- remoteCommitments.parTraverse(commitmentMsg)
+          remote <- MonadUtil.parTraverseUnbounded(remoteCommitments)(commitmentMsg)
           delivered = remote.map(cmt =>
             (
               cmt.message.period.toInclusive,
@@ -3601,10 +3601,9 @@ class AcsCommitmentProcessorTest
 
           // First ask for the remote commitments to be processed, and then compute locally
           // This triggers catch-up mode
-          _ <- delivered
-            .parTraverse_ { case (ts, batch) =>
-              processor.processBatchInternal(ts.forgetRefinement, batch).flatMap(_.unwrap)
-            }
+          _ <- MonadUtil.parTraverseUnbounded_(delivered) { case (ts, batch) =>
+            processor.processBatchInternal(ts.forgetRefinement, batch).flatMap(_.unwrap)
+          }
 
           _ <- processChanges(
             processor,
@@ -3711,7 +3710,7 @@ class AcsCommitmentProcessorTest
         (for {
           processor <- proc
           _ <- checkCatchUpModeCfgCorrect(processor, timeProofs.head)
-          remote <- remoteCommitments.parTraverse(commitmentMsg)
+          remote <- MonadUtil.parTraverseUnbounded(remoteCommitments)(commitmentMsg)
           delivered = remote.map(cmt =>
             (
               cmt.message.period.toInclusive.plusSeconds(1),
@@ -3720,7 +3719,7 @@ class AcsCommitmentProcessorTest
           )
           // First ask for the remote commitments to be processed, and then compute locally
           // This triggers catch-up mode
-          _ <- delivered.parTraverse_ { case (ts, batch) =>
+          _ <- MonadUtil.parTraverseUnbounded_(delivered) { case (ts, batch) =>
             processor.processBatchInternal(ts.forgetRefinement, batch).flatMap(_.unwrap)
           }
 
@@ -3897,7 +3896,7 @@ class AcsCommitmentProcessorTest
         (for {
           processor <- proc
           _ <- checkCatchUpModeCfgCorrect(processor, timeProofs.head)
-          remoteFast <- remoteCommitmentsFast.parTraverse(commitmentMsg)
+          remoteFast <- MonadUtil.parTraverseUnbounded(remoteCommitmentsFast)(commitmentMsg)
           deliveredFast = remoteFast.map(cmt =>
             (
               cmt.message.period.toInclusive.plusSeconds(1),
@@ -3907,7 +3906,7 @@ class AcsCommitmentProcessorTest
           // First ask for the remote commitments from remoteId1 to be processed,
           // which are up to timestamp 30
           // This causes the local participant to enter catch-up mode
-          _ <- deliveredFast.parTraverse_ { case (ts, batch) =>
+          _ <- MonadUtil.parTraverseUnbounded_(deliveredFast) { case (ts, batch) =>
             processor.processBatchInternal(ts.forgetRefinement, batch).flatMap(_.unwrap)
           }
 
@@ -3926,7 +3925,7 @@ class AcsCommitmentProcessorTest
           // Receive and process remote commitments from remoteId2, for skipped timestamps 10-15 and 20-25
           // The local participant did not compute those commitments because of the catch-up mode, but should
           // not error (in particular, not report NO_SHARED_CONTRACTS)
-          remoteNormal <- remoteCommitmentsNormal.parTraverse(commitmentMsg)
+          remoteNormal <- MonadUtil.parTraverseUnbounded(remoteCommitmentsNormal)(commitmentMsg)
           deliveredNormal = remoteNormal.map(cmt =>
             (
               cmt.message.period.toInclusive.plusSeconds(1),
@@ -3934,7 +3933,7 @@ class AcsCommitmentProcessorTest
             )
           )
 
-          _ <- deliveredNormal.parTraverse_ { case (ts, batch) =>
+          _ <- MonadUtil.parTraverseUnbounded_(deliveredNormal) { case (ts, batch) =>
             processor.processBatchInternal(ts.forgetRefinement, batch).flatMap(_.unwrap)
           }
           _ <- processor.flush()
@@ -4084,7 +4083,7 @@ class AcsCommitmentProcessorTest
           (for {
             processor <- proc
             _ <- checkCatchUpModeCfgCorrect(processor, timeProofs.head)
-            remoteFast <- remoteCommitmentsFast.parTraverse(commitmentMsg)
+            remoteFast <- MonadUtil.parTraverseUnbounded(remoteCommitmentsFast)(commitmentMsg)
             deliveredFast = remoteFast.map(cmt =>
               (
                 cmt.message.period.toInclusive.plusSeconds(1),
@@ -4095,7 +4094,7 @@ class AcsCommitmentProcessorTest
             // which are up to timestamp 30
             // This causes the local participant to enter catch-up mode, and observe mismatch for timestamp 20,
             // and fine-grained compute and send commitment 10-15
-            _ <- deliveredFast.parTraverse_ { case (ts, batch) =>
+            _ <- MonadUtil.parTraverseUnbounded_(deliveredFast) { case (ts, batch) =>
               processor.processBatchInternal(ts.forgetRefinement, batch).flatMap(_.unwrap)
             }
 
@@ -4109,7 +4108,7 @@ class AcsCommitmentProcessorTest
             // not error (in particular, not report NO_SHARED_CONTRACTS)
             // The local participant computed commitment 10-15 because of the mismatch at 20, and should issue
             // a mismatch for that period
-            remoteNormal <- remoteCommitmentsNormal.parTraverse(commitmentMsg)
+            remoteNormal <- MonadUtil.parTraverseUnbounded(remoteCommitmentsNormal)(commitmentMsg)
             deliveredNormal = remoteNormal.map(cmt =>
               (
                 cmt.message.period.toInclusive.plusSeconds(1),
@@ -4117,7 +4116,7 @@ class AcsCommitmentProcessorTest
               )
             )
 
-            _ <- deliveredNormal.parTraverse_ { case (ts, batch) =>
+            _ <- MonadUtil.parTraverseUnbounded_(deliveredNormal) { case (ts, batch) =>
               processor.processBatchInternal(ts.forgetRefinement, batch).flatMap(_.unwrap)
             }
             _ <- processor.flush()
@@ -4657,7 +4656,7 @@ class AcsCommitmentProcessorTest
           .indicateLocallyProcessed(
             new LegacyCommitmentPeriod(ts(0), PositiveSeconds.tryOfSeconds(20))
           )
-        remote <- remoteCommitments.parTraverse(commitmentMsg)
+        remote <- MonadUtil.parTraverseUnbounded(remoteCommitments)(commitmentMsg)
         delivered = remote.map(cmt =>
           (
             cmt.message.period.toInclusive,
@@ -4666,10 +4665,9 @@ class AcsCommitmentProcessorTest
         )
         // First ask for the remote commitments to be processed, and then compute locally
         // This triggers catch-up mode
-        _ <- delivered
-          .parTraverse_ { case (ts, batch) =>
-            processor.processBatchInternal(ts.forgetRefinement, batch).flatMap(_.unwrap)
-          }
+        _ <- MonadUtil.parTraverseUnbounded_(delivered) { case (ts, batch) =>
+          processor.processBatchInternal(ts.forgetRefinement, batch).flatMap(_.unwrap)
+        }
 
       } yield {
         val intervalAsMicros = reconInterval.duration.toMillis * 1000
@@ -4754,7 +4752,7 @@ class AcsCommitmentProcessorTest
           .indicateLocallyProcessed(
             new LegacyCommitmentPeriod(ts(0), PositiveSeconds.tryOfSeconds(20))
           )
-        remote <- remoteCommitments.parTraverse(commitmentMsg)
+        remote <- MonadUtil.parTraverseUnbounded(remoteCommitments)(commitmentMsg)
         delivered = remote.map(cmt =>
           (
             cmt.message.period.toInclusive,
@@ -4763,10 +4761,9 @@ class AcsCommitmentProcessorTest
         )
         // First ask for the remote commitments to be processed, and then compute locally
         // This triggers catch-up mode
-        _ <- delivered
-          .parTraverse_ { case (ts, batch) =>
-            processor.processBatchInternal(ts.forgetRefinement, batch).flatMap(_.unwrap)
-          }
+        _ <- MonadUtil.parTraverseUnbounded_(delivered) { case (ts, batch) =>
+          processor.processBatchInternal(ts.forgetRefinement, batch).flatMap(_.unwrap)
+        }
 
       } yield {
         val intervalAsMicros = reconInterval.duration.toMillis * 1000
@@ -4846,7 +4843,7 @@ class AcsCommitmentProcessorTest
           )
 
         processor <- proc
-        remote <- remoteCommitments.parTraverse(commitmentMsg)
+        remote <- MonadUtil.parTraverseUnbounded(remoteCommitments)(commitmentMsg)
         delivered = remote.map(cmt =>
           (
             cmt.message.period.toInclusive.plusSeconds(1),
@@ -4855,10 +4852,9 @@ class AcsCommitmentProcessorTest
         )
         // First ask for the remote commitments to be processed, and then compute locally
         // This triggers catch-up mode
-        _ <- delivered
-          .parTraverse_ { case (ts, batch) =>
-            processor.processBatchInternal(ts.forgetRefinement, batch).flatMap(_.unwrap)
-          }
+        _ <- MonadUtil.parTraverseUnbounded_(delivered) { case (ts, batch) =>
+          processor.processBatchInternal(ts.forgetRefinement, batch).flatMap(_.unwrap)
+        }
 
       } yield {
         // remoteId3 is 2 intervals behind remoteId1, but threshold is 5 so nothing should be reported

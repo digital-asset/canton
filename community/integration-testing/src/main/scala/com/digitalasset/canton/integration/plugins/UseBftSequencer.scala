@@ -127,6 +127,8 @@ final class UseBftSequencer(
     availabilityDisseminationPatience: Option[FiniteDuration] =
       DefaultAvailabilityDisseminationPatience,
     availabilityMinProposalCreationDelay: FiniteDuration = 50.millis,
+    availabilityOutputFetchTimeBetweenAnotherNodeCanReRequestSameBatch: FiniteDuration =
+      BftBlockOrdererConfig.DefaultAvailabilityOutputFetchTimeBetweenAnotherNodeCanReRequestSameBatch,
     dedicatedExecutionContextDivisor: Option[Int] = DefaultDedicatedExecutionContextDivisor,
     sequencerCoreSubscriptionConfig: BftBlockOrdererConfig.SequencerCoreSubscriptionConfig =
       BftBlockOrdererConfig.DefaultSequencerCoreSubscriptionConfig,
@@ -145,6 +147,8 @@ final class UseBftSequencer(
       NonNegativeInt.tryCreate(DefaultOutputEnqueueMaxRetries),
     outputEnqueueMaxRetryDelay: PositiveFiniteDuration =
       PositiveFiniteDuration.tryFromDuration(DefaultOutputEnqueueMaxRetryDelay),
+    outputFetchServedRequestsCleanupEvery: PositiveInt =
+      BftBlockOrdererConfig.DefaultOutputFetchServedRequestsCleanupEvery,
     sendBlacklistTtl: PositiveFiniteDuration =
       PositiveFiniteDuration.tryFromDuration(DefaultSendBlacklistTtl),
     networkSendAttempts: PositiveInt = DefaultNetworkSendAttempts,
@@ -225,6 +229,8 @@ final class UseBftSequencer(
                     maxBatchCreationInterval = maxBatchCreationInterval,
                     availabilityMinProposalCreationDelay = availabilityMinProposalCreationDelay,
                     availabilityDisseminationPatience = availabilityDisseminationPatience,
+                    availabilityOutputFetchTimeBetweenAnotherNodeCanReRequestSameBatch =
+                      availabilityOutputFetchTimeBetweenAnotherNodeCanReRequestSameBatch,
                     dedicatedExecutionContextDivisor = dedicatedExecutionContextDivisor,
                     standalone = standaloneOpt,
                     storage = Option.when(shouldUseMemoryStorageForBftOrderer)(Memory()),
@@ -238,6 +244,7 @@ final class UseBftSequencer(
                     outputFetchHowManyRecipients = outputFetchHowManyRecipients,
                     outputEnqueueMaxRetries = outputEnqueueMaxRetries.value,
                     outputEnqueueMaxRetryDelay = outputEnqueueMaxRetryDelay.underlying,
+                    outputFetchServedRequestsCleanupEvery = outputFetchServedRequestsCleanupEvery,
                     sendBlacklistTtl = sendBlacklistTtl.underlying,
                     networkSendAttempts = networkSendAttempts,
                     networkSendRetryMinimumDelay = networkSendRetryMinimumDelay,
@@ -392,6 +399,8 @@ final class UseBftSequencer(
               maxBatchCreationInterval = maxBatchCreationInterval,
               availabilityMinProposalCreationDelay = availabilityMinProposalCreationDelay,
               availabilityDisseminationPatience = availabilityDisseminationPatience,
+              availabilityOutputFetchTimeBetweenAnotherNodeCanReRequestSameBatch =
+                availabilityOutputFetchTimeBetweenAnotherNodeCanReRequestSameBatch,
               dedicatedExecutionContextDivisor = dedicatedExecutionContextDivisor,
               standalone = standaloneOpt,
               storage = Option.when(shouldUseMemoryStorageForBftOrderer)(Memory()),
@@ -405,6 +414,7 @@ final class UseBftSequencer(
               outputFetchHowManyRecipients = outputFetchHowManyRecipients,
               outputEnqueueMaxRetries = outputEnqueueMaxRetries.value,
               outputEnqueueMaxRetryDelay = outputEnqueueMaxRetryDelay.underlying,
+              outputFetchServedRequestsCleanupEvery = outputFetchServedRequestsCleanupEvery,
               sendBlacklistTtl = sendBlacklistTtl.underlying,
               networkSendAttempts = networkSendAttempts,
               networkSendRetryMinimumDelay = networkSendRetryMinimumDelay,

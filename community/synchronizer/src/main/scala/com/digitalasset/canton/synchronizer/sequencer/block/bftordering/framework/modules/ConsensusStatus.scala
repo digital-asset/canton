@@ -114,7 +114,7 @@ object ConsensusStatus {
 
     override val versioningTable: VersioningTable = VersioningTable(
       SupportedVersions.ProtoData30 ->
-        VersionedProtoCodec(ProtocolVersion.v36)(v30.EpochStatus)(
+        VersionedProtoCodec(ProtocolVersion.minimum)(v30.EpochStatus)(
           supportedProtoVersionMemoizedPVV(_)(fromProto),
           _.toProto,
         )

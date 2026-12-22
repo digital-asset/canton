@@ -15,7 +15,7 @@ import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.logging.SuppressionRule.Level
 import com.digitalasset.canton.protocol.SynchronizerParameters.MaxRequestSize
-import com.digitalasset.canton.protocol.{TestSynchronizerParameters, v32 as protocolV32}
+import com.digitalasset.canton.protocol.{TestSynchronizerParameters, v33 as protocolV33}
 import com.digitalasset.canton.sequencer.api.v30
 import com.digitalasset.canton.sequencing.protocol.*
 import com.digitalasset.canton.sequencing.protocol.SequencerErrors.SubmissionRequestMalformed
@@ -335,17 +335,16 @@ final class GrpcSequencerServiceTest
 
     "reject empty request" in { implicit env =>
       val requestV1 =
-        protocolV32.SubmissionRequest(
+        protocolV33.SubmissionRequest(
           sender = "",
           messageId = "",
           batch = None,
           maxSequencingTime = 0L,
-          topologyTimestamp = None,
           aggregationRule = None,
           submissionCost = None,
         )
       val signedRequestV0 = signedContent(
-        VersionedMessage[SubmissionRequest](requestV1.toByteString, 32).toByteString
+        VersionedMessage[SubmissionRequest](requestV1.toByteString, 33).toByteString
       )
 
       loggerFactory.assertLogs(
@@ -402,12 +401,12 @@ final class GrpcSequencerServiceTest
     }
 
     "reject envelopes with invalid sender" in { implicit env =>
-      val requestV1 = defaultRequest.toProtoV32.focus(_.sender).modify { sender =>
+      val requestV1 = defaultRequest.toProtoV33.focus(_.sender).modify { sender =>
         if (sender == "".toProtoUnvalidated) fail("sender should be set")
         else "THISWILLFAIL".toProtoUnvalidated
       }
       val signedRequestV0 = signedContent(
-        VersionedMessage[SubmissionRequest](requestV1.toByteString, 32).toByteString
+        VersionedMessage[SubmissionRequest](requestV1.toByteString, 33).toByteString
       )
       loggerFactory.assertLogs(
         sendProtoAndCheckError(
@@ -487,7 +486,7 @@ final class GrpcSequencerServiceTest
     }
 
     "reject invalid aggregation rules" in { implicit env =>
-      val protoRequest = defaultRequest.toProtoV32
+      val protoRequest = defaultRequest.toProtoV33
       val resF = MonadUtil.foldLeftM(
         (),
         Seq(
@@ -538,7 +537,7 @@ final class GrpcSequencerServiceTest
           signedContent(
             VersionedMessage[SubmissionRequest](
               withFakeAggregationRule.toByteString,
-              32,
+              33,
             ).toByteString
           )
         loggerFactory.assertLogs(

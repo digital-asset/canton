@@ -180,6 +180,53 @@ object TrafficEnforcementErrors extends TrafficEnforcementErrorGroup {
   }
 
   @Explanation(
+    "The participant operator hasn't allowed the selected traffic account to submit to the" +
+      " synchronizer needed for the transaction or reassignment."
+  )
+  @Resolution(
+    "Use an account that is allowed to submit to the synchronizer, or ask the participant operator" +
+      " to change the account's synchronizer permissions. The error metadata contains `account_id`" +
+      " and `synchronizer_id`."
+  )
+  object AccountSynchronizerPermissionDenied
+      extends ErrorCode(
+        id = "TRAFFIC_ACCOUNT_SYNCHRONIZER_PERMISSION_DENIED",
+        ErrorCategory.InvalidGivenCurrentSystemStateOther,
+      ) {
+    final case class Reject(accountId: String, synchronizerId: String)(implicit
+        loggingContext: ErrorLoggingContext
+    ) extends DamlErrorWithDefiniteAnswer(
+          cause = s"Account '$accountId' may not submit to synchronizer $synchronizerId",
+          extraContext = Map("account_id" -> accountId, "synchronizer_id" -> synchronizerId),
+        )
+        with TrafficEnforcementError
+  }
+
+  @Explanation(
+    "The selected traffic account isn't allowed to use a synchronizer, and the participant couldn't" +
+      " read that synchronizer's topology to check whether traffic control is enabled there. The" +
+      " participant only allows such a submission when traffic control is off, so it rejected the" +
+      " submission."
+  )
+  @Resolution(
+    "Contact the participant operator. The participant log contains the cause."
+  )
+  object TrafficControlLookupFailed
+      extends ErrorCode(
+        id = "TRAFFIC_CONTROL_LOOKUP_FAILED",
+        ErrorCategory.SystemInternalAssumptionViolated,
+      ) {
+    final case class Reject(synchronizerId: String, reason: String, failure: Option[Throwable])(
+        implicit loggingContext: ErrorLoggingContext
+    ) extends DamlErrorWithDefiniteAnswer(
+          cause =
+            s"Couldn't check whether traffic control is enabled on synchronizer $synchronizerId: $reason",
+          throwableO = failure,
+        )
+        with TrafficEnforcementError
+  }
+
+  @Explanation(
     "Before sending a submission that needs reassignments, the participant estimates the traffic cost" +
       " of the whole submission to check the account's balance. This error occurs if that estimate failed."
   )
@@ -371,6 +418,8 @@ object TrafficEnforcementErrors extends TrafficEnforcementErrorGroup {
   lazy val allErrorIds: Set[String] = Set(
     InsufficientBalance.id,
     MultiPartySubmissionRejected.id,
+    AccountSynchronizerPermissionDenied.id,
+    TrafficControlLookupFailed.id,
     CostEstimationFailed.id,
     TrafficUpdateOutOfBound.id,
     TopUpNotCredited.id,

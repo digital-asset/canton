@@ -5,7 +5,6 @@ package com.digitalasset.canton.participant.protocol
 
 import cats.Monad
 import cats.data.OptionT
-import cats.syntax.parallel.*
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
@@ -98,8 +97,8 @@ class RequestJournalTest
   ): FutureUnlessShutdown[RequestJournal] = {
     val rj = mk(initRc, store)
 
-    inserts
-      .parTraverse_ { case (rc, timestamp) =>
+    MonadUtil
+      .parTraverseUnbounded_(inserts) { case (rc, timestamp) =>
         rj.insert(rc, timestamp)
       }
       .map(_ => rj)
@@ -108,32 +107,30 @@ class RequestJournalTest
   def assertPresent(rj: RequestJournal, presentRcs: List[(RequestCounter, CantonTimestamp)])(
       expectedState: (RequestCounter, CantonTimestamp) => RequestData
   ): FutureUnlessShutdown[Unit] =
-    presentRcs
-      .parTraverse_ { case (rc, ts) =>
-        FutureUnlessShutdown.outcomeF(
-          rj.query(rc)
-            .value
-            .map(result =>
-              assert(
-                result.contains(expectedState(rc, ts)),
-                s"Request counter $rc has state $result, but should be ${expectedState(rc, ts)}",
-              )
+    MonadUtil.parTraverseUnbounded_(presentRcs) { case (rc, ts) =>
+      FutureUnlessShutdown.outcomeF(
+        rj.query(rc)
+          .value
+          .map(result =>
+            assert(
+              result.contains(expectedState(rc, ts)),
+              s"Request counter $rc has state $result, but should be ${expectedState(rc, ts)}",
             )
-        )
-      }
+          )
+      )
+    }
 
   def assertAbsent(
       rj: RequestJournal,
       absentRcs: List[RequestCounter],
   ): FutureUnlessShutdown[Unit] =
-    absentRcs
-      .parTraverse_ { rc =>
-        FutureUnlessShutdown.outcomeF(
-          rj.query(rc)
-            .value
-            .map(result => assert(result.isEmpty, s"Found state $result for request counter $rc"))
-        )
-      }
+    MonadUtil.parTraverseUnbounded_(absentRcs) { rc =>
+      FutureUnlessShutdown.outcomeF(
+        rj.query(rc)
+          .value
+          .map(result => assert(result.isEmpty, s"Found state $result for request counter $rc"))
+      )
+    }
 
   val commitTime: CantonTimestamp =
     CantonTimestamp.assertFromInstant(Instant.parse("2020-01-03T00:00:00.00Z"))
@@ -304,15 +301,16 @@ class RequestJournalTest
       def setup(): FutureUnlessShutdown[RequestJournal] =
         for {
           rj <- mkWith(initRc, inserts.map(_._1))
-          _ <- inserts.parTraverse_ { case ((rc, timestamp), target, commitTime) =>
-            transitTo(rj, rc, timestamp, target, commitTime).value
+          _ <- MonadUtil.parTraverseUnbounded_(inserts) {
+            case ((rc, timestamp), target, commitTime) =>
+              transitTo(rj, rc, timestamp, target, commitTime).value
           }
         } yield rj
 
       "queries are correct" in {
         for {
           rj <- setup()
-          _ <- FutureUnlessShutdown.outcomeF(inserts.parTraverse_ {
+          _ <- FutureUnlessShutdown.outcomeF(MonadUtil.parTraverseUnbounded_(inserts) {
             case ((rc, timestamp), target, commitTime) =>
               rj.query(rc)
                 .value

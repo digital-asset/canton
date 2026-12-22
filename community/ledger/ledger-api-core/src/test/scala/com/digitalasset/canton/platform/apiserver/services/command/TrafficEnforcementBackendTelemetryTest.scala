@@ -175,6 +175,7 @@ class TrafficEnforcementBackendTelemetryTest
       selfFundedPurchases = selfFundedPurchases,
       trafficServiceClient = trafficServiceClient,
       adminParty = adminParty,
+      accountSynchronizerPermissions = Map.empty,
       metrics = metrics,
       timeouts = ProcessingTimeout(),
       loggerFactory = loggerFactory,

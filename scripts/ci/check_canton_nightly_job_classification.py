@@ -73,6 +73,7 @@ EXCLUDED = {
     "deployment_smoke_latest_snapshot",
     "notify",
     "pick_runner",
+    "resource_usage",
     "validate_jobs",
     # CircleCI, or both
     "assembly_ledger_api_test_tool",

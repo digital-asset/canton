@@ -8,7 +8,6 @@ import cats.data.EitherT
 import cats.syntax.either.*
 import cats.syntax.eq.*
 import cats.syntax.foldable.*
-import cats.syntax.parallel.*
 import cats.syntax.traverse.*
 import cats.syntax.traverseFilter.*
 import com.digitalasset.canton.config.ProcessingTimeout
@@ -247,8 +246,8 @@ class FirstUnsafeOffsetComputation(
   ]] =
     for {
       pruningCandidatePersistentStates <- EitherT
-        // TODO(#33650) – replace with unboundedFilterA; safe because lsids are realistically bounded low-digit
-        .right[LedgerPruningError](lsids.parFilterA { lsid =>
+        // Unbounded parallelism is deliberate: one query per relevant logical synchronizer.
+        .right[LedgerPruningError](MonadUtil.parFilterAUnbounded(lsids) { lsid =>
           participantNodePersistentState.value.ledgerApiStore
             .lastSynchronizerOffsetBeforeOrAt(lsid, pruneUptoInclusive)
             .map(_.isDefined)

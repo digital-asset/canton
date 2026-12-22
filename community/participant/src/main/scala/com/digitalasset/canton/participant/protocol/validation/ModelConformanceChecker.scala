@@ -9,7 +9,6 @@ import cats.implicits.toFunctorOps
 import cats.syntax.alternative.*
 import cats.syntax.bifunctor.*
 import cats.syntax.eq.*
-import cats.syntax.parallel.*
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.crypto.{Hash, HashOps, HmacOps, InteractiveSubmission}
 import com.digitalasset.canton.data.*
@@ -353,6 +352,7 @@ class ModelConformanceChecker(
       lfTxAndMetadata,
       contractAndKeyLookup,
       inputContracts,
+      parallelism,
     )
   }
 
@@ -406,6 +406,7 @@ class ModelConformanceChecker(
           _,
         ),
         contractAndKeyLookup,
+        _,
         _,
       ) = lfTxAndMetadata
 
@@ -570,6 +571,7 @@ object ModelConformanceChecker {
       reInterpretationResult: ReInterpretationResult,
       contractLookup: ReplayContractLookup,
       viewInputContracts: Map[LfContractId, GenContractInstance],
+      parallelism: PositiveInt,
   ) {
 
     /** Compute the hash of a re-interpreted transaction to validate external signatures. Note that
@@ -607,19 +609,20 @@ object ModelConformanceChecker {
             )
         )
 
-        enrichedInputContracts <- inputContracts.toList
-          // TODO(#24573): add and use a parallelism limit
-          .parTraverse { case (cid, (inst, targetPackageIds)) =>
-            contractEnricher(
-              (
-                inst,
-                targetPackageIds,
-                ProtocolVersion.enrichKeyUsingCreatingPackage(
-                  physicalSynchronizerId.protocolVersion
-                ),
-              )
-            )(traceContext)
-              .map(cid -> _)
+        // Bounded by the checker's parallelism, as for the re-interpretation of the views.
+        enrichedInputContracts <- MonadUtil
+          .parTraverseWithLimit(parallelism)(inputContracts.toList) {
+            case (cid, (inst, targetPackageIds)) =>
+              contractEnricher(
+                (
+                  inst,
+                  targetPackageIds,
+                  ProtocolVersion.enrichKeyUsingCreatingPackage(
+                    physicalSynchronizerId.protocolVersion
+                  ),
+                )
+              )(traceContext)
+                .map(cid -> _)
           }
           .map(_.toMap)
           .leftMap[InteractiveSubmissionEnricher.EnrichmentError] {

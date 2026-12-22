@@ -8,7 +8,6 @@ import cats.syntax.bifunctor.*
 import cats.syntax.either.*
 import cats.syntax.eq.*
 import cats.syntax.option.*
-import cats.syntax.parallel.*
 import cats.syntax.traverse.*
 import com.digitalasset.base.error.{ErrorCategory, ErrorCode, Explanation, Resolution, RpcError}
 import com.digitalasset.canton.ProtoDeserializationError.{FieldNotSet, ProtoDeserializationFailure}
@@ -229,7 +228,7 @@ class GrpcTopologyManagerWriteService(
           )
           protocolVersion <- EitherT.fromEither[FutureUnlessShutdown](
             requestedProtocolVersionP
-              .traverse(ProtocolVersion.fromProtoPrimitive(_))
+              .traverse(ProtocolVersion.fromProtoPrimitive(_, allowDeleted = true))
               .flatMap(requested =>
                 TopologyTransaction
                   .protocolVersionToCreate(manager.managerVersion.serialization, requested)
@@ -355,7 +354,11 @@ class GrpcTopologyManagerWriteService(
         .leftMap(ProtoDeserializationFailure.Wrap(_))
       (signedTxs, signingKeys, forceFlags, unsignedTxs) = request
 
-      extendedTransactions <- signedTxs.parTraverse(tx =>
+      // Each transaction needs a store lookup and is signed with its keys (an external call when
+      // a KMS is used), so bound the number of transactions signed at once.
+      extendedTransactions <- MonadUtil.parTraverseWithLimit(
+        topologyManager.crypto.pureCrypto.signatureVerificationParallelism
+      )(signedTxs)(tx =>
         topologyManager
           .extendSignature(tx, signingKeys, namespacesToSignFor = Seq.empty, forceFlags)
           .leftWiden[RpcError]

@@ -213,9 +213,11 @@ class PartyJWTAuthService(
   }
 
   private object Verifier {
-    private object EdDSA extends Verifier {
-      def alg = "EdDSA"
 
+    /** Shared signature handling for Ed25519, which differs between the two JWT algorithm
+      * identifiers only in the `alg` value.
+      */
+    private trait Ed25519Verifier extends Verifier {
       def fromJwtSignature(signatureBytes: Array[Byte]): Either[String, SignatureWithoutSigner] =
         Right(
           SignatureWithoutSigner(
@@ -225,6 +227,21 @@ class PartyJWTAuthService(
             signature = ByteString.copyFrom(signatureBytes),
           )
         )
+    }
+
+    /** Ed25519 using the polymorphic `EdDSA` algorithm identifier from
+      * <https://datatracker.ietf.org/doc/html/rfc8037>. This identifier is deprecated by RFC 9864,
+      * prefer using [[Ed25519]] instead.
+      */
+    private object EdDSA extends Ed25519Verifier {
+      def alg = "EdDSA"
+    }
+
+    /** Ed25519 using the fully-specified `Ed25519` algorithm identifier from
+      * <https://datatracker.ietf.org/doc/html/rfc9864>.
+      */
+    private object Ed25519 extends Ed25519Verifier {
+      def alg = "Ed25519"
     }
 
     private object ES256 extends Verifier {
@@ -309,7 +326,7 @@ class PartyJWTAuthService(
         Right(seq.getEncoded(asn1.ASN1Encoding.DER))
       }
 
-    private val supported = List(EdDSA, ES256, ES384, ES256K, MlDsa65)
+    private val supported = List(EdDSA, Ed25519, ES256, ES384, ES256K, MlDsa65)
 
     def get(alg: String): Either[String, Verifier] =
       supported.find(_.alg == alg).toRight(s"no verifier for alg=$alg")

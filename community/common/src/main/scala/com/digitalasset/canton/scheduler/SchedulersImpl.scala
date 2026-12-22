@@ -3,11 +3,11 @@
 
 package com.digitalasset.canton.scheduler
 
-import cats.syntax.parallel.*
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.UnlessShutdown.{AbortedDueToShutdown, Outcome}
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.canton.util.Thereafter.syntax.*
 
 import scala.concurrent.ExecutionContext
@@ -27,8 +27,9 @@ class SchedulersImpl(
 
   override def start()(implicit traceContext: TraceContext): FutureUnlessShutdown[Unit] = {
     logger.debug(s"Starting ${schedulers.size} scheduler(s): ${schedulers.keys.mkString(",")}")
-    schedulers.values.toList
-      .parTraverse_(_.start())
+    // Unbounded parallelism is deliberate: the schedulers are a small fixed set in code.
+    MonadUtil
+      .parTraverseUnbounded_(schedulers.values.toList)(_.start())
       .thereafter {
         case Success(Outcome(_)) =>
           logger.debug(s"Started ${schedulers.size} scheduler(s)")

@@ -3,7 +3,6 @@
 
 package com.digitalasset.canton.synchronizer.mediator
 
-import cats.syntax.parallel.*
 import com.digitalasset.canton.concurrent.FutureSupervisor
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
@@ -13,6 +12,7 @@ import com.digitalasset.canton.util.{
   FailureMode,
   GarbageCollectedShardedSequentialProcessingQueue,
   LoggerUtil,
+  MonadUtil,
   NonGarbageCollectedShardedSequentialProcessingQueue,
   ShardedSequentialProcessingQueue,
 }
@@ -108,7 +108,7 @@ sealed trait ShardedSequentialProcessingQueueTest
     "not deadlock" in {
       val processingQueue = newQueue[Int]()
       val counter = new AtomicLong(1000)
-      val workF = (1 to counter.intValue()).toList.parTraverse { _ =>
+      val workF = MonadUtil.parTraverseUnbounded((1 to counter.intValue()).toList) { _ =>
         processingQueue.executeUS(0)(
           FutureUnlessShutdown.unit.map(_ => counter.decrementAndGet().discard),
           "task",
@@ -196,8 +196,8 @@ final class GarbageCollectedShardedSequentialProcessingQueueTest
       val startTime = System.nanoTime()
 
       // Dispatch 50,000 total actions across 10,000 unique IDs
-      val allTasks = (1 to numUniqueIds).toList.parTraverse_ { id =>
-        (1 to actionsPerId).toList.parTraverse_ { _ =>
+      val allTasks = MonadUtil.parTraverseUnbounded_((1 to numUniqueIds).toList) { id =>
+        MonadUtil.parTraverseUnbounded_((1 to actionsPerId).toList) { _ =>
           queue.executeUS(id)(FutureUnlessShutdown.unit, "task")
         }
       }

@@ -72,7 +72,6 @@ class CertificateVoteLimitsTest extends AnyWordSpec with BftSequencerBaseTest {
 
         // Older (stable) protocol versions and NoValidation bypass the check
         parse(bound + 1, ProtocolVersionValidation.PV(ProtocolVersion.v37)) shouldBe a[Right[?, ?]]
-        parse(bound + 1, ProtocolVersionValidation.PV(ProtocolVersion.v36)) shouldBe a[Right[?, ?]]
         parse(bound + 1, ProtocolVersionValidation.NoValidation) shouldBe a[Right[?, ?]]
       }
     }

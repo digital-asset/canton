@@ -13,6 +13,14 @@ on:
         description: Job name used for flaky-test reporting, timings and artifacts.
         default: stability_test
         type: string
+      execution_context_size:
+        description: Execution context size for tests.
+        default: '8'
+        type: string
+      exclude_unstable_tests:
+        description: Exclude unstable tests.
+        default: true
+        type: boolean
       include_only_requires_external_kms_tests:
         description: Run only tests tagged RequiresExternalKms, repeated across all six replicas.
         default: false
@@ -117,8 +125,8 @@ jobs:
         with:
           protocol_version: ${{ inputs.protocol_version }}
           setup_gcp_kms: ${{ inputs.include_only_requires_external_kms_tests }}
-          execution_context_size: '8'
-          exclude_unstable_tests: 'true'
+          execution_context_size: ${{ inputs.execution_context_size }}
+          exclude_unstable_tests: ${{ inputs.exclude_unstable_tests }}
           failed_only_rerun: 'false'
           include_only_requires_external_kms_tests: ${{ inputs.include_only_requires_external_kms_tests }}
           num_test_buckets: ${{ inputs.include_only_requires_external_kms_tests && '2' || '12' }}

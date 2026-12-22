@@ -4,7 +4,6 @@
 package com.digitalasset.canton.integration.tests
 
 import cats.instances.list.*
-import cats.syntax.parallel.*
 import com.daml.ledger.api.v2.commands.Command
 import com.daml.test.evidence.scalatest.ScalaTestSupport.TagContainer
 import com.daml.test.evidence.tag.EvidenceTag
@@ -46,8 +45,8 @@ import com.digitalasset.canton.synchronizer.sequencer.config.SequencerNodeConfig
 import com.digitalasset.canton.time.{NonNegativeFiniteDuration, PositiveFiniteDuration}
 import com.digitalasset.canton.topology.*
 import com.digitalasset.canton.topology.transaction.ParticipantPermission
-import com.digitalasset.canton.util.DamlPackageLoader
 import com.digitalasset.canton.util.FutureInstances.*
+import com.digitalasset.canton.util.{DamlPackageLoader, MonadUtil}
 import com.digitalasset.canton.version.ProtocolVersion
 import com.digitalasset.daml.lf.data.Ref.PackageId
 import com.digitalasset.daml.lf.language.Ast
@@ -972,12 +971,14 @@ trait SynchronizerChangeRealClockIntegrationTest
           logger.info(s"Racy assignments of $paintOfferUnassignedEvent occur")
           val successfulAssignments = loggerFactory.assertLogsUnorderedOptional(
             {
-              val assignmentsF = List(
-                Future(assign(P4, painter)),
-                Future(assign(P5, alice)),
-                Future(assign(P4, painter)),
-                Future(assign(P5, alice)),
-              ).parTraverse(_.transform {
+              val assignmentsF = MonadUtil.parTraverseUnbounded(
+                List(
+                  Future(assign(P4, painter)),
+                  Future(assign(P5, alice)),
+                  Future(assign(P4, painter)),
+                  Future(assign(P5, alice)),
+                )
+              )(_.transform {
                 case Success(_) => Success(1)
                 case Failure(_) =>
                   Success(0)

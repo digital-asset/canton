@@ -1,0 +1,127 @@
+name: Nightly Integration Test Sequencer Only
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: GitHub Actions runner label
+        required: true
+        type: string
+      protocol_version:
+        required: true
+        type: string
+      job_name:
+        description: >-
+          Distinct name of the calling leg, used for flaky-test reporting and
+          to keep timing and test-split artifacts separate.
+        default: nightly_integration_test_sequencer_only
+        type: string
+    secrets:
+      DATADOG_API_KEY:
+        required: true
+      SLACK_BOT_QA_NOTIFICATIONS:
+        required: false
+      GCLOUD_SHEETS_SA_KEY:
+        required: false
+      GCLOUD_SERVICE_KEY:
+        required: true
+      AWS_ACCESS_KEY_ID:
+        required: true
+      AWS_SECRET_ACCESS_KEY:
+        required: true
+      AWS_SESSION_TOKEN:
+        required: false
+      AWS_REGION:
+        required: false
+
+permissions:
+  actions: write
+  contents: read
+  id-token: write
+  issues: write
+
+jobs:
+  nightly_integration_test_sequencer_only:
+    name: Nightly Integration Test Sequencer Only
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 45
+    env:
+      DATADOG_API_KEY: ${{ secrets.DATADOG_API_KEY }}
+      SLACK_BOT_QA_NOTIFICATIONS: ${{ secrets.SLACK_BOT_QA_NOTIFICATIONS }}
+      SLACK_CHANNEL_ID_TEAM_CANTON_NOTIFICATIONS: ${{ vars.SLACK_CHANNEL_ID_TEAM_CANTON_NOTIFICATIONS }}
+      GCLOUD_SHEETS_SA_KEY: ${{ secrets.GCLOUD_SHEETS_SA_KEY }}
+      GCLOUD_SERVICE_KEY: ${{ secrets.GCLOUD_SERVICE_KEY }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+      AWS_REGION: ${{ secrets.AWS_REGION != '' && secrets.AWS_REGION || 'us-east-1' }}
+      AWS_DEFAULT_REGION: ${{ secrets.AWS_REGION != '' && secrets.AWS_REGION || 'us-east-1' }}
+      AWS_RETRY_MODE: adaptive
+      AWS_MAX_ATTEMPTS: "10"
+      EXECUTOR_JVM_HEAP_SIZE: 14000M
+      CANTON_CI_JOB_NAME: ${{ inputs.job_name }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with: {fetch-depth: 1}
+
+      - name: Start Postgres container
+        id: postgres
+        uses: ./.github/actions/utils/postgres/start_postgres_container_standard
+        with:
+          shard-index: '0'
+
+      - name: Start Toxiproxy container
+        id: toxiproxy
+        uses: ./.github/actions/utils/toxiproxy/start_toxiproxy_container
+        with:
+          shard-index: '0'
+          network-mode: host
+
+      - name: Set Canton Protocol Version
+        uses: ./.github/actions/test/set_canton_protocol_version
+        with:
+          protocol_version: ${{ inputs.protocol_version }}
+
+      - name: Download test file
+        uses: actions/download-artifact@v7
+        with:
+          name: test-full-class-names
+          path: .
+
+      - name: Run Nightly Sequencer Integration Tests
+        uses: ./.github/actions/test/run_tests
+        with:
+          command: >-
+            dumpClassPath "$RUN_SPLITTED_TESTS_CMD -- -l UnstableTest -l com.digitalasset.canton.annotations.UnstableTest" checkErrors
+          failed_only_rerun: 'false'
+          include_patterns: |
+            ^com\.digitalasset\.canton\.integration\.tests\.nightly\.sequencer(?:\..*)?$
+          num_test_buckets: '1'
+          num_parallel_tasks: '1'
+          execution_context_size: '8'
+          job_name: ${{ inputs.job_name }}
+          timeout: '25m'
+
+      - name: Stop Postgres container
+        if: always()
+        uses: ./.github/actions/utils/postgres/stop_postgres_container
+        with:
+          container-name: ${{ steps.postgres.outputs.container-name }}
+
+      - name: Stop Toxiproxy container
+        if: always()
+        uses: ./.github/actions/utils/toxiproxy/stop_toxiproxy_container
+        with:
+          container-name: ${{ steps.toxiproxy.outputs.container-name }}
+
+  aggregate_shard_outputs:
+    name: Aggregate Shard Outputs
+    needs: nightly_integration_test_sequencer_only
+    if: always()
+    uses: ./.github/workflows/_aggregate_test_shard_outputs.yml
+    with:
+      caller_job: nightly_integration_test_sequencer_only
+      job_name: ${{ inputs.job_name }}
+      shard_job_result: ${{ needs.nightly_integration_test_sequencer_only.result }}
+      protocol_version: ${{ inputs.protocol_version }}
+    secrets: inherit

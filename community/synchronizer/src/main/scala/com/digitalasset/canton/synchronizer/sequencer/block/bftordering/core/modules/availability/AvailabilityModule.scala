@@ -16,6 +16,11 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.bindings
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.BftBlockOrdererConfig
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.integration.canton.crypto.CryptoProvider
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.integration.canton.crypto.CryptoProvider.AuthenticatedMessageType
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.availability.AvailabilityModuleMetrics.{
+  emitDisseminationStateStats,
+  emitInvalidMessage,
+  emitOutputFetchLatency,
+}
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.availability.data.AvailabilityStore
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.availability.data.AvailabilityStore.BatchIdAndEpochNumber
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.data.Bootstrap
@@ -69,7 +74,10 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   CancellableEvent,
   Env,
 }
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.JitterGenerator
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.{
+  JitterGenerator,
+  RecentKeySuppressor,
+}
 import com.digitalasset.canton.synchronizer.sequencing.sequencer.bftordering.v30
 import com.digitalasset.canton.time.Clock
 import com.digitalasset.canton.tracing.{TraceContext, Traced}
@@ -82,12 +90,6 @@ import scala.collection.mutable
 import scala.concurrent.duration.*
 import scala.jdk.DurationConverters.*
 import scala.util.{Failure, Random, Success, Try}
-
-import AvailabilityModuleMetrics.{
-  emitDisseminationStateStats,
-  emitInvalidMessage,
-  emitOutputFetchLatency,
-}
 
 /** Trantor-inspired availability implementation.
   *
@@ -109,6 +111,7 @@ final class AvailabilityModule[E <: Env[E]](
     disseminationProtocolState: DisseminationProtocolState = new DisseminationProtocolState(),
     outputFetchProtocolState: MainOutputFetchProtocolState = new MainOutputFetchProtocolState(),
     checkTags: Boolean = true,
+    rateLimiterNanoTime: () => Long = () => System.nanoTime(),
 )(
     // Only passed in tests
     private var messageAuthorizer: MessageAuthorizer = initialMembership.orderingTopology,
@@ -153,6 +156,16 @@ final class AvailabilityModule[E <: Env[E]](
   @VisibleForTesting
   private[availability] def getMessageAuthorizer = messageAuthorizer
 
+  private val outputFetchRecentlyServedRequests =
+    new RecentKeySuppressor[(BftNodeId, BatchId)](
+      config.availabilityOutputFetchTimeBetweenAnotherNodeCanReRequestSameBatch,
+      config.outputFetchServedRequestsCleanupEvery,
+      keyValid = { case (requester, _) =>
+        activeMembership.orderingTopology.contains(requester)
+      },
+      currentTimeInNanon = rateLimiterNanoTime,
+    )
+
   override def receiveInternal(
       message: Availability.Message[E]
   )(implicit
@@ -179,8 +192,22 @@ final class AvailabilityModule[E <: Env[E]](
           case message: Availability.RemoteProtocolMessage =>
             handleRemoteProtocolMessage(message)
 
-          case Availability.UnverifiedProtocolMessage(signedMessage) =>
-            handleUnverifiedProtocolMessage(signedMessage)
+          case Availability.UnverifiedProtocolMessage(signedMessage, sentBy) =>
+            if (!activeMembership.orderingTopology.contains(sentBy)) {
+              logger.info(
+                s"Received a message from '$sentBy' but it is not part of the currently known " +
+                  s"dissemination topology ${activeMembership.orderingTopology.nodesTopologyInfo}, dropping it"
+              )
+              emitInvalidMessage(metrics, sentBy)
+            } else if (signedMessage.from =!= sentBy) {
+              // Availability does not currently require retransmissions
+              logger.warn(
+                s"Received a message from '$sentBy' but it was signed by '${signedMessage.from}', dropping it"
+              )
+              emitInvalidMessage(metrics, sentBy)
+            } else {
+              handleUnverifiedProtocolMessage(signedMessage)
+            }
         }
     }
 
@@ -1227,6 +1254,7 @@ final class AvailabilityModule[E <: Env[E]](
               .toList
               .flatMap(_.toSeq)
               .foreach { nodeId =>
+                outputFetchRecentlyServedRequests.markKeyAsUsed((nodeId, batchId))
                 logger.debug(
                   s"$messageType: node '$nodeId' had requested $batchId, sending it"
                 )
@@ -1368,43 +1396,48 @@ final class AvailabilityModule[E <: Env[E]](
 
     outputFetchMessage match {
       case Availability.RemoteOutputFetch.FetchRemoteBatchData(batchId, batchEpochNumber, from) =>
-        outputFetchProtocolState.incomingBatchRequests
-          .updateWith(batchId) {
-            case Some(value) =>
-              logger.debug(
-                s"$messageType: $from also requested batch $batchId (already fetching), noting"
-              )
-              Some(value.+(from))
-            case None =>
-              logger.debug(
-                s"$messageType received from $from first request for batch $batchId, loading it"
-              )
-              // It's safe to run the fetch before setting the `incomingBatchRequests` entry
-              //  because modules are single-threaded and the completion message will be
-              //  processed afterward.
-              pipeToSelf(
-                availabilityStore.fetchBatches(
-                  Seq(BatchIdAndEpochNumber(batchId, batchEpochNumber))
+        if (outputFetchRecentlyServedRequests.isSuppressed((from, batchId))) {
+          logger.info(
+            s"$messageType: dropping recently-served duplicate fetch request for batch $batchId from $from"
+          )
+        } else
+          outputFetchProtocolState.incomingBatchRequests
+            .updateWith(batchId) {
+              case Some(value) =>
+                logger.debug(
+                  s"$messageType: $from also requested batch $batchId (already fetching), noting"
                 )
-              ) {
-                case Failure(exception) =>
-                  abort(s"failed to fetch batch $batchId", exception)
-                case Success(result) =>
-                  result match {
-                    case AvailabilityStore.MissingBatches(_) =>
-                      Availability.LocalOutputFetch.AttemptedBatchDataLoadForNode(batchId, None)
-                    case AvailabilityStore.AllBatches(Seq((_, result))) =>
-                      Availability.LocalOutputFetch.AttemptedBatchDataLoadForNode(
-                        batchId,
-                        Some(result),
-                      )
-                    case AvailabilityStore.AllBatches(batches) =>
-                      abort(s"Wrong batches fetched. Requested only $batchId, got $batches")
-                  }
-              }
-              Some(Set(from))
-          }
-          .discard
+                Some(value.+(from))
+              case None =>
+                logger.debug(
+                  s"$messageType received from $from first request for batch $batchId, loading it"
+                )
+                // It's safe to run the fetch before setting the `incomingBatchRequests` entry
+                //  because modules are single-threaded and the completion message will be
+                //  processed afterward.
+                pipeToSelf(
+                  availabilityStore.fetchBatches(
+                    Seq(BatchIdAndEpochNumber(batchId, batchEpochNumber))
+                  )
+                ) {
+                  case Failure(exception) =>
+                    abort(s"failed to fetch batch $batchId", exception)
+                  case Success(result) =>
+                    result match {
+                      case AvailabilityStore.MissingBatches(_) =>
+                        Availability.LocalOutputFetch.AttemptedBatchDataLoadForNode(batchId, None)
+                      case AvailabilityStore.AllBatches(Seq((_, result))) =>
+                        Availability.LocalOutputFetch.AttemptedBatchDataLoadForNode(
+                          batchId,
+                          Some(result),
+                        )
+                      case AvailabilityStore.AllBatches(batches) =>
+                        abort(s"Wrong batches fetched. Requested only $batchId, got $batches")
+                    }
+                }
+                Some(Set(from))
+            }
+            .discard
 
       case message: Availability.RemoteOutputFetch.RemoteBatchDataFetched =>
         handleRemoteBatchDataFetched(message)
@@ -2018,6 +2051,10 @@ final class AvailabilityModule[E <: Env[E]](
       () => computeBatchId,
     )
   }
+
+  @VisibleForTesting
+  def getOutputFetchRecentlyServedRequests: Map[(BftNodeId, BatchId), Long] =
+    outputFetchRecentlyServedRequests.toMap
 }
 
 object AvailabilityModule {
@@ -2035,6 +2072,7 @@ object AvailabilityModule {
       pvv: ProtocolVersionValidation,
       limits: BftOrdererLimitsView,
       protoSignedMessage: v30.SignedMessage,
+      sentBy: BftNodeId,
   ): ParsingResult[Availability.UnverifiedProtocolMessage] =
     SignedMessage
       .fromProtoV30(
@@ -2043,7 +2081,7 @@ object AvailabilityModule {
           AvailabilityDeserializationContext(claimedOriginator, limits)
         ),
       )(protoSignedMessage)
-      .map(Availability.UnverifiedProtocolMessage.apply)
+      .map(Availability.UnverifiedProtocolMessage(_, sentBy))
 
   @VisibleForTesting
   private[availability] val DisseminateAheadMultiplier = 2

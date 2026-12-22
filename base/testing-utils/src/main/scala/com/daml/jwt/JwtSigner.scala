@@ -142,8 +142,20 @@ object JwtSigner extends WithExecuteUnsafe {
       )
   }
 
-  final case class EdDSA(privateKey: EdECPrivateKey, kid: Option[String] = None) extends JwtSigner {
+  /** Ed25519 signer using the fully-specified `Ed25519` algorithm identifier from RFC 9864. */
+  final case class Ed25519(privateKey: EdECPrivateKey, kid: Option[String] = None)
+      extends Ed25519Signer {
+    def alg = "Ed25519"
+  }
+
+  /** Ed25519 signer using the deprecated polymorphic `EdDSA` identifier from RFC 8037. */
+  final case class EdDSA(privateKey: EdECPrivateKey, kid: Option[String] = None)
+      extends Ed25519Signer {
     def alg = "EdDSA"
+  }
+
+  sealed trait Ed25519Signer extends JwtSigner {
+    def privateKey: EdECPrivateKey
     def sign(jwt: DecodedJwt[String]): Either[Error, Jwt] =
       for {
         base64Jwt <- base64Encode(jwt)

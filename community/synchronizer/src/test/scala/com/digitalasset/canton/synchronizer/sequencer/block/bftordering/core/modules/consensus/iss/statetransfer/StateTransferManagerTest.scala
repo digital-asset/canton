@@ -4,7 +4,6 @@
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.statetransfer
 
 import com.daml.metrics.api.MetricsContext
-import com.digitalasset.canton.ProtocolVersionChecksAnyWordSpec
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeLong, PositiveInt}
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.logging.LogEntry
@@ -76,10 +75,7 @@ import org.scalatest.wordspec.AnyWordSpec
 
 import scala.concurrent.duration.FiniteDuration
 
-class StateTransferManagerTest
-    extends AnyWordSpec
-    with BftSequencerBaseTest
-    with ProtocolVersionChecksAnyWordSpec {
+class StateTransferManagerTest extends AnyWordSpec with BftSequencerBaseTest {
 
   import StateTransferManagerTest.*
 
@@ -216,118 +212,8 @@ class StateTransferManagerTest
       )
     }
 
-    "send an empty block transfer response on a request for onboarding when the serving node is lagging behind" onlyRunLessThan ProtocolVersion.v37 in {
-      implicit val context: ContextType = new ProgrammableUnitTestContext()
-
-      val p2pNetworkOutRef = mock[ModuleRef[P2PNetworkOut.Message]]
-      val stateTransferManager =
-        createStateTransferManager[ProgrammableUnitTestEnv](
-          p2pNetworkOutModuleRef = p2pNetworkOutRef
-        )
-
-      val latestCompletedEpochLocally = EpochStore.Epoch(
-        aBootstrapEpoch.info, // the serving node is still at genesis
-        lastBlockCommits = Seq.empty,
-      )
-
-      // Handle a block transfer request.
-      stateTransferManager.handleStateTransferMessage(
-        VerifiedStateTransferMessage(
-          StateTransferMessage.BlockTransferRequest.create(
-            epoch = EpochNumber.First,
-            from = otherId,
-          )
-        ),
-        aTopologyInfo,
-        latestCompletedEpoch = latestCompletedEpochLocally,
-        aBootstrapEpoch.info,
-      )(abort = fail(_)) shouldBe StateTransferMessageResult.Continue
-
-      // Should have never referenced self, e.g., to send new epoch state.
-      context.selfMessages shouldBe empty
-      context.runPipedMessages()
-
-      // Should have sent a block transfer response with an empty commit certificate.
-      verify(p2pNetworkOutRef, times(1))
-        .asyncSend(
-          eqTo(
-            P2PNetworkOut.send(
-              P2PNetworkOut.BftOrderingNetworkMessage.StateTransferMessage(
-                StateTransferMessage.BlockTransferResponse30
-                  .create(commitCertificate = None, from = myId)
-                  .fakeSign
-              ),
-              destinationBftNodeId = otherId,
-            )
-          )
-        )(any[TraceContext], any[MetricsContext])
-    }
-
-    "send a non-empty block transfer response on a request for onboarding" onlyRunLessThan ProtocolVersion.v37 in {
-      implicit val context: ContextType = new ProgrammableUnitTestContext()
-
-      val p2pNetworkOutRef = mock[ModuleRef[P2PNetworkOut.Message]]
-      val epochStore = new InMemoryUnitTestEpochStore[ProgrammableUnitTestEnv]
-      val stateTransferManager =
-        createStateTransferManager[ProgrammableUnitTestEnv](
-          p2pNetworkOutModuleRef = p2pNetworkOutRef,
-          epochStore = epochStore,
-        )
-
-      // Store a block that will be sent by the serving node.
-      val commitCert = aCommitCert()
-      context.pipeToSelf(
-        epochStore.addOrderedBlockAtomically(
-          commitCert.prePrepare,
-          commitCert.commits.map(Traced(_)),
-        )
-      )(
-        _.map(_ => None).getOrElse(fail("Storing the pre-prepare failed"))
-      )
-      context.runPipedMessages() // store ordered block data
-
-      val latestCompletedEpochLocally = EpochStore.Epoch(
-        EpochInfo.forTesting(EpochNumber.First, startBlockNumber = BlockNumber.First, length = 1),
-        lastBlockCommits = Seq.empty,
-      )
-
-      // Handle a block transfer request.
-      stateTransferManager.handleStateTransferMessage(
-        VerifiedStateTransferMessage(
-          StateTransferMessage.BlockTransferRequest.create(
-            epoch = EpochNumber.First,
-            from = otherId,
-          )
-        ),
-        aTopologyInfo,
-        latestCompletedEpoch = latestCompletedEpochLocally,
-        aBootstrapEpoch.info,
-      )(abort = fail(_)) shouldBe StateTransferMessageResult.Continue
-
-      context.runPipedMessages() // retrieve blocks
-      context.runPipedMessages() // sign message
-
-      // Should have never referenced self, e.g., to send new epoch state.
-      context.selfMessages shouldBe empty
-
-      // Should have sent a block transfer response with a single commit certificate.
-      verify(p2pNetworkOutRef, times(1))
-        .asyncSend(
-          eqTo(
-            P2PNetworkOut.send(
-              P2PNetworkOut.BftOrderingNetworkMessage.StateTransferMessage(
-                StateTransferMessage.BlockTransferResponse30
-                  .create(Some(commitCert), from = myId)
-                  .fakeSign
-              ),
-              destinationBftNodeId = otherId,
-            )
-          )
-        )(any[TraceContext], any[MetricsContext])
-    }
-
     "send block transfer responses carrying multiple commit certificates grouped by the configured " +
-      "window size for protocol versions >= 37" onlyRunWithOrGreaterThan ProtocolVersion.v37 in {
+      "window size" in {
         implicit val context: ContextType = new ProgrammableUnitTestContext()
 
         val p2pNetworkOutRef = mock[ModuleRef[P2PNetworkOut.Message]]
@@ -407,8 +293,8 @@ class StateTransferManagerTest
           )(any[TraceContext], any[MetricsContext])
       }
 
-    "send an empty block transfer response reusing the retransmission response message for protocol " +
-      "versions >= 37 when the serving node is lagging behind" onlyRunWithOrGreaterThan ProtocolVersion.v37 in {
+    "send an empty block transfer response reusing the retransmission response message " +
+      "when the serving node is lagging behind" in {
         implicit val context: ContextType = new ProgrammableUnitTestContext()
 
         val p2pNetworkOutRef = mock[ModuleRef[P2PNetworkOut.Message]]
@@ -486,7 +372,7 @@ class StateTransferManagerTest
 
     // Handle a block transfer response with a single commit certificate.
     val blockTransferResponse =
-      StateTransferMessage.BlockTransferResponse30.create(Some(commitCert), from = otherId)
+      StateTransferMessage.BlockTransferResponse31.create(Seq(commitCert), from = otherId)
     val topologyInfo = OrderingTopologyInfo(
       myId,
       currentTopology = aMembershipBeforeOnboarding.orderingTopology,
@@ -587,7 +473,10 @@ class StateTransferManagerTest
 
     // Handle an empty block transfer response.
     val blockTransferResponse =
-      StateTransferMessage.BlockTransferResponse30.create(commitCertificate = None, from = otherId)
+      StateTransferMessage.BlockTransferResponse31.create(
+        commitCertificates = Seq.empty,
+        from = otherId,
+      )
     context.runPipedMessages() shouldBe List()
     stateTransferManager
       .handleStateTransferMessage(
@@ -632,7 +521,10 @@ class StateTransferManagerTest
     val currentEpochInfo = bootstrapEpochInfo(TestBootstrapTopologyActivationTime)
 
     val aBlockTransferResponse =
-      StateTransferMessage.BlockTransferResponse30.create(commitCertificate = None, from = otherId)
+      StateTransferMessage.BlockTransferResponse31.create(
+        commitCertificates = Seq.empty,
+        from = otherId,
+      )
 
     forAll(
       List[StateTransferMessage](
@@ -724,8 +616,8 @@ class StateTransferManagerTest
 
           // Handle a block transfer response with a single commit certificate.
           val blockTransferResponse =
-            StateTransferMessage.BlockTransferResponse30
-              .create(Some(commitCert), from = otherId)
+            StateTransferMessage.BlockTransferResponse31
+              .create(Seq(commitCert), from = otherId)
               .fakeSign
           val topologyInfo = OrderingTopologyInfo(
             myId,
@@ -816,8 +708,8 @@ class StateTransferManagerTest
 
           // Handle a block transfer response with a single commit certificate.
           val blockTransferResponse =
-            StateTransferMessage.BlockTransferResponse30
-              .create(Some(commitCert), from = otherId)
+            StateTransferMessage.BlockTransferResponse31
+              .create(Seq(commitCert), from = otherId)
               .fakeSign
           val topologyInfo = OrderingTopologyInfo(
             myId,
@@ -924,21 +816,12 @@ class StateTransferManagerTest
     def createBlockTransferResponse(
         targetEpoch: EpochNumber
     ): SignedMessage[StateTransferMessage.BlockTransferResponse] =
-      if (testedProtocolVersion < ProtocolVersion.v37) {
-        StateTransferMessage.BlockTransferResponse30
-          .create(
-            Some(aCommitCert(BlockMetadata.mk(targetEpoch, BlockNumber.First))),
-            from = otherId,
-          )
-          .fakeSign
-      } else {
-        StateTransferMessage.BlockTransferResponse31
-          .create(
-            Seq(aCommitCert(BlockMetadata.mk(targetEpoch, BlockNumber.First))),
-            from = otherId,
-          )
-          .fakeSign
-      }
+      StateTransferMessage.BlockTransferResponse31
+        .create(
+          Seq(aCommitCert(BlockMetadata.mk(targetEpoch, BlockNumber.First))),
+          from = otherId,
+        )
+        .fakeSign
 
     "not early fetch if we are not in state transfer when receiving a response for a future epoch" in {
       implicit val context: ContextType = new ProgrammableUnitTestContext()
@@ -984,49 +867,7 @@ class StateTransferManagerTest
     }
 
     "reject new messages for a future epoch" when {
-      "the response is too big" onlyRunLessThan ProtocolVersion.v37 in {
-        implicit val context: ContextType = new ProgrammableUnitTestContext()
-
-        val timeoutManager = mock[TimeoutManager[ProgrammableUnitTestEnv, Consensus.Message[
-          ProgrammableUnitTestEnv
-        ], StateTransferTimeout, String]]
-        val p2pNetworkOutRef = spy(new P2pNetworkOutRefExpectingSendToRandomAuthenticated)
-        val stateTransferManager =
-          createStateTransferManager[ProgrammableUnitTestEnv](
-            p2pNetworkOutModuleRef = p2pNetworkOutRef,
-            maybeCustomTimeoutManager = Some(timeoutManager),
-            epochStateTransferHowManyFutureEpochsToDownloadInParallel =
-              NonNegativeLong.tryCreate(parallelEpochs.toLong),
-            epochStateTransferFutureEpochQueueMaxTotalItemSizePerNodeQuota = Some(
-              PositiveInt.tryCreate(190)
-            ), // one response is about 180 bytes, so this will allow only one response to be postponed
-          )
-
-        val targetEpoch = EpochNumber(2)
-        val latestCompletedEpochLocally = aBootstrapEpoch
-
-        stateTransferManager.startStateTransferForTesting(
-          latestCompletedEpochLocally.info.number
-        )(fail(_))
-        // Speculatively receive both blocks of the (future) 2-block target epoch, each in its own response.
-        val responses = Seq(BlockNumber.First, BlockNumber(1L)).map { blockNumber =>
-          StateTransferMessage.BlockTransferResponse30
-            .create(
-              Some(aCommitCert(BlockMetadata.mk(targetEpoch, blockNumber))),
-              from = otherId,
-            )
-            .fakeSign
-        }
-        responses.foreach { response =>
-          postponeFutureResponse(stateTransferManager, response, latestCompletedEpochLocally)
-        }
-
-        stateTransferManager.getPostponedResponsesForTesting shouldBe responses
-          .take(1)
-          .map(UnverifiedStateTransferMessage(_))
-
-      }
-      "the response is too big for protocol version >= 37" onlyRunWithOrGreaterThan ProtocolVersion.v37 in {
+      "the response is too big" in {
         implicit val context: ContextType = new ProgrammableUnitTestContext()
 
         val timeoutManager = mock[TimeoutManager[ProgrammableUnitTestEnv, Consensus.Message[
@@ -1071,54 +912,8 @@ class StateTransferManagerTest
     }
 
     "wait for postponed responses instead of sending a new request" when {
-      "enough responses containing each " +
-        "a single commit certificate for the epoch have already been received" onlyRunLessThan ProtocolVersion.v37 in {
-          implicit val context: ContextType = new ProgrammableUnitTestContext()
-
-          val timeoutManager = mock[TimeoutManager[ProgrammableUnitTestEnv, Consensus.Message[
-            ProgrammableUnitTestEnv
-          ], StateTransferTimeout, String]]
-          val p2pNetworkOutRef = spy(new P2pNetworkOutRefExpectingSendToRandomAuthenticated)
-          val stateTransferManager =
-            createStateTransferManager[ProgrammableUnitTestEnv](
-              p2pNetworkOutModuleRef = p2pNetworkOutRef,
-              maybeCustomTimeoutManager = Some(timeoutManager),
-              epochStateTransferHowManyFutureEpochsToDownloadInParallel =
-                NonNegativeLong.tryCreate(parallelEpochs.toLong),
-            )
-
-          val targetEpoch = EpochNumber(2)
-          val latestCompletedEpochLocally = aBootstrapEpoch
-
-          stateTransferManager.startStateTransferForTesting(
-            latestCompletedEpochLocally.info.number
-          )(fail(_))
-          // Speculatively receive both blocks of the (future) 2-block target epoch, each in its own response.
-          Seq(BlockNumber.First, BlockNumber(1L)).foreach { blockNumber =>
-            val response =
-              StateTransferMessage.BlockTransferResponse30
-                .create(
-                  Some(aCommitCert(BlockMetadata.mk(targetEpoch, blockNumber))),
-                  from = otherId,
-                )
-                .fakeSign
-            postponeFutureResponse(stateTransferManager, response, latestCompletedEpochLocally)
-          }
-
-          stateTransferManager.stateTransferNewEpoch(
-            targetEpoch,
-            MembershipForTesting(myId, Set(otherId), epochLength = EpochLength(2)),
-            ProgrammableUnitTestEnv.noSignatureCryptoProvider,
-            nodesThatTimedOut = Seq.empty,
-            targetEpochO = None,
-          )(abort = fail(_))
-          context.runPipedMessages().discard
-
-          verifyWaitedInsteadOfSendingRequest(timeoutManager, p2pNetworkOutRef, targetEpoch)
-        }
-
       "commit certificates are carried within a single response " +
-        "message for protocol versions >= 37" onlyRunWithOrGreaterThan ProtocolVersion.v37 in {
+        "message" in {
           implicit val context: ContextType = new ProgrammableUnitTestContext()
 
           val timeoutManager = mock[TimeoutManager[ProgrammableUnitTestEnv, Consensus.Message[
@@ -1205,7 +1000,7 @@ class StateTransferManagerTest
         verifyNoMoreInteractions(timeoutManager)
       }
 
-      "a response does not contain all the epoch's blocks" onlyRunLessThan ProtocolVersion.v37 in {
+      "a single response does not contain all the epoch's blocks" in {
         implicit val context: ContextType = new ProgrammableUnitTestContext()
 
         val timeoutManager = mock[TimeoutManager[ProgrammableUnitTestEnv, Consensus.Message[
@@ -1222,16 +1017,16 @@ class StateTransferManagerTest
 
         val targetEpoch = EpochNumber(2)
         val latestCompletedEpochLocally = aBootstrapEpoch
-        stateTransferManager.startStateTransferForTesting(latestCompletedEpochLocally.info.number)(
-          fail(_)
-        )
+        stateTransferManager.startStateTransferForTesting(
+          latestCompletedEpochLocally.info.number
+        )(fail(_))
 
-        // Receive only the first block of the 2-block target epoch: the epoch is not complete yet, so a new
-        //  block transfer request must be sent rather than waiting for the postponed responses.
+        // A single response carries only the first block of the 2-block target epoch: the epoch is not
+        //  complete yet, so a new block transfer request must be sent rather than waiting.
         val response =
-          StateTransferMessage.BlockTransferResponse30
+          StateTransferMessage.BlockTransferResponse31
             .create(
-              Some(aCommitCert(BlockMetadata.mk(targetEpoch, BlockNumber.First))),
+              Seq(aCommitCert(BlockMetadata.mk(targetEpoch, BlockNumber.First))),
               from = otherId,
             )
             .fakeSign
@@ -1249,52 +1044,7 @@ class StateTransferManagerTest
         verifySentRequestInsteadOfWaiting(timeoutManager, p2pNetworkOutRef, targetEpoch)
       }
 
-      "a single response does not contain all the epoch's blocks " +
-        "for protocol versions >= 37" onlyRunWithOrGreaterThan ProtocolVersion.v37 in {
-          implicit val context: ContextType = new ProgrammableUnitTestContext()
-
-          val timeoutManager = mock[TimeoutManager[ProgrammableUnitTestEnv, Consensus.Message[
-            ProgrammableUnitTestEnv
-          ], StateTransferTimeout, String]]
-          val p2pNetworkOutRef = spy(new P2pNetworkOutRefExpectingSendToRandomAuthenticated)
-          val stateTransferManager =
-            createStateTransferManager[ProgrammableUnitTestEnv](
-              p2pNetworkOutModuleRef = p2pNetworkOutRef,
-              maybeCustomTimeoutManager = Some(timeoutManager),
-              epochStateTransferHowManyFutureEpochsToDownloadInParallel =
-                NonNegativeLong.tryCreate(parallelEpochs.toLong),
-            )
-
-          val targetEpoch = EpochNumber(2)
-          val latestCompletedEpochLocally = aBootstrapEpoch
-          stateTransferManager.startStateTransferForTesting(
-            latestCompletedEpochLocally.info.number
-          )(fail(_))
-
-          // A single response carries only the first block of the 2-block target epoch: the epoch is not
-          //  complete yet, so a new block transfer request must be sent rather than waiting.
-          val response =
-            StateTransferMessage.BlockTransferResponse31
-              .create(
-                Seq(aCommitCert(BlockMetadata.mk(targetEpoch, BlockNumber.First))),
-                from = otherId,
-              )
-              .fakeSign
-          postponeFutureResponse(stateTransferManager, response, latestCompletedEpochLocally)
-
-          stateTransferManager.stateTransferNewEpoch(
-            targetEpoch,
-            MembershipForTesting(myId, Set(otherId), epochLength = EpochLength(2)),
-            ProgrammableUnitTestEnv.noSignatureCryptoProvider,
-            nodesThatTimedOut = Seq.empty,
-            targetEpochO = None,
-          )(abort = fail(_))
-          context.runPipedMessages().discard
-
-          verifySentRequestInsteadOfWaiting(timeoutManager, p2pNetworkOutRef, targetEpoch)
-        }
-
-      "a speculative response for the same block is duplicated" onlyRunLessThan ProtocolVersion.v37 in {
+      "a single response repeats the same block's certificate" in {
         implicit val context: ContextType = new ProgrammableUnitTestContext()
 
         val timeoutManager = mock[TimeoutManager[ProgrammableUnitTestEnv, Consensus.Message[
@@ -1311,22 +1061,20 @@ class StateTransferManagerTest
 
         val targetEpoch = EpochNumber(2)
         val latestCompletedEpochLocally = aBootstrapEpoch
-        stateTransferManager.startStateTransferForTesting(latestCompletedEpochLocally.info.number)(
-          fail(_)
-        )
+        stateTransferManager.startStateTransferForTesting(
+          latestCompletedEpochLocally.info.number
+        )(fail(_))
 
-        // Receive the same (single) block of the 2-block target epoch twice: counting messages (or certificates)
-        //  rather than distinct blocks would wrongly consider the epoch complete and suppress the request.
-        (1 to 2).foreach { _ =>
-          val response =
-            StateTransferMessage.BlockTransferResponse30
-              .create(
-                Some(aCommitCert(BlockMetadata.mk(targetEpoch, BlockNumber.First))),
-                from = otherId,
-              )
-              .fakeSign
-          postponeFutureResponse(stateTransferManager, response, latestCompletedEpochLocally)
-        }
+        // A single response carries the same (single) block of the 2-block target epoch twice: distinct block
+        //  numbers (not the number of certificates) must be counted to avoid suppressing the request.
+        val response =
+          StateTransferMessage.BlockTransferResponse31
+            .create(
+              Seq.fill(2)(aCommitCert(BlockMetadata.mk(targetEpoch, BlockNumber.First))),
+              from = otherId,
+            )
+            .fakeSign
+        postponeFutureResponse(stateTransferManager, response, latestCompletedEpochLocally)
 
         stateTransferManager.stateTransferNewEpoch(
           targetEpoch,
@@ -1340,100 +1088,54 @@ class StateTransferManagerTest
         verifySentRequestInsteadOfWaiting(timeoutManager, p2pNetworkOutRef, targetEpoch)
       }
 
-      "a single response repeats the same block's certificate " +
-        "for protocol versions >= 37" onlyRunWithOrGreaterThan ProtocolVersion.v37 in {
-          implicit val context: ContextType = new ProgrammableUnitTestContext()
+      "a single response mixes in certificates from other epochs" in {
+        implicit val context: ContextType = new ProgrammableUnitTestContext()
 
-          val timeoutManager = mock[TimeoutManager[ProgrammableUnitTestEnv, Consensus.Message[
-            ProgrammableUnitTestEnv
-          ], StateTransferTimeout, String]]
-          val p2pNetworkOutRef = spy(new P2pNetworkOutRefExpectingSendToRandomAuthenticated)
-          val stateTransferManager =
-            createStateTransferManager[ProgrammableUnitTestEnv](
-              p2pNetworkOutModuleRef = p2pNetworkOutRef,
-              maybeCustomTimeoutManager = Some(timeoutManager),
-              epochStateTransferHowManyFutureEpochsToDownloadInParallel =
-                NonNegativeLong.tryCreate(parallelEpochs.toLong),
+        val timeoutManager = mock[TimeoutManager[ProgrammableUnitTestEnv, Consensus.Message[
+          ProgrammableUnitTestEnv
+        ], StateTransferTimeout, String]]
+        val p2pNetworkOutRef = spy(new P2pNetworkOutRefExpectingSendToRandomAuthenticated)
+        val stateTransferManager =
+          createStateTransferManager[ProgrammableUnitTestEnv](
+            p2pNetworkOutModuleRef = p2pNetworkOutRef,
+            maybeCustomTimeoutManager = Some(timeoutManager),
+            epochStateTransferHowManyFutureEpochsToDownloadInParallel =
+              NonNegativeLong.tryCreate(parallelEpochs.toLong),
+          )
+
+        val targetEpoch = EpochNumber(2)
+        val latestCompletedEpochLocally = aBootstrapEpoch
+        stateTransferManager.startStateTransferForTesting(
+          latestCompletedEpochLocally.info.number
+        )(fail(_))
+
+        // A single (invalid) response carries the first block of the 2-block target epoch plus a certificate
+        //  from a future epoch. The mixed-epoch batch is still queued under the target epoch, but only the
+        //  target-epoch block must count: otherwise the foreign-epoch block would wrongly complete the epoch
+        //  and suppress the immediate request, forcing a timeout wait.
+        val response =
+          StateTransferMessage.BlockTransferResponse31
+            .create(
+              Seq(
+                aCommitCert(BlockMetadata.mk(targetEpoch, BlockNumber.First)),
+                aCommitCert(BlockMetadata.mk(EpochNumber(targetEpoch + 1), BlockNumber(1L))),
+              ),
+              from = otherId,
             )
+            .fakeSign
+        postponeFutureResponse(stateTransferManager, response, latestCompletedEpochLocally)
 
-          val targetEpoch = EpochNumber(2)
-          val latestCompletedEpochLocally = aBootstrapEpoch
-          stateTransferManager.startStateTransferForTesting(
-            latestCompletedEpochLocally.info.number
-          )(fail(_))
+        stateTransferManager.stateTransferNewEpoch(
+          targetEpoch,
+          MembershipForTesting(myId, Set(otherId), epochLength = EpochLength(2)),
+          ProgrammableUnitTestEnv.noSignatureCryptoProvider,
+          nodesThatTimedOut = Seq.empty,
+          targetEpochO = None,
+        )(abort = fail(_))
+        context.runPipedMessages().discard
 
-          // A single response carries the same (single) block of the 2-block target epoch twice: distinct block
-          //  numbers (not the number of certificates) must be counted to avoid suppressing the request.
-          val response =
-            StateTransferMessage.BlockTransferResponse31
-              .create(
-                Seq.fill(2)(aCommitCert(BlockMetadata.mk(targetEpoch, BlockNumber.First))),
-                from = otherId,
-              )
-              .fakeSign
-          postponeFutureResponse(stateTransferManager, response, latestCompletedEpochLocally)
-
-          stateTransferManager.stateTransferNewEpoch(
-            targetEpoch,
-            MembershipForTesting(myId, Set(otherId), epochLength = EpochLength(2)),
-            ProgrammableUnitTestEnv.noSignatureCryptoProvider,
-            nodesThatTimedOut = Seq.empty,
-            targetEpochO = None,
-          )(abort = fail(_))
-          context.runPipedMessages().discard
-
-          verifySentRequestInsteadOfWaiting(timeoutManager, p2pNetworkOutRef, targetEpoch)
-        }
-
-      "a single response mixes in certificates from other epochs " +
-        "for protocol versions >= 37" onlyRunWithOrGreaterThan ProtocolVersion.v37 in {
-          implicit val context: ContextType = new ProgrammableUnitTestContext()
-
-          val timeoutManager = mock[TimeoutManager[ProgrammableUnitTestEnv, Consensus.Message[
-            ProgrammableUnitTestEnv
-          ], StateTransferTimeout, String]]
-          val p2pNetworkOutRef = spy(new P2pNetworkOutRefExpectingSendToRandomAuthenticated)
-          val stateTransferManager =
-            createStateTransferManager[ProgrammableUnitTestEnv](
-              p2pNetworkOutModuleRef = p2pNetworkOutRef,
-              maybeCustomTimeoutManager = Some(timeoutManager),
-              epochStateTransferHowManyFutureEpochsToDownloadInParallel =
-                NonNegativeLong.tryCreate(parallelEpochs.toLong),
-            )
-
-          val targetEpoch = EpochNumber(2)
-          val latestCompletedEpochLocally = aBootstrapEpoch
-          stateTransferManager.startStateTransferForTesting(
-            latestCompletedEpochLocally.info.number
-          )(fail(_))
-
-          // A single (invalid) response carries the first block of the 2-block target epoch plus a certificate
-          //  from a future epoch. The mixed-epoch batch is still queued under the target epoch, but only the
-          //  target-epoch block must count: otherwise the foreign-epoch block would wrongly complete the epoch
-          //  and suppress the immediate request, forcing a timeout wait.
-          val response =
-            StateTransferMessage.BlockTransferResponse31
-              .create(
-                Seq(
-                  aCommitCert(BlockMetadata.mk(targetEpoch, BlockNumber.First)),
-                  aCommitCert(BlockMetadata.mk(EpochNumber(targetEpoch + 1), BlockNumber(1L))),
-                ),
-                from = otherId,
-              )
-              .fakeSign
-          postponeFutureResponse(stateTransferManager, response, latestCompletedEpochLocally)
-
-          stateTransferManager.stateTransferNewEpoch(
-            targetEpoch,
-            MembershipForTesting(myId, Set(otherId), epochLength = EpochLength(2)),
-            ProgrammableUnitTestEnv.noSignatureCryptoProvider,
-            nodesThatTimedOut = Seq.empty,
-            targetEpochO = None,
-          )(abort = fail(_))
-          context.runPipedMessages().discard
-
-          verifySentRequestInsteadOfWaiting(timeoutManager, p2pNetworkOutRef, targetEpoch)
-        }
+        verifySentRequestInsteadOfWaiting(timeoutManager, p2pNetworkOutRef, targetEpoch)
+      }
     }
   }
 

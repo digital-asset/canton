@@ -68,6 +68,5 @@
   "org.reactivestreams:reactive-streams-examples" : "1.0.4",
   "org.reactivestreams:reactive-streams-tck" : "1.0.4",
   "org.sangria-graphql:sangria-spray-json_2.13" : "1.0.2",
-  "org.scalaz:scalaz-scalacheck-binding_2.13" : "7.2.36-scalacheck-1.15",
   "org.slf4j:jul-to-slf4j" : "2.0.20"
 }

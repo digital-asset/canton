@@ -3,7 +3,6 @@
 
 package com.digitalasset.canton.integration.tests.sequencer
 
-import cats.syntax.parallel.*
 import com.daml.ledger.api.v2.event.{CreatedEvent, Event}
 import com.daml.ledger.api.v2.transaction.Transaction
 import com.daml.ledger.javaapi.data
@@ -53,6 +52,7 @@ import com.digitalasset.canton.topology.{PartyId, PhysicalSynchronizerId}
 import com.digitalasset.canton.tracing.TracingConfig
 import com.digitalasset.canton.tracing.TracingConfig.Propagation
 import com.digitalasset.canton.util.FutureInstances.*
+import com.digitalasset.canton.util.MonadUtil
 import org.scalatest.Assertion
 
 import scala.concurrent.Future
@@ -194,7 +194,7 @@ abstract class RehydrationIntegrationTest
 
     participant1.dars.upload(CantonExamplesPath)
 
-    val runF = (1 to iterations: Seq[Int]).parTraverse_ { i =>
+    val runF = MonadUtil.parTraverseUnbounded_(1 to iterations: Seq[Int]) { i =>
       Future {
         // in each iteration, we create and archive a cycle contract and we create another one so that we build up an ACS
         runCycleRobust(alice, participant1, participant1, s"RUN-CYCLE-#$i", s"run-cycle-$i")

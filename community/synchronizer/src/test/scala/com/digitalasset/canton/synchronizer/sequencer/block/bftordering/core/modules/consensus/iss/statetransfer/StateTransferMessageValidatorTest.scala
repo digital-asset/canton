@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.statetransfer
 
+import com.digitalasset.canton.ProtoDeserializationError
 import com.digitalasset.canton.protocol.BftOrdererLimitsView
 import com.digitalasset.canton.synchronizer.metrics.SequencerMetrics
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.BftSequencerBaseTest.FakeSigner
@@ -11,9 +12,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.mod
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.data.Bootstrap.BootstrapEpochNumber
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.statetransfer.StateTransferTestHelpers.{
   aBlockMetadata,
-  aCommit,
   aCommitCert,
-  aPrePrepare,
   myId,
   otherId,
 }
@@ -41,7 +40,6 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.Consensus.StateTransferMessage.{
   BlockTransferRequest,
   BlockTransferResponse,
-  BlockTransferResponse30,
   BlockTransferResponse31,
 }
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.ConsensusSegment.ConsensusMessage.{
@@ -53,15 +51,12 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.{
   failingCryptoProvider,
 }
 import com.digitalasset.canton.synchronizer.sequencing.sequencer.bftordering.v30
+import com.digitalasset.canton.version.v1.UntypedVersionedMessage
 import com.digitalasset.canton.version.{ProtocolVersion, ProtocolVersionValidation}
-import com.digitalasset.canton.{ProtoDeserializationError, ProtocolVersionChecksAnyWordSpec}
 import org.scalatest.wordspec.AnyWordSpec
 import org.slf4j.event.Level
 
-final class StateTransferMessageValidatorTest
-    extends AnyWordSpec
-    with BftSequencerBaseTest
-    with ProtocolVersionChecksAnyWordSpec {
+final class StateTransferMessageValidatorTest extends AnyWordSpec with BftSequencerBaseTest {
 
   import StateTransferMessageValidatorTest.*
 
@@ -123,22 +118,6 @@ final class StateTransferMessageValidatorTest
       ) shouldBe Right(())
     }
 
-    val legacy30 = BlockTransferResponse30
-      .create(Some(legacyCertificate), myId)(ProtocolVersion.v36)
-    val parsed30 = IssConsensusModule
-      .parseStateTransferMessage(
-        ProtocolVersionValidation.AlwaysValidation,
-        BftOrdererLimitsView.default,
-        myId,
-        legacy30.fakeSign.toProtoV30,
-      )
-      .value
-    parsed30.toProtoV30 shouldBe legacy30.fakeSign.toProtoV30
-    parsed30.message match {
-      case response: BlockTransferResponse30 => check(legacy30, response)
-      case other => fail(s"Expected v30 block transfer response, got $other")
-    }
-
     val legacy31 = BlockTransferResponse31
       .create(
         Seq(
@@ -182,89 +161,9 @@ final class StateTransferMessageValidatorTest
     }
   }
 
-  "validate a single-certificate block transfer response" onlyRunLessThan ProtocolVersion.v37 in {
-    Table(
-      (
-        "block transfer response",
-        "latest locally completed epoch",
-        "membership",
-        "expected result",
-      ),
-      // negative: unexpected epoch in pre-prepare
-      (
-        BlockTransferResponse30.create(
-          Some(
-            aCommitCert().copy(prePrepare =
-              aPrePrepare(BlockMetadata(BootstrapEpochNumber, BlockNumber.First))
-            )
-          ),
-          otherId,
-        ),
-        EpochNumber.First,
-        aMembershipWith2Nodes,
-        Left(
-          "received a block transfer response from 'other' containing pre-prepare(s) with unexpected epoch(s) List(-1), " +
-            "expected 1"
-        ),
-      ),
-      // negative: unexpected epoch in commits
-      (
-        BlockTransferResponse30.create(
-          Some(
-            aCommitCert(BlockMetadata(EpochNumber.First, BlockNumber.First))
-              .copy(prePrepare = aPrePrepare(BlockMetadata(EpochNumber(1L), BlockNumber.First)))
-          ),
-          otherId,
-        ),
-        EpochNumber.First,
-        aMembershipWith2Nodes,
-        Left(
-          "received a block transfer response from 'other' containing a commit certificate with the following issue: commit certificate for block 0 has the following errors: commits have epoch number 0 but it should be 1, expected at least 2 commits, but only got 1, commit from other has non-matching hash"
-        ),
-      ),
-      // negative: duplicate senders
-      (
-        BlockTransferResponse30.create(
-          Some(aCommitCert().copy(commits = Seq(aCommit(), aCommit()))),
-          otherId,
-        ),
-        BootstrapEpochNumber,
-        aMembershipWith2Nodes,
-        Left(
-          "received a block transfer response from 'other' containing a commit certificate with the following issue: commit certificate for block 0 has the following errors: there are more than one commits (2) from the same sender other, expected at least 2 commits, but only got 1, commit from other has non-matching hash"
-        ),
-      ),
-      // negative: no strong quorum
-      (
-        BlockTransferResponse30.create(
-          Some(aCommitCert().copy(commits = Seq(aCommit()))),
-          otherId,
-        ),
-        BootstrapEpochNumber,
-        aMembershipWith2Nodes,
-        Left(
-          "received a block transfer response from 'other' containing a commit certificate with the following issue: commit certificate for block 0 has the following errors: expected at least 2 commits, but only got 1, commit from other has non-matching hash"
-        ),
-      ),
-      // positive
-      (
-        BlockTransferResponse30.create(Some(aCommitCert()), otherId),
-        BootstrapEpochNumber,
-        aMembershipWithOnlyOtherNode,
-        Right(()),
-      ),
-    ).forEvery { (response, latestLocallyCompletedEpoch, membership, expectedResult) =>
-      validator.validateBlockTransferResponse(
-        response,
-        latestLocallyCompletedEpoch,
-        membership,
-      ) shouldBe expectedResult
-    }
-  }
-
-  // For protocol versions >= 37, a single response can carry multiple commit certificates (reusing the
+  // A single response can carry multiple commit certificates (reusing the
   //  retransmission response message). Make sure every certificate is validated, not just the first one.
-  "validate a multi-certificate block transfer response" onlyRunWithOrGreaterThan ProtocolVersion.v37 in {
+  "validate a multi-certificate block transfer response" in {
     Table(
       (
         "block transfer response",
@@ -326,46 +225,25 @@ final class StateTransferMessageValidatorTest
     }
   }
 
-  // Over the wire, requests and single-certificate responses are protobuf-compatible across the v30 and v31
-  //  state transfer messages, so selecting the decoder purely from the local protocol version would silently
-  //  mislabel a v30-tagged payload as v31 (or vice versa). The embedded wire version must therefore match the
-  //  one used at the runtime protocol version.
-  "accept only a protocol v31 state transfer message over the wire" onlyRunWithOrGreaterThan ProtocolVersion.v37 in {
-    val (wireTaggedV30, wireTaggedV31) = stateTransferRequestWireMessages()
+  // Requests are protobuf-compatible across the v30 and v31 state transfer messages, so the embedded wire version
+  //  must be checked: a v30-tagged payload must be rejected rather than parsed as v31.
+  "accept only a protocol v31 state transfer message over the wire" in {
+    val wireTaggedV31 =
+      BlockTransferRequest.create(EpochNumber.First, otherId).fakeSign.toProtoV30
+    val wireTaggedV30 = wireTaggedV31.copy(message =
+      UntypedVersionedMessage
+        .parseFrom(wireTaggedV31.message.toByteArray)
+        .copy(version = 30)
+        .toByteString
+    )
 
     parseStateTransferMessageFromWire(wireTaggedV31).value.message shouldBe a[
       BlockTransferRequest
     ]
     inside(parseStateTransferMessageFromWire(wireTaggedV30)) {
       case Left(ProtoDeserializationError.OtherError(error)) =>
-        error should include("expected representative protocol version")
+        error should include("Unable to find deserializer for version ProtoVersion(30)")
     }
-  }
-
-  "accept only a protocol v30 state transfer message over the wire" onlyRunLessThan ProtocolVersion.v37 in {
-    val (wireTaggedV30, wireTaggedV31) = stateTransferRequestWireMessages()
-
-    parseStateTransferMessageFromWire(wireTaggedV30).value.message shouldBe a[
-      BlockTransferRequest
-    ]
-    inside(parseStateTransferMessageFromWire(wireTaggedV31)) {
-      case Left(ProtoDeserializationError.OtherError(error)) =>
-        error should include("expected representative protocol version")
-    }
-  }
-
-  private def stateTransferRequestWireMessages(): (v30.SignedMessage, v30.SignedMessage) = {
-    val wireTaggedV30 =
-      BlockTransferRequest
-        .create(EpochNumber.First, otherId)(ProtocolVersion.v36)
-        .fakeSign
-        .toProtoV30
-    val wireTaggedV31 =
-      BlockTransferRequest
-        .create(EpochNumber.First, otherId)(ProtocolVersion.v37)
-        .fakeSign
-        .toProtoV30
-    (wireTaggedV30, wireTaggedV31)
   }
 
   private def parseStateTransferMessageFromWire(proto: v30.SignedMessage) =
@@ -403,7 +281,7 @@ final class StateTransferMessageValidatorTest
       previousBlacklistedNodes = Seq.empty,
     )
 
-    val response = BlockTransferResponse30.create(Some(commitCertificate), otherId)
+    val response = BlockTransferResponse31.create(Seq(commitCertificate), otherId)
     assertLogs(
       validator.validateUnverifiedStateTransferNetworkMessage(
         response.fakeSign,
@@ -420,13 +298,13 @@ final class StateTransferMessageValidatorTest
   }
 
   "block transfer response signature verification" when {
-    "it contains None" in {
+    "it contains no commit certificate" in {
       implicit val context
           : ProgrammableUnitTestContext[Consensus.Message[ProgrammableUnitTestEnv]] =
         new ProgrammableUnitTestContext
       val cryptoProvider = spy(ProgrammableUnitTestEnv.noSignatureCryptoProvider)
 
-      val response = BlockTransferResponse30.create(None, otherId)
+      val response = BlockTransferResponse31.create(Seq.empty, otherId)
       validator.verifyStateTransferMessage(
         response.fakeSign,
         aMembershipWith2Nodes,
@@ -445,7 +323,7 @@ final class StateTransferMessageValidatorTest
           : ProgrammableUnitTestContext[Consensus.Message[ProgrammableUnitTestEnv]] =
         new ProgrammableUnitTestContext
 
-      val response = BlockTransferResponse30.create(Some(aCommitCert(aBlockMetadata)), otherId)
+      val response = BlockTransferResponse31.create(Seq(aCommitCert(aBlockMetadata)), otherId)
       validator.verifyStateTransferMessage(
         response.fakeSign,
         aMembershipWith2Nodes,

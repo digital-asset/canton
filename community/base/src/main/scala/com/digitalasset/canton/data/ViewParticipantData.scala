@@ -101,11 +101,6 @@ final case class ViewParticipantData private (
     with HasProtocolVersionedWrapper[ViewParticipantData]
     with ProtocolVersionedMemoizedEvidence {
 
-  def supportsExternalCallResults: Boolean =
-    representativeProtocolVersion >= ViewParticipantData.protocolVersionRepresentativeFor(
-      ProtocolVersion.v36
-    )
-
   def validated(protocolVersion: ProtocolVersion): Either[String, this.type] =
     for {
       _ <- checkCreatedCoreDistinct
@@ -163,11 +158,6 @@ final case class ViewParticipantData private (
     if (externalCallResults.isEmpty) Right(())
     else
       for {
-        _ <- Either.cond(
-          supportsExternalCallResults,
-          (),
-          s"External call results are supported only from protocol version ${ProtocolVersion.v36} onwards",
-        )
         _ <- actionDescription match {
           case _: ExerciseActionDescription => Right(())
           case _ => Left("External call results require an exercise root action")

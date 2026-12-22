@@ -241,6 +241,17 @@ private[apiserver] final class InteractiveSubmissionServiceImpl private[services
             }
         } yield result
       }
+      _ <- trafficEnforcementBackendO.traverse(backend =>
+        backend.checkAccountSynchronizerPermissions(
+          prepareAccounting(backend, commands, commandExecutionResult),
+          commandExecutionResult.synchronizerRank.synchronizers,
+          TrafficEnforcementBackend.trafficControlEnabled(psid =>
+            commandExecutionResult.routingSynchronizerState
+              .getTopologySnapshotFor(psid)
+              .leftMap(_.cause)
+          ),
+        )
+      )
       hashTracer: HashTracer =
         if (config.enableVerboseHashing && verboseHashing)
           HashTracer.StringHashTracer(traceSubNodes = true)
@@ -280,11 +291,8 @@ private[apiserver] final class InteractiveSubmissionServiceImpl private[services
       _ <- trafficEnforcementBackendO.traverse(trafficEnforcementBackend =>
         trafficEnforcementBackend
           .checkEstimatedCost(
-            accounting = SubmissionAccounting.forSubmitter(
-              accountId = commands.accountId,
-              actAs = commandExecutionResult.commandInterpretationResult.submitterInfo.actAs.toSet,
-              adminParty = trafficEnforcementBackend.adminParty,
-            ),
+            accounting =
+              prepareAccounting(trafficEnforcementBackend, commands, commandExecutionResult),
             estimate = estimate,
             exercisesO = Some(
               SubmittedExercises(commandExecutionResult.commandInterpretationResult.transaction)
@@ -316,6 +324,17 @@ private[apiserver] final class InteractiveSubmissionServiceImpl private[services
 
     result.value.map(_.leftMap(_.asGrpcError).toTry).flatMap(FutureUnlessShutdown.fromTry)
   }
+
+  private def prepareAccounting(
+      backend: TrafficEnforcementBackend,
+      commands: ApiCommands,
+      commandExecutionResult: CommandExecutionResult,
+  ): SubmissionAccounting =
+    SubmissionAccounting.forSubmitter(
+      accountId = commands.accountId,
+      actAs = commandExecutionResult.commandInterpretationResult.submitterInfo.actAs.toSet,
+      adminParty = backend.adminParty,
+    )
 
   private def doCostEstimations(
       commandExecutionResult: CommandExecutionResult,

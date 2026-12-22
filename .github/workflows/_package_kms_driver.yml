@@ -98,3 +98,8 @@ jobs:
           name: kms-driver-release-jars-poms
           path: tmp-release
           retention-days: 7
+
+      - name: Job resource summary
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/utils/job_resource_summary

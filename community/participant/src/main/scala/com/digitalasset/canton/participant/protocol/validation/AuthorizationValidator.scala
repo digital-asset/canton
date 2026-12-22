@@ -3,7 +3,6 @@
 
 package com.digitalasset.canton.participant.protocol.validation
 
-import cats.syntax.parallel.*
 import com.digitalasset.canton.LfPartyId
 import com.digitalasset.canton.data.{FullTransactionViewTree, SubmitterMetadata, ViewPosition}
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
@@ -13,6 +12,7 @@ import com.digitalasset.canton.protocol.RequestId
 import com.digitalasset.canton.topology.ParticipantId
 import com.digitalasset.canton.topology.client.TopologySnapshot
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.canton.util.ShowUtil.*
 
 import scala.concurrent.ExecutionContext
@@ -35,8 +35,11 @@ class AuthorizationValidator(participantId: ParticipantId)(implicit
       rootViews: Seq[FullTransactionViewTree],
       snapshot: TopologySnapshot,
   )(implicit traceContext: TraceContext): FutureUnlessShutdown[Map[ViewPosition, String]] =
-    rootViews
-      .parTraverseFilter { rootView =>
+    // Unbounded: one check per root view, each of which may query the topology snapshot. The number of
+    // root views follows the transaction and is not capped here.
+    // TODO(#39268): query the topology snapshot once for all root views.
+    MonadUtil
+      .parTraverseFilterUnbounded(rootViews) { rootView =>
         val authorizers =
           rootView.viewParticipantData.rootAction.authorizers
 

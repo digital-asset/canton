@@ -279,9 +279,7 @@ final class SerializationDeserializationTest
         test(PendingLsuOperation, version)
         test(PendingOnboardingTransactions, version)
         test(OnboardingClearanceOperation, version)
-        if (version >= ProtocolVersion.v37) {
-          test(FreezingToOnboardingOperation, version)
-        }
+        test(FreezingToOnboardingOperation, version)
 
         test(AcknowledgeRequest, version)
         test(AggregationRule, version)
@@ -613,19 +611,11 @@ final class SerializationDeserializationTest
           ),
           getByteStringValue = getByteStringId,
         )
-        if (version < ProtocolVersion.v37) {
-          testContext(
-            bftmodules.Consensus.StateTransferMessage.BlockTransferResponse30,
-            consensusContext,
-            version,
-          )
-        } else {
-          testContext(
-            bftmodules.Consensus.StateTransferMessage.BlockTransferResponse31,
-            consensusContext,
-            version,
-          )
-        }
+        testContext(
+          bftmodules.Consensus.StateTransferMessage.BlockTransferResponse31,
+          consensusContext,
+          version,
+        )
 
         // Deserialization-only CantonBFT trait companions: every concrete subclass must
         // serialize via its own companion and deserialize via the trait companion.
@@ -712,10 +702,7 @@ final class SerializationDeserializationTest
           testRemoteProtocolMessage[RemoteOutputFetch.RemoteBatchDataFetched]
 
           testStateTransferNetworkMessage[StateTransferMessage.BlockTransferRequest]
-          if (version < ProtocolVersion.v37)
-            testStateTransferNetworkMessage[StateTransferMessage.BlockTransferResponse30]
-          else
-            testStateTransferNetworkMessage[StateTransferMessage.BlockTransferResponse31]
+          testStateTransferNetworkMessage[StateTransferMessage.BlockTransferResponse31]
         }
 
         // ------------------------------------------------------------------

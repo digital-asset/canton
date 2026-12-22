@@ -27,7 +27,7 @@ import io.circe.Json
   * @param kty
   *   The key type, for example "EC", "OKP" or "AKP"
   * @param alg
-  *   The signing algorithm, for example "ES256" or "EdDSA"
+  *   The signing algorithm, for example "ES256" or "Ed25519"
   * @param additionalAttributes
   *   Any additional attributes such as "crv" or "x"
   */
@@ -77,7 +77,7 @@ object Jwk {
 
     case object ES384 extends Alg { override val value = "ES384" }
 
-    case object EdDSA extends Alg { override val value = "EdDSA" }
+    case object Ed25519 extends Alg { override val value = "Ed25519" }
 
     case object ES256K extends Alg { override val value = "ES256K" }
 

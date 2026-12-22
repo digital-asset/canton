@@ -77,7 +77,7 @@ object Availability {
 
     override val versioningTable: VersioningTable = VersioningTable(
       SupportedVersions.ProtoData30 ->
-        VersionedProtoCodec(ProtocolVersion.v36)(v30.AvailabilityMessage)(
+        VersionedProtoCodec(ProtocolVersion.minimum)(v30.AvailabilityMessage)(
           supportedProtoVersionMemoizedPVV(_)(fromProtoAvailabilityMessage),
           serializationNotSupported(SupportedVersions.ProtoData30),
         )
@@ -111,7 +111,8 @@ object Availability {
   }
 
   final case class UnverifiedProtocolMessage(
-      underlyingMessage: SignedMessage[RemoteProtocolMessage]
+      underlyingMessage: SignedMessage[RemoteProtocolMessage],
+      sentBy: BftNodeId,
   ) extends Message[Nothing]
 
   sealed trait LocalProtocolMessage[+E] extends Message[E]
@@ -208,7 +209,7 @@ object Availability {
       override val versioningTable: VersioningTable =
         VersioningTable(
           SupportedVersions.ProtoData30 -> {
-            VersionedProtoCodec(ProtocolVersion.v36)(v30.AvailabilityMessage)(
+            VersionedProtoCodec(ProtocolVersion.minimum)(v30.AvailabilityMessage)(
               supportedProtoVersionMemoizedPVV(_)(fromProtoAvailabilityMessage),
               _.toProtoV30,
             )
@@ -299,7 +300,7 @@ object Availability {
 
       override val versioningTable: VersioningTable = VersioningTable(
         SupportedVersions.ProtoData30 ->
-          VersionedProtoCodec(ProtocolVersion.v36)(v30.AvailabilityMessage)(
+          VersionedProtoCodec(ProtocolVersion.minimum)(v30.AvailabilityMessage)(
             supportedProtoVersionMemoizedPVV(_)(RemoteBatchAcknowledged.fromAvailabilityMessage),
             _.toProtoV30,
           )
@@ -450,7 +451,7 @@ object Availability {
 
       override val versioningTable: VersioningTable = VersioningTable(
         SupportedVersions.ProtoData30 ->
-          VersionedProtoCodec(ProtocolVersion.v36)(v30.AvailabilityMessage)(
+          VersionedProtoCodec(ProtocolVersion.minimum)(v30.AvailabilityMessage)(
             supportedProtoVersionMemoized(_)(
               FetchRemoteBatchData.fromAvailabilityMessage
             ),
@@ -532,7 +533,7 @@ object Availability {
       override val versioningTable: VersioningTable =
         VersioningTable(
           SupportedVersions.ProtoData30 ->
-            VersionedProtoCodec(ProtocolVersion.v36)(v30.AvailabilityMessage)(
+            VersionedProtoCodec(ProtocolVersion.minimum)(v30.AvailabilityMessage)(
               supportedProtoVersionMemoizedPVV(_)(fromProtoAvailabilityMessage),
               _.toProtoV30,
             )

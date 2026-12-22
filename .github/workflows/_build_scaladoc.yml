@@ -41,3 +41,8 @@ jobs:
           name: scaladoc.tar.gz
           path: target/scaladoc.tar.gz
           retention-days: 7
+
+      - name: Job resource summary
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/utils/job_resource_summary

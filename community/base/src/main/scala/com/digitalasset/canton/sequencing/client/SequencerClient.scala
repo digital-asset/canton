@@ -9,7 +9,6 @@ import cats.implicits.catsSyntaxOptionId
 import cats.syntax.alternative.*
 import cats.syntax.either.*
 import cats.syntax.eq.*
-import cats.syntax.parallel.*
 import cats.syntax.traverse.*
 import com.daml.metrics.Timed
 import com.daml.metrics.api.MetricsContext
@@ -296,7 +295,10 @@ abstract class SequencerClientImpl(
   override def logout()(implicit
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, Status, Unit] =
-    connectionPool.getAllConnections.parTraverse_(_.logout())
+    // Unbounded parallelism is deliberate: one logout per pool connection, and the pool size is
+    // set by the configured sequencer connections.
+    MonadUtil.parTraverseUnbounded_(connectionPool.getAllConnections)(_.logout())
+
   protected val sequencersTransportState: SequencersTransportState =
     new SequencersTransportState(sequencerTransports)
 
@@ -2177,10 +2179,11 @@ class SequencerClientImplPekko[E: Pretty](
             WithPromise(Traced(batch)(batchTraceContext))()
           }
           .toSeq
-        // Zip together all the completions of the replayed events
-        val replayCompletion = batchedReplayedEvents.parTraverse_ { withPromise =>
-          withPromise.promise.future
-        }
+        // Zip together all the completions of the replayed events.
+        // Unbounded parallelism is deliberate: this only waits on promises that are completed
+        // elsewhere. It starts no work, so there is nothing to limit.
+        val replayCompletion =
+          MonadUtil.parTraverseUnbounded_(batchedReplayedEvents)(_.promise.future)
         replayCompleted.completeWithUS(FutureUnlessShutdown.outcomeF(replayCompletion)).discard
 
         val replayedEventsSource =

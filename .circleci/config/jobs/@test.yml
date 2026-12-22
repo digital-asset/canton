@@ -480,7 +480,7 @@ generate_transaction_snapshot:
     - run:
         command: |
           export DAR_DIR=$SNAPSHOT_DIR/dars
-          .ci/nix-exec ./scripts/ci/sbt-ci-wrapper.sh dumpClassPath "daml-lf-snapshot/testOnly com.digitalasset.canton.integration.tests.snapshot.GenerateSnapshots" checkErrors
+          .ci/nix-exec ./scripts/ci/sbt-ci-wrapper.sh dumpClassPath "daml-lf-integration-tests/testOnly com.digitalasset.canton.integration.tests.snapshot.GenerateSnapshots" checkErrors
         environment:
           EXECUTOR_NUM_CPUS: 1
           STANDALONE: "True"
@@ -530,7 +530,7 @@ benchmark_transaction_snapshot:
     - run:
         command: |
           export STANDALONE=True
-          .ci/nix-exec ./scripts/ci/sbt-ci-wrapper.sh dumpClassPath "daml-lf-snapshot/testOnly com.digitalasset.daml.lf.testing.snapshot.ExtractSnapshotChoices"
+          .ci/nix-exec ./scripts/ci/sbt-ci-wrapper.sh dumpClassPath "daml-lf-integration-tests/testOnly com.digitalasset.daml.lf.testing.snapshot.ExtractSnapshotChoices"
         environment:
           FAIL_ON_ERROR_IN_OUTPUT: false
           EXECUTOR_NUM_CPUS: 1
@@ -543,7 +543,7 @@ benchmark_transaction_snapshot:
           echo "export BENCHMARKING_RESULT_FILE=$SNAPSHOT_DIR/results/$CIRCLE_SHA1/$CIRCLE_BUILD_NUM/benchmarking-results.json" >> $BASH_ENV
           CHOICE_NAMES=$(paste -sd, ${SNAPSHOT_FILE}.choices)
           source "$BASH_ENV"
-          .ci/nix-exec ./scripts/ci/sbt-ci-wrapper.sh dumpClassPath "daml-lf-snapshot/Jmh/run ReplayBenchmark -p entriesFile=$SNAPSHOT_FILE -p choiceName=$CHOICE_NAMES -p darDir=$SNAPSHOT_DIR/dars -rff $BENCHMARKING_RESULT_FILE -rf json"
+          .ci/nix-exec ./scripts/ci/sbt-ci-wrapper.sh dumpClassPath "daml-lf-integration-tests/Jmh/run ReplayBenchmark -p entriesFile=$SNAPSHOT_FILE -p choiceName=$CHOICE_NAMES -p darDir=$SNAPSHOT_DIR/dars -rff $BENCHMARKING_RESULT_FILE -rf json"
         environment:
           EXECUTOR_NUM_CPUS: 1
           TIMEOUT: 1h

@@ -4,7 +4,7 @@
 package com.digitalasset.canton.participant.admin
 
 import cats.data.EitherT
-import cats.implicits.{catsSyntaxParallelTraverse1, toBifunctorOps, toTraverseOps}
+import cats.implicits.{toBifunctorOps, toTraverseOps}
 import cats.syntax.eq.*
 import com.digitalasset.base.error.RpcError
 import com.digitalasset.canton.config.CantonRequireTypes.String255
@@ -26,6 +26,7 @@ import com.digitalasset.canton.store.packagemeta.PackageMetadata
 import com.digitalasset.canton.time.Clock
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.EqInstances.eqLfPackageId
+import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.canton.util.Thereafter.syntax.ThereafterOps
 import com.digitalasset.canton.{LedgerSubmissionId, LfPackageId}
 import com.digitalasset.daml.lf.archive.{DamlLf, DarParser, Decode, Dar as LfDar}
@@ -61,7 +62,9 @@ class PackageUploader(
         dar <- catchUpstreamErrors(DarParser.readArchive(darName, stream))
           .thereafter(_ => stream.close())
         mainPackage <- catchUpstreamErrors(Decode.decodeArchive(dar.main))
-        dependencies <- dar.dependencies.parTraverse(archive =>
+        // Unbounded: `decodeArchive` runs eagerly here, so this only combines results that are
+        // already computed and starts no concurrent work.
+        dependencies <- MonadUtil.parTraverseUnbounded(dar.dependencies)(archive =>
           catchUpstreamErrors(Decode.decodeArchive(archive))
         )
         lfDar = LfDar(mainPackage, dependencies)
@@ -107,7 +110,9 @@ class PackageUploader(
               .Reject(foundMainPackageId, expected),
           )
         )
-        dependencies <- dar.dependencies.parTraverse(archive =>
+        // Unbounded: `decodeArchive` runs eagerly here, so this only combines results that are
+        // already computed and starts no concurrent work.
+        dependencies <- MonadUtil.parTraverseUnbounded(dar.dependencies)(archive =>
           catchUpstreamErrors(Decode.decodeArchive(archive)).map(archive -> _)
         )
         _ <- uploadDar(darPayload, mainPackage, dependencies, lengthValidatedDescO, submissionId)

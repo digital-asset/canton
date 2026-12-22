@@ -198,13 +198,13 @@ The ``daml-lf/lfpackage`` library for the Daml-LF language includes:
   library would convert non-dependent functions and foralls into
   dependent functions).
 
-``lfpackage`` is built upon the ``daml-lf/archive`` library, which
+``lfpackage`` is built upon the ``daml-lf/core`` library, which
 includes:
 
 - The language ``.proto`` files, with a top-level sum type to identify
   the major revision.
 
-The ``daml-lf/validation`` library includes:
+The ``daml-lf/core`` library (validation layer) includes:
 
 - Enforcement of the language specifications' rules, not just the proto
   structure, against ``lfpackage``'s AST

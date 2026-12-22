@@ -7,7 +7,6 @@ import cats.data.EitherT
 import cats.instances.order.*
 import cats.syntax.eq.*
 import cats.syntax.foldable.*
-import cats.syntax.parallel.*
 import com.digitalasset.canton.crypto.store.{CryptoPrivateStore, CryptoPrivateStoreError}
 import com.digitalasset.canton.crypto.{CryptoPureApi, Fingerprint}
 import com.digitalasset.canton.data.CantonTimestamp
@@ -24,6 +23,7 @@ import com.digitalasset.canton.topology.transaction.TopologyTransaction.GenericT
 import com.digitalasset.canton.topology.transaction.{NamespaceDelegation, TopologyMapping}
 import com.digitalasset.canton.topology.{Namespace, TopologyManagerError}
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.MonadUtil
 import com.google.common.annotations.VisibleForTesting
 
 import scala.concurrent.ExecutionContext
@@ -116,10 +116,9 @@ class TopologyManagerSigningKeyDetection[+PureCrypto <: CryptoPureApi](
       candidates.map { case (fingerprint, _) => fingerprint }
     }.distinct
 
-    // TODO(#33650) - replace with unboundedFilterA; safe because the number of distinct candidate keys per namespace
-    //  should be small, certainly not a very large number
-    uniqueCandidates
-      .parFilterA { fingerprint =>
+    // Unbounded parallelism is deliberate: one existence check per distinct candidate key.
+    MonadUtil
+      .parFilterAUnbounded(uniqueCandidates) { fingerprint =>
         cryptoPrivateStore.existsSigningKey(fingerprint)
       }
       .map { usableKeysSeq =>
@@ -192,10 +191,11 @@ class TopologyManagerSigningKeyDetection[+PureCrypto <: CryptoPureApi](
         ).referenced
       )
 
-      knownNsKeys = referencedAuth.namespaces.toSeq
-        // TODO(#33650) – replace with unboundedFlatTraverse; safe because the number of required namespaces
-        //  for a single topology transaction is bounded to a low number by protocol definitions (requiredAuth).
-        .parFlatTraverse(namespace =>
+      // Unbounded: one lookup per namespace required by the transaction. Each lookup runs its own
+      // unbounded check over its candidate keys, so these traversals are nested.
+      // TODO(#39268): check the candidate keys of all namespaces with a single lookup.
+      knownNsKeys = MonadUtil
+        .parFlatTraverseUnbounded(referencedAuth.namespaces.toSeq)(namespace =>
           filterKnownKeysForNamespace(namespace, toSign.mapping, returnAllValidKeys)
             .map { keys =>
               if (keys.nonEmpty) logger.debug(s"Keys for $namespace: $keys")
@@ -203,9 +203,10 @@ class TopologyManagerSigningKeyDetection[+PureCrypto <: CryptoPureApi](
             }
         )
 
-      knownExtraKeys = referencedAuth.extraKeys.toSeq
-        // TODO(#33650) – replace with unboundedFilterA; safe because the number of extra keys should not be large
-        .parFilterA { key =>
+      // Unbounded parallelism is deliberate: one existence check per extra key required by the
+      // transaction.
+      knownExtraKeys = MonadUtil
+        .parFilterAUnbounded(referencedAuth.extraKeys.toSeq) { key =>
           cryptoPrivateStore.existsSigningKey(key)
         }
         .map { keys =>

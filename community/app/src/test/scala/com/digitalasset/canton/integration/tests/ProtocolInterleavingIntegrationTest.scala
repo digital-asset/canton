@@ -3,7 +3,6 @@
 
 package com.digitalasset.canton.integration.tests
 
-import cats.syntax.parallel.*
 import com.daml.ledger.javaapi.data.codegen.ContractId
 import com.digitalasset.base.error.ErrorResource
 import com.digitalasset.base.error.utils.DecodedCantonError
@@ -29,6 +28,7 @@ import com.digitalasset.canton.synchronizer.sequencer.ProgrammableSequencerPolic
 import com.digitalasset.canton.synchronizer.sequencer.{HasProgrammableSequencer, SendDecision}
 import com.digitalasset.canton.topology.*
 import com.digitalasset.canton.util.FutureInstances.*
+import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.daml.lf.data.ImmArray
 import io.grpc.Status
 import org.scalactic.source.Position
@@ -386,9 +386,13 @@ trait ProtocolInterleavingIntegrationTest
       }
 
       val aliceSubmissions =
-        aliceBatches.parTraverse_(batch => archiveBatch("Alice", alice, participantAlice, batch))
+        MonadUtil.parTraverseUnbounded_(aliceBatches)(batch =>
+          archiveBatch("Alice", alice, participantAlice, batch)
+        )
       val bobSubmissions =
-        bobBatches.parTraverse_(batch => archiveBatch("Bob", bob, participantBob, batch))
+        MonadUtil.parTraverseUnbounded_(bobBatches)(batch =>
+          archiveBatch("Bob", bob, participantBob, batch)
+        )
 
       val patience = defaultPatience.copy(timeout = defaultPatience.timeout.scaledBy(10))
       aliceSubmissions.futureValue(patience, Position.here)

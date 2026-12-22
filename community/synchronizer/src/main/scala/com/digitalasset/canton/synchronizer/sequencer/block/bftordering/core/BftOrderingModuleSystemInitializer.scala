@@ -286,6 +286,7 @@ private[bftordering] class BftOrderingModuleSystemInitializer[
             timeouts,
             // In standalone mode don't check tag, as they are used for request IDs
             checkTags = config.standalone.isEmpty,
+            rateLimiterNanoTime = rateLimiterNanoTime,
           )()
         },
         consensus = (p2pNetworkOutRef, availabilityRef, outputRef) => {

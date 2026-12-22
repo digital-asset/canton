@@ -3,7 +3,6 @@
 
 package com.digitalasset.canton.participant.protocol.submission
 
-import cats.implicits.catsSyntaxParallelTraverse1
 import cats.syntax.traverse.*
 import com.digitalasset.canton.LfPartyId
 import com.digitalasset.canton.data.CantonTimestamp
@@ -16,6 +15,7 @@ import com.digitalasset.canton.participant.protocol.submission.routing.Admissibl
 import com.digitalasset.canton.participant.sync.SyncServiceInjectionError
 import com.digitalasset.canton.topology.{ParticipantId, PhysicalSynchronizerId, SynchronizerId}
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.canton.util.ShowUtil.*
 import com.digitalasset.daml.lf.data.Ref.PackageId
 
@@ -123,14 +123,16 @@ final class PartyVettingMapComputation(
       //   Note: a package is vetting-valid if there exists a VettedPackage reference in the VettedPackages topology transaction
       //         for which valid_from < vettingValidityTimestamp <= valid_until OR if the bounds are not defined
       perParticipantVettingState: Map[PhysicalSynchronizerId, Map[ParticipantId, Set[PackageId]]] <-
-        partyHostingOnAdmissibleSyncs.toSeq
-          .parTraverse { case (sync, partyParticipants) =>
-            computePerParticipantVettingState(
-              synchronizerState = synchronizerState,
-              sync = sync,
-              involvedParticipants = partyParticipants.view.values.flatten.toSet,
-              vettingValidityTimestamp = vettingValidityTimestamp,
-            )
+        // Unbounded: one computation per admissible synchronizer, and a participant is connected to few.
+        MonadUtil
+          .parTraverseUnbounded(partyHostingOnAdmissibleSyncs.toSeq) {
+            case (sync, partyParticipants) =>
+              computePerParticipantVettingState(
+                synchronizerState = synchronizerState,
+                sync = sync,
+                involvedParticipants = partyParticipants.view.values.flatten.toSet,
+                vettingValidityTimestamp = vettingValidityTimestamp,
+              )
           }
           .map(_.toMap)
       perPartyVettingState = computePerPartyVettingState(

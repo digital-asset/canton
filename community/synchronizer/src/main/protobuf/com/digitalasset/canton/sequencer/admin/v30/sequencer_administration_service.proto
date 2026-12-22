@@ -189,9 +189,6 @@ message SnapshotRequest {
 }
 
 message SnapshotResponse {
-  message Success {
-    SequencerSnapshot state = 1;
-  }
   message Failure {
     string reason = 1;
   }
@@ -199,9 +196,9 @@ message SnapshotResponse {
     // Contains a versioned SequencerSnapshot of version v1 or higher
     bytes snapshot = 1;
   }
+  reserved 1;
+
   oneof value {
-    // Used for sequencers running protocol versions up to v5
-    Success success = 1;
     Failure failure = 2;
     // Used for sequencers running protocol version CNTestNet or higher.
     VersionedSuccess versioned_success = 3;
@@ -220,15 +217,6 @@ message OnboardingStateV2Request {
 message OnboardingStateV2Response {
   // versioned OnboardingStateForSequencerV2
   bytes onboarding_state_for_sequencer = 1;
-}
-
-message OnboardingStateForSequencerV2 {
-  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.StableProtoVersion";
-
-  // versioned com.digitalasset.canton.topology.admin.v30.TopologyTransactions.Item
-  optional bytes topology_transaction = 1;
-  optional bytes static_synchronizer_parameters = 2;
-  SequencerSnapshot sequencer_snapshot = 3;
 }
 
 message PruningStatusRequest {}

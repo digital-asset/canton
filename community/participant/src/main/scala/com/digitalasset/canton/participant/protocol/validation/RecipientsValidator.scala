@@ -5,7 +5,6 @@ package com.digitalasset.canton.participant.protocol.validation
 
 import cats.data.OptionT
 import cats.syntax.functorFilter.*
-import cats.syntax.parallel.*
 import com.digitalasset.canton.LfPartyId
 import com.digitalasset.canton.data.ViewPosition.MerklePathElement
 import com.digitalasset.canton.data.{ViewPosition, ViewTree}
@@ -324,17 +323,22 @@ class RecipientsValidator[I](
       snapshot: PartyTopologySnapshotClient,
   )(implicit
       traceContext: TraceContext
-  ): FutureUnlessShutdown[Map[List[MerklePathElement], Map[LfPartyId, Set[ParticipantId]]]] =
-    inputs
-      .parTraverse { input =>
-        val view = viewOfInput(input)
-        snapshot
-          .activeParticipantsOfParties(view.informees.toList)
-          .map(view.viewPosition.position -> _)
+  ): FutureUnlessShutdown[Map[List[MerklePathElement], Map[LfPartyId, Set[ParticipantId]]]] = {
+    val views = inputs.map(viewOfInput)
+    // One lookup for the informees of all views, instead of one lookup per view.
+    snapshot
+      .activeParticipantsOfParties(views.flatMap(_.informees).distinct)
+      .map { participantsOfParties =>
+        views.map { view =>
+          view.viewPosition.position -> view.informees.flatMap { party =>
+            participantsOfParties.get(party).map(party -> _)
+          }.toMap
+        }
+          // It is ok to remove duplicates, as the informees of a view depend only on view.viewPosition.
+          // Here, we make use of the assumption that all views have the same root hash.
+          .toMap
       }
-      // It is ok to remove duplicates, as the informees of a view depend only on view.viewPosition.
-      // Here, we make use of the assumption that all views have the same root hash.
-      .map(_.toMap)
+  }
 
   /** Yields the positions of those views that have an informee without an active participant.
     */

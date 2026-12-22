@@ -56,8 +56,8 @@ import com.digitalasset.canton.topology.{
   UnknownPhysicalSynchronizerId,
 }
 import com.digitalasset.canton.tracing.{TraceContext, TraceContextGrpc}
-import com.digitalasset.canton.util.EitherTUtil
 import com.digitalasset.canton.util.ShowUtil.*
+import com.digitalasset.canton.util.{EitherTUtil, MonadUtil}
 import com.digitalasset.canton.version.ProtocolVersionValidation
 import com.digitalasset.canton.{ProtoDeserializationError, SynchronizerAlias}
 import com.digitalasset.nonempty.NonEmpty
@@ -456,7 +456,6 @@ class GrpcSynchronizerConnectivityService(
       request: v30.ReconnectSynchronizersRequest
   ): Future[v30.ReconnectSynchronizersResponse] = {
     implicit val traceContext: TraceContext = TraceContextGrpc.fromGrpcContext
-    import cats.syntax.parallel.*
     val v30.ReconnectSynchronizersRequest(ignoreFailures) = request
     val ret = for {
       aliases <- sync.reconnectSynchronizers(
@@ -464,7 +463,9 @@ class GrpcSynchronizerConnectivityService(
         mustBeActive = true,
         isTriggeredManually = true,
       )
-      _ <- aliases.parTraverse(waitUntilActive)
+      // Unbounded: one wait per reconnected synchronizer. Each wait can take up to
+      // `timeouts.network`, so waiting one after another would add up the timeouts.
+      _ <- MonadUtil.parTraverseUnbounded(aliases)(waitUntilActive)
     } yield v30.ReconnectSynchronizersResponse()
     _mapErrNewEUS(ret)
   }

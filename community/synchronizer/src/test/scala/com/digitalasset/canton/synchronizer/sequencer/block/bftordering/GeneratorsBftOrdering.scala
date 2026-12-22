@@ -462,16 +462,6 @@ final class GeneratorsBftOrdering(
     )(protocolVersion)
   )
 
-  implicit val stateTransferMessageBlockTransferResponse30Arb
-      : Arbitrary[modules.Consensus.StateTransferMessage.BlockTransferResponse30] = Arbitrary(
-    for {
-      commitCertificate <- Gen.option(Arbitrary.arbitrary[CommitCertificate])
-    } yield modules.Consensus.StateTransferMessage.BlockTransferResponse30.create(
-      commitCertificate,
-      actualSender,
-    )(protocolVersion)
-  )
-
   implicit val stateTransferMessageBlockTransferResponse31Arb
       : Arbitrary[modules.Consensus.StateTransferMessage.BlockTransferResponse31] = Arbitrary(
     for {

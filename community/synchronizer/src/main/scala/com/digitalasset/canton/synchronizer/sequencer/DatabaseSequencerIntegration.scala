@@ -5,8 +5,8 @@ package com.digitalasset.canton.synchronizer.sequencer
 
 import cats.data.EitherT
 import cats.syntax.eq.*
-import cats.syntax.parallel.*
 import com.daml.nameof.NameOf.functionFullName
+import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
@@ -58,6 +58,9 @@ trait DatabaseSequencerIntegration extends SequencerIntegration with Spanning {
   this: DatabaseSequencer =>
   implicit val tracer: Tracer
 
+  /** Upper bound on the number of concurrent database writes for the acknowledgements of a chunk */
+  protected def batchingParallelism: PositiveInt
+
   private val retryConditionIfOverloaded: retry.Success[Either[SequencerDeliverError, Unit]] =
     new retry.Success({
       // We only retry overloaded as other possible error here:
@@ -80,10 +83,14 @@ trait DatabaseSequencerIntegration extends SequencerIntegration with Spanning {
       executionContext: ExecutionContext,
       traceContext: TraceContext,
   ): FutureUnlessShutdown[Unit] =
-    synchronizeWithClosing(functionFullName)(acknowledgements.toSeq.parTraverse_ {
-      case (member, timestamp) =>
-        this.writeAcknowledgementInternal(member, timestamp)
-    })
+    // Bounded by the batching parallelism: each acknowledgement is a database write, and the
+    // number of members that acknowledge in a chunk is not capped here. The writes are independent.
+    synchronizeWithClosing(functionFullName)(
+      MonadUtil.parTraverseWithLimit_(batchingParallelism)(acknowledgements.toSeq) {
+        case (member, timestamp) =>
+          this.writeAcknowledgementInternal(member, timestamp)
+      }
+    )
 
   override def blockSequencerWrites(
       orderedOutcomes: Seq[SubmissionOutcome]

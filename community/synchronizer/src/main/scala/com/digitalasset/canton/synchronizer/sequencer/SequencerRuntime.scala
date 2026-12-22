@@ -7,7 +7,6 @@ import cats.data.EitherT
 import cats.kernel.Semigroup
 import cats.syntax.eq.*
 import cats.syntax.functorFilter.*
-import cats.syntax.parallel.*
 import cats.syntax.traverse.*
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
@@ -78,7 +77,7 @@ import com.digitalasset.canton.topology.transaction.{
   SynchronizerTrustCertificate,
 }
 import com.digitalasset.canton.tracing.TraceContext
-import com.digitalasset.canton.util.{ErrorUtil, FutureUtil}
+import com.digitalasset.canton.util.{ErrorUtil, FutureUtil, MonadUtil}
 import com.digitalasset.canton.{SequencerCounter, config}
 import com.google.common.annotations.VisibleForTesting
 import io.grpc.{ServerInterceptors, ServerServiceDefinition}
@@ -172,8 +171,13 @@ class SequencerRuntime(
 
     def registerInitialMembers: EitherT[FutureUnlessShutdown, String, Unit] = {
       logger.debug(s"Registering initial sequencer members: $staticMembersToRegister")
-      staticMembersToRegister
-        .parTraverse_ { member =>
+      // Bounded by the batching parallelism: each member is registered with a database write, and
+      // the number of members on the synchronizer is not capped here. The registrations are
+      // independent and idempotent.
+      MonadUtil
+        .parTraverseWithLimit_(localNodeParameters.batchingConfig.parallelism)(
+          staticMembersToRegister
+        ) { member =>
           for {
             firstKnownAtO <- EitherT.right(
               topologyClient.headSnapshot.memberFirstKnownAt(member)
@@ -366,10 +370,14 @@ class SequencerRuntime(
         case _ => Seq.empty
       }
 
-      possibleNewMembers
-        .parTraverse_ { member =>
-          logger.info(s"Topology change has triggered sequencer registration of member $member")
-          sequencer.registerMemberInternal(member, effectiveTimestamp.value)
+      // Bounded by the batching parallelism: each member is registered with a database write, and
+      // the number of members in one topology change is not capped here. The registrations are
+      // independent and idempotent.
+      MonadUtil
+        .parTraverseWithLimit_(localNodeParameters.batchingConfig.parallelism)(possibleNewMembers) {
+          member =>
+            logger.info(s"Topology change has triggered sequencer registration of member $member")
+            sequencer.registerMemberInternal(member, effectiveTimestamp.value)
         }
         .valueOr(e =>
           ErrorUtil.internalError(new RuntimeException(s"Failed to register member: $e"))

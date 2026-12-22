@@ -39,12 +39,15 @@ import com.digitalasset.canton.participant.ledger.api.client.JavaDecodeUtil
 import com.digitalasset.canton.participant.protocol.TransactionProcessor.SubmissionErrors
 import com.digitalasset.canton.platform.apiserver.services.command.TrafficEnforcementBackend
 import com.digitalasset.canton.platform.config.{
+  AccountSynchronizerRule,
   TrafficAccountingConfig,
   TrafficEnforcementServerConfig,
 }
 import com.digitalasset.canton.protocol.LfContractId
 import com.digitalasset.canton.synchronizer.sequencer.{HasProgrammableSequencer, SendDecision}
+import com.digitalasset.canton.tea.AccountId
 import com.digitalasset.canton.tea.TrafficEnforcementErrors.{
+  AccountSynchronizerPermissionDenied,
   CorrelationConflict,
   InsufficientBalance,
   MultiPartySubmissionRejected,
@@ -65,7 +68,7 @@ import com.digitalasset.canton.tea.v1.{
   UpdateAccountResponse,
 }
 import com.digitalasset.canton.topology.transaction.ParticipantPermission
-import com.digitalasset.canton.topology.{ExternalParty, PartyId}
+import com.digitalasset.canton.topology.{ExternalParty, PartyId, SynchronizerId}
 import com.digitalasset.canton.util.ShowUtil.*
 import com.digitalasset.canton.version.ProtocolVersion
 import io.circe.parser.decode
@@ -192,13 +195,42 @@ trait ParticipantTrafficEnforcementTest
     eventually() {
       correlationsFromDb(participant, changeIdHash(commandId, actAs)) shouldBe empty
     }
+
+  /** Can only submit where traffic control is off in suites that add [[blockAccount]]. */
+  protected val blockedAccount = "acme/blocked"
+
+  protected final def blockAccount: ConfigTransform =
+    ConfigTransforms.updateParticipantConfig("participant1")(
+      _.focus(_.trafficAccounting.accountSynchronizerPermissions).replace(
+        Map(
+          AccountId.tryCreate(blockedAccount) ->
+            AccountSynchronizerRule(AccountSynchronizerRule.Allowlist, Set.empty)
+        )
+      )
+    )
+
+  protected def assertSynchronizerPermissionDenied(
+      submit: => Any,
+      blocked: SynchronizerId*
+  ): Assertion =
+    assertThrowsAndLogsCommandFailures(
+      submit,
+      entry =>
+        forAtLeast(1, blocked)(id =>
+          entry.shouldBeCommandFailure(
+            AccountSynchronizerPermissionDenied,
+            s"Account '$blockedAccount' may not submit to synchronizer ${id.toProtoPrimitive}",
+          )
+        ),
+    )
 }
 
 final class ParticipantTrafficEnforcementDisabledTest extends ParticipantTrafficEnforcementTest {
   override protected def extraTrafficEnforcementConfigTransforms: Seq[ConfigTransform] = Seq(
     ConfigTransforms.updateParticipantConfig("participant1")(
       _.focus(_.trafficAccounting.enabled).replace(false)
-    )
+    ),
+    blockAccount,
   )
 
   "Participant" when {
@@ -232,7 +264,7 @@ final class ParticipantTrafficEnforcementDisabledTest extends ParticipantTraffic
       // Pass some time to allow traffic re-fill the submission below
       environment.simClock.value.advance(Duration.ofSeconds(5L))
 
-      // Prepare and execute should work seamlessly
+      // Prepare and execute work seamlessly. With accounting off, the account rule doesn't apply.
       val prepared = participant1.ledger_api.interactive_submission.prepare(
         actAs = Seq(aliceE),
         commands = Seq(createCycleCommand(aliceE.partyId, "traffic")),
@@ -244,6 +276,7 @@ final class ParticipantTrafficEnforcementDisabledTest extends ParticipantTraffic
         Map(aliceE.partyId -> global_secret.sign(prepared.preparedTransactionHash, aliceE)),
         UUID.randomUUID().toString,
         prepared.hashingSchemeVersion,
+        accountId = blockedAccount,
       )
     }
   }
@@ -256,7 +289,8 @@ final class ParticipantTrafficEnforcementEnabledTest extends ParticipantTrafficE
   override protected def extraTrafficEnforcementConfigTransforms: Seq[ConfigTransform] = Seq(
     ConfigTransforms.updateParticipantConfig("participant1")(
       _.focus(_.features.deprecated.enableDeprecatedEndpoints37).replace(true)
-    )
+    ),
+    blockAccount,
   )
 
   "Participant" when {
@@ -662,13 +696,14 @@ final class ParticipantTrafficEnforcementEnabledTest extends ParticipantTrafficE
         val executeBalance = balance(participant1, executeAccount)
         val commandId = UUID.randomUUID().toString
 
-        def prepare() = participant1.ledger_api.interactive_submission.prepare(
-          actAs = Seq(aliceE),
-          commands = Seq(createCycleCommand(aliceE.partyId, "traffic")),
-          commandId = commandId,
-          hashingSchemeVersion = testedApiHashingSchemeVersion,
-          accountId = prepareAccount,
-        )
+        def prepare(accountId: String = prepareAccount) =
+          participant1.ledger_api.interactive_submission.prepare(
+            actAs = Seq(aliceE),
+            commands = Seq(createCycleCommand(aliceE.partyId, "traffic")),
+            commandId = commandId,
+            hashingSchemeVersion = testedApiHashingSchemeVersion,
+            accountId = accountId,
+          )
 
         // Preparation checks only the prepare account, not Alice's.
         assertThrowsAndLogsCommandFailures(
@@ -688,10 +723,25 @@ final class ParticipantTrafficEnforcementEnabledTest extends ParticipantTrafficE
           changeIdHash(commandId, Set(aliceE.partyId)),
         ) shouldBe empty
 
+        assertSynchronizerPermissionDenied(prepare(blockedAccount), daId.logical)
+        // Execution checks its own account, even if preparation used an allowed one.
+        val signatures =
+          Map(aliceE.partyId -> global_secret.sign(prepared.preparedTransactionHash, aliceE))
+        assertSynchronizerPermissionDenied(
+          participant1.ledger_api.interactive_submission.execute(
+            prepared.getPreparedTransaction,
+            signatures,
+            UUID.randomUUID().toString,
+            prepared.hashingSchemeVersion,
+            accountId = blockedAccount,
+          ),
+          daId.logical,
+        )
+
         val transaction = participant1.ledger_api.interactive_submission
           .execute_and_wait_for_transaction(
             prepared.getPreparedTransaction,
-            Map(aliceE.partyId -> global_secret.sign(prepared.preparedTransactionHash, aliceE)),
+            signatures,
             UUID.randomUUID().toString,
             prepared.hashingSchemeVersion,
             accountId = executeAccount,
@@ -848,7 +898,8 @@ final class ParticipantTrafficEnforcementSubmissionDisabledTest
         .replace(false)
         .focus(_.parameters.alphaVersionSupport)
         .replace(true)
-    )
+    ),
+    blockAccount,
   )
 
   "Participant" when {
@@ -882,6 +933,37 @@ final class ParticipantTrafficEnforcementSubmissionDisabledTest
             // Alice should have negative balance
             balance(participant1, alice) shouldBe initialAliceBalance - cost
           }
+      }
+
+      "reject a blocked account without cost enforcement" in { implicit env =>
+        import env.*
+
+        val command = createCycleCommand(charlie, "blocked")
+        assertSynchronizerPermissionDenied(
+          participant1.ledger_api.commands.submit_async(
+            actAs = Seq(charlie),
+            commands = Seq(command),
+            accountId = blockedAccount,
+          ),
+          daId.logical,
+        )
+
+        // Traffic control off lifts the block. Keep this test last, so other tests keep it on.
+        sequencer1.topology.synchronizer_parameters.propose_update(
+          daId,
+          _.update(trafficControl = None),
+          synchronize = Some(environmentTimeouts.default),
+        )
+        eventually() {
+          participant1.topology.synchronizer_parameters
+            .get_dynamic_synchronizer_parameters(daId)
+            .trafficControl shouldBe None
+        }
+        participant1.ledger_api.commands.submit(
+          Seq(charlie),
+          Seq(command),
+          accountId = blockedAccount,
+        )
       }
     }
   }
@@ -1145,6 +1227,7 @@ final class ParticipantTrafficEnforcementReassignmentTest
       _.focus(_.parameters.reassignmentsConfig.automaticAssignmentDelay)
         .replace(config.NonNegativeFiniteDuration.Zero)
     ),
+    blockAccount,
   )
 
   override def environmentDefinition: EnvironmentDefinition =
@@ -1276,6 +1359,16 @@ final class ParticipantTrafficEnforcementReassignmentTest
             submissionId = conflictingSubmissionId,
           )
 
+          assertSynchronizerPermissionDenied(
+            participant1.ledger_api.commands.submit_unassign_async(
+              dan,
+              Seq(cid),
+              daId,
+              acmeId,
+              accountId = blockedAccount,
+            ),
+            daId.logical,
+          )
           // Dan has no balance, so this only passes if the participant checks the account instead.
           val unassigned = participant1.ledger_api.commands.submit_unassign(
             dan,
@@ -1440,14 +1533,35 @@ final class ParticipantTrafficEnforcementReassignmentTest
           participant1.ledger_api.traffic.get_account(accountId).reserved shouldBe 0L
         }
 
-        def submit(commandId: String) =
+        def submit(commandId: String, account: String = accountId) =
           participant1.ledger_api.javaapi.commands.submit(
             Seq(charlie, dan),
             cycle.id.exerciseArchive().commands.asScala.toSeq,
             synchronizerId = Some(daId),
             commandId = commandId,
-            accountId = accountId,
+            accountId = account,
           )
+
+        // We check that routing denies before it creates a budget or sends the unassignment.
+        val deniedUnassignment = Promise[Unit]()
+        getProgrammableSequencer(sequencer2.name).withSendPolicy_(
+          "record an unassignment",
+          {
+            case request if request.sender == participant1.id && request.isConfirmationRequest =>
+              deniedUnassignment.trySuccess(()).discard
+              SendDecision.Reject()
+            case _ => SendDecision.Process
+          },
+        ) {
+          assertSynchronizerPermissionDenied(
+            submit(UUID.randomUUID().toString, blockedAccount),
+            daId.logical,
+            acmeId.logical,
+          )
+        }
+        deniedUnassignment.isCompleted shouldBe false
+        routingBudgetsFromDb(participant1, blockedAccount) shouldBe empty
+        participant1.ledger_api.traffic.get_account(blockedAccount).reserved shouldBe 0L
 
         // Below protocol version 38, reassignments are submitted without tracking.
         val refusedWarning =

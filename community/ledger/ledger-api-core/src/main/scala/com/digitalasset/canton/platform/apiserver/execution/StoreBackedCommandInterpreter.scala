@@ -33,6 +33,8 @@ import com.digitalasset.canton.time.NonNegativeFiniteDuration
 import com.digitalasset.canton.topology.SynchronizerId
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.ContractValidator.ContractAuthenticatorFn
+import com.digitalasset.canton.util.FutureInstances.*
+import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.canton.util.PackageConsumer.PackageResolver
 import com.digitalasset.canton.util.Thereafter.syntax.*
 import com.digitalasset.daml.lf.crypto
@@ -443,15 +445,18 @@ final class StoreBackedCommandInterpreter(
               // - the batch loader will put independent requests together into db batches and respond
               val disclosedCids = disclosedContractsById.keySet
               val initialCids = coids.toSet.diff(disclosedCids)
-              import com.digitalasset.canton.util.FutureInstances.*
               // load all contracts
 
+              // The lookups are deliberately unbounded: they must be issued concurrently so that
+              // the batch loader (see above) can combine them into few DB queries, which in turn
+              // bounds the DB load. The number of contract ids and keys is chosen by the engine and
+              // is not capped here.
               val loadContractsF = for {
-                contractsById <- initialCids.toSeq
-                  .parTraverse(contractStore.lookupContractState(_))
+                contractsById <- MonadUtil
+                  .parTraverseUnbounded(initialCids.toSeq)(contractStore.lookupContractState(_))
                   .map(_.flatMap(_.toContractOption.toList))
-                contractsByKey <- keys.toSeq
-                  .parTraverse { case (key, limit) =>
+                contractsByKey <- MonadUtil
+                  .parTraverseUnbounded(keys.toSeq) { case (key, limit) =>
                     contractStore.lookupContractKey(Set.empty, key, None, limit)
                   }
                   .map(_.flatMap(_.contracts))
@@ -512,12 +517,13 @@ final class StoreBackedCommandInterpreter(
     if (justLoaded.isEmpty || depth <= 0) {
       Future.successful(loaded)
     } else {
-      import com.digitalasset.canton.util.FutureInstances.*
       val found =
         justLoaded.foldLeft(Set.empty[ContractId])((acc, contract) => contract.collectCids(acc))
       val fresh = found -- loaded
-      fresh.toSeq
-        .parTraverse(contractStore.lookupContractState)
+      // Unbounded for the same reason as in `resolveStep`: concurrent lookups let the batch
+      // loader combine them into few DB queries.
+      MonadUtil
+        .parTraverseUnbounded(fresh.toSeq)(contractStore.lookupContractState)
         .map(_.flatMap(_.toContractOption.toList))
         .flatMap(recursiveLoad(depth - 1, loaded ++ fresh, _))
     }

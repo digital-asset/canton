@@ -34,6 +34,11 @@ jobs:
           extra_parameters: -J-Xss5M
           report_to_datadog: "false"
 
+      - name: Job resource summary
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/utils/job_resource_summary
+
   check_sql:
     name: Check SQL table definitions
     runs-on: ${{ inputs.runner }}
@@ -43,6 +48,11 @@ jobs:
         with: {fetch-depth: 1}
       - name: Check SQL table definitions
         uses: ./.github/actions/build/check_sql
+
+      - name: Job resource summary
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/utils/job_resource_summary
 
   protobuf_check:
     name: Check Protobuf Required/Optional requirements
@@ -55,6 +65,11 @@ jobs:
         uses: ./.github/actions/nix/nix_run
         with:
           command: ./scripts/ci/check-protobuf-required-optional.sh
+
+      - name: Job resource summary
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/utils/job_resource_summary
 
   todo_check:
     name: Check tracked work items in the code
@@ -70,6 +85,11 @@ jobs:
       - name: Run the todo checker
         uses: ./.github/actions/build/todo_checker
 
+      - name: Job resource summary
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/utils/job_resource_summary
+
   actionlint:
     name: Lint GitHub Actions workflows
     runs-on: ${{ inputs.runner }}
@@ -81,3 +101,8 @@ jobs:
         uses: ./.github/actions/nix/nix_run
         with:
           command: actionlint -color
+
+      - name: Job resource summary
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/utils/job_resource_summary

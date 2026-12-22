@@ -8,6 +8,7 @@ import com.digitalasset.canton.crypto.*
 import com.digitalasset.canton.util.HexString
 import com.google.protobuf.ByteString
 import io.circe.Json
+import org.bouncycastle.asn1.edec.EdECObjectIdentifiers
 import org.bouncycastle.asn1.nist.NISTObjectIdentifiers
 import org.bouncycastle.asn1.x509.{AlgorithmIdentifier, SubjectPublicKeyInfo}
 import org.bouncycastle.jcajce.interfaces.EdDSAPublicKey
@@ -18,6 +19,25 @@ import java.util.Base64
 // The bulk of the tests for JceJwks are in JceCryptoTest.  This contains a few
 // extra tests that don't exercise the main Crypto API.
 class JceJwksTest extends AsyncWordSpec with BaseTest {
+
+  // The Ed25519 example key from RFC 8037 appendix A.1:
+  // <https://datatracker.ietf.org/doc/html/rfc8037#appendix-A.1>.
+  private lazy val ed25519ExampleFromRfc8037Raw = HexString
+    .parse("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+    .value
+  private lazy val ed25519ExampleFromRfc8037Pub = SigningPublicKey
+    .create(
+      CryptoKeyFormat.DerX509Spki,
+      ByteString.copyFrom(
+        new SubjectPublicKeyInfo(
+          new AlgorithmIdentifier(EdECObjectIdentifiers.id_Ed25519),
+          ed25519ExampleFromRfc8037Raw,
+        ).getEncoded
+      ),
+      SigningKeySpec.EcCurve25519,
+      SigningKeyUsage.ProtocolOnly,
+    )
+    .valueOrFail("create public key")
 
   "JceJwks" must {
 
@@ -33,14 +53,15 @@ class JceJwksTest extends AsyncWordSpec with BaseTest {
       ) shouldBe "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs"
     }
 
-    "match the example EdDSA JWK Thumbprint from RFC 8037" in {
-      JceJwks.thumbprint(
-        Map(
-          "crv" -> Json.fromString("Ed25519"),
-          "kty" -> Json.fromString("OKP"),
-          "x" -> Json.fromString("11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"),
-        )
-      ) shouldBe "kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k"
+    "match the example Ed25519 JWK Thumbprint from RFC 8037" in {
+      val jwk = JceJwks
+        .toJwk(ed25519ExampleFromRfc8037Pub)
+        .valueOrFail("toJwk")
+        .toJsonObject
+      jwk.get("kid") shouldBe Some(Json.fromString("kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k"))
+      withClue("alg=EdDSA is deprecated, use alg=Ed25519") {
+        jwk.get("alg") shouldBe Some(Json.fromString("Ed25519"))
+      }
     }
 
     // The ML-DSA-65 example JWK from RFC 9964 appendix A:
@@ -127,13 +148,10 @@ class JceJwksTest extends AsyncWordSpec with BaseTest {
         override def getEncoded: Array[Byte] = throw new UnsupportedOperationException()
       }
 
-      // Hardcoded valid example from the RFC:
-      // <https://datatracker.ietf.org/doc/html/rfc8037#appendix-A.1>.
-      val rawKey = HexString
-        .parse("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
-        .value
       val attributes =
-        JceJwks.JwkFactory.EcCurve25519.additionalAttributes(BcEd25519(rawKey))
+        JceJwks.JwkFactory.EcCurve25519.additionalAttributes(
+          BcEd25519(ed25519ExampleFromRfc8037Raw)
+        )
       attributes shouldBe Right(
         Map(
           "crv" -> Json.fromString("Ed25519"),

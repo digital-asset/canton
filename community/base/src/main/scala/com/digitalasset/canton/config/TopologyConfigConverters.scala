@@ -4,7 +4,7 @@
 package com.digitalasset.canton.config
 
 import cats.syntax.either.*
-import com.digitalasset.canton.topology.PartyId
+import com.digitalasset.canton.topology.{PartyId, SynchronizerId}
 import pureconfig.error.CannotConvert
 import pureconfig.{ConfigReader, ConfigWriter}
 
@@ -21,6 +21,14 @@ trait TopologyConfigConverters {
     }
 
   implicit val partyIdConfigWriter: ConfigWriter[PartyId] =
+    ConfigWriter[String].contramap(_.toProtoPrimitive)
+
+  implicit val synchronizerIdConfigReader: ConfigReader[SynchronizerId] =
+    ConfigReader[String].emap { str =>
+      SynchronizerId.fromString(str).leftMap(CannotConvert(str, "SynchronizerId", _))
+    }
+
+  implicit val synchronizerIdConfigWriter: ConfigWriter[SynchronizerId] =
     ConfigWriter[String].contramap(_.toProtoPrimitive)
 }
 

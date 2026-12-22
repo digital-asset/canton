@@ -454,14 +454,6 @@ final case class UnassignmentView private (
 
   def hashPurpose: HashPurpose = HashPurpose.UnassignmentView
 
-  protected def toProtoV30: v30.UnassignmentView =
-    v30.UnassignmentView(
-      salt = Some(salt.toProtoV30),
-      targetPhysicalSynchronizerId = targetSynchronizerId.unwrap.toProtoPrimitive,
-      targetTimestamp = submitterTargetTimestamp.unwrap.toProtoPrimitive,
-      contracts = contracts.contracts.map(_.toProtoV30),
-    )
-
   protected def toProtoV31: v31.UnassignmentView =
     v31.UnassignmentView(
       salt = Some(salt.toProtoV30),
@@ -490,14 +482,10 @@ object UnassignmentView
   )
 
   val versioningTable: VersioningTable = VersioningTable(
-    ProtoVersion(30) -> VersionedProtoCodec(ProtocolVersion.minimum)(v30.UnassignmentView)(
-      supportedProtoVersionMemoizedPVV(_)(fromProtoV30),
-      _.toProtoV30,
-    ),
-    ProtoVersion(31) -> VersionedProtoCodec(ProtocolVersion.v37)(v31.UnassignmentView)(
+    ProtoVersion(31) -> VersionedProtoCodec(ProtocolVersion.minimum)(v31.UnassignmentView)(
       supportedProtoVersionMemoizedPVV(_)(fromProtoV31),
       _.toProtoV31,
-    ),
+    )
   )
 
   def create(hashOps: HashOps)(
@@ -554,24 +542,6 @@ object UnassignmentView
       rpv,
       Some(bytes),
     )
-
-  private[this] def fromProtoV30(
-      pvv: ProtocolVersionValidation,
-      hashOps: HashOps,
-      unassignmentViewP: v30.UnassignmentView,
-  )(
-      bytes: ByteString
-  ): ParsingResult[UnassignmentView] =
-    fromProto(
-      pvv,
-      hashOps,
-      ProtoVersion(30),
-      unassignmentViewP.salt,
-      unassignmentViewP.targetPhysicalSynchronizerId,
-      unassignmentViewP.targetTimestamp,
-      unassignmentViewP.contracts,
-      ContractReassignment.fromProtoV30,
-    )(bytes)
 
   private[this] def fromProtoV31(
       pvv: ProtocolVersionValidation,

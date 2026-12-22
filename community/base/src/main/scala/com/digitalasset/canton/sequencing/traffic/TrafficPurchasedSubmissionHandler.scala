@@ -5,7 +5,6 @@ package com.digitalasset.canton.sequencing.traffic
 
 import cats.data.EitherT
 import cats.implicits.catsSyntaxAlternativeSeparate
-import cats.syntax.parallel.*
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeLong, PositiveInt}
 import com.digitalasset.canton.crypto.signer.SyncCryptoSigner.SigningTimestampOverrides
@@ -28,7 +27,7 @@ import com.digitalasset.canton.time.{Clock, SynchronizerTimeTracker}
 import com.digitalasset.canton.topology.Member
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.ShowUtil.*
-import com.digitalasset.canton.util.{ErrorUtil, FutureUnlessShutdownUtil}
+import com.digitalasset.canton.util.{ErrorUtil, FutureUnlessShutdownUtil, MonadUtil}
 import com.digitalasset.canton.version.ProtocolVersion
 import com.digitalasset.nonempty.NonEmpty
 
@@ -84,20 +83,22 @@ class TrafficPurchasedSubmissionHandler(
       // successfully sent, errors (such as max sequencing time already expired) should not result in a failure.
 
       val fut = for {
-        resultsE <- maxSequencingTimes.forgetNE.parTraverse { maxSequencingTime =>
-          logger.debug(
-            s"Submitting traffic purchased entry request for $member with balance ${totalTrafficPurchased.value}, serial ${serial.value} and max sequencing time $maxSequencingTime"
-          )
-          // in this particular case we must decouple the current timestamp we
-          sendRequest(
-            sequencerClient,
-            synchronizerTimeTracker,
-            batch,
-            aggregationRule,
-            currentSnapshotApproximation,
-            approximateTimestampForSigning,
-            maxSequencingTime,
-          ).value
+        // Unbounded parallelism is deliberate: there are at most two max sequencing times.
+        resultsE <- MonadUtil.parTraverseUnbounded(maxSequencingTimes.forgetNE) {
+          maxSequencingTime =>
+            logger.debug(
+              s"Submitting traffic purchased entry request for $member with balance ${totalTrafficPurchased.value}, serial ${serial.value} and max sequencing time $maxSequencingTime"
+            )
+            // in this particular case we must decouple the current timestamp we
+            sendRequest(
+              sequencerClient,
+              synchronizerTimeTracker,
+              batch,
+              aggregationRule,
+              currentSnapshotApproximation,
+              approximateTimestampForSigning,
+              maxSequencingTime,
+            ).value
         }
         (errors, successes) = resultsE.separate
       } yield {

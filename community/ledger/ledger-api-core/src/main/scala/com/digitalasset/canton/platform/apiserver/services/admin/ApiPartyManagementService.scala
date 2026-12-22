@@ -1076,7 +1076,7 @@ private[apiserver] final class ApiPartyManagementService private (
             .leftMap(_.message)
           namespace = Namespace(pubKey.fingerprint)
           protocolVersion <- requestedProtocolVersionP
-            .traverse(ProtocolVersion.fromProtoPrimitive(_))
+            .traverse(ProtocolVersion.fromProtoPrimitive(_, allowDeleted = true))
             .leftMap(_.message)
             .flatMap(
               TopologyTransaction.protocolVersionToCreate(synchronizerProtocolVersion, _)
@@ -1146,7 +1146,6 @@ private[apiserver] final class ApiPartyManagementService private (
             ),
           )
           transactions <- {
-            // Importing globally appears to conflict with `import scalaz.syntax.traverse.*`
             import cats.syntax.traverse.*
 
             NonEmpty

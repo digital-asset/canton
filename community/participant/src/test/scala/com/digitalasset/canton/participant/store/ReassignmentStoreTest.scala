@@ -4,7 +4,6 @@
 package com.digitalasset.canton.participant.store
 
 import cats.syntax.functor.*
-import cats.syntax.parallel.*
 import com.digitalasset.canton.concurrent.DirectExecutionContext.directExecutionContext
 import com.digitalasset.canton.config.DefaultProcessingTimeouts
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, PositiveInt}
@@ -434,8 +433,9 @@ trait ReassignmentStoreTest extends AsyncWordSpec with FailOnShutdown with BaseT
 
           _ <- store.addReassignmentsOffsets(offsets).value
 
-          result <- valueOrFail(offsets.toList.parTraverse { case (reassignmentId, _) =>
-            store.findReassignmentEntry(reassignmentId)
+          result <- valueOrFail(MonadUtil.parTraverseUnbounded(offsets.toList) {
+            case (reassignmentId, _) =>
+              store.findReassignmentEntry(reassignmentId)
           })("query reassignments")
         } yield {
           result.lengthCompare(offsets) shouldBe 0
@@ -942,7 +942,8 @@ trait ReassignmentStoreTest extends AsyncWordSpec with FailOnShutdown with BaseT
           )
         }
 
-        val addReassignmentsF = reassignmentsData.parTraverse(store.addUnassignmentData)
+        val addReassignmentsF =
+          MonadUtil.parTraverseUnbounded(reassignmentsData)(store.addUnassignmentData)
 
         def lift(stakeholder: LfPartyId, others: LfPartyId*): Option[NonEmpty[Set[LfPartyId]]] =
           Option(NonEmpty(Set, stakeholder, others*))

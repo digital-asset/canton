@@ -1097,156 +1097,7 @@ class P2PNetworkOutModuleTest extends AnyWordSpec with BftSequencerBaseTest {
 
     "it is requested to remove an endpoint" should {
 
-      "keep a shared peer's other configured endpoint pinned and reconnect it" in {
-        val connectionState = new P2PGrpcConnectionState(selfNode, loggerFactory)
-        val (context, _, module, manager) =
-          setupWithIgnoringDefaultDeps(p2pConnectionState = connectionState)
-        implicit val ctx: ProgrammableUnitTestContext[P2PNetworkOut.Message] = context
-        val removedEndpoint = otherInitialEndpointsTupled._1
-        val retainedEndpoint = otherInitialEndpointsTupled._2
-        val peer = endpointToTestBftNodeId(removedEndpoint)
-        val otherPeer = endpointToTestBftNodeId(anotherEndpoint)
-
-        // Both configured endpoints resolve to the same peer, so they share its authenticated
-        //  connection. Removing one endpoint must not release the other endpoint's identity pin.
-        connect(manager, removedEndpoint)
-        authenticate(manager, removedEndpoint)
-        connect(manager, retainedEndpoint)
-        authenticate(manager, retainedEndpoint, customNode = Some(peer))
-        context.extractSelfMessages().foreach(module.receive)
-        manager.onShutdownOutgoingConnection = id => {
-          val (_, affected) = connectionState.shutdownConnectionAndReturnPeerSender(
-            Left(id),
-            clearNetworkRefAssociations = true,
-            closeNetworkRef = true,
-            clearEndpointAssociations = true,
-          )
-          affected.filterNot(_ == id).foreach(manager.disconnect)
-        }
-
-        var removed = false
-        module.receive(
-          P2PNetworkOut.Admin.RemoveEndpoint(removedEndpoint.id, result => removed = result)
-        )
-        context.runPipedMessagesAndReceiveOnModule(module)
-        removed shouldBe true
-        connectionState.getBftNodeId(removedEndpoint.id) shouldBe None
-        connectionState.getBftNodeId(retainedEndpoint.id) shouldBe Some(peer)
-        connectionState.getNetworkRef(peer) shouldBe None
-
-        // The peer transport is gone, but the retained endpoint stays pinned while it reconnects.
-        //  A competing identity must not be able to claim it during that gap.
-        connectionState.associateP2PEndpointIdToBftNodeId(
-          retainedEndpoint.id,
-          otherPeer,
-        ) shouldBe Left(
-          P2PConnectionState.Error
-            .P2PEndpointIdAlreadyAssociated(retainedEndpoint.id, peer, otherPeer)
-        )
-        // Process the shared-connection disconnect notification.
-        context.extractSelfMessages().foreach(module.receive)
-        // With the shared node ref gone, the retained endpoint dials through its own ref
-        //  (`isOutgoing` being true means there is a ref). The removed endpoint stays
-        //  unpinned and is not accidentally reconnected.
-        connectionState.isOutgoing(retainedEndpoint.id) shouldBe true
-        connectionState.getBftNodeId(retainedEndpoint.id) shouldBe Some(peer)
-        connectionState.isOutgoing(removedEndpoint.id) shouldBe false
-        connectionState.getBftNodeId(removedEndpoint.id) shouldBe None
-      }
-
-      "dial every configured endpoint of a peer after its shared transport is cleaned up" in {
-        val connectionState = new P2PGrpcConnectionState(selfNode, loggerFactory)
-        val (context, _, module, manager) =
-          setupWithIgnoringDefaultDeps(p2pConnectionState = connectionState)
-        implicit val ctx: ProgrammableUnitTestContext[P2PNetworkOut.Message] = context
-        val endpoint1 = otherInitialEndpointsTupled._1
-        val endpoint2 = otherInitialEndpointsTupled._2
-        val peer = endpointToTestBftNodeId(endpoint1)
-
-        connect(manager, endpoint1)
-        authenticate(manager, endpoint1)
-        connect(manager, endpoint2)
-        authenticate(manager, endpoint2, customNode = Some(peer))
-        // Both endpoints now share the authenticated peer connection; deliver their authentication
-        //  events before simulating cleanup of that shared transport.
-        context.extractSelfMessages().foreach(module.receive)
-
-        connectionState.shutdownAndCleanupActiveConnectionAndReturnEndpointIds(
-          manager.senders(endpoint1.id)
-        ) should contain allOf (endpoint1.id, endpoint2.id)
-        manager.disconnect(endpoint1.id)
-        manager.disconnect(endpoint2.id)
-        context.extractSelfMessages().foreach(module.receive)
-
-        // Transport cleanup removes the shared node ref but retains both identity bindings.
-        //  Each configured endpoint must therefore get its own outgoing ref and reconnect.
-        connectionState.getBftNodeId(endpoint1.id) shouldBe Some(peer)
-        connectionState.getBftNodeId(endpoint2.id) shouldBe Some(peer)
-        connectionState.isOutgoing(endpoint1.id) shouldBe true
-        connectionState.isOutgoing(endpoint2.id) shouldBe true
-      }
-
       "remove and disconnect it" when {
-        "it has a runtime binding even if it is not stored" in {
-          // Cover absent/present endpoint refs and no sender/incoming/outgoing senders. Even
-          //  though the endpoint is absent from the store, explicit removal must clear all runtime
-          //  state so a different peer can claim the endpoint afterward.
-          Table(
-            ("sender direction", "ref present"),
-            ("no sender", false),
-            ("no sender", true),
-            ("incoming sender", true),
-            ("outgoing sender", true),
-          ).forEvery { (senderDirection, hasRef) =>
-            val connectionState = new P2PGrpcConnectionState(selfNode, loggerFactory)
-            val store = new InMemoryUnitTestP2PEndpointsStore(otherInitialEndpoints.toSet)
-            val (context, _, module, manager) = setupWithIgnoringDefaultDeps(
-              p2pConnectionState = connectionState,
-              p2pEndpointsStore = store,
-              connectToInitialNodes = false,
-            )
-            context.extractSelfMessages().discard
-            implicit val ctx: ProgrammableUnitTestContext[P2PNetworkOut.Message] = context
-            manager.mirrorOperatorRemovalCleanup()
-
-            val endpoint = anotherEndpoint
-            val originalNode = endpointToTestBftNodeId(endpoint)
-            val replacementNode = endpointToTestBftNodeId(otherInitialEndpointsTupled._2)
-            val ref = mock[P2PNetworkRef[BftOrderingMessage]]
-            if (hasRef)
-              connectionState.addNetworkRefIfMissing(Left(endpoint.id))(() => fail())(() => ref)
-            connectionState.associateP2PEndpointIdToBftNodeId(
-              endpoint.id,
-              originalNode,
-            ) shouldBe Right(())
-            senderDirection match {
-              case "incoming sender" | "outgoing sender" =>
-                val sender = mock[PeerSender]
-                when(sender.isOutgoingConnection).thenReturn(senderDirection == "outgoing sender")
-                connectionState.addSenderIfMissing(originalNode, sender) shouldBe true
-              case "no sender" =>
-              case other => fail(s"Unexpected sender direction: $other")
-            }
-
-            // Removing an endpoint absent from the store must still clear its runtime binding.
-            var removed: Option[Boolean] = None
-            module.receive(
-              P2PNetworkOut.Admin.RemoveEndpoint(endpoint.id, result => removed = Some(result))
-            )
-            context.runPipedMessagesAndReceiveOnModule(module)
-            context.extractSelfMessages().foreach(module.receive)
-            removed shouldBe Some(false)
-            connectionState.getBftNodeId(endpoint.id) shouldBe None
-            connectionState.getNetworkRef(originalNode) shouldBe None
-            connectionState.hasSender(Right(originalNode)) shouldBe false
-            if (hasRef) verify(ref).close()
-            connectionState.associateP2PEndpointIdToBftNodeId(
-              endpoint.id,
-              replacementNode,
-            ) shouldBe Right(())
-          }
-        }
-
         "it is stored" in {
           val mempoolSpy =
             spy(fakeIgnoringModule[Mempool.Message])
@@ -1287,8 +1138,15 @@ class P2PNetworkOutModuleTest extends AnyWordSpec with BftSequencerBaseTest {
           val p2pConnectionState = new P2PGrpcConnectionState(selfNode, loggerFactory)
           val (context, state, module, p2pNetworkManager) =
             setupWithIgnoringDefaultDeps(p2pConnectionState = p2pConnectionState)
-          // Mirror `PekkoP2PGrpcNetworkManager.shutdownConnection`.
-          p2pNetworkManager.mirrorOperatorRemovalCleanup()
+          // Mirror `PekkoP2PGrpcNetworkManager.shutdownOutgoingConnection`
+          p2pNetworkManager.onShutdownOutgoingConnection = p2pEndpointId =>
+            p2pConnectionState
+              .shutdownConnectionAndReturnPeerSender(
+                Left(p2pEndpointId),
+                clearNetworkRefAssociations = true,
+                closeNetworkRef = true,
+              )
+              .discard
 
           implicit val ctx: ProgrammableUnitTestContext[P2PNetworkOut.Message] = context
 
@@ -1472,8 +1330,6 @@ class P2PNetworkOutModuleTest extends AnyWordSpec with BftSequencerBaseTest {
         val (context, _, module, p2pNetworkManager) = setupWithIgnoringDefaultDeps()
         implicit val ctx: ProgrammableUnitTestContext[P2PNetworkOut.Message] = context
 
-        // Two transports can be connecting to the same endpoint at once; losing one must not
-        //  report the endpoint disconnected while the other setup is still active.
         val survivingSetupId = connect(p2pNetworkManager, endpoint)
         val failedSetupId = connect(p2pNetworkManager, endpoint)
         context.extractSelfMessages().foreach(module.receive)
@@ -1510,7 +1366,7 @@ class P2PNetworkOutModuleTest extends AnyWordSpec with BftSequencerBaseTest {
         )
       }
 
-      "refresh authenticated connectivity when a winning incoming setup was never tracked for its endpoint" in {
+      "refresh authenticated connectivity in the mempool when a disconnected setup was not tracked for its endpoint" in {
         val endpoint = otherInitialEndpointsTupled._1
         val bftNodeId = endpointToTestBftNodeId(endpoint)
         val mempoolSpy = spy(fakeIgnoringModule[Mempool.Message])
@@ -1530,66 +1386,25 @@ class P2PNetworkOutModuleTest extends AnyWordSpec with BftSequencerBaseTest {
           .associateP2PEndpointIdToBftNodeId(endpoint.id, bftNodeId) shouldBe Right(())
         p2pConnectionState.addSenderIfMissing(bftNodeId, incomingWinner) shouldBe true
 
-        // The incoming winner connects without advertising an endpoint. A duplicate outgoing
-        //  setup later identifies the endpoint, but its setup ID is not the winner's setup ID.
         module.receive(
           P2PNetworkOut.Network.Connected(incomingWinnerSetupId, maybeP2pEndpointId = None)
         )
         module.receive(
           P2PNetworkOut.Network.Connected(outgoingDuplicateSetupId, Some(endpoint.id))
         )
-        module.receive(
-          P2PNetworkOut.Network.Authenticated(
-            bftNodeId,
-            Some(endpoint),
-          )
-        )
-        // The peer is authenticated, so the count includes it as well as this node.
+        module.receive(P2PNetworkOut.Network.Authenticated(bftNodeId, Some(endpoint)))
         verify(mempoolSpy).asyncSend(Mempool.P2PConnectivityUpdate(aMembership, 2))
 
-        // Simulate teardown removing the winning sender before its disconnect event is handled.
         p2pConnectionState.shutdownConnectionAndReturnPeerSender(
           Right(bftNodeId),
           clearNetworkRefAssociations = true,
           closeNetworkRef = true,
-          clearEndpointAssociations = true,
         )
 
-        // This setup ID was never recorded under the endpoint because Connected had no endpoint.
-        //  Despite that, sender removal must refresh the mempool count to self-only.
+        // The winner's endpoint-less setup ID was never tracked against this endpoint.
         module.receive(
           P2PNetworkOut.Network.Disconnected(incomingWinnerSetupId, endpoint.id)
         )
-
-        verify(mempoolSpy).asyncSend(Mempool.P2PConnectivityUpdate(aMembership, 1))
-      }
-
-      "refresh authenticated connectivity when an endpointless setup disconnects" in {
-        val endpoint = otherInitialEndpointsTupled._1
-        val bftNodeId = endpointToTestBftNodeId(endpoint)
-        val mempoolSpy = spy(fakeIgnoringModule[Mempool.Message])
-        val p2pConnectionState = new P2PGrpcConnectionState(selfNode, loggerFactory)
-        val (context, _, module, _) =
-          setupWithIgnoringDefaultDeps(
-            mempool = mempoolSpy,
-            p2pConnectionState = p2pConnectionState,
-          )
-        implicit val ctx: ProgrammableUnitTestContext[P2PNetworkOut.Message] = context
-
-        val setupId = P2PConnectionSetupId()
-        val sender = mock[PeerSender]
-        when(sender.isOutgoingConnection).thenReturn(false)
-        p2pConnectionState.addSenderIfMissing(bftNodeId, sender) shouldBe true
-        // This incoming setup has no endpoint, but its authenticated sender still counts as a
-        //  reachable peer.
-        module.receive(P2PNetworkOut.Network.Connected(setupId, maybeP2pEndpointId = None))
-        module.receive(P2PNetworkOut.Network.Authenticated(bftNodeId, None))
-        verify(mempoolSpy).asyncSend(Mempool.P2PConnectivityUpdate(aMembership, 2))
-
-        // An endpointless disconnect cannot update per-endpoint setup tracking, but it must still
-        //  refresh the authenticated-node count after the sender is removed.
-        p2pConnectionState.unassociateSenderAndReturnEndpointIds(sender) shouldBe empty
-        module.receive(P2PNetworkOut.Network.NodeDisconnected(setupId))
 
         verify(mempoolSpy).asyncSend(Mempool.P2PConnectivityUpdate(aMembership, 1))
       }
@@ -1604,13 +1419,7 @@ class P2PNetworkOutModuleTest extends AnyWordSpec with BftSequencerBaseTest {
         p2pNetworkManager.connectionState
           .associateP2PEndpointIdToBftNodeId(endpoint.id, bftNodeId) shouldBe Right(())
         context.extractSelfMessages().foreach(module.receive)
-        // A retained endpoint-to-node association alone is not evidence of an authenticated peer.
-        module.receive(
-          P2PNetworkOut.Network.Authenticated(
-            bftNodeId,
-            Some(endpoint),
-          )
-        )
+        module.receive(P2PNetworkOut.Network.Authenticated(bftNodeId, Some(endpoint)))
 
         var status: Option[PeerNetworkStatus] = None
         module.receive(
@@ -1644,8 +1453,7 @@ class P2PNetworkOutModuleTest extends AnyWordSpec with BftSequencerBaseTest {
           val sender = mock[PeerSender]
           when(sender.isOutgoingConnection).thenReturn(isOutgoingConnection)
 
-          // Match manager ordering: pin the endpoint, install the winning sender, then process its
-          //  authentication event after startup has created the outgoing refs.
+          // Match the manager's authentication sequence, after startup created outgoing refs.
           p2pConnectionState.associateP2PEndpointIdToBftNodeId(endpoint.id, bftNodeId)
           p2pConnectionState.addSenderIfMissing(bftNodeId, sender) shouldBe true
           authenticate(p2pNetworkManager, endpoint)
@@ -1818,39 +1626,8 @@ class P2PNetworkOutModuleTest extends AnyWordSpec with BftSequencerBaseTest {
 
     "an endpoint gets disconnected" should {
 
-      "restore a missing ref on duplicate add even while an identity binding remains" in {
-        val connectionState = new P2PGrpcConnectionState(selfNode, loggerFactory)
-        val (context, _, module, manager) =
-          setupWithIgnoringDefaultDeps(p2pConnectionState = connectionState)
-        implicit val ctx: ProgrammableUnitTestContext[P2PNetworkOut.Message] = context
-        val endpoint = otherInitialEndpointsTupled._1
-        val peerNode = endpointToTestBftNodeId(endpoint)
-        // Establish an authenticated peer connection so the endpoint uses the peer's shared ref.
-        connect(manager, endpoint)
-        authenticate(manager, endpoint)
-        context.extractSelfMessages().foreach(module.receive)
-
-        // Simulate transport cleanup: the live ref is removed, but the endpoint-to-peer binding
-        //  remains so the configured endpoint can reconnect to the same identity.
-        connectionState.shutdownAndCleanupActiveConnectionAndReturnEndpointIds(
-          manager.senders(endpoint.id)
-        ) should contain only endpoint.id
-        connectionState.getBftNodeId(endpoint.id) shouldBe Some(peerNode)
-        connectionState.getNetworkRef(peerNode) shouldBe None
-
-        // Re-add an endpoint that is already in the store. The callback reports no insertion,
-        //  but EndpointAdded still makes the module ensure connectivity using the stored endpoint.
-        var added = true
-        module.receive(P2PNetworkOut.Admin.AddEndpoint(endpoint, result => added = result))
-        context.runPipedMessagesAndReceiveOnModule(module)
-        added shouldBe false
-        // `isOutgoing` is true when the endpoint has an outgoing ref, proving a dial can restart
-        //  despite the retained identity binding.
-        connectionState.isOutgoing(endpoint.id) shouldBe true
-      }
-
       "re-establish an outgoing connection to it" when {
-        "it is still configured and its transport has been cleaned up, " +
+        "it is still configured and its runtime state has been fully cleaned up, " +
           "as it happens when a winning incoming connection is torn down by the peer" in {
             val p2pConnectionState = new P2PGrpcConnectionState(selfNode, loggerFactory)
             val (context, _, module, p2pNetworkManager) =
@@ -1869,24 +1646,20 @@ class P2PNetworkOutModuleTest extends AnyWordSpec with BftSequencerBaseTest {
             p2pConnectionState.isDefined(p2pEndpoint.id) shouldBe true
 
             // The peer's operator removes this node's endpoint, so the peer closes the incoming
-            //  connection, removing the sender and ref but retaining the identity binding.
+            //  connection, whose state is then fully cleaned up on this node.
             p2pConnectionState.shutdownAndCleanupActiveConnectionAndReturnEndpointIds(
               peerSender
             ) should contain only p2pEndpoint.id
-            val peerNode = endpointToTestBftNodeId(p2pEndpoint)
-            p2pConnectionState.getBftNodeId(p2pEndpoint.id) shouldBe Some(peerNode)
-            p2pConnectionState.getNetworkRef(peerNode) shouldBe None
+            p2pConnectionState.isDefined(p2pEndpoint.id) shouldBe false
             disconnect(p2pNetworkManager, p2pEndpoint)
 
-            // The endpoint remains configured and pinned, but transport cleanup removed its node
-            //  ref. Processing Disconnected must trigger a new outgoing connection without
-            //  re-reading the endpoint store.
+            // The disconnection is processed synchronously, i.e. reconnection doesn't require
+            //  reading the P2P endpoints store
             context.extractSelfMessages().foreach(module.receive) // Process the disconnection
             context.runPipedMessages() shouldBe empty
 
             // The peer won't redial, so this node must have re-established outgoing connectivity to it
-            p2pConnectionState.getBftNodeId(p2pEndpoint.id) shouldBe Some(peerNode)
-            p2pConnectionState.isOutgoing(p2pEndpoint.id) shouldBe true
+            p2pConnectionState.isDefined(p2pEndpoint.id) shouldBe true
           }
       }
 
@@ -1899,7 +1672,14 @@ class P2PNetworkOutModuleTest extends AnyWordSpec with BftSequencerBaseTest {
           implicit val ctx: ProgrammableUnitTestContext[P2PNetworkOut.Message] = context
           val endpoint = otherInitialEndpointsTupled._1
           // Make the fake manager remove the ref as the real transport teardown would.
-          manager.mirrorOperatorRemovalCleanup()
+          manager.onShutdownOutgoingConnection = id =>
+            connectionState
+              .shutdownConnectionAndReturnPeerSender(
+                Left(id),
+                clearNetworkRefAssociations = true,
+                closeNetworkRef = true,
+              )
+              .discard
 
           val generation = module.getEndpointConfigurationGeneration(endpoint.id)
           generation should not be empty
@@ -2000,7 +1780,14 @@ class P2PNetworkOutModuleTest extends AnyWordSpec with BftSequencerBaseTest {
                 } else Seq.empty
 
               // Mirror transport teardown so removal clears the original ref before re-addition.
-              manager.mirrorOperatorRemovalCleanup()
+              manager.onShutdownOutgoingConnection = id =>
+                connectionState
+                  .shutdownConnectionAndReturnPeerSender(
+                    Left(id),
+                    clearNetworkRefAssociations = true,
+                    closeNetworkRef = true,
+                  )
+                  .discard
 
               // Replace the endpoint configuration while the old receiver or its event is pending.
               module.receive(P2PNetworkOut.Admin.RemoveEndpoint(endpoint.id, _ => ()))
@@ -2057,7 +1844,6 @@ class P2PNetworkOutModuleTest extends AnyWordSpec with BftSequencerBaseTest {
               Left(p2pEndpoint.id),
               clearNetworkRefAssociations = true,
               closeNetworkRef = true,
-              clearEndpointAssociations = true,
             )
             ._1 shouldBe None
           p2pConnectionState.isDefined(p2pEndpoint.id) shouldBe false
@@ -2141,14 +1927,6 @@ class P2PNetworkOutModuleTest extends AnyWordSpec with BftSequencerBaseTest {
           state.maxNodesContemporarilyAuthenticated shouldBe 2 // Only this node and ep3
           state.consensusStarted shouldBe false
           verify(consensusSpy, never).asyncSend(Consensus.Start)
-
-          // The stored identity is not a runtime pin after restart: a different identity can be
-          //  associated in this incarnation until a new runtime binding is established.
-          p2pConnectionState.getBftNodeId(ep1.id) shouldBe None
-          p2pConnectionState.associateP2PEndpointIdToBftNodeId(
-            ep1.id,
-            endpointToTestBftNodeId(ep2),
-          ) shouldBe Right(())
         }
     }
 
@@ -2389,18 +2167,7 @@ class P2PNetworkOutModuleTest extends AnyWordSpec with BftSequencerBaseTest {
     // Opt-in, so that tests can mirror the production manager's runtime state cleanup
     var onShutdownOutgoingConnection: P2PEndpoint.Id => Unit = _ => ()
 
-    def mirrorOperatorRemovalCleanup(): Unit =
-      onShutdownOutgoingConnection = id =>
-        connectionState
-          .shutdownConnectionAndReturnPeerSender(
-            Left(id),
-            clearNetworkRefAssociations = true,
-            closeNetworkRef = true,
-            clearEndpointAssociations = true,
-          )
-          .discard
-
-    override def shutdownConnection(
+    override def shutdownOutgoingConnection(
         p2pEndpointId: P2PEndpoint.Id
     )(implicit traceContext: TraceContext): Unit = {
       shutdownOutgoingConnectionRequests.append(p2pEndpointId)
@@ -2408,24 +2175,16 @@ class P2PNetworkOutModuleTest extends AnyWordSpec with BftSequencerBaseTest {
       onShutdownOutgoingConnection(p2pEndpointId)
     }
 
-    override def shutdownSelfConnection(
-        p2pEndpointId: P2PEndpoint.Id
-    )(implicit traceContext: TraceContext): Unit = shutdownConnection(p2pEndpointId)
-
     def disconnect(p2pEndpointId: P2PEndpoint.Id)(implicit
         traceContext: TraceContext
     ): Unit = {
       senders.remove(p2pEndpointId).foreach { sender =>
         connectionState.unassociateSenderAndReturnEndpointIds(sender).discard
       }
-      nodeActions
-        .get(p2pEndpointId)
-        .foreach(
-          _.onDisconnect(
-            setupIds.getOrElse(p2pEndpointId, P2PConnectionSetupId()),
-            p2pEndpointId,
-          )
-        )
+      nodeActions(p2pEndpointId).onDisconnect(
+        setupIds.getOrElse(p2pEndpointId, P2PConnectionSetupId()),
+        p2pEndpointId,
+      )
     }
   }
 }

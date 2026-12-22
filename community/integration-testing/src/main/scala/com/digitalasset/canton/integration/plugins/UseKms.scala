@@ -5,7 +5,6 @@ package com.digitalasset.canton.integration.plugins
 
 import cats.data.EitherT
 import cats.syntax.either.*
-import cats.syntax.parallel.*
 import com.daml.metrics.ExecutorServiceMetrics
 import com.daml.metrics.api.noop.NoOpMetricsFactory
 import com.digitalasset.canton.concurrent.{
@@ -29,7 +28,7 @@ import com.digitalasset.canton.logging.NamedLoggerFactory
 import com.digitalasset.canton.time.WallClock
 import com.digitalasset.canton.tracing.{NoReportingTracerProvider, NoTracing}
 import com.digitalasset.canton.util.FutureInstances.*
-import com.digitalasset.canton.util.ResourceUtil
+import com.digitalasset.canton.util.{MonadUtil, ResourceUtil}
 import monocle.macros.syntax.lens.*
 
 import scala.concurrent.{ExecutionContext, Future}
@@ -172,7 +171,9 @@ abstract class UseKms extends EnvironmentSetupPlugin with AutoCloseable with NoT
       case None =>
         shutdownProcessing.await_("delete all canton-created wrapper keys") {
           val deleteResult = withKmsClient { kmsClient =>
-            environment.nodes.local.parTraverse_ { node =>
+            // Unbounded: one key deletion per local node of the test environment. The number of
+            // nodes is not capped here.
+            MonadUtil.parTraverseUnbounded_(environment.nodes.local) { node =>
               // we cannot delete keys if the node is not running
               if (!node.is_running)
                 node.start()

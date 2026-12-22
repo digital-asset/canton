@@ -7,7 +7,6 @@ import cats.data.NonEmptyChain
 import cats.syntax.either.*
 import cats.syntax.foldable.*
 import cats.syntax.functor.*
-import cats.syntax.parallel.*
 import com.digitalasset.canton.crypto.TestHash
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.data.CantonTimestamp.{Epoch, ofEpochMilli}
@@ -56,7 +55,7 @@ import com.digitalasset.canton.protocol.{
 import com.digitalasset.canton.topology.DefaultTestIdentities
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.ReassignmentTag.Target
-import com.digitalasset.canton.util.{Checked, CheckedT}
+import com.digitalasset.canton.util.{Checked, CheckedT, MonadUtil}
 import com.digitalasset.canton.version.HasTestCloseContext
 import com.digitalasset.canton.{
   BaseTest,
@@ -696,17 +695,18 @@ final class ConflictDetectorTest
           .flatten
 
         _ = assert(fin1 == Either.unit)
-        _ <- List(coid00 -> 1, coid11 -> 0, coid20 -> 1).parTraverse_ { case (coid, locks) =>
-          if (locks > 0) {
-            checkContractState(cd, coid, Archived, tor1, 0, locks, 0)(
-              s"Archived contract $coid is retained because of more locks"
+        _ <- MonadUtil.parTraverseUnbounded_(List(coid00 -> 1, coid11 -> 0, coid20 -> 1)) {
+          case (coid, locks) =>
+            if (locks > 0) {
+              checkContractState(cd, coid, Archived, tor1, 0, locks, 0)(
+                s"Archived contract $coid is retained because of more locks"
+              )
+            } else {
+              checkContractStateAbsent(cd, coid)(s"Archived contract $coid is evicted")
+            }
+            checkContractState(acs, coid, (Archived, tor1))(
+              s"contract $coid is archived by request ${rc + 1L}"
             )
-          } else {
-            checkContractStateAbsent(cd, coid)(s"Archived contract $coid is evicted")
-          }
-          checkContractState(acs, coid, (Archived, tor1))(
-            s"contract $coid is archived by request ${rc + 1L}"
-          )
         }
 
         // Activeness check for third request
@@ -741,7 +741,7 @@ final class ConflictDetectorTest
         _ <- checkContractState(acs, coid00, (Archived, tor1))(
           s"contract $coid00 is double archived by request $rc"
         )
-        _ <- List(coid01, coid10).parTraverse_ { coid =>
+        _ <- MonadUtil.parTraverseUnbounded_(List(coid01, coid10)) { coid =>
           checkContractState(acs, coid, (Archived, tor))(s"contract $coid is archived as usual")
         }
 
@@ -901,11 +901,12 @@ final class ConflictDetectorTest
           .flatten
 
         _ = fin1 shouldBe Either.unit
-        _ <- List(coid00 -> 0, coid10 -> 0).parTraverse_ { case (coid, deactivationLocks) =>
-          checkContractState(cd, coid, Archived, tor1, 0, 1 + deactivationLocks, 0)(
-            s"contract $coid archived by opportunistic follow-up still locked"
-          )
-          checkContractState(acs, coid, (Archived, tor1))(s"contract $coid is archived")
+        _ <- MonadUtil.parTraverseUnbounded_(List(coid00 -> 0, coid10 -> 0)) {
+          case (coid, deactivationLocks) =>
+            checkContractState(cd, coid, Archived, tor1, 0, 1 + deactivationLocks, 0)(
+              s"contract $coid archived by opportunistic follow-up still locked"
+            )
+            checkContractState(acs, coid, (Archived, tor1))(s"contract $coid is archived")
         }
 
         // Finalize first request

@@ -33,7 +33,7 @@ jobs:
     name: Resolve Timings Artifact Run
     # One repo-wide artifact lookup for the whole matrix instead of one per shard,
     # so the shared GITHUB_TOKEN rate-limit budget is not drained at run start.
-    runs-on: ${{ inputs.runner }}
+    runs-on: ubuntu-latest
     permissions:
       actions: read
       contents: read
@@ -64,9 +64,10 @@ jobs:
       fail-fast: false
       max-parallel: 8
       matrix:
-        # Full runs exercise both suites (8 classes). Scoped PR runs keep only the 4 Basic classes,
-        # so they use 4 shards to avoid empty buckets, which would otherwise fall back to running the
-        # whole module. Keep this in sync with num_test_buckets below.
+        # Full runs (nightly, release-line pushes): 8 data continuity classes plus the console
+        # command test, on 8 shards (one runs two).
+        # PR runs: the 4 Basic classes only, on 4 shards (more would sit idle).
+        # Keep in sync with num_test_buckets below.
         shard_index: ${{ fromJSON(inputs.full_coverage && '[0, 1, 2, 3, 4, 5, 6, 7]' || '[0, 1, 2, 3]') }}
     env:
       DATADOG_API_KEY: ${{ secrets.DATADOG_API_KEY }}
@@ -116,11 +117,11 @@ jobs:
             dumpClassPath "$RUN_SPLITTED_TESTS_CMD -- -l UnstableTest
             -l com.digitalasset.canton.annotations.UnstableTest -l RequiresExternalKms
             -l com.digitalasset.canton.annotations.RequiresExternalKms" checkErrors
-          # Full runs keep both suites (all DataContinuityTestPostgres classes). Scoped runs keep
-          # only the Basic classes and drop the costlier SynchronizerChange ones.
+          # Full runs: all data continuity classes plus the console command test.
+          # PR runs: Basic classes only
           exclude_patterns: >-
             ${{ inputs.full_coverage
-            && '^(?!.*com\.digitalasset\.canton\.integration\.tests\.manual\..*DataContinuityTestPostgres).*$'
+            && '^(?!.*com\.digitalasset\.canton\.integration\.tests\.manual\.(?:.*DataContinuityTestPostgres|ConsoleCommandBackwardsCompatibilityReaderTest)).*$'
             || '^(?!.*com\.digitalasset\.canton\.integration\.tests\.manual\..*BasicDataContinuityTestPostgres).*$' }}
           execution_context_size: "8"
           setup_gcp_kms: 'false'
@@ -136,6 +137,11 @@ jobs:
         uses: ./.github/actions/utils/postgres/stop_postgres_container
         with:
           container-name: ${{ steps.start_postgres.outputs.container-name }}
+
+      - name: Job resource summary
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/utils/job_resource_summary
 
   aggregate_shard_outputs:
     name: Aggregate Shard Outputs

@@ -75,6 +75,9 @@ import scala.util.Random
   * @param availabilityMinProposalCreationDelay
   *   The minimum delay between consecutive proposal creations in the availability module. This
   *   prevents the node from creating proposals too frequently.
+  * @param availabilityOutputFetchTimeBetweenAnotherNodeCanReRequestSameBatch
+  *   The minimum time that must elapse before another node can re-request the same batch from this
+  *   node.
   * @param consensusQueueMaxSize
   *   The maximum size per consensus-related queue.
   * @param consensusQueuePerNodeQuota
@@ -165,6 +168,8 @@ import scala.util.Random
   * @param outputSizeOfChunkOfEpochsToLoadAtStart
   *   The number of epochs to load per chunk when restoring output state from the database on
   *   startup. Larger values may speed up startup but consume more memory.
+  * @param outputFetchServedRequestsCleanupEvery
+  *   The number of output fetch requests between cleanup runs of the served-requests map.
   * @param blockingDbReadTimeout
   *   The maximum time allowed for block reads to restore state from the database after restarts.
   *   Currently, if the timeout is reached during any of the blocking reads on startup, the node
@@ -234,6 +239,8 @@ final case class BftBlockOrdererConfig(
       DefaultAvailabilityDisseminationPatience,
     availabilityMinProposalCreationDelay: FiniteDuration =
       DefaultAvailabilityMinProposalCreationDelay,
+    availabilityOutputFetchTimeBetweenAnotherNodeCanReRequestSameBatch: FiniteDuration =
+      DefaultAvailabilityOutputFetchTimeBetweenAnotherNodeCanReRequestSameBatch,
     consensusQueueMaxSize: Int = DefaultConsensusQueueMaxSize,
     consensusQueuePerNodeQuota: Int = DefaultConsensusQueuePerNodeQuota,
     consensusQueueMaxTotalItemSizePerNodeQuota: Option[PositiveInt] =
@@ -265,6 +272,8 @@ final case class BftBlockOrdererConfig(
     outputFetchMinimumDelay: FiniteDuration = DefaultOutputFetchMinimumDelay,
     outputFetchTimeoutCap: FiniteDuration = DefaultOutputFetchTimeoutCap,
     outputFetchHowManyRecipients: PositiveInt = DefaultOutputFetchHowManyRecipients,
+    outputFetchServedRequestsCleanupEvery: PositiveInt =
+      DefaultOutputFetchServedRequestsCleanupEvery,
     outputEnqueueMaxRetries: Int = DefaultOutputEnqueueMaxRetries,
     outputEnqueueMaxRetryDelay: FiniteDuration = DefaultOutputEnqueueMaxRetryDelay,
     outputSizeOfChunkOfEpochsToLoadAtStart: Int = DefaultOutputSizeOfChunkOfEpochsToLoadAtStart,
@@ -329,6 +338,8 @@ object BftBlockOrdererConfig {
   )
   val DefaultEpochStateTransferTimeout: FiniteDuration = 4.seconds
   val DefaultEpochStateTransferTimeoutForFutureEpoch: FiniteDuration = 500.millis
+  val DefaultAvailabilityOutputFetchTimeBetweenAnotherNodeCanReRequestSameBatch: FiniteDuration =
+    1.second
   val DefaultOutputFetchTimeout: FiniteDuration = 200.millis
   val DefaultOutputFetchMinimumDelay: FiniteDuration = 200.millis
   val DefaultOutputFetchTimeoutCap: FiniteDuration = 200.millis
@@ -336,6 +347,7 @@ object BftBlockOrdererConfig {
   val DefaultOutputEnqueueMaxRetries: Int = retry.Forever
   val DefaultOutputEnqueueMaxRetryDelay: FiniteDuration = 5.seconds
   val DefaultOutputSizeOfChunkOfEpochsToLoadAtStart: Int = 10
+  val DefaultOutputFetchServedRequestsCleanupEvery: PositiveInt = PositiveInt.tryCreate(256)
   val DefaultBlockingDbReadTimeout: FiniteDuration = 1.minute
   val DefaultSendBlacklistTtl: FiniteDuration = 3.minutes
 
@@ -487,10 +499,6 @@ object BftBlockOrdererConfig {
     *   so that the connection-direction-independent application-level round-trip time to the peer
     *   can be measured and reported as a metric. Each interval is jittered by +/-50% to avoid
     *   synchronized probe bursts across peers. Set to zero to disable RTT probing.
-    * @param rejectConflictingEndpointAssociations
-    *   Reject a node claiming an endpoint associated at runtime with a different node. Endpoint
-    *   identities are not pinned across restarts. When disabled, a conflicting claim overwrites the
-    *   association without rejection or an equivocation metric, as before the check was introduced.
     */
   final case class P2PConnectionManagementConfig(
       // The maximum number of connection attempts before we log a warning.
@@ -513,7 +521,6 @@ object BftBlockOrdererConfig {
       flowControlReadyAllowance: PositiveInt = PositiveInt.one,
       rttProbeInterval: config.NonNegativeFiniteDuration =
         config.NonNegativeFiniteDuration.ofMinutes(3),
-      rejectConflictingEndpointAssociations: Boolean = true,
   )
 
   /** Configuration for the peer-to-peer server that accepts incoming connections

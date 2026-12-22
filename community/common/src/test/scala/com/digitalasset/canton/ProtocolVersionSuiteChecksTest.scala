@@ -24,16 +24,16 @@ final class ProtocolVersionSuiteChecksTest extends AnyWordSpec with BaseTest {
 
     "ignore all tests of a suite requiring an earlier protocol version" in {
       checkIgnored(
-        new MaxV36Suite,
-        expectIgnored = testedProtocolVersion > ProtocolVersion.v36,
+        new MaxV37Suite,
+        expectIgnored = testedProtocolVersion > ProtocolVersion.v37,
       )
     }
 
     "not ignore any test of a suite whose declared range contains the tested protocol version" in {
       checkIgnored(
-        new MinV36MaxV37Suite,
+        new MinV37MaxV38Suite,
         expectIgnored =
-          testedProtocolVersion < ProtocolVersion.v36 || testedProtocolVersion > ProtocolVersion.v37,
+          testedProtocolVersion < ProtocolVersion.v37 || testedProtocolVersion > ProtocolVersion.v38,
       )
     }
   }
@@ -72,10 +72,10 @@ final class ProtocolVersionSuiteChecksTest extends AnyWordSpec with BaseTest {
   @MinProtocolVersion("dev")
   private class MinDevSuite extends ExampleSuite
 
-  @MaxProtocolVersion("36")
-  private class MaxV36Suite extends ExampleSuite
-
-  @MinProtocolVersion("36")
   @MaxProtocolVersion("37")
-  private class MinV36MaxV37Suite extends ExampleSuite
+  private class MaxV37Suite extends ExampleSuite
+
+  @MinProtocolVersion("37")
+  @MaxProtocolVersion("38")
+  private class MinV37MaxV38Suite extends ExampleSuite
 }

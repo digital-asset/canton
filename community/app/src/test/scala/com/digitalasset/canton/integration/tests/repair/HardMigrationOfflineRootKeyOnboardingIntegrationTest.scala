@@ -29,14 +29,14 @@ import com.digitalasset.canton.integration.{
 import com.digitalasset.canton.version.ProtocolVersion
 import monocle.macros.syntax.lens.*
 
-/** Hard migration of participants with an offline root namespace key to a synchronizer whose
-  * topology transactions use another proto version (v30 -> v31).
+/** Hard migration of participants with an offline root namespace key, whose namespace certificates
+  * are in proto version v30, to a synchronizer whose topology transactions use proto version v31.
   *
   * Test scenario:
   *   - participant1, participant2 and participant3 have an offline root namespace key and are
   *     onboarded on the source synchronizer.
-  *   - participant1 migrates without preparation, with its certificates in the source proto
-  *     version, which the target admits.
+  *   - participant1 migrates without preparation, with its certificates in proto version v30, which
+  *     the target admits.
   *   - participant2 registers the target without a handshake and with onboarding transactions
   *     re-signed offline, and migrates.
   *   - participant3 registers the target with a handshake and onboarding transactions re-signed
@@ -55,13 +55,12 @@ final class HardMigrationOfflineRootKeyOnboardingIntegrationTest
     )
   )
 
-  private val sourcePV: ProtocolVersion = ProtocolVersion.v36
+  private val sourcePV: ProtocolVersion = ProtocolVersion.latest
+
+  // The certificates signed for protocol version 36 are in proto version v30
+  private val certificatesPV: ProtocolVersion = ProtocolVersion.v36
 
   private val targetPV: ProtocolVersion = ProtocolVersion.dev
-
-  private lazy val topologyVersionChanges: Boolean =
-    testedProtocolVersion == ProtocolVersion.v36 &&
-      protoVersion(sourcePV) != protoVersion(targetPV)
 
   override lazy val environmentDefinition: EnvironmentDefinition =
     buildBaseEnvironmentDefinition(numParticipants = 3, numSequencers = 2, numMediators = 2)
@@ -138,26 +137,26 @@ final class HardMigrationOfflineRootKeyOnboardingIntegrationTest
   }
 
   "Participants with an offline root namespace key" should {
-    "be onboarded on the source synchronizer" onlyRunWhen (topologyVersionChanges) in {
+    "be onboarded on the source synchronizer" onlyRunWith ProtocolVersion.latest in {
       implicit env =>
         import env.*
 
         Seq(participant1, participant2, participant3).foreach { participant =>
-          initializeWithOfflineRoot(participant, sourcePV)
+          initializeWithOfflineRoot(participant, certificatesPV)
           participant.synchronizers.connect_local(sequencer1, alias = daName)
           participant.health.ping(participant)
           participant.synchronizers.disconnect_all()
         }
     }
 
-    "migrate with the certificates signed for the source protocol version" onlyRunWhen (topologyVersionChanges) in {
+    "migrate with the certificates in proto version v30" onlyRunWith ProtocolVersion.latest in {
       implicit env =>
         import env.*
 
         migrateAndPing(participant1)
     }
 
-    "migrate after registering the target without a handshake and with re-signed certificates" onlyRunWhen (topologyVersionChanges) in {
+    "migrate after registering the target without a handshake and with re-signed certificates" onlyRunWith ProtocolVersion.latest in {
       implicit env =>
         import env.*
 
@@ -165,7 +164,7 @@ final class HardMigrationOfflineRootKeyOnboardingIntegrationTest
         migrateAndPing(participant2)
     }
 
-    "migrate after registering the target with a handshake and re-signed certificates" onlyRunWhen (topologyVersionChanges) in {
+    "migrate after registering the target with a handshake and re-signed certificates" onlyRunWith ProtocolVersion.latest in {
       implicit env =>
         import env.*
 

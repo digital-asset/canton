@@ -4,7 +4,6 @@
 package com.digitalasset.canton.integration.tests.manual.topology
 
 import better.files.File
-import cats.syntax.parallel.*
 import com.digitalasset.canton.BaseTest.eventually
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.console.{LocalParticipantReference, ParticipantReference}
@@ -16,6 +15,7 @@ import com.digitalasset.canton.protocol.LfContractId
 import com.digitalasset.canton.topology.transaction.ParticipantPermission
 import com.digitalasset.canton.topology.{ParticipantId, PartyId}
 import com.digitalasset.canton.util.FutureInstances.*
+import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.canton.{BaseTest, config}
 import org.scalatest.EitherValues.*
 import org.scalatest.OptionValues.convertOptionToValuable
@@ -90,7 +90,7 @@ private[topology] class PartyReplicationChaos(val logger: TracedLogger) extends 
       nextAction(source, target)
     }
 
-    actions.parTraverse_ {
+    MonadUtil.parTraverseUnbounded_(actions) {
       case NoAction => Future.unit
       case op: ReplicateParty =>
         Future(replicateParty(op))

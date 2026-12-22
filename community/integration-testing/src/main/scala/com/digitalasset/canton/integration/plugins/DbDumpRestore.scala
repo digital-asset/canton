@@ -4,7 +4,6 @@
 package com.digitalasset.canton.integration.plugins
 
 import better.files.File
-import cats.implicits.catsSyntaxParallelTraverse_
 import com.digitalasset.canton.config.CantonConfig
 import com.digitalasset.canton.config.CantonRequireTypes.InstanceName
 import com.digitalasset.canton.console.{BufferedProcessLogger, InstanceReference}
@@ -12,6 +11,7 @@ import com.digitalasset.canton.integration.TestConsoleEnvironment
 import com.digitalasset.canton.logging.NamedLogging
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.FutureInstances.parallelFuture
+import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.canton.{TempDirectory, TempFile}
 
 import java.nio.file.Path
@@ -37,7 +37,9 @@ trait DbDumpRestore extends NamedLogging {
   def saveDumps(nodes: Seq[InstanceName], tempDir: TempDirectory)(implicit
       executionContext: ExecutionContext
   ): Future[Unit] =
-    nodes.parTraverse_ { node =>
+    // Unbounded: one dump per node of the test configuration, each with its own database. The
+    // number of nodes is not capped here.
+    MonadUtil.parTraverseUnbounded_(nodes) { node =>
       saveDump(node.unwrap, tempDir.toTempFile(dumpFileName(databaseName(node.unwrap))))
     }
 
@@ -59,7 +61,9 @@ trait DbDumpRestore extends NamedLogging {
       executionContext: ExecutionContext,
       traceContext: TraceContext,
   ): Future[Unit] =
-    nodes.parTraverse_ { node =>
+    // Unbounded: one restore per node of the test configuration, each with its own database. The
+    // number of nodes is not capped here.
+    MonadUtil.parTraverseUnbounded_(nodes) { node =>
       restoreDump(node.unwrap, tempDir.toTempFile(dumpFileName(databaseName(node.unwrap))).path)
     }
 

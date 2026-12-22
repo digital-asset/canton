@@ -3,7 +3,6 @@
 
 package com.digitalasset.canton.participant.store
 
-import cats.syntax.parallel.*
 import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
@@ -63,7 +62,7 @@ trait RequestJournalStoreTest extends FailOnShutdown {
         val data3 = RequestData.clean(rc + 3L, ts.plusSeconds(3), ts.plusSeconds(5))
         val inserts = List(data0, data1, data2, data3)
         for {
-          _ <- inserts.parTraverse(store.insert)
+          _ <- MonadUtil.parTraverseUnbounded(inserts)(store.insert)
           find5 <- store.firstRequestWithCommitTimeAfter(ts.plusSeconds(5))
           find1 <- store.firstRequestWithCommitTimeAfter(ts.plusSeconds(1))
           find10 <- store.firstRequestWithCommitTimeAfter(ts.plusSeconds(10))

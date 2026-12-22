@@ -4,7 +4,6 @@
 package com.digitalasset.canton.integration.tests
 
 import cats.syntax.option.*
-import cats.syntax.parallel.*
 import com.digitalasset.canton.HasTempDirectory
 import com.digitalasset.canton.integration.plugins.{
   PostgresDumpRestore,
@@ -21,6 +20,7 @@ import com.digitalasset.canton.sequencing.client.ReplayAction.{SequencerEvents, 
 import com.digitalasset.canton.sequencing.client.{RecordingConfig, ReplayConfig}
 import com.digitalasset.canton.synchronizer.mediator.MediatorNodeBootstrap
 import com.digitalasset.canton.util.FutureInstances.*
+import com.digitalasset.canton.util.MonadUtil
 import org.scalatest.concurrent.PatienceConfiguration
 
 import java.nio.file.Files
@@ -207,13 +207,17 @@ final class RecordReplayIntegrationTest
       }
 
       // wait for the nodes to fully initialize and publish the transport for us to manipulate
-      val replayClients = List(mediatorSendReplayConfig, participantSendReplayConfig)
-        .parTraverse(_.replayClient)
+      val replayClients = MonadUtil
+        .parTraverseUnbounded(List(mediatorSendReplayConfig, participantSendReplayConfig))(
+          _.replayClient
+        )
         .futureValue(SequencerReplayTimeout)
 
       // read all events that were previously sent
-      val startingtimestamps = replayClients
-        .parTraverse(_.waitForIdle(SequencerReplayIdleDuration).map(_.finishedAtTimestamp))
+      val startingtimestamps = MonadUtil
+        .parTraverseUnbounded(replayClients)(
+          _.waitForIdle(SequencerReplayIdleDuration).map(_.finishedAtTimestamp)
+        )
         .futureValue(SequencerReplayTimeout)
 
       // start an idleness monitor now before we've started replaying any events
@@ -223,9 +227,11 @@ final class RecordReplayIntegrationTest
         }
 
       // replay sends and wait for events to stop being received
-      val eventsReceived = replayClients
-        .zip(idlenessMonitorsF)
-        .parTraverse { case (transport, idlenessMonitorF) =>
+      val eventsReceived = MonadUtil
+        .parTraverseUnbounded(
+          replayClients
+            .zip(idlenessMonitorsF)
+        ) { case (transport, idlenessMonitorF) =>
           for {
             // throw our recorded sends at the sequencer
             _ <- transport.replay(SendReplayParallelism)

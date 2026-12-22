@@ -157,3 +157,8 @@ jobs:
           if [[ -n "${GNUPGHOME:-}" ]]; then
             rm -rf "$GNUPGHOME"
           fi
+
+      - name: Job resource summary
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/utils/job_resource_summary

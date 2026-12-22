@@ -121,41 +121,24 @@ final class StateTransferMessageSender[E <: Env[E]](
   )(implicit
       context: E#ActorContextT[Consensus.Message[E]],
       traceContext: TraceContext,
-  ): Unit =
-    if (synchronizerProtocolVersion >= ProtocolVersion.v37) {
-      // Protocol versions >= 37 can carry multiple commit certificates per response, reusing the retransmission
-      //  response message. We group them using a configurable size limit, similarly to retransmission responses, to
-      //  avoid exceeding the max gRPC message size.
-      val groupsOfCommitCerts =
-        config.consensusWindowSizeForStateTransferOfCommitCertificates match {
-          case Some(windowSize) if commitCerts.nonEmpty =>
-            commitCerts.grouped(windowSize.value).toSeq
-          // If no window size is specified, send all commit certificates in a single message. Also send a single
-          //  (empty) response when there is nothing to state transfer.
-          case _ => Seq(commitCerts)
-        }
-      groupsOfCommitCerts.foreach { commitCertsGroup =>
-        val response =
-          StateTransferMessage.BlockTransferResponse31.create(commitCertsGroup, from = thisNode)
-        sendResponse(response, activeCryptoProvider, to)
+  ): Unit = {
+    // Multiple commit certificates can be carried per response, reusing the retransmission
+    //  response message. We group them using a configurable size limit, similarly to retransmission responses, to
+    //  avoid exceeding the max gRPC message size.
+    val groupsOfCommitCerts =
+      config.consensusWindowSizeForStateTransferOfCommitCertificates match {
+        case Some(windowSize) if commitCerts.nonEmpty =>
+          commitCerts.grouped(windowSize.value).toSeq
+        // If no window size is specified, send all commit certificates in a single message. Also send a single
+        //  (empty) response when there is nothing to state transfer.
+        case _ => Seq(commitCerts)
       }
-    } else {
-      // Protocol versions < 37 carry at most one commit certificate per response.
-      if (commitCerts.isEmpty) {
-        val response =
-          StateTransferMessage.BlockTransferResponse30.create(
-            commitCertificate = None,
-            from = thisNode,
-          )
-        sendResponse(response, activeCryptoProvider, to)
-      } else {
-        commitCerts.foreach { commitCert =>
-          val response =
-            StateTransferMessage.BlockTransferResponse30.create(Some(commitCert), from = thisNode)
-          sendResponse(response, activeCryptoProvider, to)
-        }
-      }
+    groupsOfCommitCerts.foreach { commitCertsGroup =>
+      val response =
+        StateTransferMessage.BlockTransferResponse31.create(commitCertsGroup, from = thisNode)
+      sendResponse(response, activeCryptoProvider, to)
     }
+  }
 
   def sendBlockToOutput(prePrepare: PrePrepare, lastInEpoch: Boolean)(implicit
       traceContext: TraceContext

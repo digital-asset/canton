@@ -135,7 +135,7 @@ final class SenderBoundRequestTest
       )
 
       Future
-        .traverse(Seq(ProtocolVersion.v36, ProtocolVersion.v37, ProtocolVersion.dev)) { pv =>
+        .traverse(Seq(ProtocolVersion.v37, ProtocolVersion.dev)) { pv =>
           val psid = testPsid.copy(protocolVersion = pv)
           val otherPsid = psid.incrementSerial.value
           val request = BlockTransferRequest.create(EpochNumber.First, sender)(pv)
@@ -238,20 +238,6 @@ final class SenderBoundRequestTest
               wire,
             )
             .map(_.signedEpochStatus),
-      )
-    }
-
-    "bind v30 block transfer requests to the authenticated sender rather than the signed wrapper" in {
-      checkSenderBinding[StateTransferNetworkMessage](
-        BlockTransferRequest.create(EpochNumber.First, sender)(ProtocolVersion.v36),
-        AuthenticatedMessageType.BftSignedStateTransferMessage,
-        (sentBy, signedMessageWrapper) =>
-          IssConsensusModule.parseStateTransferMessage(
-            ProtocolVersionValidation.AlwaysValidation,
-            BftOrdererLimitsView.default,
-            sentBy,
-            signedMessageWrapper,
-          ),
       )
     }
 

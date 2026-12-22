@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.synchronizer.sequencing.service.channel
 
+import cats.Eq
 import cats.syntax.either.*
 import cats.syntax.eq.*
 import com.digitalasset.canton.config.ProcessingTimeout
@@ -215,6 +216,9 @@ private[channel] trait CreatesSequencerChannelMemberMessageHandler {
   * @param authenticationCheck
   *   Checks that the initiating member matches the "sequencer-authentication-member" on the GRPC
   *   context
+  * @param onInitializationError
+  *   Called with the error before this call is completed because of it; counts the call as rejected
+  *   unless the pool has already detached it
   */
 private[channel] abstract class UninitializedGrpcSequencerChannel(
     private[channel] val flowControl: GrpcSequencerChannelFlowControl[
@@ -224,6 +228,10 @@ private[channel] abstract class UninitializedGrpcSequencerChannel(
     authTokenExpiresAtO: Option[CantonTimestamp],
     authenticationCheck: Member => Either[String, Unit],
     onUninitializedChannelCompleted: UninitializedGrpcSequencerChannel => Unit,
+    onInitializationError: (
+        UninitializedGrpcSequencerChannel,
+        SequencerChannelInternalError,
+    ) => Unit,
     protocolVersion: ProtocolVersion,
     maxRequestSize: NonNegativeInt,
     timeouts: ProcessingTimeout,
@@ -320,6 +328,7 @@ private[channel] abstract class UninitializedGrpcSequencerChannel(
   )(implicit traceContext: TraceContext): Unit = {
     val description = s"Sequencer channel initialization error: ${err.message}"
     LoggerUtil.logAtLevel(err.level, description)
+    onInitializationError(this, err)
     complete(
       _.onError(
         SequencerChannelInternalError.toGrpcError(err)
@@ -347,4 +356,9 @@ private[channel] abstract class UninitializedGrpcSequencerChannel(
   override protected def notifyOnComplete(): Unit = onUninitializedChannelCompleted(this)
 
   override def close(): Unit = complete()
+}
+
+private[channel] object UninitializedGrpcSequencerChannel {
+  implicit val eqUninitializedGrpcSequencerChannel: Eq[UninitializedGrpcSequencerChannel] =
+    Eq.fromUniversalEquals
 }
