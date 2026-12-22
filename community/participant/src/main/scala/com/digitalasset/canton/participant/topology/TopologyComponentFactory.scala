@@ -60,8 +60,9 @@ import com.digitalasset.canton.topology.{
   ParticipantId,
   PartyId,
   PhysicalSynchronizerId,
-  SynchronizerOutboxQueue,
+  SynchronizerOutboxQueueImpl,
   SynchronizerTopologyManager,
+  ThrowingSynchronizerOutboxQueue,
   TopologyManagerError,
 }
 import com.digitalasset.canton.tracing.{TraceContext, Traced}
@@ -192,8 +193,12 @@ class TopologyComponentFactory(
       disableOptionalTopologyChecks: Boolean,
       dispatchQueueBackpressureLimit: NonNegativeInt,
       disableUpgradeValidation: Boolean,
+      useThrowingQueue: Boolean = false,
   ): SynchronizerTopologyManager = {
-    val synchronizerOutboxQueue = new SynchronizerOutboxQueue(timeouts, loggerFactory)
+    val synchronizerOutboxQueue =
+      if (useThrowingQueue) new ThrowingSynchronizerOutboxQueue(timeouts, loggerFactory)
+      else new SynchronizerOutboxQueueImpl(timeouts, loggerFactory)
+
     val topologyManager: SynchronizerTopologyManager = new SynchronizerTopologyManager(
       participantId.uid,
       clock = clock,

@@ -4,6 +4,7 @@
 package com.digitalasset.canton.sequencing.channel
 
 import com.digitalasset.canton.ProtoDeserializationError
+import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
 import com.digitalasset.canton.sequencer.api.v30
 import com.digitalasset.canton.sequencing.protocol.channel.{
   SequencerChannelConnectedToAllEndpoints,
@@ -41,7 +42,7 @@ object ConnectToSequencerChannelResponse
 
   val versioningTable: VersioningTable = VersioningTable(
     ProtoVersion(-1) -> UnsupportedProtoCodec(),
-    ProtoVersion(30) -> VersionedProtoCodec(ProtocolVersion.sequencerChannel)(
+    ProtoVersion(30) -> VersionedProtoCodec(ProtocolVersion.v38)(
       v30.ConnectToSequencerChannelResponse
     )(
       supportedProtoVersionPVV(_)(fromProtoV30),
@@ -52,11 +53,9 @@ object ConnectToSequencerChannelResponse
   sealed trait Response {
     def toProtoV30: v30_ChannelResponse
   }
-  final case object Connected extends Response {
+  final case class Connected(connected: SequencerChannelConnectedToAllEndpoints) extends Response {
     def toProtoV30: v30_ChannelResponse =
-      v30_ChannelResponse.Connected(
-        v30.SequencerChannelConnectedToAllEndpoints()
-      )
+      v30_ChannelResponse.Connected(connected.toProtoV30)
   }
   final case class SessionKey(sessionKey: SequencerChannelSessionKey) extends Response {
     def toProtoV30: v30_ChannelResponse =
@@ -84,7 +83,7 @@ object ConnectToSequencerChannelResponse
         case v30_ChannelResponse.Empty =>
           Left(ProtoDeserializationError.FieldNotSet("response"))
         case v30_ChannelResponse.Connected(connectedP) =>
-          SequencerChannelConnectedToAllEndpoints.fromProtoV30(connectedP).map(_ => Connected)
+          SequencerChannelConnectedToAllEndpoints.fromProtoV30(connectedP).map(Connected.apply)
         case v30_ChannelResponse.SessionKey(keyP) =>
           SequencerChannelSessionKey.fromProtoV30(pvv, keyP).map(SessionKey.apply)
         case v30_ChannelResponse.SessionKeyAcknowledgement(keyAckP) =>
@@ -103,10 +102,13 @@ object ConnectToSequencerChannelResponse
       protocolVersionRepresentativeFor(protocolVersion)
     )
 
-  def connectedToAllEndpoints(protocolVersion: ProtocolVersion)(implicit
-      traceContext: TraceContext
+  def connectedToAllEndpoints(maxRequestSize: NonNegativeInt, protocolVersion: ProtocolVersion)(
+      implicit traceContext: TraceContext
   ): ConnectToSequencerChannelResponse =
-    ConnectToSequencerChannelResponse(Connected, traceContext)(
+    ConnectToSequencerChannelResponse(
+      Connected(SequencerChannelConnectedToAllEndpoints(maxRequestSize, protocolVersion)),
+      traceContext,
+    )(
       ConnectToSequencerChannelResponse.protocolVersionRepresentativeFor(protocolVersion)
     )
 

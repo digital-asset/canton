@@ -63,26 +63,40 @@ final class SequencerConnectionPenaltyConfigTest extends AnyWordSpec with BaseTe
   }
 
   "SequencerConnections" should {
+    val connection = GrpcSequencerConnection.create("http://localhost:1234").value
+    def connections(penaltyConfig: SequencerConnectionPenaltyConfig): SequencerConnections =
+      SequencerConnections
+        .many(
+          NonEmpty(Seq, connection),
+          PositiveInt.one,
+          NonNegativeInt.zero,
+          SubmissionRequestAmplification.NoAmplification,
+          SequencerConnectionPoolDelays.default,
+          SubscriptionLivenessLimits.default,
+          penaltyConfig,
+        )
+        .value
+
     "use the default penalty mechanism config when it is absent from the proto" in {
-      val connection = GrpcSequencerConnection.create("http://localhost:1234").value
-      def connections(penaltyConfig: SequencerConnectionPenaltyConfig): SequencerConnections =
-        SequencerConnections
-          .many(
-            NonEmpty(Seq, connection),
-            PositiveInt.one,
-            NonNegativeInt.zero,
-            SubmissionRequestAmplification.NoAmplification,
-            SequencerConnectionPoolDelays.default,
-            SubscriptionLivenessLimits.default,
-            penaltyConfig,
-          )
-          .value
       val proto =
         connections(penaltyConfig).toProtoV30.copy(sequencerConnectionPenaltyConfig = None)
 
       SequencerConnections.fromProtoV30(proto) shouldBe Right(
         connections(SequencerConnectionPenaltyConfig.default)
       )
+    }
+
+    "use the default penalty values config when it is absent from the proto" in {
+      val proto = connections(penaltyConfig).toProtoV30
+      val protoWithoutPenaltyValues = proto.copy(sequencerConnectionPenaltyConfig =
+        proto.sequencerConnectionPenaltyConfig.map(_.copy(penaltyValues = None))
+      )
+
+      SequencerConnections
+        .fromProtoV30(protoWithoutPenaltyValues)
+        .value
+        .sequencerConnectionPenaltyConfig
+        .penaltyValues shouldBe PenaltyValues.default
     }
   }
 }

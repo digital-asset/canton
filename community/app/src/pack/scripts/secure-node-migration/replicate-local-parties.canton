@@ -1,0 +1,455 @@
+// Copyright (c) 2026 Digital Asset (Switzerland) GmbH and/or its affiliates. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+//
+// First step of the migration of local parties from an old participant to a new one: the new participant hosts
+// them as well (offline party replication), as in the documented procedure, with Confirmation permission.
+// A later step raises the permission of the new participant to Submission, which the namespace key of the old
+// participant has to sign, and then removes the old participant as a host.
+//
+// The parties must be local: in the namespace of the old participant, which holds the namespace key and so
+// authorizes the hosting itself. It must still hold its root key (export-root-key.canton only copies it).
+// Parties of PARTIES that are not local are skipped, with a warning. ALL_LOCAL_PARTIES takes, instead, the local
+// parties that the old participant hosts on SYNCHRONIZER_ALIAS as an active host with Submission, as of the start of
+// the run. PARTIES is an explicit choice: it has no check of the permission.
+//
+// Before it changes anything, the script checks the parameters, that both participants can be used from this
+// console and that every party can be replicated: a refused party means that no party is replicated.
+// A party that the new participant hosts already is refused, so that it is never replicated twice. With
+// ALL_LOCAL_PARTIES, one that is active there is skipped instead, but one still onboarding there (an interrupted
+// run) is refused, as it has to be finished by hand. It fails if no party is left.
+//
+// The script turns the automatic pruning of the old participant (step 2 of the walkthrough of "Offline party
+// replication steps" in the documentation) and the auto-reconnect of the new participant (doc step 5) off for the
+// run, and restores them when all parties are done. If the run fails, they stay off and the script logs how to
+// finish by hand and how to restore them. Restore them once the interrupted party is finished, before you run
+// the script again: a new run takes the state of these settings as it finds it as the one to restore.
+//
+// Before you run it: the new participant must vet the packages of the contracts of the parties (doc step 1:
+// upload their DARs). It must have no connection to a synchronizer other than SYNCHRONIZER_ALIAS, and no other
+// registered synchronizer that it reconnects to by itself (doc step 4). The script can't disable the manual
+// pruning of the old participant: make sure that nothing triggers it during the run.
+//
+// For every party, in sequence:
+//   - the new participant proposes to host the party, with the onboarding flag
+//   - the new participant disconnects from the synchronizer
+//   - the old participant authorizes the same hosting
+//   - the party's active contracts are exported from the old participant and imported on the new one
+//   - the new participant reconnects and waits until it can clear the onboarding flag, then clears it
+// Each party takes its own disconnection and wait for the onboarding flag: expect a long run for many parties.
+//
+// Runs on:   the consoles of the old and the new participant
+// Changes:   the hosting of the parties. The old participant keeps hosting them until they are offboarded.
+//
+// Parameters (environment variables):
+//   OLD_NODE            console name of the old participant
+//   NEW_NODE            console name of the new participant
+//   SYNCHRONIZER_ALIAS  alias of the synchronizer, to which both are connected
+//   PARTIES             comma separated party ids to replicate
+//   ALL_LOCAL_PARTIES   "yes" to replicate all the local parties of the old participant, instead of PARTIES
+//   NEW_NODE_BACKED_UP  must be "yes": the new participant was backed up before this run, to be reset if it
+//                       can't be completed (doc step 9). This backup is only a way back before the first ACS is
+//                       imported: for one before each import, replicate one party per run, which
+//                       ALL_LOCAL_PARTIES can't do. A node reset from it must not reconnect to the synchronizer
+//                       before the ACS is imported: disable auto-reconnect before starting the restored node
+//   CLEARANCE_TIMEOUT_SECONDS  optional, default 600, from 0 to 86400: how long to wait for the onboarding flag to
+//                       clear. 0: do not wait, and fail after the import
+//   WORK_DIR            where the ACS snapshots are written, until they are imported. They hold contract data
+//
+// Do not run two of these scripts at once, and do not reconnect the new participant during a run.
+//
+// The console times out an import of the ACS after about a minute: for a large ACS, raise
+// canton.parameters.timeouts.console.bounded of the new participant first.
+//
+// Usage (remote console config of both participants):
+//
+//   export OLD_NODE=participant1 NEW_NODE=participant2 SYNCHRONIZER_ALIAS=mysync NEW_NODE_BACKED_UP=yes
+//   export PARTIES="alice::1220...,bob::1220..."   # or: export ALL_LOCAL_PARTIES=yes
+//   export WORK_DIR=/secure/tmp
+//   ./bin/canton run replicate-local-parties.canton -c remote-old.conf -c remote-new.conf --log-level-stdout=INFO
+
+import better.files.File
+import com.digitalasset.canton.SynchronizerAlias
+import com.digitalasset.canton.admin.api.client.data.{FlagNotSet, FlagSet}
+import com.digitalasset.canton.topology.PartyId
+import com.digitalasset.canton.topology.transaction.HostingParticipant.HostingState
+import com.digitalasset.canton.topology.transaction.{HostingParticipant, ParticipantPermission}
+
+def env(name: String): String =
+  sys.env
+    .get(name)
+    .filter(_.nonEmpty)
+    .getOrElse(sys.error(s"Environment variable $name is not set"))
+
+def participant(name: String) =
+  participants.all
+    .find(_.name == name)
+    .getOrElse(
+      sys.error(
+        s"No participant named $name in the console config. Known: ${participants.all.map(_.name).mkString(", ")}"
+      )
+    )
+
+val oldNode = participant(env("OLD_NODE"))
+val newNode = participant(env("NEW_NODE"))
+if (oldNode.id == newNode.id)
+  sys.error(s"OLD_NODE and NEW_NODE must be different participants, both are ${oldNode.name}")
+val alias = SynchronizerAlias.tryCreate(env("SYNCHRONIZER_ALIAS"))
+val listedParties = sys.env.get("PARTIES").filter(_.nonEmpty).map { listed =>
+  val ids = listed
+    .split(",")
+    .map(_.trim)
+    .filter(_.nonEmpty)
+    .toSeq
+    .map(PartyId.tryFromProtoPrimitive(_))
+    .distinct
+  if (ids.isEmpty) sys.error("PARTIES lists no party")
+  ids
+}
+val allLocalParties = sys.env.get("ALL_LOCAL_PARTIES").filter(_.nonEmpty) match {
+  case None => false
+  case Some("yes") => true
+  case Some(other) => sys.error(s"ALL_LOCAL_PARTIES must be \"yes\", or not set, not $other")
+}
+if (listedParties.isDefined == allLocalParties)
+  sys.error("Set exactly one of PARTIES or ALL_LOCAL_PARTIES=yes")
+if (env("NEW_NODE_BACKED_UP") != "yes")
+  sys.error(
+    s"Back up ${newNode.name} first, then set NEW_NODE_BACKED_UP=yes: the backup is how to reset it if the replication can't be completed, before the first ACS is imported"
+  )
+val workDir = File(env("WORK_DIR"))
+val clearanceTimeoutMs =
+  sys.env.get("CLEARANCE_TIMEOUT_SECONDS") match {
+    case None => 600000L
+    case Some(seconds) =>
+      seconds.trim.toLongOption.filter(n => n >= 0 && n <= 86400) match {
+        case Some(n) => n * 1000
+        case None =>
+          sys.error(
+            s"CLEARANCE_TIMEOUT_SECONDS must be a number of seconds from 0 to 86400, not '$seconds'"
+          )
+      }
+  }
+// Confirmation: the permission goes up to Submission in a later step
+val localPermission = ParticipantPermission.Confirmation
+
+def step(msg: String): Unit = logger.info(s"==> $msg")
+
+val psid = oldNode.synchronizers
+  .list_connected()
+  .find(_.synchronizerAlias == alias)
+  .getOrElse(sys.error(s"${oldNode.name} is not connected to $alias"))
+  .physicalSynchronizerId
+
+// To finish the replication of a party by hand: the numbered subsections of the walkthrough of "Offline party
+// replication steps" in the documentation (not the shorter list that opens that section)
+val docSteps = "of the walkthrough of the offline party replication steps in the documentation"
+
+def requireNewNodeConnected(): Unit = {
+  val connectedTo = newNode.synchronizers.list_connected()
+  val others = connectedTo.map(_.synchronizerAlias).filter(_ != alias)
+  if (others.nonEmpty)
+    sys.error(
+      s"${newNode.name} is also connected to ${others.map(_.unwrap).mkString(", ")}: it must be disconnected from all synchronizers " +
+        s"for the import of the ACS (step 4 $docSteps). " +
+        "Disconnect it from them, turn their auto-reconnect off, then run this again"
+    )
+  // A registered synchronizer that reconnects by itself, after a restart or a retry, would connect during the import
+  val autoReconnecting = newNode.synchronizers
+    .list_registered()
+    .map { case (config, _, _) => config }
+    .filter(config => config.synchronizerAlias != alias && !config.manualConnect)
+  if (autoReconnecting.nonEmpty)
+    sys.error(
+      s"${newNode.name} reconnects by itself to ${autoReconnecting.map(_.synchronizerAlias.unwrap).mkString(", ")}: " +
+        s"turn their auto-reconnect off (step 5 $docSteps), then run this again"
+    )
+  connectedTo.find(_.synchronizerAlias == alias) match {
+    case None =>
+      sys.error(s"${newNode.name} is not connected to $alias: reconnect it, then run this again")
+    case Some(connected) if connected.physicalSynchronizerId != psid =>
+      sys.error(
+        s"$alias is ${connected.physicalSynchronizerId} on ${newNode.name} but $psid on ${oldNode.name}"
+      )
+    case Some(_) =>
+  }
+}
+
+def hostsOf(party: PartyId): Seq[HostingParticipant] =
+  oldNode.topology.party_to_participant_mappings
+    .list(psid, filterParty = party.filterString)
+    .flatMap(_.item.participants)
+
+def snapshotOf(party: PartyId) = workDir / s"${party.toProtoPrimitive.replace("::", "__")}.acs.gz"
+
+// How far the replication of the party in progress is, to tell what to do by hand if it fails
+var oldLedgerEnd: Option[Long] = None
+var acsImported = false
+var targetLedgerEnd: Option[Long] = None
+
+def finishByHand(party: PartyId, exportFrom: String): String =
+  s"If the ACS of $party is not imported on ${newNode.name}: export it from ${oldNode.name} $exportFrom (step 7 $docSteps) " +
+    s"and import it while ${newNode.name} is disconnected (step 10). Then reconnect ${newNode.name} (step 11) and clear " +
+    "the onboarding flag (step 13). Never clear the flag before the ACS is imported: the party would have no contract."
+
+def interrupted(party: PartyId): String = {
+  val state = (acsImported, oldLedgerEnd) match {
+    case (true, _) =>
+      s"The ACS of $party is imported on ${newNode.name}: reconnect it (step 11 $docSteps), and clear the onboarding " +
+        s"flag (step 13) with the target ledger end ${targetLedgerEnd.getOrElse("(not recorded)")}, which the clearance in " +
+        "the background usually makes unnecessary."
+    case (false, None) =>
+      s"Nothing was moved yet: reconnect ${newNode.name} to $alias (step 11 $docSteps) and run this script again."
+    case (false, Some(ledgerEnd)) =>
+      s"${oldNode.name} may have authorized the hosting. " +
+        finishByHand(party, s"with beginOffsetExclusive=$ledgerEnd") +
+        s" If the import of the ACS timed out, check for the contracts of the party on ${newNode.name} before importing again." +
+        s" Delete ${snapshotOf(party)} when you are done: it holds contract data."
+  }
+  s"The replication of $party was interrupted. $state"
+}
+
+// Move the active contracts, then let the new participant clear the onboarding flag.
+// `ledgerEnd` is the ledger end of the old participant before the party authorized the hosting.
+def moveContractsAndClearFlag(party: PartyId, ledgerEnd: Long): Unit = {
+  val snapshot = snapshotOf(party)
+  oldNode.parties.export_party_acs(
+    party = party,
+    synchronizerId = psid.logical,
+    targetParticipantId = newNode.id,
+    beginOffsetExclusive = ledgerEnd,
+    exportFilePath = snapshot.pathAsString,
+  )
+  newNode.parties.import_party_acs(
+    psid.logical,
+    party = Some(party),
+    importFilePath = snapshot.pathAsString,
+  )
+  acsImported = true
+  logger.info(s"ACS of $party imported on ${newNode.name}")
+  // It holds contract data
+  snapshot.delete()
+
+  val ledgerEndOfNew = newNode.ledger_api.state.end()
+  logger.info(s"Target ledger end of ${newNode.name} for $party: $ledgerEndOfNew")
+  targetLedgerEnd = Some(ledgerEndOfNew)
+  if (!newNode.synchronizers.reconnect(alias))
+    sys.error(s"${newNode.name} could not reconnect to $alias")
+
+  val deadline = System.currentTimeMillis() + clearanceTimeoutMs
+  var cleared = false
+  while (!cleared) {
+    // Checked first: a timeout of 0 means that the script does not wait, and it fails after the import
+    if (System.currentTimeMillis() >= deadline)
+      sys.error(
+        s"The onboarding flag of $party is not cleared within ${clearanceTimeoutMs / 1000} s: check it later (step 13 $docSteps)"
+      )
+    newNode.parties.clear_party_onboarding_flag(party, psid.logical, ledgerEndOfNew) match {
+      case FlagNotSet => cleared = true
+      case FlagSet(safeToClear) =>
+        logger.info(s"Onboarding flag of $party still set, safe to clear after $safeToClear")
+        Thread.sleep(2000)
+    }
+  }
+  // Clearing is done when the clearance has taken effect in the topology
+  while (hostsOf(party).exists(h => h.participantId == newNode.id && h.onboarding)) {
+    if (System.currentTimeMillis() > deadline)
+      sys.error(
+        s"${newNode.name} reports no onboarding flag for $party, but the topology of ${oldNode.name} still shows it: check it later"
+      )
+    Thread.sleep(500)
+  }
+  step(s"$party is replicated to ${newNode.name} and its onboarding flag is cleared")
+}
+
+def requireHostedOnlyOnOld(party: PartyId): Unit = {
+  val hosts = hostsOf(party)
+  if (!hosts.exists(h => h.participantId == oldNode.id && h.state == HostingState.Active))
+    sys.error(s"$party is not hosted on ${oldNode.name} as an active host")
+  // Proposing a change of the hosting makes the hosts that it doesn't mention active on protocol versions below 37:
+  // another participant that is onboarding would have its flag cleared, maybe before it has its ACS
+  hosts
+    .find(h =>
+      h.participantId != oldNode.id && h.participantId != newNode.id && h.state != HostingState.Active
+    )
+    .foreach(h =>
+      sys.error(
+        s"$party is hosted on ${h.participantId} in the state ${h.state}: let that replication finish first"
+      )
+    )
+  hosts.find(_.participantId == newNode.id).foreach { onNew =>
+    onNew.state match {
+      case HostingState.Active =>
+        sys.error(
+          s"$party is already replicated to ${newNode.name}: take it out of PARTIES, or use ALL_LOCAL_PARTIES=yes"
+        )
+      case HostingState.Onboarding =>
+        sys.error(
+          s"$party is already hosted on ${newNode.name}, still onboarding: a run was interrupted, do not run this script for it again. " +
+            "The log of that run says what to do (look for the ledger end lines, which a killed run still has). A missing snapshot file does not tell that the ACS is imported. " +
+            finishByHand(
+              party,
+              "from the ledger end of the old participant before it authorized the hosting",
+            )
+        )
+      case state =>
+        sys.error(
+          s"$party has an entry on ${newNode.name} in the state $state: this script doesn't replicate it"
+        )
+    }
+  }
+}
+
+// The admin party of the old node is in its namespace, but its hosting cannot be changed
+def isLocal(party: PartyId): Boolean =
+  party.uid.namespace == oldNode.namespace && party != oldNode.id.adminParty
+
+// The parties to replicate, from PARTIES or, for ALL_LOCAL_PARTIES, from what the old participant hosts
+def partiesToReplicate(): Seq[PartyId] =
+  listedParties match {
+    case Some(listed) =>
+      val (local, others) = listed.partition(isLocal)
+      others.foreach(party =>
+        logger.warn(
+          s"$party is not a local party of ${oldNode.name}, it is not in its namespace or it is its admin party: skipped"
+        )
+      )
+      if (local.isEmpty)
+        sys.error(s"None of the parties is local to ${oldNode.name}: there is nothing to replicate")
+      local
+    case None =>
+      // The filter on the participant of the query matches a part of its name: check the host again
+      val local = oldNode.topology.party_to_participant_mappings
+        .list(psid, filterParticipant = oldNode.id.filterString)
+        .map(_.item)
+        .filter(m => m.participants.exists(_.participantId == oldNode.id))
+        .filter(m => isLocal(m.partyId))
+      // The old node is the host that submits for a party that it hosts with Submission
+      val (hosted, unfit) = local.partition(
+        _.participants.exists(h =>
+          h.participantId == oldNode.id && h.permission == ParticipantPermission.Submission && h.state == HostingState.Active
+        )
+      )
+      unfit.foreach(m =>
+        logger.warn(
+          s"${m.partyId} is not hosted by ${oldNode.name} as an active host with Submission: skipped"
+        )
+      )
+      // One that is not active on the new node is kept: requireHostedOnlyOnOld refuses it
+      val (replicated, todo) = hosted.partition(
+        _.participants.exists(h => h.participantId == newNode.id && h.state == HostingState.Active)
+      )
+      replicated.foreach(m =>
+        logger.info(s"${m.partyId} is already replicated to ${newNode.name}: skipped")
+      )
+      if (todo.isEmpty)
+        sys.error(
+          s"There is no local party of ${oldNode.name} left to replicate to ${newNode.name}"
+        )
+      todo.map(_.partyId)
+  }
+
+// The old participant holds the namespace key of a local party and authorizes the hosting
+def replicateLocal(party: PartyId): Unit = {
+  // Checked again for each party: the run of the previous party disconnected and reconnected the new node
+  requireNewNodeConnected()
+  // Nobody may have turned the auto-reconnect back on during the run, for example with the restore command of an earlier one
+  if (!newNode.synchronizers.config(alias).exists(_.manualConnect))
+    sys.error(
+      s"The auto-reconnect of ${newNode.name} to $alias was turned on during the run: turn it off, then run this again"
+    )
+  // Again: a run of many parties is long, and another participant may have started onboarding for this one
+  requireHostedOnlyOnOld(party)
+  oldLedgerEnd = None
+  acsImported = false
+  targetLedgerEnd = None
+
+  newNode.topology.party_to_participant_mappings.propose_delta(
+    party = party,
+    adds = Seq(newNode.id -> localPermission),
+    store = psid,
+    requiresPartyToBeOnboarded = true,
+  )
+  try {
+    newNode.synchronizers.disconnect(alias)
+    val ledgerEnd = oldNode.ledger_api.state.end()
+    // From here on, the old participant may have authorized the hosting
+    oldLedgerEnd = Some(ledgerEnd)
+    logger.info(
+      s"Ledger end of ${oldNode.name} before it authorizes the hosting of $party: $ledgerEnd"
+    )
+
+    oldNode.topology.party_to_participant_mappings.propose_delta(
+      party = party,
+      adds = Seq(newNode.id -> localPermission),
+      store = psid,
+      requiresPartyToBeOnboarded = true,
+    )
+    moveContractsAndClearFlag(party, ledgerEnd)
+  } catch {
+    // CommandFailure, which a failed console command throws, is not an Exception
+    case e: Throwable =>
+      logger.error(interrupted(party))
+      throw e
+  }
+}
+
+// Nothing is changed before all of this is known to work, as the script can't undo what it does
+val parties = partiesToReplicate()
+step(s"Parties to replicate: ${parties.mkString(", ")}")
+parties.foreach(requireHostedOnlyOnOld)
+requireNewNodeConnected()
+// The ledger API of both participants is used from this console, which needs a token if they require one
+oldNode.ledger_api.state.end()
+newNode.ledger_api.state.end()
+// What this run turns off, and what it was
+val pruningSchedule = oldNode.pruning.get_participant_schedule()
+val newNodeManualConnect = newNode.synchronizers
+  .config(alias)
+  .getOrElse(sys.error(s"${newNode.name} has no configuration for $alias"))
+  .manualConnect
+workDir.createDirectories()
+
+try {
+  // Step 2 of the documentation: the old participant must retain its data until the ACS is exported
+  pruningSchedule.foreach { p =>
+    logger.info(s"Turning off the automatic pruning of ${oldNode.name} (the schedule was $p)")
+    oldNode.pruning.clear_schedule()
+  }
+  // Step 5 of the documentation: the new participant must not reconnect by itself, if it restarts while it is
+  // disconnected, as it is before its ACS is imported
+  logger.info(
+    s"Turning off the auto-reconnect of ${newNode.name} (manualConnect was $newNodeManualConnect)"
+  )
+  newNode.synchronizers.modify(alias, _.copy(manualConnect = true))
+
+  parties.foreach { party =>
+    step(s"Replicating $party from ${oldNode.name} to ${newNode.name}")
+    replicateLocal(party)
+  }
+
+  // Steps 8 and 12 of the documentation: back to what it was
+  pruningSchedule.foreach(p =>
+    oldNode.pruning.set_participant_schedule(
+      p.schedule.cron,
+      p.schedule.maxDuration,
+      p.schedule.retention,
+      p.pruneInternallyOnly,
+    )
+  )
+  newNode.synchronizers.modify(alias, _.copy(manualConnect = newNodeManualConnect))
+} catch {
+  case e: Throwable =>
+    logger.error(
+      s"Once the interrupted party is finished by hand, and before you run this script again, restore the auto-reconnect of " +
+        s"${newNode.name} (step 12 $docSteps): " +
+        s"""${newNode.name}.synchronizers.modify("${alias.unwrap}", _.copy(manualConnect = $newNodeManualConnect))"""
+    )
+    pruningSchedule.foreach(p =>
+      logger.error(
+        s"And restore the automatic pruning of ${oldNode.name} (step 8): ${oldNode.name}.pruning.set_participant_schedule(" +
+          s""""${p.schedule.cron}", PositiveDurationSeconds.ofSeconds(${p.schedule.maxDuration.duration.toSeconds}), """ +
+          s"PositiveDurationSeconds.ofSeconds(${p.schedule.retention.duration.toSeconds}), ${p.pruneInternallyOnly})"
+      )
+    )
+    throw e
+}

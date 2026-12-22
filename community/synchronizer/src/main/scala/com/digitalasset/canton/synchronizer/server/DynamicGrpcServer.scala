@@ -4,6 +4,7 @@
 package com.digitalasset.canton.synchronizer.server
 
 import com.daml.metrics.grpc.DamlGrpcServerMetrics
+import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.environment.HasGeneralCantonNodeParameters
 import com.digitalasset.canton.health.{
@@ -48,12 +49,19 @@ class DynamicGrpcServer(
 
   // Upon initialization, register all gRPC services into their dynamic slot
   def initialize(runtime: SequencerRuntime): DynamicGrpcServer = {
+    // Before registering the services, so that every channel can report the limit.
+    runtime.setSequencerChannelMaxRequestSize(maxInboundMessageSize)
     runtime.sequencerServices.foreach(registry.addServiceU(_))
     this
   }
 
   @VisibleForTesting
   def activeRequestCounter: Option[ActiveRequestCounterInterceptor] = registry.activeRequestCounter
+
+  // Overriding the dummy setting from PublicServerConfig.
+  // To avoid being locked out if the dynamic synchronizer parameter maxRequestSize is too small.
+  private val maxInboundMessageSize: NonNegativeInt =
+    DynamicGrpcServer.maxInboundMessageSize(serverConfig, maxRequestSize)
 
   private val (grpcServer, registry) = {
     val serverBuilder = CantonServerBuilder
@@ -65,11 +73,7 @@ class DynamicGrpcServer(
         tracing = nodeParameters.tracing,
         grpcMetrics = grpcMetrics,
       )
-      // Overriding the dummy setting from PublicServerConfig.
-      // To avoid being locked out if the dynamic synchronizer parameter maxRequestSize is too small.
-      .maxInboundMessageSize(
-        serverConfig.overrideMaxRequestSize.getOrElse(maxRequestSize.value)
-      )
+      .maxInboundMessageSize(maxInboundMessageSize)
 
     val registry = serverBuilder.mutableHandlerRegistry()
 
@@ -82,4 +86,17 @@ class DynamicGrpcServer(
   }
 
   val publicServer: CloseableServer = grpcServer
+}
+
+object DynamicGrpcServer {
+
+  /** The inbound message size limit of the server, which sequencer channels report to their
+    * members.
+    */
+  @VisibleForTesting
+  def maxInboundMessageSize(
+      serverConfig: PublicServerConfig,
+      maxRequestSize: MaxRequestSize,
+  ): NonNegativeInt =
+    serverConfig.overrideMaxRequestSize.getOrElse(maxRequestSize.value)
 }

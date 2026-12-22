@@ -1623,6 +1623,29 @@ class DbSequencerStore(
       }
     }
 
+  override def statusOfMembers(now: CantonTimestamp, members: Set[Member])(implicit
+      traceContext: TraceContext
+  ): FutureUnlessShutdown[SequencerPruningStatus] =
+    (NonEmpty.from(members.toSeq) match {
+      case None => FutureUnlessShutdown.pure(Seq.empty[(Member, RegisteredMember)])
+      case Some(nonEmptyMembers) =>
+        storage.query(
+          (sql"""select member, id, registered_ts, status from sequencer_members
+                 where (registered_ts <= $now or onboarded_ts <= $now) and """ ++
+            DbStorage.toInClause("member", nonEmptyMembers))
+            .as[(Member, RegisteredMember)],
+          functionFullName,
+        )
+    }).map { found =>
+      SequencerPruningStatus(
+        lowerBound = CantonTimestamp.Epoch,
+        now = now,
+        members = found.view.map { case (member, registeredMember) =>
+          memberStatusAt(member, registeredMember, now, lastAcknowledged = None)
+        }.toSet,
+      )
+    }
+
   @VisibleForTesting
   override protected[canton] def countRecords(implicit
       traceContext: TraceContext

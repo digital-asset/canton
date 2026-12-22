@@ -58,7 +58,7 @@ object DamlLfVersion {
   )
 
   val namedVersions: Map[String, DamlLfVersion] = Map(
-    "defaultLfVersion" -> v2_4,
+    "defaultLfVersion" -> v2_3,
     "devLfVersion" -> v2_dev,
     "latestStableLfVersion" -> v2_4,
     "stagingLfVersion" -> v2_5_1,

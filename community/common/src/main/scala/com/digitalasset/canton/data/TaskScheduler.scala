@@ -475,7 +475,7 @@ class TaskScheduler[Task <: TimedTask](
     val taskName = s"${task.getClass.getName}(${task.timestamp})"
     val queued = queue
       .executeUS(
-        futureSupervisor.supervisedUS(taskName, timeouts.slowFutureWarn.duration)(task.perform()),
+        futureSupervisor.supervisedUS(taskName)(task.perform()),
         taskName,
       )
       // Close the task if the queue is shutdown or if it has failed

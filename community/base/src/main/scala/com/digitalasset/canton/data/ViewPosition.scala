@@ -3,9 +3,9 @@
 
 package com.digitalasset.canton.data
 
-import cats.Order
 import cats.instances.list.*
 import cats.syntax.traverse.*
+import cats.{Eq, Order}
 import com.digitalasset.canton.data.ViewPosition.MerklePathElement
 import com.digitalasset.canton.data.ViewPosition.MerkleSeqIndex.Direction
 import com.digitalasset.canton.logging.pretty.{
@@ -51,6 +51,7 @@ final case class ViewPositionFromRoot(position: List[MerklePathElement]) extends
 }
 
 object ViewPosition extends PrettyPrintingCompanion[ViewPosition] {
+  implicit val eqViewPosition: Eq[ViewPosition] = Eq.fromUniversalEquals
 
   override val pretty: Pretty[ViewPosition] = prettyOfClass(
     unnamedParam(_.position.mkShow())

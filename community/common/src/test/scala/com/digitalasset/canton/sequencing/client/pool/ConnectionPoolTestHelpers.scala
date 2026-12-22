@@ -298,12 +298,16 @@ trait ConnectionPoolTestHelpers extends MetricValues {
   protected def withSubscriptionPool[V](
       livenessMargin: NonNegativeInt,
       connectionPool: SequencerConnectionPool,
+      beforeSubscriptionCreation: SequencerConnection => Unit = _ => (),
   )(f: (SequencerSubscriptionPool, TestHealthListener[SequencerSubscriptionPoolHealth]) => V): V = {
     val config = mkSubscriptionPoolConfig(livenessMargin)
 
     val subscriptionPoolFactory = new SequencerSubscriptionPoolFactoryImpl(
-      subscriptionWrapperFactory =
-        new TestSequencerSubscriptionWrapperFactory(timeouts, loggerFactory),
+      subscriptionWrapperFactory = new TestSequencerSubscriptionWrapperFactory(
+        timeouts,
+        loggerFactory,
+        beforeSubscriptionCreation,
+      ),
       subscriptionHandlerFactory = new TestSubscriptionHandlerFactory(timeouts),
       metrics = CommonMockMetrics.sequencerClient.connectionPool,
       metricsContext = connectionPool.metricsContext,
@@ -335,6 +339,7 @@ trait ConnectionPoolTestHelpers extends MetricValues {
       responsesForConnection: PartialFunction[Int, TestResponses] = Map(),
       expectedSynchronizerIdO: Option[PhysicalSynchronizerId] = None,
       livenessMargin: NonNegativeInt,
+      beforeSubscriptionCreation: SequencerConnection => Unit = _ => (),
   )(f: (SequencerSubscriptionPool, TestHealthListener[SequencerSubscriptionPoolHealth]) => V): V =
     withConnectionPool(
       nbConnections,
@@ -345,7 +350,7 @@ trait ConnectionPoolTestHelpers extends MetricValues {
     ) { (connectionPool, _, _, _) =>
       connectionPool.start().futureValueUS.valueOrFail("initialization")
 
-      withSubscriptionPool(livenessMargin, connectionPool) {
+      withSubscriptionPool(livenessMargin, connectionPool, beforeSubscriptionCreation) {
         (subscriptionPool, subscriptionPoolListener) =>
           f(subscriptionPool, subscriptionPoolListener)
       }
@@ -444,6 +449,7 @@ protected object ConnectionPoolTestHelpers {
   private class TestSequencerSubscriptionWrapperFactory(
       timeouts: ProcessingTimeout,
       loggerFactory: NamedLoggerFactory,
+      beforeSubscriptionCreation: SequencerConnection => Unit,
   ) extends SequencerSubscriptionWrapperFactory {
     override def create(
         connection: SequencerConnection,
@@ -454,6 +460,8 @@ protected object ConnectionPoolTestHelpers {
         traceContext: TraceContext,
         ec: ExecutionContext,
     ): SequencerSubscriptionWrapperImpl = {
+      beforeSubscriptionCreation(connection)
+
       val eventValidationFactory = SequencedEventValidatorFactory.noValidation(
         synchronizerId = testSynchronizerId(1),
         decompressionPolicyProvider = SequencedEventValidator.DecompressionPolicyProvider

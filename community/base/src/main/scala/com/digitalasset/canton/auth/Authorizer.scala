@@ -116,8 +116,7 @@ final class Authorizer(
 
   private def authorizationErrorAsGrpc[T](
       errOrV: Either[AuthorizationError, T]
-  ): Either[StatusRuntimeException, T] = {
-    implicit val traceContext: TraceContext = TraceContextGrpc.fromGrpcContext
+  )(implicit traceContext: TraceContext): Either[StatusRuntimeException, T] =
     errOrV.fold(
       {
         case AuthorizationError.InvalidField(fieldName, reason) =>
@@ -148,7 +147,6 @@ final class Authorizer(
       },
       Right(_),
     )
-  }
 
   @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
   private def assertServerCall[A](observer: StreamObserver[A]): ServerCallStreamObserver[A] =
@@ -170,27 +168,32 @@ final class Authorizer(
     implicit val traceContext: TraceContext = TraceContextGrpc.fromGrpcContext
     AuthInterceptor
       .extractClaimSetFromContext()
-      .flatMap {
-        case ClaimSet.Unauthenticated =>
-          Failure(
-            AuthorizationChecksErrors.Unauthenticated
-              .MissingJwtToken()
-              .asGrpcError
-          )
-        case authenticatedUser: ClaimSet.AuthenticatedUser =>
-          Failure(
-            AuthorizationChecksErrors.InternalAuthorizationError
-              .Reject(
-                s"Unexpected unresolved authenticated user claim",
-                new RuntimeException(
-                  s"Unexpected unresolved authenticated user claim for user '${authenticatedUser.userId}"
-                ),
-              )
-              .asGrpcError
-          )
-        case claims: ClaimSet.Claims => Success(claims)
-      }
+      .flatMap(claimSet => authenticatedClaims(claimSet).toTry)
   }
+
+  private def authenticatedClaims(claimSet: ClaimSet)(implicit
+      traceContext: TraceContext
+  ): Either[StatusRuntimeException, ClaimSet.Claims] =
+    claimSet match {
+      case ClaimSet.Unauthenticated =>
+        Left(
+          AuthorizationChecksErrors.Unauthenticated
+            .MissingJwtToken()
+            .asGrpcError
+        )
+      case authenticatedUser: ClaimSet.AuthenticatedUser =>
+        Left(
+          AuthorizationChecksErrors.InternalAuthorizationError
+            .Reject(
+              s"Unexpected unresolved authenticated user claim",
+              new RuntimeException(
+                s"Unexpected unresolved authenticated user claim for user '${authenticatedUser.userId}"
+              ),
+            )
+            .asGrpcError
+        )
+      case claims: ClaimSet.Claims => Right(claims)
+    }
 
   private def defaultToAuthenticatedUser(
       claims: ClaimSet.Claims,
@@ -360,16 +363,23 @@ final class Authorizer(
       requiredClaims: List[RequiredClaim[Req]],
       claims: ClaimSet.Claims,
       req: Req,
-  ): Either[StatusRuntimeException, Req] =
+  )(implicit traceContext: TraceContext): Either[StatusRuntimeException, Req] =
     authorizationErrorAsGrpc(
       valid(claims).flatMap(_ => authorizedIteration(requiredClaims, claims, req))
     )
+
+  /** Runs the checks of [[rpc]] on claims obtained outside a gRPC call, such as by the JSON API. */
+  def authorize[Req](claimSet: ClaimSet, requiredClaims: RequiredClaim[Req]*)(req: Req)(implicit
+      traceContext: TraceContext
+  ): Either[StatusRuntimeException, Req] =
+    authenticatedClaims(claimSet).flatMap(claims => authorized(requiredClaims.toList, claims, req))
 
   def stream[Req, Res](
       call: (Req, StreamObserver[Res]) => Unit
   )(
       requiredClaims: RequiredClaim[Req]*
   )(req: Req, responseObserver: StreamObserver[Res]): Unit = {
+    implicit val traceContext: TraceContext = TraceContextGrpc.fromGrpcContext
     val serverCallStreamObserver = assertServerCall(responseObserver)
     authenticatedClaimsFromContext() match {
       case Failure(ex) => responseObserver.onError(ex)
@@ -399,7 +409,8 @@ final class Authorizer(
   private def withAuthorizedClaims[Req, Res](
       requiredClaims: Seq[RequiredClaim[Req]],
       req: Req,
-  )(f: (ClaimSet.Claims, Req) => Future[Res]): Future[Res] =
+  )(f: (ClaimSet.Claims, Req) => Future[Res]): Future[Res] = {
+    implicit val traceContext: TraceContext = TraceContextGrpc.fromGrpcContext
     authenticatedClaimsFromContext() match {
       case Failure(ex) => Future.failed(ex)
       case Success(claims) =>
@@ -408,6 +419,7 @@ final class Authorizer(
           case Left(ex) => Future.failed(ex)
         }
     }
+  }
 }
 
 sealed trait RequiredClaim[Req] extends Product with Serializable {

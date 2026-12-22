@@ -60,6 +60,11 @@ import com.digitalasset.canton.participant.admin.data.{
 import com.digitalasset.canton.participant.admin.party.acsreplication.PartyParticipantPermission
 import com.digitalasset.canton.participant.admin.traffic.TrafficStateAdmin
 import com.digitalasset.canton.participant.commitment.DigestConsistencyCheckProcessor
+import com.digitalasset.canton.participant.protocol.messages.{
+  AcsCommitmentState,
+  ComputedAcsDigest,
+  TimeRange as TimeRangeMessage,
+}
 import com.digitalasset.canton.participant.pruning.AcsCommitmentProcessor.{
   ReceivedCmtState,
   SentCmtState,
@@ -2072,6 +2077,67 @@ object ParticipantAdminCommands {
       override def timeoutType: TimeoutType = DefaultUnboundedTimeout
     }
 
+    final case class LookupComputedAcsDigests(
+        synchronizerId: SynchronizerId,
+        validity: TimeRange,
+        counterparticipantId: ParticipantId,
+        includeIntermediateDigests: Boolean,
+    ) extends Base[
+          v30.LookupComputedAcsDigestsRequest,
+          v30.LookupComputedAcsDigestsResponse,
+          Seq[ComputedAcsDigest],
+        ] {
+      override protected def createRequest(): Either[String, v30.LookupComputedAcsDigestsRequest] =
+        Right(
+          v30.LookupComputedAcsDigestsRequest(
+            synchronizerId = synchronizerId.toProtoPrimitive,
+            timeRange = validity.toProtoV30.some,
+            counterparticipantId = counterparticipantId.toProtoPrimitive,
+            includeIntermediateDigests = includeIntermediateDigests,
+          )
+        )
+
+      override def submitRequest(
+          service: ParticipantInspectionServiceStub,
+          request: v30.LookupComputedAcsDigestsRequest,
+      ): Future[v30.LookupComputedAcsDigestsResponse] = service.lookupComputedAcsDigests(request)
+
+      override protected def handleResponse(
+          response: v30.LookupComputedAcsDigestsResponse
+      ): Either[String, Seq[ComputedAcsDigest]] =
+        response.digests.traverse(ComputedAcsDigest.fromProtoV30)
+    }
+
+    final case class LookupAcsCommitmentStates(
+        synchronizerId: SynchronizerId,
+        timeRange: TimeRange,
+        counterparticipantId: ParticipantId,
+        limit: PositiveInt,
+    ) extends Base[
+          v30.LookupAcsCommitmentStatesRequest,
+          v30.LookupAcsCommitmentStatesResponse,
+          Seq[AcsCommitmentState],
+        ] {
+      override def createRequest(): Either[String, v30.LookupAcsCommitmentStatesRequest] = Right(
+        v30.LookupAcsCommitmentStatesRequest(
+          synchronizerId = synchronizerId.toProtoPrimitive,
+          timeRange = timeRange.toProtoV30.some,
+          counterparticipantId = counterparticipantId.toProtoPrimitive,
+          limit = limit.value,
+        )
+      )
+
+      override def submitRequest(
+          service: ParticipantInspectionServiceStub,
+          request: v30.LookupAcsCommitmentStatesRequest,
+      ): Future[v30.LookupAcsCommitmentStatesResponse] = service.lookupAcsCommitmentStates(request)
+
+      override def handleResponse(
+          response: v30.LookupAcsCommitmentStatesResponse
+      ): Either[String, Seq[AcsCommitmentState]] =
+        response.acsCommitmentStates.traverse(AcsCommitmentState.fromProtoV30).leftMap(_.toString)
+    }
+
     final case class LookupReceivedAcsCommitments(
         synchronizerTimeRanges: Seq[SynchronizerTimeRange],
         counterParticipants: Seq[ParticipantId],
@@ -2088,12 +2154,7 @@ object ParticipantAdminCommands {
           synchronizerTimeRanges.map { case synchronizerTimeRange =>
             v30.SynchronizerTimeRange(
               synchronizerTimeRange.synchronizerId.toProtoPrimitive,
-              synchronizerTimeRange.timeRange.map { timeRange =>
-                v30.TimeRange(
-                  Some(timeRange.startExclusive.toProtoTimestamp),
-                  Some(timeRange.endInclusive.toProtoTimestamp),
-                )
-              },
+              synchronizerTimeRange.timeRange.map(_.toProtoV30),
             )
           },
           counterParticipants.map(_.toProtoPrimitive),
@@ -2133,7 +2194,8 @@ object ParticipantAdminCommands {
       override def timeoutType: TimeoutType = DefaultUnboundedTimeout
     }
 
-    final case class TimeRange(startExclusive: CantonTimestamp, endInclusive: CantonTimestamp)
+    type TimeRange = TimeRangeMessage
+    val TimeRange = TimeRangeMessage
 
     final case class SynchronizerTimeRange(
         synchronizerId: SynchronizerId,
@@ -2214,12 +2276,7 @@ object ParticipantAdminCommands {
           synchronizerTimeRanges.map { case synchronizerTimeRange =>
             v30.SynchronizerTimeRange(
               synchronizerTimeRange.synchronizerId.toProtoPrimitive,
-              synchronizerTimeRange.timeRange.map { timeRange =>
-                v30.TimeRange(
-                  Some(timeRange.startExclusive.toProtoTimestamp),
-                  Some(timeRange.endInclusive.toProtoTimestamp),
-                )
-              },
+              synchronizerTimeRange.timeRange.map(_.toProtoV30),
             )
           },
           counterParticipants.map(_.toProtoPrimitive),

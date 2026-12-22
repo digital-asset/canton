@@ -47,7 +47,8 @@ if (runningInCI) {
 
   // On a tag we disable the todo-checker. The release-line check below does not catch tags:
   // a tag build has no PR and no branch, only the tag name (e.g. v3.7.2)
-  val tag = sys.env.getOrElse("CIRCLE_TAG", "").strip()
+  // CircleCI sets CIRCLE_TAG on tag builds. Keep it as a fallback for the CircleCI workflows that still run this script.
+  val tag = sys.env.get("RELEASE_TAG").orElse(sys.env.get("CIRCLE_TAG")).getOrElse("").strip()
   if (tag.nonEmpty) {
     println(s"todo-checker has been disabled, because this CI run is for tag $tag $debugInfo")
     sys.exit(0)

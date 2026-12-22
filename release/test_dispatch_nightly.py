@@ -55,3 +55,22 @@ def test_failed_dispatch_turns_the_scheduler_red(tmp_path, monkeypatch):
     with pytest.raises(SystemExit) as exit_info:
         dn.main(["--repo", "o/r", "--manifest", str(manifest)])
     assert exit_info.value.code == 1
+
+
+def test_jobs_are_passed_as_the_jobs_input_before_the_ref(monkeypatch):
+    cmds = []
+    monkeypatch.setattr(dn.subprocess, "run", lambda cmd, check: cmds.append(cmd))
+    dn.dispatch("o/r", "main", "a,b")
+    dn.dispatch("o/r", "main")
+    assert cmds[0][-4:] == ["-f", "jobs=a,b", "--ref", "main"]
+    assert "-f" not in cmds[1]
+
+
+def test_skip_release_lines_skips_the_release_lines(tmp_path, monkeypatch):
+    # The weekly CILR job exists on main only, release lines would reject the unknown job id.
+    manifest = tmp_path / "lines.txt"
+    manifest.write_text("3.7\n3.8\n")
+    dispatched = []
+    monkeypatch.setattr(dn.subprocess, "run", lambda cmd, check: dispatched.append(cmd[-1]))
+    dn.main(["--repo", "o/r", "--manifest", str(manifest), "--skip-release-lines"])
+    assert dispatched == ["main"]

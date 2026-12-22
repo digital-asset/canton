@@ -41,7 +41,7 @@ object Dependencies {
   lazy val ammonite_version = "3.0.9"
   lazy val apispec_version = "0.11.7"
   lazy val awaitility_version = "4.3.0"
-  lazy val aws_version = "2.55.2"
+  lazy val aws_version = "2.59.10"
   lazy val better_files_version = "3.9.2"
   lazy val cats_law_version = "2.9.0"
   lazy val cats_scalacheck_version = "0.3.2"
@@ -53,11 +53,10 @@ object Dependencies {
   lazy val circe_yaml_version = "1.15.0" // added to override snakeYaml vulnerability
   lazy val dropwizard_version = "4.1.33"
   lazy val flyway_version = "12.0.2"
-  // From https://github.com/googleapis/google-cloud-java/releases/tag/libraries-bom/v26.93.0
-  // kms 2.105.0 and storage 2.78.0 are part of the same GCP Libraries BOM
+  // KMS follows GCP Libraries BOM 26.94.0; storage follows 26.93.0.
   // We should switch to using the BOM versioning system for these deps
   // https://docs.cloud.google.com/java/docs/bom
-  lazy val google_cloud_kms_version = "2.105.0"
+  lazy val google_cloud_kms_version = "2.106.0"
   lazy val google_cloud_storage_version = "2.78.0"
   lazy val zstd_version = "1.5.7-26"
   lazy val gson_version = "2.15.0"
@@ -74,15 +73,55 @@ object Dependencies {
   lazy val mockito_scala_version = "1.16.3"
   lazy val monocle_version = "3.3.0"
   lazy val munit_version = "1.3.6"
+  private val netty_version = "4.1.142.Final"
+  private val netty_tcnative_version = "2.0.86.Final"
   private val opentelemetry_version = "1.67.0"
   private val opentelemetry_alpha_version = "1.67.0-alpha"
   private val otel_instrumentation_version = "2.33.1"
   private val otel_instrumentation_alpha_version = "2.33.0-alpha"
   lazy val grpc_version = io_grpc_grpc_api.revision
 
+  // AWS SDK 2.59.10 still brings in Netty 4.1.138.Final. Keep the unshaded
+  // Netty modules aligned, including native transports, until AWS upgrades it.
+  lazy val nettyOverrides: Seq[ModuleID] =
+    Seq(
+      "buffer",
+      "codec",
+      "codec-dns",
+      "codec-haproxy",
+      "codec-http",
+      "codec-http2",
+      "codec-memcache",
+      "codec-mqtt",
+      "codec-redis",
+      "codec-smtp",
+      "codec-socks",
+      "codec-stomp",
+      "codec-xml",
+      "common",
+      "handler",
+      "handler-proxy",
+      "handler-ssl-ocsp",
+      "resolver",
+      "resolver-dns",
+      "resolver-dns-classes-macos",
+      "resolver-dns-native-macos",
+      "transport",
+      "transport-classes-epoll",
+      "transport-classes-kqueue",
+      "transport-native-epoll",
+      "transport-native-kqueue",
+      "transport-native-unix-common",
+      "transport-rxtx",
+      "transport-sctp",
+      "transport-udt",
+    ).map(name => "io.netty" % s"netty-$name" % netty_version) ++
+      Seq("tcnative", "tcnative-classes", "tcnative-boringssl-static")
+        .map(name => "io.netty" % s"netty-$name" % netty_tcnative_version)
+
   lazy val pekko_http_backend_version = "3.11.0"
   lazy val protostuff_version = "3.1.40"
-  lazy val postgres_version = "42.7.11"
+  lazy val postgres_version = "42.7.15"
   lazy val pprint_version = "0.9.6"
   lazy val protoc_gen_doc_version = "1.5.1"
   lazy val pureconfig_version = "0.14.0"

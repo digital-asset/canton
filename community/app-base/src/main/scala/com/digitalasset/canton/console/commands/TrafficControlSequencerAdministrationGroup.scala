@@ -104,11 +104,18 @@ class TrafficControlSequencerAdministrationGroup(
   @Help.Summary("Return the traffic state of the given members at a specific timestamp")
   @Help.Description(
     """Use this command to get the traffic state of specified members at a given timestamp.
-      |Set includeOnboardingMembers to true to also return members that traffic was purchased
-      |for before they joined the synchronizer.
+      |An empty member list returns all members (except sequencers) registered at the timestamp,
+      |including disabled ones. Members that left the topology are returned
+      |as they were when they last consumed traffic (with full base traffic
+      |if they never did). A consumption at the timestamp is included,
+      |whereas a top-up sequenced at the timestamp only takes effect right after it.
+      |Fails if the sequencer has not sequenced up to the timestamp yet,
+      |if the timestamp is at or below the pruning or onboarding point,
+      |or before the upgrade time on the successor of a long-term synchronizer upgrade.
+      |Set includeOnboardingMembers to true to also return members that traffic
+      |was purchased for before they joined the synchronizer.
       """
   )
-  // TODO(#25930): Make this command return what its name suggests, i.e., the traffic state exactly at the given timestamp.
   def traffic_state_of_members_at_timestamp(
       members: Seq[Member],
       timestamp: CantonTimestamp,

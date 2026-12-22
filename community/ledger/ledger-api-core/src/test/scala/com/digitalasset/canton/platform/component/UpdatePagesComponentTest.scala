@@ -3,13 +3,30 @@
 
 package com.digitalasset.canton.platform.component
 
+import com.daml.ledger.api.v2.update_service.GetUpdatesPageResponse
 import com.digitalasset.base.error.ErrorCode.LoggedApiException
 import com.digitalasset.canton.data.Offset
+import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.ledger.api.*
 import com.digitalasset.canton.ledger.api.TransactionShape.LedgerEffects
 import com.digitalasset.canton.ledger.api.messages.update.GetUpdatesPageRequest
+import com.digitalasset.canton.platform.store.PruningOffsetService
+import com.digitalasset.canton.platform.store.dao.events.TopologyTransactionsStreamReader.TopologyTransactionsStreamQueryParams
+import com.digitalasset.canton.platform.store.dao.events.{
+  EventsRange,
+  IdPageSizing,
+  OffsetRange,
+  QueryValidRangeImpl,
+  TopologyTransactionsStreamReader,
+}
+import com.digitalasset.canton.platform.store.utils.QueueBasedConcurrencyLimiter
+import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.daml.lf.data.Ref
 import com.google.protobuf.ByteString
+import org.apache.pekko.stream.scaladsl.Sink
 import org.scalatest.wordspec.AnyWordSpec
+
+import scala.concurrent.Future
 
 class UpdatePagesComponentTest extends AnyWordSpec with IndexComponentTest {
   private val nextRecordTime = new SingleStepIncreasingRecordTime
@@ -239,4 +256,184 @@ class UpdatePagesComponentTest extends AnyWordSpec with IndexComponentTest {
     }
   }
 
+  "first page of update pages ascending with dynamic bounds" should {
+    // The first page of an ascending request with a dynamic lower bound reads the pruning offset,
+    // and fetches the updates after it with the pruning checks skipped. If pruning moves the pruning
+    // offset after the event sequential id range of the fetch was computed, the fetch cuts into
+    // the pruned data. As for transactions, the topology transactions fetch must then drop the
+    // pruned entries instead of failing, and leave it to the paging logic to decide whether enough
+    // was fetched for the page.
+    // This test computes the range before pruning and fetches after it.
+    "not fail if pruning cuts into the topology transactions of the first page" in {
+      val prunedParty = "first-page-pruned-party"
+      val keptParties = Seq("first-page-kept-party-1", "first-page-kept-party-2")
+
+      val pruneTo = ingestTopologyEvents(Set(prunedParty), recordTime = nextRecordTime())
+      keptParties.foreach(party =>
+        ingestTopologyEvents(Set(party), recordTime = nextRecordTime()).discard
+      )
+      val queryRange = eventsRangeFrom(pruneTo)
+      prune(pruneTo)
+
+      def readParties(skipPruningChecks: Boolean): Future[Seq[String]] =
+        topologyTransactionsStreamReader
+          .streamTopologyTransactions(
+            TopologyTransactionsStreamQueryParams(
+              queryRange = queryRange,
+              descendingOrder = false,
+              payloadQueriesLimiter = limiter,
+              idPageSizing = IdPageSizing(minPageSize = 10, maxPageSize = 100),
+              topologyFormat = TopologyFormat(
+                participantAuthorizationFormat = Some(ParticipantAuthorizationFormat(None)),
+                synchronizerParametersFormat = false,
+                synchronizerId = None,
+              ),
+              maxParallelIdQueries = 1,
+              maxPagesPerIdPagesBuffer = 1,
+              maxPayloadsPerPayloadsPage = 10,
+              maxParallelPayloadQueries = 1,
+              skipPruningChecks = skipPruningChecks,
+            ),
+            limiter,
+          )
+          .mapConcat { case (_, response) =>
+            response.events.map(_.getParticipantAuthorizationOnboarding.partyId)
+          }
+          .runWith(Sink.seq)
+
+      readParties(skipPruningChecks = true).futureValue shouldBe keptParties
+      readParties(skipPruningChecks = false).failed.futureValue shouldBe a[LoggedApiException]
+    }
+
+    "return only the topology transactions after the pruning offset" in {
+      val prunedParty = "updates-page-pruned-party"
+      val keptParties = (1 to 3).map(i => s"updates-page-kept-party-$i")
+      val request = GetUpdatesPageRequest(
+        startExclusive = None,
+        endInclusive = None,
+        continueStreamFromIncl = None,
+        maxPageSize = 2,
+        updateFormat = topologyUpdateFormat(parties = (prunedParty +: keptParties).toSet),
+        descendingOrder = false,
+        requestChecksum = ByteString.EMPTY,
+        participantChecksum = ByteString.EMPTY,
+      )
+
+      val pruneTo = ingestTopologyEvents(Set(prunedParty), recordTime = nextRecordTime())
+      val keptOffsets =
+        keptParties.map(party => ingestTopologyEvents(Set(party), recordTime = nextRecordTime()))
+      prune(pruneTo)
+
+      val firstPage = index.updatesPage(request).futureValue
+      val secondPage = index
+        .updatesPage(
+          request.copy(continueStreamFromIncl =
+            Some(Offset.tryFromLong(firstPage.highestPageOffsetInclusive + 1))
+          )
+        )
+        .futureValue
+
+      firstPage.lowestPageOffsetExclusive shouldEqual pruneTo.unwrap
+      topologyParties(firstPage) shouldBe keptParties.take(2)
+      firstPage.highestPageOffsetInclusive shouldEqual keptOffsets(2).unwrap - 1
+      firstPage.nextPageToken shouldNot be(empty)
+      topologyParties(secondPage) shouldBe keptParties.drop(2)
+    }
+
+    "fail when requesting a first page of topology transactions before the pruning offset" in {
+      val prunedParty = "updates-page-pruned-party"
+      val keptParties = (1 to 3).map(i => s"updates-page-kept-party-$i")
+      val pruneTo = ingestTopologyEvents(Set(prunedParty), recordTime = nextRecordTime())
+      keptParties
+        .map(party => ingestTopologyEvents(Set(party), recordTime = nextRecordTime()))
+        .discard
+      prune(pruneTo)
+
+      val request = GetUpdatesPageRequest(
+        startExclusive = Some(pruneTo.decrement),
+        endInclusive = None,
+        continueStreamFromIncl = None,
+        maxPageSize = 2,
+        updateFormat = topologyUpdateFormat(parties = (prunedParty +: keptParties).toSet),
+        descendingOrder = false,
+        requestChecksum = ByteString.EMPTY,
+        participantChecksum = ByteString.EMPTY,
+      )
+
+      index
+        .updatesPage(request)
+        .failed
+        .futureValue shouldBe a[LoggedApiException]
+    }
+  }
+
+  private def topologyUpdateFormat(parties: Set[String]) = UpdateFormat(
+    includeTransactions = None,
+    includeReassignments = None,
+    includeTopologyEvents = Some(
+      TopologyFormat(
+        participantAuthorizationFormat = Some(
+          ParticipantAuthorizationFormat(Some(parties.map(Ref.Party.assertFromString)))
+        ),
+        synchronizerParametersFormat = false,
+        synchronizerId = None,
+      )
+    ),
+    includeAcsCommitments = None,
+    includeAcsChanges = None,
+  )
+
+  private def topologyParties(page: GetUpdatesPageResponse): Seq[String] =
+    page.updates.flatMap(
+      _.update.topologyTransaction.value.events.map(_.getParticipantAuthorizationOnboarding.partyId)
+    )
+
+  // The readers nest the limiters, so each one needs its own instance
+  private def limiter = new QueueBasedConcurrencyLimiter(1, executorService)
+
+  private lazy val eventStorageBackend = dbSupport.storageBackendFactory.createEventStorageBackend(
+    ledgerEndCache = ledgerEndCache,
+    stringInterning = stringInterning,
+  )
+
+  private def queryValidRange = QueryValidRangeImpl(
+    ledgerEndCache = ledgerEndCache,
+    pruningOffsetService = new PruningOffsetService {
+      override def pruningOffset(implicit traceContext: TraceContext): Future[Option[Offset]] =
+        index.indexDbPrunedUpto
+    },
+    loggerFactory = loggerFactory,
+  )
+
+  private def topologyTransactionsStreamReader = new TopologyTransactionsStreamReader(
+    globalIdQueriesLimiter = limiter,
+    globalPayloadQueriesLimiter = limiter,
+    dbDispatcher = dbDispatcher,
+    queryValidRange = queryValidRange,
+    eventStorageBackend = eventStorageBackend,
+    metrics = ledgerApiServerMetrics,
+    loggerFactory = loggerFactory,
+  )
+
+  /** The events range from `startInclusive` to the ledger end, as computed before a pruning. */
+  private def eventsRangeFrom(startInclusive: Offset): EventsRange = {
+    val offsetRange = OffsetRange(
+      startInclusive = startInclusive,
+      endInclusive = index.currentLedgerEnd().value.lastOffset,
+    )
+    EventsRange(
+      offsetRange = offsetRange,
+      eventSeqIdRange =
+        withConnection(eventStorageBackend.eventSequentialIdRange(offsetRange)).value,
+    )
+  }
+
+  private def prune(pruneTo: Offset): Unit = {
+    index
+      .prune(index.latestPrunedOffset().futureValue, Vector(), pruneTo, Vector())
+      .futureValue
+    eventually() {
+      index.indexDbPrunedUpto.futureValue shouldEqual Some(pruneTo)
+    }
+  }
 }

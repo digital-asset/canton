@@ -95,6 +95,9 @@ object Consensus {
         hasCompletedLedSegment: Boolean,
     ) extends ConsensusMessage
 
+    final case class EarlyFetchPrePrepare(prePrepare: ConsensusSegment.ConsensusMessage.PrePrepare)
+        extends ConsensusMessage
+
     final case class CompleteEpochStored(epoch: Epoch, commitCertificates: Seq[CommitCertificate])
         extends ConsensusMessage
 

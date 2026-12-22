@@ -19,6 +19,8 @@ import com.digitalasset.canton.admin.api.client.data.TemplateId
 import com.digitalasset.canton.topology.SynchronizerId
 import com.google.protobuf.timestamp.Timestamp
 
+import scala.annotation.nowarn
+
 /** Wrapper class to make scalapb LedgerApi classes more convenient to access
   */
 object LedgerApiTypeWrappers {
@@ -37,6 +39,7 @@ object LedgerApiTypeWrappers {
     def arguments: Map[String, Any] =
       event.createArguments.toList.flatMap(_.fields).flatMap(flatten(Seq(), _)).toMap
 
+    @nowarn("msg=Marked as deprecated in proto file")
     def reassignmentCounter: Long = entry match {
       case ContractEntry.Empty => throw new RuntimeException("Found empty contract entry")
       case ContractEntry.ActiveContract(value) => value.reassignmentCounter
@@ -78,6 +81,7 @@ object LedgerApiTypeWrappers {
     lazy val createdEvent: CreatedEvent = entry.createdEvent
       .getOrElse(throw new RuntimeException("Found empty created event"))
 
+    @nowarn("msg=Marked as deprecated in proto file")
     def reassignmentCounter: Long = event.reassignmentCounter
     def contractId: String = createdEvent.contractId
     def reassignmentId: String = event.reassignmentId
@@ -95,6 +99,7 @@ object LedgerApiTypeWrappers {
     lazy val createdEvent: CreatedEvent = event.createdEvent
       .getOrElse(throw new RuntimeException("Found empty created event"))
 
+    @nowarn("msg=Marked as deprecated in proto file")
     def reassignmentCounter: Long = event.reassignmentCounter
     def contractId: String = createdEvent.contractId
 

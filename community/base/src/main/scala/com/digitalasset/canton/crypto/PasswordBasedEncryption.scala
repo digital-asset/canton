@@ -158,6 +158,7 @@ object PbkdfScheme {
     override def defaultSaltLengthInBytes: Int = 16
 
     override def experimental: Boolean = false
+    override def pqc: Boolean = false
 
     // Recommended parameters: https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#argon2id
     // NOTE: Do not change those parameters, instead add a new mode as a new PBKDF scheme

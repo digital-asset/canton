@@ -3,10 +3,10 @@
 
 package com.digitalasset.canton.topology.store
 
-import cats.Monoid
 import cats.data.EitherT
 import cats.syntax.either.*
 import cats.syntax.traverse.*
+import cats.{Eq, Monoid}
 import com.digitalasset.canton.ProtoDeserializationError
 import com.digitalasset.canton.config.CantonRequireTypes.{String185, String300}
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
@@ -92,6 +92,8 @@ sealed trait TopologyStoreId extends PrettyPrintingFromCompanion with Product wi
   def forSynchronizer: Option[PhysicalSynchronizerId] = None
 }
 object TopologyStoreId {
+
+  implicit val eqTopologyStoreId: Eq[TopologyStoreId] = Eq.fromUniversalEquals
 
   /** A topology store storing sequenced topology transactions
     *

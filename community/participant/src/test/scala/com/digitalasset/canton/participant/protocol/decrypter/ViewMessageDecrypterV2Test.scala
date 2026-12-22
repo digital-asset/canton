@@ -299,9 +299,12 @@ class ViewMessageDecrypterV2Test extends BaseTestWordSpec with ViewMessageDecryp
         .valueOrFail("failed to create grandchild light view")
       val grandchild110InvalidEnc =
         encrypt(grandchildLvt, grandchild110Randomness, pureCrypto, snapshot)
-          .focus(_.encryptedViews.viewTrees)
-          .replace(
-            Encrypted.fromByteString(ByteString.copyFromUtf8("invalid ciphertext"))
+          .focus(_.encryptedViews)
+          .modify(encryptedViews =>
+            EncryptedMultipleViews(
+              encryptedViews.viewType,
+              Encrypted.fromByteString(ByteString.copyFromUtf8("invalid ciphertext")),
+            )(encryptedViews.decompressedSize)
           )
 
       val allEnvelopes = buildNestedViewEnvelopes(
@@ -408,7 +411,7 @@ class ViewMessageDecrypterV2Test extends BaseTestWordSpec with ViewMessageDecryp
         groupEncryptedViews,
         NonEmpty(Seq, rootOLvt.viewHash, grandchild110Lvt.viewHash),
         NonEmptyUtil.fromUnsafe(groupEncryptedRandomness),
-        grandchild110Lvt.psid,
+        grandchild110Lvt.psid.tryAsPhysical,
         pureCrypto.defaultSymmetricKeyScheme,
         Some(Signature.noSignature),
         testedProtocolVersion,

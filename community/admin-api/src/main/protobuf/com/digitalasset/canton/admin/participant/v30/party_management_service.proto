@@ -223,11 +223,11 @@ message GetAddPartyStatusResponse {
 
 // Request to obtain information about progress, completion, or errors of the specified ACS replication.
 // The request id is obtained from a return value of triggering an operation that uses
-// sequencer channel-based ACS replication, such as AddPartyAsync or GetRemoteAcs.
+// sequencer channel-based ACS replication, such as AddPartyAsync.
 message GetAcsReplicationStatusRequest {
   option (scalapb.message).companion_extends = "com.digitalasset.canton.version.AlphaProtoVersion";
 
-  // The ACS replication request ID returned by either AddPartyAsync or get_remote_acs
+  // The ACS replication request ID. AddPartyAsync returns it; GetRemoteAcs does not.
   // Required
   string acs_replication_request_id = 1;
 }
@@ -651,6 +651,8 @@ message GetRemoteAcsResponse {
   // complete ACS data. The raw binary data within each chunk consists of Ledger API active contract messages,
   // specifically wrapped in `v30.active_contract.ActiveContract` messages. However, a single chunk does not
   // necessarily contain exactly one complete message.
+  // Unlike in the output of ExportPartyAcs, the `CreatedEvent`s may carry only `contract_id`,
+  // `created_event_blob` and `representative_package_id`.
   // This field will be populated in each streamed response.
   // Required
   bytes chunk = 1;

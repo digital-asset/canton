@@ -5,7 +5,7 @@ package com.digitalasset.canton.data
 
 import cats.syntax.traverse.*
 import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
-import com.digitalasset.canton.crypto.{CryptoPureApi, HashPurpose}
+import com.digitalasset.canton.crypto.{CryptoPureApi, HashPurpose, SecureRandomness}
 import com.digitalasset.canton.data.GenTransactionTree.ViewWithWitnessesAndRecipients
 import com.digitalasset.canton.data.LightTransactionViewTree.{
   InvalidLightTransactionViewTree,
@@ -67,11 +67,20 @@ final class GenTransactionTreeTest
       tvt: FullTransactionViewTree,
       allViewHashes: Seq[ViewHash],
       pureCrypto: CryptoPureApi,
-  ): Either[String, LightTransactionViewTree] = {
-    // we are not interested in the correctness of the subtree keys
-    val randomnesses = generateRandomKeysForSubviewHashes(tvt.subviewHashes, pureCrypto)
-      .map(_.viewEncryptionKeyRandomness)
+  ): Either[String, LightTransactionViewTree] =
+    lightTransactionViewTreeWithKeys(
+      tvt,
+      allViewHashes,
+      // we are not interested in the correctness of the subtree keys
+      generateRandomKeysForSubviewHashes(tvt.subviewHashes, pureCrypto)
+        .map(_.viewEncryptionKeyRandomness),
+    )
 
+  private def lightTransactionViewTreeWithKeys(
+      tvt: FullTransactionViewTree,
+      allViewHashes: Seq[ViewHash],
+      randomnesses: Seq[SecureRandomness],
+  ): Either[String, LightTransactionViewTree] =
     if (testedProtocolVersion < ProtocolVersion.transparencyAndCiphertextId) {
       LightTransactionViewTree.fromTransactionViewTreeUsingViewHashReference(
         tvt,
@@ -95,7 +104,6 @@ final class GenTransactionTreeTest
         testedProtocolVersion,
       )
     }
-  }
 
   private def allLightTransactionViewTreesWithRandomKeys(
       allTransactionViewTrees: Seq[FullTransactionViewTree]
@@ -395,6 +403,118 @@ final class GenTransactionTreeTest
           Seq.empty,
           Seq.empty,
         )
+      }
+    }
+  }
+
+  "Reconstructing full view trees from malformed light view trees" when {
+    val pureCrypto = ExampleTransactionFactory.pureCrypto
+    val singleExercise = factory.SingleExercise(ExampleTransactionFactory.lfHash(0))
+    val baseView = singleExercise.rootViews.headOption.value
+
+    // A view with the given subviews. Views with different indices have different hashes.
+    def view(index: Int, subviews: TransactionView*): TransactionView =
+      baseView.tryCopy(
+        validateKeys = true,
+        viewCommonData =
+          baseView.viewCommonData.tryUnwrap.copy(salt = factory.commonDataSalt(index)),
+        viewParticipantData =
+          baseView.viewParticipantData.tryUnwrap.copy(salt = factory.participantDataSalt(index)),
+        subviews = TransactionSubviews(subviews)(testedProtocolVersion, factory.cryptoOps),
+      )
+
+    // Creates malicious light view trees from the given root views. Each light view tree is
+    // well-formed on its own, but their subview references may repeat views.
+    def maliciousLightTreesOf(rootViews: Seq[TransactionView]): Seq[LightTransactionViewTree] = {
+      // `copy` skips the validation, which rejects a transaction tree that repeats a view.
+      val fullTrees = singleExercise.transactionTree
+        .copy(rootViews = MerkleSeq.fromSeq(factory.cryptoOps, testedProtocolVersion)(rootViews))
+        .allTransactionViewTrees
+      // A malicious submitter sends each view only once, even if the tree references it several times.
+      val sentViews = fullTrees.distinctBy(_.viewHash)
+      val viewHashes = sentViews.map(_.viewHash)
+      val keyByViewHash = viewHashes
+        .map(
+          _ -> pureCrypto.generateSecureRandomness(
+            EncryptedViewMessage.computeRandomnessLength(pureCrypto)
+          )
+        )
+        .toMap
+      val lightTrees = sentViews
+        .traverse(tvt =>
+          lightTransactionViewTreeWithKeys(tvt, viewHashes, tvt.subviewHashes.map(keyByViewHash))
+        )
+        .valueOrFail("failed to create light view tree")
+      // Each light view tree on its own is well-formed, so the participant does deserialize it.
+      forEvery(lightTrees)(_.tree.validated should matchPattern { case Right(_) => })
+      lightTrees
+    }
+
+    def toFullViewTrees(lightTrees: Seq[LightTransactionViewTree]): ToFullViewTreesResult[
+      (LightTransactionViewTree, ViewPosition),
+      (FullTransactionViewTree, RoseTree[ViewPosition]),
+    ] = LightTransactionViewTree.toFullViewTrees(
+      idLens,
+      testedProtocolVersion,
+      factory.cryptoOps,
+      attachCiphertextIdLookup(lightTrees.map(withViewPosition)),
+    )
+
+    // All the views of the reconstructed full view trees. A view that occurs several times is
+    // listed several times.
+    def reconstructedViews(
+        result: ToFullViewTreesResult[?, (FullTransactionViewTree, RoseTree[ViewPosition])]
+    ): Seq[TransactionView] =
+      result.convertedFullViews.flatMap { case (fullTree, _) => fullTree.view.flatten }
+
+    def lightTreesWithViewHash(
+        lightTrees: Seq[LightTransactionViewTree],
+        view: TransactionView,
+    ): Seq[(LightTransactionViewTree, ViewPosition)] =
+      lightTrees.filter(_.viewHash == view.viewHash).map(withViewPosition)
+
+    val shared = view(0)
+
+    // Repeats the `shared` subview.
+    val repeatingParent = view(1, shared, view(2), shared, view(3))
+
+    // Shares the `shared` subview between multiple parents.
+    val sharingParents = Seq(view(4, shared), view(5, shared))
+
+    // Repeats `repeatingParent`, which itself repeats `shared`.
+    val nestedRepeatingParent = view(6, repeatingParent, view(7), repeatingParent, view(8))
+
+    "a parent lists the same subview reference several times" must {
+      "report the parent and not use the subview twice" in {
+        forEvery(
+          Seq(
+            repeatingParent -> Seq(repeatingParent),
+            nestedRepeatingParent -> Seq(nestedRepeatingParent, repeatingParent),
+          )
+        ) { case (parent, expectedMissing) =>
+          val lightTrees = maliciousLightTreesOf(Seq(parent))
+          val result = toFullViewTrees(lightTrees)
+
+          result.lightViewsWithMissingDescendants shouldBe
+            expectedMissing.flatMap(lightTreesWithViewHash(lightTrees, _))
+          val views = reconstructedViews(result)
+          views shouldBe views.distinct
+          views.size should be <= lightTrees.size
+        }
+      }
+    }
+
+    "a view references a subview located under another parent" must {
+      "report the view and not use the subview twice" in {
+        val lightTrees = maliciousLightTreesOf(sharingParents)
+        val result = toFullViewTrees(lightTrees)
+
+        result.lightViewsWithMissingDescendants shouldBe
+          lightTreesWithViewHash(lightTrees, sharingParents(1))
+        result.convertedFullViews.map(_._1.view) shouldBe Seq(sharingParents(0))
+        val views = reconstructedViews(result)
+        views shouldBe Seq(sharingParents(0), shared)
+        views.size should be <= lightTrees.size
       }
     }
   }

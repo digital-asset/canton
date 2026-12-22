@@ -16,7 +16,7 @@ import com.digitalasset.canton.logging.NamedLoggerFactory
 import com.digitalasset.canton.participant.admin.party.AcsReplicationTestInterceptor
 import com.digitalasset.canton.participant.admin.party.acsreplication.AcsReplicationStatus.EphemeralSequencerChannelProgress
 import com.digitalasset.canton.participant.admin.party.acsreplication.AcsReplicator.AcsReplicationRequestId
-import com.digitalasset.canton.participant.config.AlphaAcsReplicationTargetConfig
+import com.digitalasset.canton.participant.config.AcsReplicationTargetConfig
 import com.digitalasset.canton.participant.protocol.party.*
 import com.digitalasset.canton.participant.protocol.party.AcsReplicationContractHandler.AcsTransferCheckpoint
 import com.digitalasset.canton.participant.protocol.party.acsreplication.AcsReplicationSourceParticipantMessage.GetAcsArguments
@@ -82,7 +82,7 @@ class AcsReplicationTargetParticipantProcessor(
     protected val onError: String => Unit,
     protected val onDisconnect: (String, TraceContext) => Unit,
     acsReplicationContractHandler: AcsReplicationContractHandler,
-    config: AlphaAcsReplicationTargetConfig,
+    config: AcsReplicationTargetConfig,
     protected val futureSupervisor: FutureSupervisor,
     protected val exitOnFatalFailures: Boolean,
     protected val timeouts: ProcessingTimeout,
@@ -194,6 +194,16 @@ class AcsReplicationTargetParticipantProcessor(
             _ = acsDigestHelper.applyDelta(deltaAcsDigest)
             _ = processorStore.setProcessedContractsCount(checkpoint.processedContractCount)
           } yield ()
+        case AcsReplicationSourceParticipantMessage.Error(reason) =>
+          val cause =
+            s"Source participant $sourceParticipantId cannot send the ACS: ${reason
+                .map(c => if (c.isControl) ' ' else c)}"
+          if (replicationProgress.fullyProcessedAcs)
+            logger.info(s"Ignoring error after the end of the ACS. $cause")
+          else
+            // Fail this attempt without ending the channel: the source participant ends it.
+            onError(cause)
+          EitherTUtil.unitUS[String]
         // Used in test where TP restarts ACS replication after SP has sent all ACS.
         case _: AcsReplicationSourceParticipantMessage.EndOfAcs
             if testOnlyInterceptor

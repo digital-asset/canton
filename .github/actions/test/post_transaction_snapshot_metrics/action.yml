@@ -1,0 +1,56 @@
+name: Post transaction snapshot metrics
+description: Send JMH transaction snapshot benchmark metrics to Datadog.
+
+inputs:
+  result-file:
+    description: Path to the JMH JSON report.
+    required: true
+  snapshot-version:
+    description: Snapshot version used by the benchmark.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Post transaction snapshot metrics to Datadog
+      uses: ./.github/actions/nix/nix_script_run
+      env:
+        BENCHMARKING_RESULT_FILE: ${{ inputs.result-file }}
+        SNAPSHOT_VERSION: ${{ inputs.snapshot-version }}
+      with:
+        command: |
+          set -euo pipefail
+          if [[ ! -f "$BENCHMARKING_RESULT_FILE" ]]; then
+            echo "::notice::Benchmark report not found, skipping Datadog reporting."
+            exit 0
+          fi
+          if [[ -z "${DATADOG_API_KEY:-}" ]]; then
+            echo "::warning::DATADOG_API_KEY is not set, skipping Datadog reporting."
+            exit 0
+          fi
+
+          TIMESTAMP=$(date +%s)
+          HASH=$(git log -1 --pretty=%h)
+          RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+          RESULTS=$(jq -c '.[]' "$BENCHMARKING_RESULT_FILE")
+          while IFS= read -r obj; do
+            [[ -n "$obj" ]] || continue
+            CHOICE_NAME=$(jq -r '.params.choiceName | sub("^[0-9a-fA-F]*:"; "")' <<< "$obj")
+            CONTRACT_ID_VERSION=$(jq -r '.params.contractIdVersion' <<< "$obj")
+            GAS_ON=$(jq -r '.params.gasOn' <<< "$obj")
+            BENCHMARK=$(jq -r '.primaryMetric.score' <<< "$obj")
+            STEP_COUNT=$(jq -r '.secondaryMetrics.stepCount.score' <<< "$obj")
+            FETCH_NODE_COUNT=$(jq -r '.secondaryMetrics.fetchNodeCount.score' <<< "$obj")
+            TRANSACTION_NODE_COUNT=$(jq -r '.secondaryMetrics.transactionNodeCount.score' <<< "$obj")
+            TAGS=$(jq -cn --args '$ARGS.positional' \
+              "branch:$GITHUB_REF_NAME" "hash:$HASH" "workflow:$GITHUB_WORKFLOW" \
+              "job:$GITHUB_JOB" "build:$GITHUB_RUN_NUMBER" \
+              "url:$RUN_URL" "container:0" "snapshotVersion:$SNAPSHOT_VERSION" \
+              "choiceName:$CHOICE_NAME" "contractIdVersion:$CONTRACT_ID_VERSION" "gasOn:$GAS_ON")
+
+            ./scripts/ci/post-to-datadog.sh "$TIMESTAMP" rate "$TAGS" "transaction.snapshot.benchmark=$BENCHMARK"
+            ./scripts/ci/post-to-datadog.sh "$TIMESTAMP" count "$TAGS" \
+              "transaction.snapshot.stepCount=$STEP_COUNT" \
+              "transaction.snapshot.fetchNodeCount=$FETCH_NODE_COUNT" \
+              "transaction.snapshot.nodeCount=$TRANSACTION_NODE_COUNT"
+          done <<< "$RESULTS"

@@ -594,6 +594,9 @@ final class IssConsensusModule[E <: Env[E]](
           )
         }
 
+      case Consensus.ConsensusMessage.EarlyFetchPrePrepare(prePrepareMessage) =>
+        informOutputOfBlockConsensusStart(prePrepareMessage)
+
       case Consensus.ConsensusMessage.CompleteEpochStored(epoch, commitCertificates) =>
         advanceEpoch(epoch, commitCertificates, Some(messageType))
 
@@ -880,7 +883,6 @@ final class IssConsensusModule[E <: Env[E]](
           s"at epoch $epochNumber because we've moved to later epoch ($thisNodeEpochNumber) during signature verification"
       )
     } else {
-      informOutputOfBlockConsensusStart(pbftMessage.message)
       epochState.processPbftMessage(PbftSignedNetworkMessage(pbftMessage))
     }
   }

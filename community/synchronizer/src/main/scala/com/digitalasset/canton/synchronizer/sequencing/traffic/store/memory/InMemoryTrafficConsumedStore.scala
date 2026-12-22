@@ -71,18 +71,15 @@ class InMemoryTrafficConsumedStore(override protected val loggerFactory: NamedLo
   def lookupLatestBeforeInclusiveForMember(member: Member, timestamp: CantonTimestamp)(implicit
       traceContext: TraceContext
   ): FutureUnlessShutdown[Option[TrafficConsumed]] = {
-    import cats.syntax.functorFilter.*
-
-    val latestBalance = trafficConsumedMap.toSeq.mapFilter {
-      case (member, balances) if member == member =>
-        val balanceByTs = balances.map(balance => balance.sequencingTimestamp -> balance).toMap
-        val tsBeforeO =
-          balances.forgetNE.map(_.sequencingTimestamp).maxBefore(timestamp.immediateSuccessor)
-        tsBeforeO.map(ts => balanceByTs(ts))
-      case _ => None
+    val latestBalance = trafficConsumedMap.get(member).flatMap { balances =>
+      val balanceByTs = balances.map(balance => balance.sequencingTimestamp -> balance).toMap
+      balances.forgetNE
+        .map(_.sequencingTimestamp)
+        .maxBefore(timestamp.immediateSuccessor)
+        .map(balanceByTs)
     }
 
-    FutureUnlessShutdown.pure(latestBalance.headOption)
+    FutureUnlessShutdown.pure(latestBalance)
   }
 
   override def lookupAt(member: Member, timestamp: CantonTimestamp)(implicit
@@ -106,12 +103,9 @@ class InMemoryTrafficConsumedStore(override protected val loggerFactory: NamedLo
                 balances.forgetNE
                   .map(_.sequencingTimestamp)
                   .maxBefore(upToExclusive.immediateSuccessor)
-              val (belowTimestamp, aboveTimestamp) =
-                balances.partition(b => maxBelowTimestamp.forall(b.sequencingTimestamp < _))
-              val keptConsumptions =
-                if (aboveTimestamp.isEmpty)
-                  NonEmpty.from(SortedSet.from(belowTimestamp.lastOption.toList))
-                else NonEmpty.from(aboveTimestamp)
+              val aboveTimestamp =
+                balances.filterNot(b => maxBelowTimestamp.exists(b.sequencingTimestamp < _))
+              val keptConsumptions = NonEmpty.from(aboveTimestamp)
               keptConsumptions
             case None => None
           }

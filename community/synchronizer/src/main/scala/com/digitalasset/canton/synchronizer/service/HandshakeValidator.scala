@@ -4,10 +4,12 @@
 package com.digitalasset.canton.synchronizer.service
 
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import com.digitalasset.canton.buildinfo.BuildInfo
 import com.digitalasset.canton.version.{
   ClientBinaryIsTooOld,
   HandshakeError,
+  InvalidReleaseVersion,
   ProtocolVersion,
   ProtocolVersionCompatibility,
   ReleaseVersion,
@@ -27,6 +29,7 @@ object HandshakeValidator {
       minClientVersionP: Option[Int],
       clientBinaryVersion: Option[String],
       disableReleaseVersionHandshakeCheck: Boolean,
+      minimumClientBinaryVersion: Map[ProtocolVersion, ReleaseVersion],
   ): Either[Status, Unit] = {
     // Client may mention a protocol version which is not known to the synchronizer
     val clientVersions = clientVersionsP.map(ProtocolVersion.parseUnchecked)
@@ -39,24 +42,38 @@ object HandshakeValidator {
     val preCheckE: Either[HandshakeError, Unit] =
       if (!disableReleaseVersionHandshakeCheck) {
         for {
-          clientVersion <- clientBinaryVersion.toRight(
+          clientVersionStr <- clientBinaryVersion.toRight(
             ClientBinaryIsTooOld(
               serverProtocolVersion,
               "'Binary version not provided. Participant binary version is too old.'",
             ): HandshakeError
           )
+          clientVersion <- ReleaseVersion
+            .create(clientVersionStr)
+            .leftMap[HandshakeError](InvalidReleaseVersion(clientVersionStr, _))
           _ <- Either
             .cond(
               // server version must either be stable or the client binary version must match the server version,
               // otherwise the client may not be compatible with the server
-              serverProtocolVersion.isStable || clientVersion == ReleaseVersion.current.toProtoPrimitive,
+              serverProtocolVersion.isStable || clientVersion === ReleaseVersion.current,
               (),
               UnstableProtocolRequiresMatchingBinaries(
                 serverProtocolVersion,
                 BuildInfo.version,
-                clientVersion,
+                clientVersionStr,
               ),
             )
+          _ <- minimumClientBinaryVersion.get(serverProtocolVersion) match {
+            case None => Right(())
+            case Some(minimum) if minimum <= clientVersion => Right(())
+            case Some(minimum) =>
+              Left(
+                ClientBinaryIsTooOld(
+                  serverProtocolVersion,
+                  s"Client provided $clientVersion, but minimum required is $minimum",
+                )
+              )
+          }
         } yield ()
       } else Right(())
     preCheckE

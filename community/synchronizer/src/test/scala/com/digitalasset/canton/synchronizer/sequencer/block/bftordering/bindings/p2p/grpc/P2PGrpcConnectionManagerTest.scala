@@ -14,7 +14,10 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.bindings
   PeerSender,
   State,
 }
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.bindings.p2p.grpc.P2PGrpcNetworking.PlainTextP2PEndpoint
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.bindings.p2p.grpc.P2PGrpcNetworking.{
+  P2PEndpoint,
+  PlainTextP2PEndpoint,
+}
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.bindings.pekko.PekkoModuleSystem.PekkoEnv
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.BftBlockOrdererConfig.{
   P2PConnectionManagementConfig,
@@ -26,6 +29,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   ModuleRef,
   P2PAddress,
   P2PConnectionEventListener,
+  P2PConnectionSetupId,
   P2PNetworkRef,
 }
 import com.digitalasset.canton.synchronizer.sequencing.sequencer.bftordering.v30.BftOrderingMessage
@@ -60,7 +64,11 @@ class P2PGrpcConnectionManagerTest extends AnyWordSpec with BftSequencerBaseTest
         .doAnswer { (_: InvocationOnMock) =>
           // The manager has started processing setup. Remove the ref immediately before the
           //  conditional association update, as concurrent operator endpoint removal could do.
-          manager.shutdownConnection(endpoint.id)
+          manager.shutdownConnection(
+            Left(endpoint.id),
+            clearNetworkRefAssociations = true,
+            closeNetworkRefs = true,
+          )
           realConnectionState.associateP2PEndpointIdToBftNodeId(peerAddress, oldRef)
         }
         .when(connectionState)
@@ -172,7 +180,11 @@ class P2PGrpcConnectionManagerTest extends AnyWordSpec with BftSequencerBaseTest
               closeNetworkRef = true,
               expectedNetworkRefO = None,
             )
-          manager.shutdownConnection(endpoint.id)
+          manager.shutdownConnection(
+            Left(endpoint.id),
+            clearNetworkRefAssociations = true,
+            closeNetworkRefs = true,
+          )
         }
 
         // PostStop cannot help once the ref is removed. Teardown must find and stop the outgoing
@@ -186,7 +198,7 @@ class P2PGrpcConnectionManagerTest extends AnyWordSpec with BftSequencerBaseTest
           .attemptTransitionToConnectingWithChannel(
             endpoint.id,
             mock[ManagedChannel],
-            None,
+            authenticationContextO = None,
             Some(outgoingConnectionAttemptId),
           )
         publish.result shouldBe false
@@ -201,7 +213,11 @@ class P2PGrpcConnectionManagerTest extends AnyWordSpec with BftSequencerBaseTest
       when(connectionState.getSender(Left(endpoint.id))).thenAnswer {
         // Initialize has passed the ref-ownership check. Remove the ref and finish teardown before
         //  returning "no sender", making registration happen after teardown's final outgoing connections scan.
-        manager.shutdownConnection(endpoint.id)
+        manager.shutdownConnection(
+          Left(endpoint.id),
+          clearNetworkRefAssociations = true,
+          closeNetworkRefs = true,
+        )
         None
       }
 
@@ -224,7 +240,7 @@ class P2PGrpcConnectionManagerTest extends AnyWordSpec with BftSequencerBaseTest
       val (unchangedState, publish) = state.attemptTransitionToConnectingWithChannel(
         endpoint.id,
         mock[ManagedChannel],
-        None,
+        authenticationContextO = None,
         Some(oldOutgoingConnectionAttemptId),
       )
       publish.result shouldBe false
@@ -236,7 +252,11 @@ class P2PGrpcConnectionManagerTest extends AnyWordSpec with BftSequencerBaseTest
       val manager = newManager(connectionState, mock[P2PConnectionEventListener])
       val oldRef =
         installPeerConnectionAndAssociateEndpoint(connectionState, newSender(outgoing = true))
-      manager.shutdownConnection(endpoint.id)
+      manager.shutdownConnection(
+        Left(endpoint.id),
+        clearNetworkRefAssociations = true,
+        closeNetworkRefs = true,
+      )
 
       // Simulate the manager call that a queued Initialize/Send would make if processed after ref
       //  removal but before Close. This test calls the manager directly, not through an actor,
@@ -272,8 +292,8 @@ class P2PGrpcConnectionManagerTest extends AnyWordSpec with BftSequencerBaseTest
         val connectionState = new P2PGrpcConnectionState(selfNode, loggerFactory)
         val listener = mock[P2PConnectionEventListener]
         val manager = newManager(connectionState, listener)
-        val ref =
-          installPeerConnectionAndAssociateEndpoint(connectionState, newSender(outgoing = true))
+        val sender = newSender(outgoing = true)
+        val ref = installPeerConnectionAndAssociateEndpoint(connectionState, sender)
         val secondEndpoint = PlainTextP2PEndpoint("second", Port.tryCreate(1235))
         // Associating the second endpoint with the same peer makes it reuse the installed ref.
         connectionState.associateP2PEndpointIdToBftNodeId(
@@ -286,9 +306,17 @@ class P2PGrpcConnectionManagerTest extends AnyWordSpec with BftSequencerBaseTest
         val firstWorker = PromiseUnlessShutdown.unsupervised[Unit]().futureUS
         val secondWorker = PromiseUnlessShutdown.unsupervised[Unit]().futureUS
         val firstStatus =
-          P2POutgoingConnectionStatus.ConnectingOnChannel(firstChannel, None, Some(firstWorker))
+          P2POutgoingConnectionStatus.ConnectingOnChannel(
+            firstChannel,
+            authenticationContextO = None,
+            Some(firstWorker),
+          )
         val secondStatus =
-          P2POutgoingConnectionStatus.ConnectingOnChannel(secondChannel, None, Some(secondWorker))
+          P2POutgoingConnectionStatus.ConnectingOnChannel(
+            secondChannel,
+            authenticationContextO = None,
+            Some(secondWorker),
+          )
         // Seed pending workers directly to control the race without real channels or scheduling.
         //  Their unresolved futures model workers that have not yet observed a disconnect request.
         manager.stateRef.set(
@@ -303,8 +331,8 @@ class P2PGrpcConnectionManagerTest extends AnyWordSpec with BftSequencerBaseTest
         //  Installed during ref.close() when replaceSecond is true; shutdown must preserve it.
         val replacementStatus = P2POutgoingConnectionStatus.ConnectingOnChannel(
           mock[ManagedChannel],
-          None,
-          Some(PromiseUnlessShutdown.unsupervised[Unit]().futureUS),
+          authenticationContextO = None,
+          connectWorkerO = Some(PromiseUnlessShutdown.unsupervised[Unit]().futureUS),
         )
         when(ref.close()).thenAnswer {
           // Shutdown removes the shared ref and both endpoint associations before closing the ref.
@@ -338,7 +366,11 @@ class P2PGrpcConnectionManagerTest extends AnyWordSpec with BftSequencerBaseTest
 
         // Request shutdown through only the first endpoint. It must handle all endpoints affected
         //  by shared-ref cleanup rather than relying on the shared actor to cancel the second.
-        manager.shutdownConnection(endpoint.id)
+        manager.shutdownConnection(
+          Left(endpoint.id),
+          clearNetworkRefAssociations = true,
+          closeNetworkRefs = true,
+        )
 
         // Cancellation is cooperative: old workers become DisconnectingFromChannel until their
         //  next retry check. A replacement must retain its ConnectingOnChannel status and identity.
@@ -346,7 +378,7 @@ class P2PGrpcConnectionManagerTest extends AnyWordSpec with BftSequencerBaseTest
           Map(
             endpoint.id -> P2POutgoingConnectionStatus.DisconnectingFromChannel(
               firstChannel,
-              None,
+              authenticationContextO = None,
               firstWorker,
               firstStatus.attemptId,
             ),
@@ -354,7 +386,7 @@ class P2PGrpcConnectionManagerTest extends AnyWordSpec with BftSequencerBaseTest
                                   else
                                     P2POutgoingConnectionStatus.DisconnectingFromChannel(
                                       secondChannel,
-                                      None,
+                                      authenticationContextO = None,
                                       secondWorker,
                                       secondStatus.attemptId,
                                     )),
@@ -375,11 +407,29 @@ class P2PGrpcConnectionManagerTest extends AnyWordSpec with BftSequencerBaseTest
             if (replaceSecond) replacementStatus.channel else secondChannel,
           )
         secondRetry.result shouldBe replaceSecond
-        // One shared ref is closed, but both endpoints must be reported disconnected so
-        //  P2PNetworkOutModule can independently re-arm whichever endpoints remain configured.
+        // The shared sender's setup ID is reported for both affected endpoints, allowing each
+        //  configured endpoint to reconnect. Each endpoint's pending outgoing attempt has a
+        //  separate setup ID, which must also be reported to balance its own onConnect without
+        //  consuming another setup's notification.
         verify(ref).close()
-        verify(listener).onDisconnect(eqTo(endpoint.id))(any[TraceContext])
-        verify(listener).onDisconnect(eqTo(secondEndpoint.id))(any[TraceContext])
+        verify(listener).onDisconnect(eqTo(sender.connectionSetupId), eqTo(endpoint.id))(
+          any[TraceContext]
+        )
+        verify(listener).onDisconnect(
+          eqTo(firstStatus.attemptId.connectionSetupId),
+          eqTo(endpoint.id),
+        )(
+          any[TraceContext]
+        )
+        verify(listener).onDisconnect(eqTo(sender.connectionSetupId), eqTo(secondEndpoint.id))(
+          any[TraceContext]
+        )
+        verify(listener).onDisconnect(
+          eqTo(secondStatus.attemptId.connectionSetupId),
+          eqTo(secondEndpoint.id),
+        )(
+          any[TraceContext]
+        )
       }
     }
 
@@ -403,7 +453,7 @@ class P2PGrpcConnectionManagerTest extends AnyWordSpec with BftSequencerBaseTest
           .attemptTransitionToConnectingWithChannel(
             endpoint.id,
             channel,
-            None,
+            authenticationContextO = None,
           )
         val (withWorker, _) = withChannel.attemptTransitionToConnectingWithChannelAndWorker(
           endpoint.id,
@@ -413,13 +463,17 @@ class P2PGrpcConnectionManagerTest extends AnyWordSpec with BftSequencerBaseTest
         manager.stateRef.set(withWorker)
       }
 
-      manager.shutdownConnection(endpoint.id)
+      manager.shutdownConnection(
+        Left(endpoint.id),
+        clearNetworkRefAssociations = true,
+        closeNetworkRefs = true,
+      )
 
       manager.stateRef.get().p2pOutgoingConnectionsStatus shouldBe UnlessShutdown.Outcome(
         Map(
           endpoint.id -> P2POutgoingConnectionStatus.DisconnectingFromChannel(
             channel,
-            None,
+            authenticationContextO = None,
             worker,
             initialOutgoingConnectionAttempt.attemptId,
           )
@@ -442,7 +496,7 @@ class P2PGrpcConnectionManagerTest extends AnyWordSpec with BftSequencerBaseTest
                 Map(
                   endpoint.id -> P2POutgoingConnectionStatus.ConnectingOnChannel(
                     oldChannel,
-                    None,
+                    authenticationContextO = None,
                     Some(oldWorker),
                   )
                 )
@@ -455,7 +509,7 @@ class P2PGrpcConnectionManagerTest extends AnyWordSpec with BftSequencerBaseTest
         val replacementWorker = PromiseUnlessShutdown.unsupervised[Unit]().futureUS
         val replacementStatus = P2POutgoingConnectionStatus.ConnectingOnChannel(
           replacementChannel,
-          None,
+          authenticationContextO = None,
           Some(replacementWorker),
         )
         when(ref.close()).thenAnswer {
@@ -506,7 +560,7 @@ class P2PGrpcConnectionManagerTest extends AnyWordSpec with BftSequencerBaseTest
             Map(
               endpoint.id -> P2POutgoingConnectionStatus.ConnectingOnChannel(
                 channel,
-                None,
+                authenticationContextO = None,
                 Some(worker),
               )
             )
@@ -535,7 +589,7 @@ class P2PGrpcConnectionManagerTest extends AnyWordSpec with BftSequencerBaseTest
           endpoint.id ->
             P2POutgoingConnectionStatus.DisconnectingFromChannel(
               channel,
-              None,
+              authenticationContextO = None,
               worker,
               outgoingConnectionAttemptId,
             )
@@ -548,7 +602,187 @@ class P2PGrpcConnectionManagerTest extends AnyWordSpec with BftSequencerBaseTest
     }
   }
 
+  "outgoing setup cleanup" should {
+
+    "preserve a replacement outgoing attempt after an old sender completes" in {
+      val connectionState = new P2PGrpcConnectionState(selfNode, loggerFactory)
+      val listener = mock[P2PConnectionEventListener]
+      val manager = newManager(connectionState, listener)
+      val replacementSender = newSender(outgoing = true)
+      val ref = installPeerConnectionAndAssociateEndpoint(connectionState, replacementSender)
+      // The old sender's completion arrives only after a new sender and attempt occupy the endpoint.
+      val oldSender = newSender(outgoing = true)
+      val replacementChannel = mock[ManagedChannel]
+      val replacementStatus =
+        P2POutgoingConnectionStatus.ConnectedOnChannel(
+          replacementChannel,
+          authenticationContextO = None,
+        )
+      manager.stateRef.set(
+        State(UnlessShutdown.Outcome(Map(endpoint.id -> replacementStatus)))
+      )
+
+      manager.shutdownOutgoingConnectionDueToRemoteCompletion(endpoint.id, oldSender)
+
+      // Balance the old setup without stopping or unregistering its replacement.
+      manager.stateRef.get().p2pOutgoingConnectionsStatus shouldBe UnlessShutdown.Outcome(
+        Map(endpoint.id -> replacementStatus)
+      )
+      connectionState.getSender(address) shouldBe Some(replacementSender)
+      verify(ref, never).close()
+      verify(replacementChannel, never).shutdownNow()
+      verify(listener).onDisconnect(eqTo(oldSender.connectionSetupId), eqTo(endpoint.id))(
+        any[TraceContext]
+      )
+    }
+
+    "preserve a replacement outgoing attempt after an old sender fails" in {
+      // The actor can address the same outgoing sender by endpoint or by node.
+      Table("node address", false, true).forEvery { nodeAddress =>
+        val connectionState = new P2PGrpcConnectionState(selfNode, loggerFactory)
+        val listener = mock[P2PConnectionEventListener]
+        val manager = newManager(connectionState, listener)
+        val replacementSender = newSender(outgoing = true)
+        val ref = installPeerConnectionAndAssociateEndpoint(connectionState, replacementSender)
+        val oldSender = newSender(outgoing = true, Some(endpoint.id))
+        val replacementChannel = mock[ManagedChannel]
+        val replacementStatus =
+          P2POutgoingConnectionStatus.ConnectedOnChannel(
+            replacementChannel,
+            authenticationContextO = None,
+          )
+        manager.stateRef.set(State(UnlessShutdown.Outcome(Map(endpoint.id -> replacementStatus))))
+
+        // Deliver a late failure from the old sender after installing its replacement.
+        manager.handleSendFailure(
+          if (nodeAddress) address else Left(endpoint.id),
+          oldSender,
+          new RuntimeException("late failure"),
+        )
+
+        manager.stateRef.get().p2pOutgoingConnectionsStatus shouldBe UnlessShutdown.Outcome(
+          Map(endpoint.id -> replacementStatus)
+        )
+        connectionState.getSender(address) shouldBe Some(replacementSender)
+        connectionState.getNetworkRef(peerNode) shouldBe Some(ref)
+        verify(replacementChannel, never).shutdownNow()
+        verify(ref, never).close()
+        verify(listener).onDisconnect(eqTo(oldSender.connectionSetupId), eqTo(endpoint.id))(
+          any[TraceContext]
+        )
+      }
+    }
+
+    "pair the setup notification when shutdown happens before sender registration" in {
+      val connectionState = new P2PGrpcConnectionState(selfNode, loggerFactory)
+      val listener = mock[P2PConnectionEventListener]
+      val manager = newManager(connectionState, listener)
+      val ref = mock[P2PNetworkRef[BftOrderingMessage]]
+      connectionState.addNetworkRefIfMissing(Left(endpoint.id))(() => fail())(() => ref)
+      val channel = mock[ManagedChannel]
+      val outgoingConnection = P2POutgoingConnectionStatus.ConnectingOnChannel(
+        channel,
+        authenticationContextO = None,
+        connectWorkerO = None,
+      )
+      manager.stateRef.set(
+        State(UnlessShutdown.Outcome(Map(endpoint.id -> outgoingConnection)))
+      )
+
+      val setupId = outgoingConnection.attemptId.connectionSetupId
+      listener.onConnect(setupId, Some(endpoint.id))
+      manager.shutdownConnection(
+        Left(endpoint.id),
+        clearNetworkRefAssociations = true,
+        closeNetworkRefs = true,
+      )
+
+      verify(listener).onDisconnect(eqTo(setupId), eqTo(endpoint.id))(any[TraceContext])
+    }
+
+    "disconnect a losing duplicate setup without removing the registered winner" in {
+      val connectionState = new P2PGrpcConnectionState(selfNode, loggerFactory)
+      val listener = mock[P2PConnectionEventListener]
+      val manager = newManager(connectionState, listener)
+      val winningSender = newSender(outgoing = false)
+      installPeerConnectionAndAssociateEndpoint(connectionState, winningSender)
+
+      val losingSetupId = P2PConnectionSetupId()
+      val losingAttemptId = OutgoingConnectionAttemptId(id = losingSetupId.id)
+      val losingSender =
+        newSender(outgoing = true, connectionSetupId = losingSetupId)
+      manager.stateRef.set(
+        State(
+          UnlessShutdown.Outcome(
+            Map(endpoint.id -> P2POutgoingConnectionStatus.Connecting(losingAttemptId))
+          )
+        )
+      )
+      listener.onConnect(winningSender.connectionSetupId, Some(endpoint.id))
+      listener.onConnect(losingSetupId, Some(endpoint.id))
+
+      manager.shutdownOutgoingConnectionDueToRemoteCompletion(endpoint.id, losingSender)
+
+      connectionState.getSender(address) shouldBe Some(winningSender)
+      manager.stateRef.get().p2pOutgoingConnectionsStatus shouldBe UnlessShutdown.Outcome(Map.empty)
+      verify(listener).onDisconnect(eqTo(losingSetupId), eqTo(endpoint.id))(any[TraceContext])
+      verify(listener, never).onDisconnect(
+        eqTo(winningSender.connectionSetupId),
+        eqTo(endpoint.id),
+      )(any[TraceContext])
+    }
+  }
+
   "incoming cleanup" should {
+
+    "not stop an outgoing winner when a duplicate incoming sender was never registered" in {
+      val connectionState = new P2PGrpcConnectionState(selfNode, loggerFactory)
+      val listener = mock[P2PConnectionEventListener]
+      val manager = newManager(connectionState, listener)
+      val outgoingWinner = newSender(outgoing = true)
+      val ref = installPeerConnectionAndAssociateEndpoint(connectionState, outgoingWinner)
+      val channel = mock[ManagedChannel]
+      val outgoingStatus =
+        P2POutgoingConnectionStatus.ConnectedOnChannel(channel, authenticationContextO = None)
+      manager.stateRef.set(
+        State(UnlessShutdown.Outcome(Map(endpoint.id -> outgoingStatus)))
+      )
+      val incomingDuplicate =
+        newSender(outgoing = false, maybeP2PEndpointId = Some(endpoint.id))
+      listener.onConnect(outgoingStatus.attemptId.connectionSetupId, Some(endpoint.id))
+      listener.onConnect(incomingDuplicate.connectionSetupId, Some(endpoint.id))
+
+      manager.shutdownIncomingConnectionDueToRemoteCompletion(incomingDuplicate)
+
+      connectionState.getSender(address) shouldBe Some(outgoingWinner)
+      manager.stateRef.get().p2pOutgoingConnectionsStatus shouldBe UnlessShutdown.Outcome(
+        Map(endpoint.id -> outgoingStatus)
+      )
+      verify(channel, never).shutdown()
+      verify(listener).onDisconnect(
+        eqTo(incomingDuplicate.connectionSetupId),
+        eqTo(endpoint.id),
+      )(any[TraceContext])
+      verify(listener, never).onDisconnect(
+        eqTo(outgoingStatus.attemptId.connectionSetupId),
+        eqTo(endpoint.id),
+      )(any[TraceContext])
+      verify(ref, never).close()
+    }
+
+    "notify the advertised endpoint when a rejected sender was never registered" in {
+      val connectionState = new P2PGrpcConnectionState(selfNode, loggerFactory)
+      val listener = mock[P2PConnectionEventListener]
+      val manager = newManager(connectionState, listener)
+      val sender = newSender(outgoing = false, maybeP2PEndpointId = Some(endpoint.id))
+      listener.onConnect(sender.connectionSetupId, Some(endpoint.id))
+
+      manager.shutdownIncomingConnectionDueToRemoteCompletion(sender)
+
+      verify(listener).onDisconnect(eqTo(sender.connectionSetupId), eqTo(endpoint.id))(
+        any[TraceContext]
+      )
+    }
 
     "stop an outgoing connection attempt initially in Connecting with no registered channel, but preserve replacements" in {
       // These cases describe what happens to the outgoing connection attempt while the incoming
@@ -584,7 +818,7 @@ class P2PGrpcConnectionManagerTest extends AnyWordSpec with BftSequencerBaseTest
                     .attemptTransitionToConnectingWithChannel(
                       endpoint.id,
                       channel,
-                      None,
+                      authenticationContextO = None,
                     )
                 val (withWorker, _) = withChannel.attemptTransitionToConnectingWithChannelAndWorker(
                   endpoint.id,
@@ -621,7 +855,7 @@ class P2PGrpcConnectionManagerTest extends AnyWordSpec with BftSequencerBaseTest
               Map(
                 endpoint.id -> P2POutgoingConnectionStatus.DisconnectingFromChannel(
                   channel,
-                  None,
+                  authenticationContextO = None,
                   worker,
                   initialOutgoingConnectionAttempt.attemptId,
                 )
@@ -639,7 +873,7 @@ class P2PGrpcConnectionManagerTest extends AnyWordSpec with BftSequencerBaseTest
               .attemptTransitionToConnectingWithChannel(
                 endpoint.id,
                 channel,
-                None,
+                authenticationContextO = None,
               )
             publish.result shouldBe false
           }
@@ -664,7 +898,7 @@ class P2PGrpcConnectionManagerTest extends AnyWordSpec with BftSequencerBaseTest
               Map(
                 endpoint.id -> P2POutgoingConnectionStatus.ConnectingOnChannel(
                   channel,
-                  None,
+                  authenticationContextO = None,
                   Some(worker),
                 )
               )
@@ -684,6 +918,10 @@ class P2PGrpcConnectionManagerTest extends AnyWordSpec with BftSequencerBaseTest
 
         val outgoingConnectionAttemptId =
           manager.stateRef.get().p2pOutgoingConnectionsStatus.toOption.value(endpoint.id).attemptId
+        val outgoingSetupId = outgoingConnectionAttemptId.connectionSetupId
+        val incomingSetupId = sender.connectionSetupId
+        listener.onConnect(outgoingSetupId, Some(endpoint.id))
+        listener.onConnect(incomingSetupId, Some(endpoint.id))
         if (sendFailure)
           manager.handleSendFailure(address, sender, new RuntimeException("send failed"))
         else manager.shutdownIncomingConnectionDueToRemoteCompletion(sender)
@@ -693,7 +931,7 @@ class P2PGrpcConnectionManagerTest extends AnyWordSpec with BftSequencerBaseTest
           Map(
             endpoint.id -> P2POutgoingConnectionStatus.DisconnectingFromChannel(
               channel,
-              None,
+              authenticationContextO = None,
               worker,
               outgoingConnectionAttemptId,
             )
@@ -706,7 +944,12 @@ class P2PGrpcConnectionManagerTest extends AnyWordSpec with BftSequencerBaseTest
         retry.result shouldBe false
         stoppedState.p2pOutgoingConnectionsStatus shouldBe UnlessShutdown.Outcome(Map.empty)
         verify(ref).close()
-        verify(listener).onDisconnect(eqTo(endpoint.id))(any[TraceContext])
+        verify(listener).onDisconnect(eqTo(incomingSetupId), eqTo(endpoint.id))(
+          any[TraceContext]
+        )
+        verify(listener).onDisconnect(eqTo(outgoingSetupId), eqTo(endpoint.id))(
+          any[TraceContext]
+        )
       }
     }
 
@@ -718,24 +961,22 @@ class P2PGrpcConnectionManagerTest extends AnyWordSpec with BftSequencerBaseTest
       val ref = installPeerConnectionAndAssociateEndpoint(connectionState, sender)
       val oldChannel = mock[ManagedChannel]
       val oldWorker = PromiseUnlessShutdown.unsupervised[Unit]().futureUS
+      val oldStatus =
+        P2POutgoingConnectionStatus.ConnectingOnChannel(
+          oldChannel,
+          authenticationContextO = None,
+          Some(oldWorker),
+        )
       manager.stateRef.set(
         State(
-          UnlessShutdown.Outcome(
-            Map(
-              endpoint.id -> P2POutgoingConnectionStatus.ConnectingOnChannel(
-                oldChannel,
-                None,
-                Some(oldWorker),
-              )
-            )
-          )
+          UnlessShutdown.Outcome(Map(endpoint.id -> oldStatus))
         )
       )
       val replacementChannel = mock[ManagedChannel]
       val replacementWorker = PromiseUnlessShutdown.unsupervised[Unit]().futureUS
       val replacementStatus = P2POutgoingConnectionStatus.ConnectingOnChannel(
         replacementChannel,
-        None,
+        authenticationContextO = None,
         Some(replacementWorker),
       )
       when(ref.close()).thenAnswer {
@@ -757,7 +998,15 @@ class P2PGrpcConnectionManagerTest extends AnyWordSpec with BftSequencerBaseTest
       retry.result shouldBe true
       verify(oldChannel, never).shutdown()
       verify(replacementChannel, never).shutdown()
-      verify(listener).onDisconnect(eqTo(endpoint.id))(any[TraceContext])
+      verify(listener).onDisconnect(eqTo(sender.connectionSetupId), eqTo(endpoint.id))(
+        any[TraceContext]
+      )
+      verify(listener).onDisconnect(
+        eqTo(oldStatus.attemptId.connectionSetupId),
+        eqTo(endpoint.id),
+      )(
+        any[TraceContext]
+      )
     }
   }
 
@@ -790,7 +1039,9 @@ class P2PGrpcConnectionManagerTest extends AnyWordSpec with BftSequencerBaseTest
         verify(ref, times(1)).close()
         verify(sender.grpcStreamObserver).onError(failure)
         if (!remoteCompletionFirst)
-          verify(listener).onDisconnect(eqTo(endpoint.id))(any[TraceContext])
+          verify(listener).onDisconnect(any[P2PConnectionSetupId], eqTo(endpoint.id))(
+            any[TraceContext]
+          )
         else verifyNoMoreInteractions(listener)
 
         val replacementSender = newSender(outgoing = false)
@@ -808,19 +1059,105 @@ class P2PGrpcConnectionManagerTest extends AnyWordSpec with BftSequencerBaseTest
     }
 
     "retain an outgoing ref and its endpoint association for retries" in {
+      // Exercise both ways an actor can address the active outgoing sender.
+      Table("node address", false, true).forEvery { nodeAddress =>
+        val connectionState = new P2PGrpcConnectionState(selfNode, loggerFactory)
+        val listener = mock[P2PConnectionEventListener]
+        val manager = newManager(connectionState, listener)
+        val channel = mock[ManagedChannel]
+        when(channel.isShutdown).thenReturn(true)
+        val status = P2POutgoingConnectionStatus.ConnectedOnChannel(
+          channel,
+          authenticationContextO = None,
+        )
+        val sender =
+          newSender(outgoing = true, connectionSetupId = status.attemptId.connectionSetupId)
+        val ref = installPeerConnectionAndAssociateEndpoint(connectionState, sender)
+        manager.stateRef.set(State(UnlessShutdown.Outcome(Map(endpoint.id -> status))))
+
+        manager.handleSendFailure(
+          if (nodeAddress) address else Left(endpoint.id),
+          sender,
+          new RuntimeException("send failed"),
+        )
+
+        // Remove the failed sender and attempt, but keep the ref and association for retry.
+        manager.stateRef.get().p2pOutgoingConnectionsStatus shouldBe UnlessShutdown.Outcome(
+          Map.empty
+        )
+        connectionState.getSender(address) shouldBe None
+        connectionState.getNetworkRef(peerNode) shouldBe Some(ref)
+        connectionState.getBftNodeId(endpoint.id) shouldBe Some(peerNode)
+        verify(ref, never).close()
+        verify(listener).onDisconnect(any[P2PConnectionSetupId], eqTo(endpoint.id))(
+          any[TraceContext]
+        )
+      }
+    }
+
+    "stop only the sender's attempt and notify all associated endpoints for a node address" in {
       val connectionState = new P2PGrpcConnectionState(selfNode, loggerFactory)
       val listener = mock[P2PConnectionEventListener]
       val manager = newManager(connectionState, listener)
-      val sender = newSender(outgoing = true)
+      val channel = mock[ManagedChannel]
+      when(channel.isShutdown).thenReturn(true)
+      val status = P2POutgoingConnectionStatus.ConnectedOnChannel(
+        channel,
+        authenticationContextO = None,
+      )
+      val sender =
+        newSender(outgoing = true, connectionSetupId = status.attemptId.connectionSetupId)
       val ref = installPeerConnectionAndAssociateEndpoint(connectionState, sender)
+      // Both endpoints share the sender, but the second endpoint has a distinct outgoing attempt.
+      val secondEndpoint = PlainTextP2PEndpoint("second", Port.tryCreate(1235))
+      connectionState.associateP2PEndpointIdToBftNodeId(secondEndpoint.id, peerNode) shouldBe Right(
+        ()
+      )
+      val otherChannel = mock[ManagedChannel]
+      val otherStatus = P2POutgoingConnectionStatus.ConnectedOnChannel(
+        otherChannel,
+        authenticationContextO = None,
+      )
+      manager.stateRef.set(
+        State(UnlessShutdown.Outcome(Map(endpoint.id -> status, secondEndpoint.id -> otherStatus)))
+      )
+
+      // Resolve the failed attempt by setup ID, not by the node-addressed ref.
+      manager.handleSendFailure(address, sender, new RuntimeException("send failed"))
+
+      // The unrelated attempt survives, while both endpoints receive the sender's disconnect.
+      manager.stateRef.get().p2pOutgoingConnectionsStatus shouldBe UnlessShutdown.Outcome(
+        Map(secondEndpoint.id -> otherStatus)
+      )
+      connectionState.getSender(address) shouldBe None
+      connectionState.getNetworkRef(peerNode) shouldBe Some(ref)
+      verify(otherChannel, never).shutdownNow()
+      Seq(endpoint.id, secondEndpoint.id).foreach { endpointId =>
+        verify(listener).onDisconnect(eqTo(sender.connectionSetupId), eqTo(endpointId))(
+          any[TraceContext]
+        )
+      }
+    }
+
+    "stop an unregistered sender's matching attempt for a node address" in {
+      val connectionState = new P2PGrpcConnectionState(selfNode, loggerFactory)
+      val listener = mock[P2PConnectionEventListener]
+      val manager = newManager(connectionState, listener)
+      val channel = mock[ManagedChannel]
+      when(channel.isShutdown).thenReturn(true)
+      val status =
+        P2POutgoingConnectionStatus.ConnectedOnChannel(channel, authenticationContextO = None)
+      val sender =
+        newSender(outgoing = true, connectionSetupId = status.attemptId.connectionSetupId)
+      // There is no sender association to look up: only the setup ID identifies the attempt.
+      manager.stateRef.set(State(UnlessShutdown.Outcome(Map(endpoint.id -> status))))
 
       manager.handleSendFailure(address, sender, new RuntimeException("send failed"))
 
-      connectionState.getSender(address) shouldBe None
-      connectionState.getNetworkRef(peerNode) shouldBe Some(ref)
-      connectionState.getBftNodeId(endpoint.id) shouldBe Some(peerNode)
-      verify(ref, never).close()
-      verify(listener).onDisconnect(eqTo(endpoint.id))(any[TraceContext])
+      manager.stateRef.get().p2pOutgoingConnectionsStatus shouldBe UnlessShutdown.Outcome(Map.empty)
+      verify(listener).onDisconnect(eqTo(sender.connectionSetupId), eqTo(endpoint.id))(
+        any[TraceContext]
+      )
     }
   }
 
@@ -835,7 +1172,11 @@ class P2PGrpcConnectionManagerTest extends AnyWordSpec with BftSequencerBaseTest
     ref
   }
 
-  private def newSender(outgoing: Boolean): PeerSender =
+  private def newSender(
+      outgoing: Boolean,
+      maybeP2PEndpointId: Option[P2PEndpoint.Id] = None,
+      connectionSetupId: P2PConnectionSetupId = P2PConnectionSetupId(),
+  ): PeerSender =
     new PeerSender(
       mock[CallStreamObserver[BftOrderingMessage]],
       isOutgoingConnection = outgoing,
@@ -848,6 +1189,8 @@ class P2PGrpcConnectionManagerTest extends AnyWordSpec with BftSequencerBaseTest
       onGrpcOnNext = _ => (),
       onAsyncSendError = (_, _) => fail("Unexpected asynchronous send"),
       targetBftNodeIdRef = new AtomicReference(Some(peerNode)),
+      connectionSetupId = connectionSetupId,
+      maybeP2PEndpointId = maybeP2PEndpointId,
     )
 
   private def newManager(
@@ -855,19 +1198,19 @@ class P2PGrpcConnectionManagerTest extends AnyWordSpec with BftSequencerBaseTest
       listener: P2PConnectionEventListener,
   ): P2PGrpcConnectionManager =
     new P2PGrpcConnectionManager(
-      selfNode,
-      P2PConnectionManagementConfig(),
-      state,
-      mock[P2PEndpointsStore[PekkoEnv]],
+      thisNode = selfNode,
+      p2pConnectionManagementConfig = P2PConnectionManagementConfig(),
+      p2pGrpcConnectionState = state,
+      p2pEndpointsStore = mock[P2PEndpointsStore[PekkoEnv]],
       authenticationInitialState = None,
       serverToClientAuthenticationEndpoint = None,
-      listener,
-      mock[ModuleRef[BftOrderingMessage]],
-      mock[BftOrderingMetrics],
-      mock[Clock],
-      P2PTransportMetricsConfig(enabled = false),
-      mock[ExecutorService],
-      timeouts,
-      loggerFactory,
+      p2pConnectionEventListener = listener,
+      p2pNetworkIn = mock[ModuleRef[BftOrderingMessage]],
+      metrics = mock[BftOrderingMetrics],
+      clock = mock[Clock],
+      transportMetricsConfig = P2PTransportMetricsConfig(enabled = false),
+      longRunningExecutor = mock[ExecutorService],
+      timeouts = timeouts,
+      loggerFactory = loggerFactory,
     )(directExecutionContext, metricsContext)
 }

@@ -633,9 +633,44 @@ final class TransactionTreeFactoryImplTest
               }
               .failOnShutdown
           }
+
+          "a transaction does not have exactly one root" must {
+            val treeFactory = createTransactionTreeFactory()
+            "reject the transaction" in {
+              val tx = TreeTransactionBuilder.toVersionedTransaction()
+              val meta = TransactionMetadata(
+                ledgerTime = factory.ledgerTime,
+                preparationTime = factory.ledgerTime,
+                seeds = Map.empty,
+                contractKeyHashMismatches = Map.empty,
+              )
+              val wft = WellFormedTransaction.createUnsafe(tx, meta)
+
+              treeFactory
+                .tryReconstruct(
+                  transaction = wft,
+                  rootPosition =
+                    ViewPosition(List(MerkleSeqIndex(List(Direction.Left, Direction.Right)))),
+                  mediator = factory.mediatorGroup,
+                  submittingParticipantO = Some(ExampleTransactionFactory.submittingParticipant),
+                  salts = Nil,
+                  transactionUuid = factory.transactionUuid,
+                  topologySnapshot = factory.topologySnapshot,
+                  contractOfId = cid => EitherT.leftT(ContractLookupError(cid, "")),
+                  rbContext = rolledBackContext,
+                  absolutizer = factory.absolutizer(UpdateId(TestHash.digest(1))),
+                )
+                .value
+                .map { result =>
+                  inside(result) { case Left(NotExactlyOneRootNode(actual)) =>
+                    actual shouldBe 0
+                  }
+                }
+                .failOnShutdown
+            }
+          }
         }
       }
-
     }
   }
 

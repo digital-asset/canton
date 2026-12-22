@@ -12,7 +12,7 @@ is_nightly_workflow="${IS_NIGHTLY_WORKFLOW:-$1}"
 is_manual="${IS_MANUAL:-$2}"
 
 suffix=""
-release_tag="${CIRCLE_TAG:-}"
+release_tag="${RELEASE_TAG:-${CIRCLE_TAG:-}}"
 
 if [ -z "$release_tag" ] && [[ "${GITHUB_REF_TYPE:-}" == "tag" && -n "${GITHUB_REF_NAME:-}" ]]; then
   release_tag="${GITHUB_REF_NAME}"

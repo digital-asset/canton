@@ -60,6 +60,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   ModuleRef,
   P2PAddress,
   P2PConnectionEventListener,
+  P2PConnectionSetupId,
   P2PNetworkRef,
 }
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.Miscellaneous.{
@@ -208,29 +209,9 @@ private[bftordering] final class P2PGrpcConnectionManager(
       None
     }
 
-  // Called by the network ref factory on behalf of the P2P network out module when it
-  //  receives a disconnect admin command, or it detects identity equivocation.
-  //  Also called when a self-connection is detected, to stop the connection-managing actor
-  //  and thus the connection attempts to an endpoint that points back to this node.
-  def shutdownConnection(
-      p2pEndpointId: P2PEndpoint.Id
-  )(implicit traceContext: TraceContext): Unit =
-    shutdownConnection(
-      Left(p2pEndpointId),
-      clearNetworkRefAssociations = true,
-      closeNetworkRefs = true,
-    )
-
-  // Called by either:
-  // - `close()`; in this case, the association between the endpoint(s) and the network ref must be removed and the
-  //   connection-managing actor closed.
-  // - The network ref factory on behalf of the P2P network out module when it
-  //   receives a disconnect admin command, or it detects identity equivocation;
-  //   in this case, the association between the endpoint(s) and the network ref must be removed and the
-  //   connection-managing actor closed.
-  // - The connection-managing actor, whenever it fails to send a message to a node;
-  //   in this case nothing is modified nor closed, as the connection will be re-established.
-  // `expectedNetworkRefO` restricts actor teardown to state still owned by that actor.
+  // Endpoint removal and self-connection handling close refs and clear their associations.
+  //  Actor teardown clears associations without closing the actor again; `expectedNetworkRefO`
+  //  restricts it to state still owned by that actor.
   def shutdownConnection(
       p2pAddressId: P2PAddress.Id,
       clearNetworkRefAssociations: Boolean,
@@ -252,30 +233,23 @@ private[bftordering] final class P2PGrpcConnectionManager(
           closeNetworkRefs,
           expectedNetworkRefO,
         )
-    stopOutgoingConnectionAttemptsAfterRefCleanup(affectedP2PEndpointIds, outgoingConnections)
+    val stoppedOutgoingSetups =
+      stopOutgoingConnectionAttemptsAfterRefCleanup(affectedP2PEndpointIds, outgoingConnections)
     peerSenderO.foreach { peerSender =>
       completeGrpcStreamObserver(peerSender, logger)
       unregisterServerPeerTransportMetrics(peerSender)
     }
-    // Notify the disconnection of every endpoint that shared the torn-down sender/network ref,
-    //  not just of the requesting endpoint ID: a single sender can back several endpoints via
-    //  `consolidateNetworkRefs`, and all of them are effectively disconnected once it is torn
-    //  down, so the P2P network out module's `connectedP2PEndpointIds` must be updated for each
-    //  of them.
-    //  The notification is also emitted when no sender was found: `onConnect` was already fired
-    //  when the channel/incoming call was established, so the matching `onDisconnect` is needed
-    //  even if the sender was never registered (e.g. because the connection was refused before
-    //  `addSenderIfMissing`, as happens for a self-connection).
-    //  The notification is idempotent: the module's `Network.Disconnected` handler is guarded by
-    //  `if (connectedP2PEndpointIds.remove(...))`.
-    affectedP2PEndpointIds.foreach(notifyEndpointDisconnection)
+    // Notify each setup that was active for every endpoint sharing the torn-down sender/network
+    //  ref. Outgoing setup emits onConnect when the channel opens, before authentication and
+    //  sender registration, so sender cleanup alone cannot always balance the notification.
+    notifyEndpointDisconnections(peerSenderO, affectedP2PEndpointIds, stoppedOutgoingSetups)
   }
 
   // Called by the peer receiver of an outgoing connection on error and on completion,
   //  which also occurs in case of duplicate connection.
   //  No network ref associations must be changed and no network ref must be closed,
   //  as the connection will be re-established.
-  private def shutdownOutgoingConnectionDueToRemoteCompletion(
+  private[grpc] def shutdownOutgoingConnectionDueToRemoteCompletion(
       peerEndpointId: P2PEndpoint.Id,
       peerSender: PeerSender,
   )(implicit traceContext: TraceContext): Unit = {
@@ -283,8 +257,43 @@ private[bftordering] final class P2PGrpcConnectionManager(
       s"Shutting down asynchronously any (active or duplicate) outgoing connection to $peerEndpointId " +
         "due to remote completion"
     )
-    shutdownOutgoingConnectionIfNeeded(peerEndpointId, onlyIfNotFullyConnected = false).discard
-    cleanupPeerSender(peerSender)
+    cleanupOutgoingConnection(peerSender, Some(peerEndpointId), completeSender = true)
+  }
+
+  private def cleanupOutgoingConnection(
+      peerSender: PeerSender,
+      endpointHint: Option[P2PEndpoint.Id],
+      completeSender: Boolean,
+  )(implicit traceContext: TraceContext): Unit = {
+    // Resolve the attempt from the sender's setup ID, not the address used by the network ref.
+    //  A node-addressed ref can send through an outgoing connection created for an endpoint.
+    val matchingAttempts =
+      stateRef
+        .get()
+        .p2pOutgoingConnectionsStatus
+        .toOption
+        .toList
+        .flatMap(_.iterator.collect {
+          case (endpointId, status)
+              if status.attemptId.connectionSetupId == peerSender.connectionSetupId =>
+            endpointId -> status.attemptId
+        })
+    // The attempt check also protects a replacement installed after taking the snapshot.
+    matchingAttempts.foreach { case (endpointId, attemptId) =>
+      shutdownOutgoingConnectionIfNeeded(
+        endpointId,
+        onlyIfNotFullyConnected = false,
+        expectedOutgoingConnectionAttemptIdO = Some(attemptId),
+      ).discard
+    }
+    if (completeSender) completeGrpcStreamObserver(peerSender, logger)
+    val affectedEndpointIds =
+      p2pGrpcConnectionState.unassociateSenderAndReturnEndpointIds(peerSender)
+    // A losing or already removed sender still needs its own setup notification balanced.
+    (affectedEndpointIds ++ matchingAttempts.map(
+      _._1
+    ) ++ endpointHint.toList ++ peerSender.maybeP2PEndpointId.toList).distinct
+      .foreach(notifyEndpointDisconnection(peerSender.connectionSetupId, _))
   }
 
   // Called by the peer receiver of an incoming connection on error and on completion,
@@ -314,19 +323,19 @@ private[bftordering] final class P2PGrpcConnectionManager(
       .get()
       .foreach(peer => transportMetricsPublisherO.foreach(_.unregisterServerPeer(peer, peerSender)))
 
-  private def cleanupPeerSender(
-      peerSender: PeerSender
-  )(implicit traceContext: TraceContext): Unit = {
-    completeGrpcStreamObserver(peerSender, logger)
-    p2pGrpcConnectionState
-      .unassociateSenderAndReturnEndpointIds(peerSender)
-      .foreach(notifyEndpointDisconnection)
-  }
-
-  private def notifyEndpointDisconnection(peerEndpointId: P2PEndpoint.Id)(implicit
+  private def notifyEndpointDisconnection(
+      setupId: P2PConnectionSetupId,
+      peerEndpointId: P2PEndpoint.Id,
+  )(implicit
       traceContext: TraceContext
   ): Unit =
-    p2pConnectionEventListener.onDisconnect(peerEndpointId)
+    p2pConnectionEventListener.onDisconnect(setupId, peerEndpointId)
+
+  private def notifyIncomingSetupDisconnection(
+      setupId: P2PConnectionSetupId,
+      maybeP2PEndpointId: Option[P2PEndpoint.Id],
+  )(implicit traceContext: TraceContext): Unit =
+    maybeP2PEndpointId.foreach(notifyEndpointDisconnection(setupId, _))
 
   override def closeAsync(): Seq[AsyncOrSyncCloseable] = {
     import TraceContext.Implicits.Empty.*
@@ -436,6 +445,8 @@ private[bftordering] final class P2PGrpcConnectionManager(
       owningNetworkRef: P2PNetworkRef[BftOrderingMessage],
   )(implicit traceContext: TraceContext): FutureUnlessShutdown[Unit] = {
     val p2pEndpointId = p2pEndpoint.id
+    val configurationGeneration =
+      p2pConnectionEventListener.getEndpointConfigurationGeneration(p2pEndpointId)
     val outgoingConnectionAttemptId =
       OutgoingConnectionAttemptId(owningNetworkRefO = Some(owningNetworkRef))
     logger.debug(s"Ensuring connection to $p2pEndpointId")
@@ -450,14 +461,14 @@ private[bftordering] final class P2PGrpcConnectionManager(
             s"State transition for $p2pEndpointId when attempting to start outgoing connection: ",
         )
     // Registration and ref removal update different atomic states. If teardown removed the ref
-    //  before registration, this check stops the newly registered attempt. Otherwise teardown's
+    //  before registration, this check stops the newly registered attempt. Otherwise, teardown's
     //  post-removal scan sees it, even if it was absent from the pre-removal snapshot.
     if (!p2pGrpcConnectionState.ownsNetworkRef(Left(p2pEndpointId), owningNetworkRef)) {
-      stopOutgoingConnectionAttemptsWithoutOwningRefs(Seq(p2pEndpointId))
+      stopOutgoingConnectionAttemptsWithoutOwningRefs(Seq(p2pEndpointId)).discard
       FutureUnlessShutdown.unit
     } else if (startConnection) {
       logger.debug(s"Starting connection for $p2pEndpointId")
-      connect(p2pEndpoint, outgoingConnectionAttemptId)
+      connect(p2pEndpoint, outgoingConnectionAttemptId, configurationGeneration)
     } else {
       logger.debug(s"Connection for $p2pEndpointId is already in progress or established")
       FutureUnlessShutdown.unit
@@ -470,6 +481,7 @@ private[bftordering] final class P2PGrpcConnectionManager(
   private def connect(
       p2pEndpoint: P2PEndpoint,
       outgoingConnectionAttemptId: OutgoingConnectionAttemptId,
+      configurationGeneration: Option[UUID],
   )(implicit traceContext: TraceContext): FutureUnlessShutdown[Unit] = {
     val p2pEndpointId = p2pEndpoint.id
     if (!isClosing) {
@@ -488,7 +500,10 @@ private[bftordering] final class P2PGrpcConnectionManager(
             )
 
             // Notify the new connection for observability purposes
-            p2pConnectionEventListener.onConnect(Some(p2pEndpointId))
+            p2pConnectionEventListener.onConnect(
+              outgoingConnectionAttemptId.connectionSetupId,
+              Some(p2pEndpointId),
+            )
 
             val sequencerIdUS =
               maybeSequencerIdFromAuthenticationPromiseUS.getOrElse(
@@ -503,6 +518,8 @@ private[bftordering] final class P2PGrpcConnectionManager(
                 acO,
                 asyncStub,
                 sequencerIdUS,
+                outgoingConnectionAttemptId.connectionSetupId,
+                configurationGeneration,
               )
             AtomicUtil
               .updateAndGetComputed(stateRef)(
@@ -536,10 +553,19 @@ private[bftordering] final class P2PGrpcConnectionManager(
       authenticationContextO: Option[GrpcSequencerClientAuth],
       asyncStub: BftOrderingServiceGrpc.BftOrderingServiceStub,
       sequencerIdUS: PromiseUnlessShutdown[SequencerId],
+      connectionSetupId: P2PConnectionSetupId,
+      configurationGeneration: Option[UUID],
   )(implicit traceContext: TraceContext): FutureUnlessShutdown[Unit] = {
     val p2pEndpointId = p2pEndpoint.id
     val peerSenderOT =
-      createPeerSender(p2pEndpoint, channel, authenticationContextO, asyncStub, sequencerIdUS)
+      createPeerSender(
+        p2pEndpoint,
+        channel,
+        authenticationContextO,
+        asyncStub,
+        sequencerIdUS,
+        connectionSetupId,
+      )
     sequencerIdUS.futureUS
       .flatMap { sequencerId =>
         toUnitFutureUS(
@@ -555,6 +581,7 @@ private[bftordering] final class P2PGrpcConnectionManager(
                   peerSender,
                   Some(p2pEndpoint),
                   maybeOutgoingChannel = Some(channel),
+                  configurationGeneration = configurationGeneration,
                 )
               )
             }
@@ -597,6 +624,7 @@ private[bftordering] final class P2PGrpcConnectionManager(
       // Set only for outgoing connections: the client channel, used to register the winning
       //  connection for client-side transport metrics (correlated by channel identity).
       maybeOutgoingChannel: Option[ManagedChannel] = None,
+      configurationGeneration: Option[UUID],
   )(implicit traceContext: TraceContext): FutureUnlessShutdown[Unit] = {
     val bftNodeId = SequencerNodeId.toBftNodeId(sequencerId)
     peerSender.targetBftNodeIdRef.set(Some(bftNodeId))
@@ -711,18 +739,8 @@ private[bftordering] final class P2PGrpcConnectionManager(
                 "so the self-connection is being shut down; " +
                 "consider removing this endpoint from the configured P2P endpoints"
             )
-            // Shut down the connection as if the endpoint had been disconnected by the admin, so that
-            //  the connection-managing actor is stopped rather than retrying to connect indefinitely.
-            //  If the endpoint is later fixed and reconnected or re-added, connections to it will be
-            //  attempted again: the shutdown also clears the endpoint-to-node mapping left over by
-            //  the pre-associated case (see `P2PGrpcConnectionState.State.shutdownConnectionAndReturnPeerSender`
-            //  for `Right(bftNodeId)`), so `isDefined(endpointId)` reflects the shutdown and the
-            //  admin re-add path does not skip reconnecting.
-            //  `shutdownConnection` also takes care of notifying the disconnection of all affected
-            //  endpoints (either the requesting endpoint alone if it had no association, or every
-            //  endpoint sharing the peer sender in the pre-associated case), so that the earlier
-            //  `onConnect` is properly balanced.
-            shutdownConnection(p2pEndpointId)
+            // Validate and stop the connection in the module, serialized with endpoint removal and re-add.
+            p2pConnectionEventListener.onSelfConnection(p2pEndpointId, configurationGeneration)
           case Error.P2PEndpointIdAlreadyAssociated(
                 p2pEndpointId,
                 previousBftNodeId,
@@ -888,6 +906,7 @@ private[bftordering] final class P2PGrpcConnectionManager(
       authenticationContextO: Option[GrpcSequencerClientAuth],
       asyncStub: BftOrderingServiceGrpc.BftOrderingServiceStub,
       sequencerIdPromiseUS: PromiseUnlessShutdown[SequencerId],
+      connectionSetupId: P2PConnectionSetupId,
       connectRetryDelay: NonNegativeFiniteDuration =
         p2pConnectionManagementConfig.initialConnectionRetryDelay.toInternal,
       attemptNumber: Int = 1,
@@ -970,6 +989,7 @@ private[bftordering] final class P2PGrpcConnectionManager(
                   authenticationContextO,
                   asyncStub,
                   sequencerIdPromiseUS,
+                  connectionSetupId,
                   jitteredRetryDelay,
                   attemptNumber,
                 ) // Async-trampolined recursive retry
@@ -1108,6 +1128,8 @@ private[bftordering] final class P2PGrpcConnectionManager(
                     onGrpcOnNext = d => emitGrpcOnNextLatency(targetBftNodeIdRef.get())(d),
                     onAsyncSendError = (ps, e) => handleSendFailure(Left(p2pEndpointId), ps, e),
                     targetBftNodeIdRef = targetBftNodeIdRef,
+                    connectionSetupId = connectionSetupId,
+                    maybeP2PEndpointId = Some(p2pEndpointId),
                   )
                 // Complete the peer sender promise
                 peerSenderPromiseUS.outcome_(peerSender)
@@ -1320,6 +1342,9 @@ private[bftordering] final class P2PGrpcConnectionManager(
     }
   }
 
+  def getEndpointConfigurationGeneration(p2pEndpointId: P2PEndpoint.Id): Option[UUID] =
+    p2pConnectionEventListener.getEndpointConfigurationGeneration(p2pEndpointId)
+
   // Called by the BFT ordering service when receiving a new gRPC streaming connection
   def createServerSidePeerReceiver(
       inputModule: ModuleRef[BftOrderingMessage],
@@ -1328,15 +1353,26 @@ private[bftordering] final class P2PGrpcConnectionManager(
       metricsContext: MetricsContext,
       traceContext: TraceContext,
   ): Option[UnlessShutdown[StreamObserver[BftOrderingMessage]]] = {
+    val connectionSetupId = P2PConnectionSetupId()
     val maybeCommunicatedEndpoint =
       P2PAddAuthTokenHeaderGrpcServerInterceptor.peerEndpointContextKey.get()
+    // Authenticated calls carry the snapshot taken before reverse authentication. Without that
+    //  interceptor, capture at receiver creation instead.
+    val configurationGeneration =
+      P2PAddAuthTokenHeaderGrpcServerInterceptor.endpointGenerationContextKey
+        .get()
+        .getOrElse(
+          maybeCommunicatedEndpoint.flatMap(endpoint =>
+            getEndpointConfigurationGeneration(endpoint.id)
+          )
+        )
     // Captured by the transport metrics server interceptor (if installed); used to correlate the
     //  authenticated peer with its server socket for transport metrics.
     val maybeRemoteAddress =
       Option(P2PTransportMetricsServerInterceptor.remoteAddressContextKey.get()).flatten
 
     // Notify the new connection for observability purposes
-    p2pConnectionEventListener.onConnect(maybeCommunicatedEndpoint.map(_.id))
+    p2pConnectionEventListener.onConnect(connectionSetupId, maybeCommunicatedEndpoint.map(_.id))
 
     GrpcStreamingUtils.withCallStreamObserverG(sendingStreamObserver)(
       Option.empty[UnlessShutdown[StreamObserver[BftOrderingMessage]]]
@@ -1359,6 +1395,8 @@ private[bftordering] final class P2PGrpcConnectionManager(
             }
           },
           targetBftNodeIdRef = targetBftNodeIdRef,
+          connectionSetupId = connectionSetupId,
+          maybeP2PEndpointId = maybeCommunicatedEndpoint.map(_.id),
         )
       val peerSenderId = peerSender.toString
       if (!isClosing) {
@@ -1375,6 +1413,7 @@ private[bftordering] final class P2PGrpcConnectionManager(
             // Reject setup and terminate the response once. Rethrowing after onError would let
             //  the enclosing authentication interceptor try to close the same server call again.
             failGrpcStreamObserver(peerSender, exception, logger)
+            notifyIncomingSetupDisconnection(connectionSetupId, maybeCommunicatedEndpoint.map(_.id))
             None
 
           case Success(()) =>
@@ -1431,6 +1470,7 @@ private[bftordering] final class P2PGrpcConnectionManager(
                   peerSender,
                   maybeCommunicatedEndpoint,
                   maybeServerRemoteAddress = maybeRemoteAddress,
+                  configurationGeneration = configurationGeneration,
                 )
               }
               .transform(
@@ -1447,6 +1487,10 @@ private[bftordering] final class P2PGrpcConnectionManager(
                   //  connectivity setup failed, make sure its entry does not linger; the removal is
                   //  tied to this sender, so it is a no-op if it never won (and thus never registered).
                   unregisterServerPeerTransportMetrics(peerSender)
+                  notifyIncomingSetupDisconnection(
+                    peerSender.connectionSetupId,
+                    peerSender.maybeP2PEndpointId,
+                  )
                   exception
                 },
               )
@@ -1458,6 +1502,7 @@ private[bftordering] final class P2PGrpcConnectionManager(
           s"Not creating a P2P gRPC stream receiver for incoming connection with sender $peerSender " +
             "due to shutdown"
         logger.info(msg)
+        notifyIncomingSetupDisconnection(connectionSetupId, maybeCommunicatedEndpoint.map(_.id))
         Some(UnlessShutdown.AbortedDueToShutdown)
       }
     }
@@ -1472,12 +1517,9 @@ private[bftordering] final class P2PGrpcConnectionManager(
     //  is required by the gRPC streaming API
     failGrpcStreamObserver(peerSender, exception, logger)
     if (peerSender.isOutgoingConnection) {
-      // Outgoing connections are managed locally and can be re-established for the retry.
-      shutdownConnection(
-        p2pAddressId,
-        clearNetworkRefAssociations = false,
-        closeNetworkRefs = false,
-      )
+      // The address may identify the node rather than the endpoint that created this sender.
+      //  The sender was already failed above, so cleanup must not also complete it.
+      cleanupOutgoingConnection(peerSender, p2pAddressId.left.toOption, completeSender = false)
     } else {
       // Remove the incoming sender and its ref atomically. Removing just the sender would prevent
       //  concurrent remote-completion cleanup from finding and closing the ref.
@@ -1494,22 +1536,50 @@ private[bftordering] final class P2PGrpcConnectionManager(
     val outgoingConnections = stateRef.get().p2pOutgoingConnectionsStatus
     val affectedP2PEndpointIds =
       p2pGrpcConnectionState.shutdownAndCleanupActiveConnectionAndReturnEndpointIds(peerSender)
-    stopOutgoingConnectionAttemptsAfterRefCleanup(affectedP2PEndpointIds, outgoingConnections)
-    affectedP2PEndpointIds.foreach(notifyEndpointDisconnection)
+    // An unregistered duplicate has no endpoints in connection state, but its advertised endpoint
+    //  still needs a disconnect notification to balance its setup's onConnect.
+    val endpointsToNotify = (
+      affectedP2PEndpointIds ++ peerSender.maybeP2PEndpointId.toList
+    ).distinct
+    val stoppedOutgoingSetups =
+      stopOutgoingConnectionAttemptsAfterRefCleanup(
+        affectedP2PEndpointIds,
+        outgoingConnections,
+      )
+    notifyEndpointDisconnections(Some(peerSender), endpointsToNotify, stoppedOutgoingSetups)
   }
+
+  private def notifyEndpointDisconnections(
+      peerSenderO: Option[PeerSender],
+      affectedP2PEndpointIds: Seq[P2PEndpoint.Id],
+      outgoingSetups: Seq[(P2PEndpoint.Id, P2PConnectionSetupId)],
+  )(implicit traceContext: TraceContext): Unit =
+    affectedP2PEndpointIds.foreach { endpointId =>
+      val senderSetupIdO = peerSenderO.map(_.connectionSetupId)
+      val outgoingSetupIds =
+        outgoingSetups.collect { case (`endpointId`, setupId) => setupId }
+      val setupIds = (senderSetupIdO.toList ++ outgoingSetupIds).distinct
+      // Even without a matching setup ID, this event triggers reconnecting configured endpoints.
+      setupIds match {
+        case Seq() => notifyEndpointDisconnection(P2PConnectionSetupId(), endpointId)
+        case ids => ids.foreach(notifyEndpointDisconnection(_, endpointId))
+      }
+    }
 
   // Stop outgoing connection attempts observed before ref cleanup, then check for outgoing
   //  connection attempts registered during cleanup whose owning refs have since been removed.
-  //  Both steps preserve genuine replacements and must finish before notifying disconnection.
+  //  Both steps preserve genuine replacements and return setup IDs to notify as disconnected.
   private def stopOutgoingConnectionAttemptsAfterRefCleanup(
       affectedP2PEndpointIds: Seq[P2PEndpoint.Id],
       outgoingConnectionSnapshot: UnlessShutdown[Map[P2PEndpoint.Id, P2POutgoingConnectionStatus]],
-  )(implicit traceContext: TraceContext): Unit = {
-    stopOutgoingConnectionAttemptsMatchingSnapshot(
+  )(implicit traceContext: TraceContext): Seq[(P2PEndpoint.Id, P2PConnectionSetupId)] = {
+    val stoppedFromSnapshot = stopOutgoingConnectionAttemptsMatchingSnapshot(
       affectedP2PEndpointIds,
       outgoingConnectionSnapshot,
     )
-    stopOutgoingConnectionAttemptsWithoutOwningRefs(affectedP2PEndpointIds)
+    val stoppedWithoutOwningRefs =
+      stopOutgoingConnectionAttemptsWithoutOwningRefs(affectedP2PEndpointIds)
+    (stoppedFromSnapshot ++ stoppedWithoutOwningRefs).distinct
   }
 
   // Stop outgoing connection attempts for the affected endpoints only if their IDs still match
@@ -1519,9 +1589,11 @@ private[bftordering] final class P2PGrpcConnectionManager(
   private def stopOutgoingConnectionAttemptsMatchingSnapshot(
       affectedP2PEndpointIds: Seq[P2PEndpoint.Id],
       outgoingConnectionSnapshot: UnlessShutdown[Map[P2PEndpoint.Id, P2POutgoingConnectionStatus]],
-  )(implicit traceContext: TraceContext): Unit =
-    affectedP2PEndpointIds.foreach { endpointId =>
-      outgoingConnectionSnapshot.toOption.flatMap(_.get(endpointId)).foreach { outgoingConnection =>
+  )(implicit
+      traceContext: TraceContext
+  ): Seq[(P2PEndpoint.Id, P2PConnectionSetupId)] =
+    affectedP2PEndpointIds.flatMap { endpointId =>
+      outgoingConnectionSnapshot.toOption.flatMap(_.get(endpointId)).map { outgoingConnection =>
         FutureUnlessShutdownUtil.doNotAwaitUnlessShutdown(
           shutdownOutgoingConnectionIfNeeded(
             endpointId,
@@ -1530,6 +1602,7 @@ private[bftordering] final class P2PGrpcConnectionManager(
           ),
           "shutdownOutgoingConnectionIfNeeded",
         )
+        endpointId -> outgoingConnection.attemptId.connectionSetupId
       }
     }
 
@@ -1540,7 +1613,7 @@ private[bftordering] final class P2PGrpcConnectionManager(
   //  outgoing connection attempt replaces one between the ownership check and the shutdown CAS.
   private def stopOutgoingConnectionAttemptsWithoutOwningRefs(
       affectedP2PEndpointIds: Seq[P2PEndpoint.Id]
-  )(implicit traceContext: TraceContext): Unit = {
+  )(implicit traceContext: TraceContext): Seq[(P2PEndpoint.Id, P2PConnectionSetupId)] = {
     val outgoingConnections = stateRef.get().p2pOutgoingConnectionsStatus
     val orphanedEndpointIds = affectedP2PEndpointIds.filter { endpointId =>
       outgoingConnections.toOption.flatMap(_.get(endpointId)).exists { outgoingConnection =>
@@ -1549,7 +1622,10 @@ private[bftordering] final class P2PGrpcConnectionManager(
         }
       }
     }
-    stopOutgoingConnectionAttemptsMatchingSnapshot(orphanedEndpointIds, outgoingConnections)
+    stopOutgoingConnectionAttemptsMatchingSnapshot(
+      orphanedEndpointIds,
+      outgoingConnections,
+    )
   }
 
   private def emitBusyDuration(
@@ -1649,6 +1725,12 @@ private[bftordering] object P2PGrpcConnectionManager {
     *   however, the handler must be installed before the call starts (via
     *   `ClientResponseObserver.beforeStart`), so a custom installer captured during `beforeStart`
     *   must be provided.
+    * @param connectionSetupId
+    *   Identifies the setup notification associated with this sender, so teardown can balance it
+    *   without removing another connection's notification.
+    * @param maybeP2PEndpointId
+    *   The endpoint advertised by an incoming peer or used by an outgoing attempt, retained so
+    *   teardown can balance its onConnect notification even if the sender is no longer registered.
     */
   @SuppressWarnings(Array("org.wartremover.warts.Var"))
   // Non-final for mocking in tests
@@ -1664,6 +1746,8 @@ private[bftordering] object P2PGrpcConnectionManager {
       onGrpcOnNext: java.time.Duration => Unit,
       onAsyncSendError: (PeerSender, Exception) => Unit,
       private[P2PGrpcConnectionManager] val targetBftNodeIdRef: AtomicReference[Option[BftNodeId]],
+      val connectionSetupId: P2PConnectionSetupId = P2PConnectionSetupId(),
+      val maybeP2PEndpointId: Option[P2PEndpoint.Id] = None,
   ) extends StreamObserver[BftOrderingMessage] {
 
     private val mutex = new Mutex
@@ -2305,10 +2389,17 @@ private[bftordering] object P2PGrpcConnectionManager {
       }
   }
 
+  /** Identifies an outgoing attempt and its owning network ref, so stale teardown cannot stop a
+    * replacement attempt. Unlike the endpoint configuration generation, it changes for a
+    * replacement attempt even if the endpoint remains configured. Its UUID also identifies the
+    * attempt's connection setup for lifecycle notifications.
+    */
   final case class OutgoingConnectionAttemptId(
       id: UUID = UUID.randomUUID(),
       owningNetworkRefO: Option[P2PNetworkRef[BftOrderingMessage]] = None,
-  )
+  ) {
+    val connectionSetupId: P2PConnectionSetupId = P2PConnectionSetupId(id)
+  }
 
   sealed trait P2POutgoingConnectionStatus
       extends Product

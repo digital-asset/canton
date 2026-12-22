@@ -37,7 +37,7 @@ object HostedPartiesPageToken {
     Hash
       .build(HashPurpose.HostedPartiesToken, HashAlgorithm.Sha256)
       .addOptional(request.hostedAtOffset, _.addLong)
-      .addOptional(request.filter, HostedPartiesContinuationToken.hashFilter)
+      .pipe(HostedPartiesContinuationToken.hashFilter(_)(request.filter))
       .finish()
       .pipe(PageTokenUtils.toChecksum)
 

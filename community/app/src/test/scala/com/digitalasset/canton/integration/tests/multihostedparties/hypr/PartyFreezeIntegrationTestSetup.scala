@@ -71,11 +71,10 @@ import scala.jdk.CollectionConverters.*
   *     backward, not the order of the forward moves: a participant may skip states, e.g. move from
   *     Nominated straight to Onboarding without a freeze. The admin endpoints of the replication
   *     enforce the order; the cases write the mapping directly.
-  *   - The remote ACS read, which runs only on the dev protocol version so far, is simulated with
-  *     the repair service: SP exports the party's ACS as of t_F + 1µs, where t_F is the effective
-  *     time of the target's freeze. The disconnected target imports it in Validation mode: with the
-  *     party ACS import in the cases where it then moves on its own, with the repair service
-  *     otherwise.
+  *   - The remote ACS read, which needs protocol version 38 or later, is simulated with the repair
+  *     service: SP exports the party's ACS as of t_F + 1µs, where t_F is the effective time of the
+  *     target's freeze. The disconnected target imports it in Validation mode: with the party ACS
+  *     import in the cases where it then moves on its own, with the repair service otherwise.
   *
   * Registers the plugins of `test` on construction.
   */

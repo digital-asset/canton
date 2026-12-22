@@ -143,7 +143,7 @@ sealed abstract class LsuSanityCheckSuccessorSynchronizerIntegrationTest extends
         "We get an LSU sequencing test message sequenced > upgradeTime to check that sequencer can handle that"
       ) {
         loggerFactory.assertEventuallyLogsSeq(
-          SuppressionRule.Level(Level.INFO)
+          SuppressionRule.Level(Level.DEBUG)
             && SuppressionRule.forLogger[OutputModule[?]] && SuppressionRule.LoggerNameContains(
               "sequencer=sequencer4"
             )

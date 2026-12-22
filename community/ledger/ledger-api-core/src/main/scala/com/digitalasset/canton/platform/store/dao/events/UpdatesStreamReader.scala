@@ -212,10 +212,16 @@ class UpdatesStreamReader(
       })
     // The ids for reassignments are retrieved from 2 separate id tables: (assign stakeholder, unassign stakeholder)
     val numJustReassignmentsFilters = justReassignmentFilters.size * 2
-    // The ids for topology updates are retrieved from 1 id table: (party_to_participant)
-    val numTopologyDecomposedFilters = internalUpdateFormat.includeTopologyEvents
-      .flatMap(_.participantAuthorizationFormat)
-      .fold(0)(_.parties.fold(1)(_.size))
+    // The ids for topology updates are retrieved from the party_to_participant id table, one id stream per party,
+    // and from the synchronizer parameters table
+    val numTopologyDecomposedFilters =
+      internalUpdateFormat.includeTopologyEvents.fold(0)(topologyFormat =>
+        topologyFormat.participantAuthorizationFormat.fold(0)(_.parties.fold(1)(_.size)) +
+          (if (topologyFormat.synchronizerParametersFormat) 1 else 0)
+      )
+    // The ids for ACS commitments are retrieved from 1 id table: (acs_commitments)
+    val numAcsCommitmentsDecomposedFilters =
+      internalUpdateFormat.includeAcsCommitments.fold(0)(_ => 1)
 
     val idPageSizing = IdPageSizing.calculateFrom(
       maxIdPageSize = maxIdsPerIdPage,
@@ -223,7 +229,8 @@ class UpdatesStreamReader(
       numOfDecomposedFilters = numTxAndReassignmentFilters +
         numJustTxFilters +
         numJustReassignmentsFilters +
-        numTopologyDecomposedFilters,
+        numTopologyDecomposedFilters +
+        numAcsCommitmentsDecomposedFilters,
       numOfPagesInIdPageBuffer = maxPagesPerIdPagesBuffer,
       loggerFactory = loggerFactory,
     )
@@ -294,9 +301,10 @@ class UpdatesStreamReader(
                 idPageSizing = idPageSizing,
                 topologyFormat = topologyFormat,
                 maxParallelIdQueries = maxParallelIdTopologyEventsQueries,
-                maxPagesPerIdPagesBuffer = maxPayloadsPerPayloadsPage,
-                maxPayloadsPerPayloadsPage = maxParallelPayloadTopologyEventsQueries,
-                maxParallelPayloadQueries = transactionsProcessingParallelism,
+                maxPagesPerIdPagesBuffer = maxPagesPerIdPagesBuffer,
+                maxPayloadsPerPayloadsPage = maxPayloadsPerPayloadsPage,
+                maxParallelPayloadQueries = maxParallelPayloadTopologyEventsQueries,
+                skipPruningChecks = skipPruningChecks,
               ),
               deserializationQueriesLimiter,
             )
@@ -313,7 +321,12 @@ class UpdatesStreamReader(
                 queryRange = queryRange,
                 synchronizerId = synchronizerId,
                 descendingOrder = descendingOrder,
-                maxParallelPayloadQueries = transactionsProcessingParallelism,
+                payloadQueriesLimiter = payloadQueriesLimiter,
+                idPageSizing = idPageSizing,
+                maxParallelIdQueries = maxParallelIdAcsCommitmentsQueries,
+                maxPagesPerIdPagesBuffer = maxPagesPerIdPagesBuffer,
+                maxPayloadsPerPayloadsPage = maxPayloadsPerPayloadsPage,
+                maxParallelPayloadQueries = maxParallelPayloadAcsCommitmentsQueries,
               )
             )
           Flow[(Offset, UpdateResponse)].mergeSorted(acsCommitments)(

@@ -3,7 +3,8 @@
 
 package com.digitalasset.canton.protocol.messages
 
-import com.digitalasset.canton.ProtoDeserializationError.OtherError
+import cats.syntax.either.*
+import com.digitalasset.canton.ProtoDeserializationError.{OtherError, ValueConversionError}
 import com.digitalasset.canton.crypto.{HashOps, Signature}
 import com.digitalasset.canton.data.{AssignmentCommonData, AssignmentViewTree, ViewType}
 import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrintingCompanion}
@@ -30,7 +31,8 @@ import java.util.UUID
   * @param tree
   *   The assignment view tree blinded for the mediator
   * @throws java.lang.IllegalArgumentException
-  *   if the common data is blinded or the view is not blinded
+  *   if the common data is blinded, the view is not blinded, or the target synchronizer runs an
+  *   unsupported protocol version
   */
 final case class AssignmentMediatorMessage(
     tree: AssignmentViewTree,
@@ -49,7 +51,7 @@ final case class AssignmentMediatorMessage(
 
   protected[this] val commonData: AssignmentCommonData = tree.commonData.tryUnwrap
 
-  override def psid: PhysicalSynchronizerId = commonData.targetSynchronizerId.unwrap
+  override val psid: PhysicalSynchronizerId = commonData.targetSynchronizerId.unwrap.tryAsPhysical
 
   override def mediator: MediatorGroupRecipient = commonData.targetMediatorGroup
 
@@ -114,6 +116,9 @@ object AssignmentMediatorMessage
         (),
         OtherError(s"Assignment view data is not blinded in request ${tree.rootHash}"),
       )
+      _ <- tree.commonData.tryUnwrap.targetSynchronizerId.unwrap
+        .parseAsPhysical()
+        .leftMap(ValueConversionError("target_physical_synchronizer_id", _))
       submittingParticipantSignature <- ProtoConverter
         .required(
           "AssignmentMediatorMessage.submittingParticipantSignature",

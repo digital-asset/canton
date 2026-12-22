@@ -246,50 +246,59 @@ final case class Signature private (
     )
 
   @nowarn("msg=Raw in object SignatureFormat is deprecated")
-  private[crypto] def migrate(): Option[Signature] =
-    Option.when(format == SignatureFormat.Raw) {
-      val newFormat = signingAlgorithmSpec match {
-        case Some(algo) =>
-          algo match {
-            case SigningAlgorithmSpec.EcDsaSha256 | SigningAlgorithmSpec.EcDsaSha384 |
-                SigningAlgorithmSpec.MlDsa65 =>
-              SignatureFormat.Der
-            case SigningAlgorithmSpec.Ed25519 => SignatureFormat.Concat
-          }
+  private[crypto] def migrate(): Option[Signature] = {
+    val newFormatO = (format, signingAlgorithmSpec) match {
+      // Legacy ML-DSA signatures are labelled `Der`, but use the `Concat` encoding
+      case (SignatureFormat.Der, Some(SigningAlgorithmSpec.MlDsa65)) =>
+        Some(SignatureFormat.Concat)
 
-        case None =>
-          // We don't have the signing algo spec. This is a backwards-compatibility case, which should happen
-          // mostly for pre-existing topology transaction signatures.
-          //
-          // We try to look at the signature to determine its format:
-          //  * EdDSA `Concat` signatures are always 64 bytes
-          //  * ECDSA `Der` signatures are encoded as an ASN.1 SEQUENCE of two INTEGER's. This contains 6 bytes
-          //     for type tags and lengths, and two integers in the range [1..n-1] (with n related to the key size),
-          //     encoded without padding.
-          //
-          // The absence of padding in the ASN.1 encoding makes the size of Der signatures variable, and theoretically
-          // possible to also be 64 bytes. For this to happen though, the two integers must be just the right size
-          // (small enough but not too small) to exactly compensate for the 6 extra bytes. A quick empirical test
-          // generating ~50'000 ECDSA-SHA256 signatures encountered most of the time sizes between 70 and 72 bytes, and
-          // very rarely 69 bytes (< 0.3% of the cases), with nothing lower.
-          //
-          // We consider the chances of incorrectly guessing a Der signature as Concat small enough that they can
-          // be ignored for our use case (famous last words...).
+      case (SignatureFormat.Raw, Some(algo)) =>
+        algo match {
+          case SigningAlgorithmSpec.EcDsaSha256 | SigningAlgorithmSpec.EcDsaSha384 =>
+            Some(SignatureFormat.Der)
+          case SigningAlgorithmSpec.Ed25519 => Some(SignatureFormat.Concat)
+          // ML-DSA signatures never use the legacy `Raw` format
+          case SigningAlgorithmSpec.MlDsa65 => None
+        }
 
-          if (signature.size == 64) SignatureFormat.Concat else SignatureFormat.Der
-      }
+      case (SignatureFormat.Raw, None) =>
+        // We don't have the signing algo spec. This is a backwards-compatibility case, which should happen
+        // mostly for pre-existing topology transaction signatures.
+        //
+        // We try to look at the signature to determine its format:
+        //  * EdDSA `Concat` signatures are always 64 bytes
+        //  * ECDSA `Der` signatures are encoded as an ASN.1 SEQUENCE of two INTEGER's. This contains 6 bytes
+        //     for type tags and lengths, and two integers in the range [1..n-1] (with n related to the key size),
+        //     encoded without padding.
+        //
+        // The absence of padding in the ASN.1 encoding makes the size of Der signatures variable, and theoretically
+        // possible to also be 64 bytes. For this to happen though, the two integers must be just the right size
+        // (small enough but not too small) to exactly compensate for the 6 extra bytes. A quick empirical test
+        // generating ~50'000 ECDSA-SHA256 signatures encountered most of the time sizes between 70 and 72 bytes, and
+        // very rarely 69 bytes (< 0.3% of the cases), with nothing lower.
+        //
+        // We consider the chances of incorrectly guessing a Der signature as Concat small enough that they can
+        // be ignored for our use case (famous last words...).
 
-      Signature(newFormat, signature, signedBy, signingAlgorithmSpec, signatureDelegation)
+        Some(if (signature.size == 64) SignatureFormat.Concat else SignatureFormat.Der)
+
+      case _ => None
     }
+
+    newFormatO.map(Signature(_, signature, signedBy, signingAlgorithmSpec, signatureDelegation))
+  }
 
   @VisibleForTesting
   @nowarn("msg=Raw in object SignatureFormat is deprecated")
   // Inverse operation from migrate(): used in tests to produce legacy signatures.
-  private[crypto] def reverseMigrate(): Signature = copy(format = format match {
-    case SignatureFormat.Der | SignatureFormat.Concat => SignatureFormat.Raw
-    case SignatureFormat.Symbolic => format
-    case SignatureFormat.Raw => throw new IllegalStateException("Original signature has Raw format")
-  })
+  private[crypto] def reverseMigrate(): Signature =
+    copy(format = (format, signingAlgorithmSpec) match {
+      case (SignatureFormat.Concat, Some(SigningAlgorithmSpec.MlDsa65)) => SignatureFormat.Der
+      case (SignatureFormat.Der | SignatureFormat.Concat, _) => SignatureFormat.Raw
+      case (SignatureFormat.Symbolic, _) => format
+      case (SignatureFormat.Raw, _) =>
+        throw new IllegalStateException("Original signature has Raw format")
+    })
 
   override def prettyCompanion: PrettyPrintingCompanion[Signature] = Signature
 
@@ -400,11 +409,16 @@ object Signature
 
 /** This is a variation of Signature without signedBy, used when we don't know which key was used to
   * sign.
+  *
+  * @param expectedKeySpec
+  *   the only key spec the signing key may have. Keys with another spec are not tried, which
+  *   prevents algorithm confusion (e.g., an ES256 signature checked against a secp256k1 key).
   */
 final case class SignatureWithoutSigner(
     format: SignatureFormat,
     signature: ByteString,
     signingAlgorithmSpec: SigningAlgorithmSpec,
+    expectedKeySpec: SigningKeySpec,
 )
 
 /** Defines the validity period of a session signing key delegation within a specific synchronizer
@@ -681,13 +695,12 @@ object SignatureFormat extends PrettyPrintingCompanion[SignatureFormat] {
     override def toProtoEnum: v30.SignatureFormat = v30.SignatureFormat.SIGNATURE_FORMAT_DER
   }
 
-  /** Concatenation of the `r` and `s` integers in little-endian form, as defined in
-    * https://datatracker.ietf.org/doc/html/rfc8032#section-3.3
-    *
-    * Note that this is different from the format defined in IEEE P1363, which uses concatenation in
-    * big-endian form.
-    *
-    * Used for EdDSA signatures.
+  /** Concatenation of the signature components as defined by the signature scheme:
+    *   - EdDSA: `R || S` in little-endian form, as defined in
+    *     https://datatracker.ietf.org/doc/html/rfc8032#section-3.3. Note that this is different
+    *     from the format defined in IEEE P1363, which uses concatenation in big-endian form.
+    *   - ML-DSA: the signature encoding defined in https://doi.org/10.6028/NIST.FIPS.204 (Algorithm
+    *     26, `sigEncode`).
     */
   case object Concat extends SignatureFormat {
     override val name: String = "Concat"
@@ -717,10 +730,9 @@ object SignatureFormat extends PrettyPrintingCompanion[SignatureFormat] {
 
   def fromSigningAlgoSpec(signingAlgoSpec: SigningAlgorithmSpec): SignatureFormat =
     signingAlgoSpec match {
-      case SigningAlgorithmSpec.EcDsaSha256 | SigningAlgorithmSpec.EcDsaSha384 |
-          SigningAlgorithmSpec.MlDsa65 =>
+      case SigningAlgorithmSpec.EcDsaSha256 | SigningAlgorithmSpec.EcDsaSha384 =>
         SignatureFormat.Der
-      case SigningAlgorithmSpec.Ed25519 => SignatureFormat.Concat
+      case SigningAlgorithmSpec.Ed25519 | SigningAlgorithmSpec.MlDsa65 => SignatureFormat.Concat
     }
 
   def fromProtoEnum(
@@ -982,6 +994,7 @@ object SigningKeySpec extends PrettyPrintingCompanion[SigningKeySpec] {
     // Name of the elliptic curve as expected by Java's ECGenParameterSpec (JCA standard name)
     override val jcaCurveName: String = "Ed25519"
     override val experimental: Boolean = false
+    override val pqc: Boolean = false
   }
 
   /** Elliptic Curve Key from the P-256 curve (aka secp256r1) as defined in
@@ -993,6 +1006,7 @@ object SigningKeySpec extends PrettyPrintingCompanion[SigningKeySpec] {
       v30.SigningKeySpec.SIGNING_KEY_SPEC_EC_P256
     override val jcaCurveName: String = "secp256r1"
     override val experimental: Boolean = false
+    override val pqc: Boolean = false
   }
 
   /** Elliptic Curve Key from the P-384 curve (aka secp384r1) as defined in
@@ -1004,6 +1018,7 @@ object SigningKeySpec extends PrettyPrintingCompanion[SigningKeySpec] {
       v30.SigningKeySpec.SIGNING_KEY_SPEC_EC_P384
     override val jcaCurveName: String = "secp384r1"
     override val experimental: Boolean = false
+    override val pqc: Boolean = false
   }
 
   /** Elliptic Curve Key from SECG P256k1 curve (aka secp256k1) commonly used in bitcoin and
@@ -1015,19 +1030,18 @@ object SigningKeySpec extends PrettyPrintingCompanion[SigningKeySpec] {
       v30.SigningKeySpec.SIGNING_KEY_SPEC_EC_SECP256K1
     override val jcaCurveName: String = "secp256k1"
     override val experimental: Boolean = false
+    override val pqc: Boolean = false
   }
 
   /** PQC Signing key spec for ML-DSA-65 as defined in https://doi.org/10.6028/NIST.FIPS.204
-    *
-    * Considered experimental until we have more confidence in the security of the scheme and its
-    * implementation.
     */
   case object MlDsa65 extends SigningKeySpec with MlDsaKeySpec {
     override val name: String = "ML-DSA-65"
     override def toProtoEnum: v30.SigningKeySpec =
       v30.SigningKeySpec.SIGNING_KEY_SPEC_ML_DSA_65
     override def jcaParameterSpec: MLDSAParameterSpec = MLDSAParameterSpec.ml_dsa_65
-    override val experimental: Boolean = true
+    override val experimental: Boolean = false
+    override val pqc: Boolean = true
   }
 
   def fromProtoEnum(
@@ -1130,6 +1144,7 @@ object SigningAlgorithmSpec extends PrettyPrintingCompanion[SigningAlgorithmSpec
     override def approximateSignatureSize: Int = 64
     override def jcaAlgorithmName: String = "Ed25519"
     override def experimental: Boolean = false
+    override def pqc: Boolean = false
   }
 
   /** Elliptic Curve Digital Signature Algorithm with SHA256 as defined in
@@ -1146,6 +1161,7 @@ object SigningAlgorithmSpec extends PrettyPrintingCompanion[SigningAlgorithmSpec
     override def approximateSignatureSize: Int = 64
     override def jcaAlgorithmName: String = "SHA256withECDSA"
     override def experimental: Boolean = false
+    override def pqc: Boolean = false
   }
 
   /** Elliptic Curve Digital Signature Algorithm with SHA384 as defined in
@@ -1162,24 +1178,23 @@ object SigningAlgorithmSpec extends PrettyPrintingCompanion[SigningAlgorithmSpec
     override def approximateSignatureSize: Int = 96
     override def jcaAlgorithmName: String = "SHA384withECDSA"
     override def experimental: Boolean = false
+    override def pqc: Boolean = false
   }
 
   /** PQC Signing algorithm spec for ML-DSA-65 as defined in https://doi.org/10.6028/NIST.FIPS.204
-    *
-    * Considered experimental until we have more confidence in the security of the scheme and its
-    * implementation.
     */
   case object MlDsa65 extends SigningAlgorithmSpec {
     override val name: String = "ML-DSA-65"
     override val supportedSigningKeySpecs: NonEmpty[Set[SigningKeySpec]] =
       NonEmpty.mk(Set, SigningKeySpec.MlDsa65)
     override val supportedSignatureFormats: NonEmpty[Set[SignatureFormat]] =
-      NonEmpty.mk(Set, SignatureFormat.Der)
+      NonEmpty.mk(Set, SignatureFormat.Concat)
     override def toProtoEnum: v30.SigningAlgorithmSpec =
       v30.SigningAlgorithmSpec.SIGNING_ALGORITHM_SPEC_ML_DSA_65
     override def approximateSignatureSize: Int = 3309
     override def jcaAlgorithmName: String = "ML-DSA-65"
-    override def experimental: Boolean = true
+    override def experimental: Boolean = false
+    override def pqc: Boolean = true
   }
 
   def toProtoEnumOption(
@@ -1469,8 +1484,7 @@ final case class SigningPublicKey private (
         mkNewKeyO(ByteString.copyFrom(subjectPublicKeyInfo))
 
       case (SigningKeySpec.EcP256, CryptoKeyFormat.Der) |
-          (SigningKeySpec.EcP384, CryptoKeyFormat.Der) |
-          (SigningKeySpec.MlDsa65, CryptoKeyFormat.Der) =>
+          (SigningKeySpec.EcP384, CryptoKeyFormat.Der) =>
         mkNewKeyO(key)
 
       case _ => Right(None)
@@ -1496,8 +1510,7 @@ final case class SigningPublicKey private (
         )
 
       case (SigningKeySpec.EcP256, CryptoKeyFormat.DerX509Spki) |
-          (SigningKeySpec.EcP384, CryptoKeyFormat.DerX509Spki) |
-          (SigningKeySpec.MlDsa65, CryptoKeyFormat.DerX509Spki) =>
+          (SigningKeySpec.EcP384, CryptoKeyFormat.DerX509Spki) =>
         Some(
           SigningPublicKey(CryptoKeyFormat.Der, key, keySpec, usage, dataForFingerprintO = None)()
         )
@@ -1711,8 +1724,7 @@ final case class SigningPrivateKey private (
         // Encode the private key with a PKCS#8 DER-encoded PrivateKeyInfo structure
         JcePrivateCrypto.encodeEd25519PrivateKey(key).map(mkNewKeyO)
       case (SigningKeySpec.EcP256, CryptoKeyFormat.Der) |
-          (SigningKeySpec.EcP384, CryptoKeyFormat.Der) |
-          (SigningKeySpec.MlDsa65, CryptoKeyFormat.Der) =>
+          (SigningKeySpec.EcP384, CryptoKeyFormat.Der) =>
         Right(mkNewKeyO(key))
 
       case _ => Right(None)
@@ -1739,8 +1751,7 @@ final case class SigningPrivateKey private (
         )
 
       case (SigningKeySpec.EcP256, CryptoKeyFormat.DerPkcs8Pki) |
-          (SigningKeySpec.EcP384, CryptoKeyFormat.DerPkcs8Pki) |
-          (SigningKeySpec.MlDsa65, CryptoKeyFormat.DerPkcs8Pki) =>
+          (SigningKeySpec.EcP384, CryptoKeyFormat.DerPkcs8Pki) =>
         Some(
           SigningPrivateKey(id, CryptoKeyFormat.Der, key, keySpec, usage)()
         )

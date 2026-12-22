@@ -74,7 +74,7 @@ trait KmsCryptoTest
    */
   lazy val cryptoConfigRestricted: CryptoConfig =
     createCryptoConfig(
-      NonEmpty.mk(Set, SigningAlgorithmSpec.EcDsaSha256),
+      NonEmpty.mk(Set, SigningAlgorithmSpec.EcDsaSha384),
       NonEmpty.mk(Set, EncryptionAlgorithmSpec.RsaOaepSha256),
     )
 
@@ -144,7 +144,7 @@ trait KmsCryptoTest
       CryptoProvider.Kms.supportedSignatureFormats,
       kmsCryptoF,
       Some(kmsCryptoRestrictedF),
-      Some(SigningAlgorithmSpec.EcDsaSha384), // unsupported for `kmsCryptoRestrictedF`
+      Some(SigningAlgorithmSpec.EcDsaSha256), // unsupported for `kmsCryptoRestrictedF`
     )
 
     behave like encryptionProvider(

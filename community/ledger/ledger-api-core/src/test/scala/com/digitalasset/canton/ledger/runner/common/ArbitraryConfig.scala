@@ -4,13 +4,13 @@
 package com.digitalasset.canton.ledger.runner.common
 
 import com.daml.jwt.JwtTimestampLeeway
-import com.digitalasset.canton.config.NonNegativeFiniteDuration
 import com.digitalasset.canton.config.RequireTypes.{
   NonNegativeInt,
   NonNegativeLong,
   Port,
   PositiveInt,
 }
+import com.digitalasset.canton.config.{NonNegativeFiniteDuration, PositiveFiniteDuration}
 import com.digitalasset.canton.platform.apiserver.configuration.RateLimitingConfig
 import com.digitalasset.canton.platform.config.*
 import com.digitalasset.canton.platform.indexer.IndexerConfig
@@ -137,10 +137,12 @@ object ArbitraryConfig {
 
   val commandServiceConfig = for {
     maxCommandsInFlight <- Gen.chooseNum(Int.MinValue, Int.MaxValue)
-    maxTrackingTimeout <- duration
+    defaultTrackingTimeout <- duration
+    maxTrackingTimeout <- duration.suchThat(!_.isZero)
   } yield CommandServiceConfig(
-    NonNegativeFiniteDuration(maxTrackingTimeout),
-    maxCommandsInFlight,
+    defaultTrackingTimeout = NonNegativeFiniteDuration(defaultTrackingTimeout),
+    maxTrackingTimeout = PositiveFiniteDuration.tryFromJavaDuration(maxTrackingTimeout),
+    maxCommandsInFlight = maxCommandsInFlight,
   )
 
   val connectionPoolConfig = for {

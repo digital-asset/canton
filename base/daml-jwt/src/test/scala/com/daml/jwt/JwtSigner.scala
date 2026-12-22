@@ -4,11 +4,13 @@
 package com.daml.jwt
 
 import com.auth0.jwt.algorithms.Algorithm
+import org.bouncycastle.asn1.{ASN1Integer, ASN1Sequence}
 import org.bouncycastle.jce.provider.BouncyCastleProvider
+import org.bouncycastle.util.BigIntegers
 
 import java.nio.charset.Charset
-import java.security.Signature
 import java.security.interfaces.{ECPrivateKey, EdECPrivateKey, RSAPrivateKey}
+import java.security.{PrivateKey, Signature}
 
 trait JwtSigner {
 
@@ -112,6 +114,34 @@ object JwtSigner extends WithExecuteUnsafe {
     def alg = "ES512"
   }
 
+  /** ES256K (ECDSA over secp256k1 with SHA-256, RFC 8812). Implemented with BouncyCastle, as the
+    * default JCA provider does not support secp256k1.
+    */
+  final case class ES256K(privateKey: ECPrivateKey, kid: Option[String] = None) extends JwtSigner {
+    def alg = "ES256K"
+    def sign(jwt: DecodedJwt[String]): Either[Error, Jwt] =
+      for {
+        base64Jwt <- base64Encode(jwt)
+        bytesToSign = base64Jwt.header ++ Array('.': Byte) ++ base64Jwt.payload
+        signature <- executeUnsafe(
+          {
+            val sig = Signature.getInstance("SHA256withECDSA", bouncyCastleProvider)
+            sig.initSign(privateKey)
+            sig.update(bytesToSign)
+            // JCA produces a DER-encoded signature, JWS requires the fixed-size R || S form.
+            val derSeq = ASN1Sequence.getInstance(sig.sign())
+            val r = ASN1Integer.getInstance(derSeq.getObjectAt(0)).getValue
+            val s = ASN1Integer.getInstance(derSeq.getObjectAt(1)).getValue
+            BigIntegers.asUnsignedByteArray(32, r) ++ BigIntegers.asUnsignedByteArray(32, s)
+          },
+          Symbol("ES256K.sign"),
+        )
+        base64Signature <- base64Encode(signature)
+      } yield Jwt(
+        s"${str(base64Jwt.header): String}.${str(base64Jwt.payload)}.${str(base64Signature): String}"
+      )
+  }
+
   final case class EdDSA(privateKey: EdECPrivateKey, kid: Option[String] = None) extends JwtSigner {
     def alg = "EdDSA"
     def sign(jwt: DecodedJwt[String]): Either[Error, Jwt] =
@@ -124,6 +154,29 @@ object JwtSigner extends WithExecuteUnsafe {
         signature = sig.sign();
         base64Signature <- base64Encode(signature)
 
+      } yield Jwt(
+        s"${str(base64Jwt.header): String}.${str(base64Jwt.payload)}.${str(base64Signature): String}"
+      )
+  }
+
+  /** ML-DSA-65, implemented with BouncyCastle. The JWS signature is the raw ML-DSA signature.
+    */
+  final case class MlDsa65(privateKey: PrivateKey, kid: Option[String] = None) extends JwtSigner {
+    def alg = "ML-DSA-65"
+    def sign(jwt: DecodedJwt[String]): Either[Error, Jwt] =
+      for {
+        base64Jwt <- base64Encode(jwt)
+        bytesToSign = base64Jwt.header ++ Array('.': Byte) ++ base64Jwt.payload
+        signature <- executeUnsafe(
+          {
+            val sig = Signature.getInstance("ML-DSA-65", bouncyCastleProvider)
+            sig.initSign(privateKey)
+            sig.update(bytesToSign)
+            sig.sign()
+          },
+          Symbol("MlDsa65.sign"),
+        )
+        base64Signature <- base64Encode(signature)
       } yield Jwt(
         s"${str(base64Jwt.header): String}.${str(base64Jwt.payload)}.${str(base64Signature): String}"
       )

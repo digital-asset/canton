@@ -93,7 +93,12 @@ import com.digitalasset.canton.sequencing.client.SendAsyncClientError
 import com.digitalasset.canton.sequencing.protocol.*
 import com.digitalasset.canton.store.{ConfirmationRequestSessionKeyStore, SessionKeyStore}
 import com.digitalasset.canton.time.SynchronizerTimeTracker
-import com.digitalasset.canton.topology.{ParticipantId, PhysicalSynchronizerId, SynchronizerId}
+import com.digitalasset.canton.topology.{
+  OpaquePhysicalSynchronizerId,
+  ParticipantId,
+  PhysicalSynchronizerId,
+  SynchronizerId,
+}
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.ShowUtil.*
 import com.digitalasset.canton.util.{ContractValidator, MonadUtil, ReassignmentTag}
@@ -1114,6 +1119,22 @@ object ReassignmentProcessingSteps {
 
   object UnknownPhysicalSynchronizer extends PrettyPrintingCompanion[UnknownPhysicalSynchronizer] {
     override protected val pretty: Pretty[UnknownPhysicalSynchronizer] = prettyOfString(_.message)
+  }
+
+  final case class UnsupportedProtocolVersion(
+      psid: OpaquePhysicalSynchronizerId,
+      reason: String,
+  ) extends ReassignmentProcessorError
+      with ReassignmentValidationError {
+    override def message: String = s"Unsupported protocol version of synchronizer $psid: $reason"
+
+    override def prettyCompanion: PrettyPrintingCompanion[UnsupportedProtocolVersion] =
+      UnsupportedProtocolVersion
+  }
+
+  object UnsupportedProtocolVersion extends PrettyPrintingCompanion[UnsupportedProtocolVersion] {
+    override protected val pretty: Pretty[UnsupportedProtocolVersion] =
+      prettyOfString(_.message)
   }
 
   final case class UnknownSynchronizer(

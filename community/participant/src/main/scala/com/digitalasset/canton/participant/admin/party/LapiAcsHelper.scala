@@ -5,7 +5,10 @@ package com.digitalasset.canton.participant.admin.party
 
 import com.digitalasset.canton.data.Offset
 import com.digitalasset.canton.ledger.participant.state.InternalIndexService
-import com.digitalasset.canton.participant.admin.data.ActiveContract as ActiveContractValueClass
+import com.digitalasset.canton.participant.admin.data.{
+  AcsSnapshotFormat,
+  ActiveContract as ActiveContractValueClass,
+}
 import com.digitalasset.canton.topology.{PartyId, SynchronizerId}
 import com.digitalasset.canton.tracing.TraceContext
 import org.apache.pekko.NotUsed
@@ -27,6 +30,8 @@ private[participant] object LapiAcsHelper {
     *   source
     * @param synchronizerId
     *   optional filter for synchronizer id
+    * @param format
+    *   which `CreatedEvent` fields the returned contracts carry
     * @param contractSynchronizerRenames
     *   optional map of synchronizer id renames to apply to the returned contracts (used by OffPR)
     * @return
@@ -38,6 +43,7 @@ private[participant] object LapiAcsHelper {
       atOffset: Offset,
       excludedStakeholders: Set[PartyId],
       synchronizerId: Option[SynchronizerId],
+      format: AcsSnapshotFormat,
       contractSynchronizerRenames: Map[String, String] = Map.empty,
   )(implicit traceContext: TraceContext): Source[ActiveContractValueClass, NotUsed] = {
     val excludeStakeholdersS = excludedStakeholders.map(_.toProtoPrimitive)
@@ -48,6 +54,7 @@ private[participant] object LapiAcsHelper {
         synchronizerId
           .forall(filterId => contract.synchronizerId == filterId.toProtoPrimitive)
       )
+      // Reads fields that `format` may drop, so it runs before the rendering.
       .filter { contract =>
         val event = contract.getCreatedEvent
         val stakeholders = (event.signatories ++ event.observers).toSet
@@ -62,7 +69,7 @@ private[participant] object LapiAcsHelper {
           } else {
             contract
           }
-        ActiveContractValueClass.tryCreate(contractWithRenamedSynchronizer)
+        ActiveContractValueClass.tryCreate(format.render(contractWithRenamedSynchronizer))
       }
   }
 }

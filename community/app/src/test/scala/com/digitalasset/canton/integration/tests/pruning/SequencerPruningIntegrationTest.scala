@@ -5,7 +5,11 @@ package com.digitalasset.canton.integration.tests.pruning
 
 import com.digitalasset.canton.config
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeLong, PositiveInt}
-import com.digitalasset.canton.console.{LocalParticipantReference, SequencerReference}
+import com.digitalasset.canton.console.{
+  CommandFailure,
+  LocalParticipantReference,
+  SequencerReference,
+}
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.integration.util.TestUtils
 import com.digitalasset.canton.integration.{
@@ -15,6 +19,7 @@ import com.digitalasset.canton.integration.{
   SharedEnvironment,
   TestConsoleEnvironment,
 }
+import com.digitalasset.canton.sequencing.traffic.TrafficControlErrors
 import com.digitalasset.canton.synchronizer.sequencer.SequencerMemberStatus.Active
 import com.digitalasset.canton.synchronizer.sequencer.{
   SequencerMemberStatus,
@@ -149,6 +154,12 @@ trait SequencerPruningIntegrationTest extends CommunityIntegrationTest with Shar
       onboardParticipant(participant3)
       participant3Id = participant3.id
 
+      val trafficStateBeforePruning = sequencer1.traffic_control
+        .traffic_state_of_members(Seq(participant1.id))
+        .trafficStates(participant1.id)
+        .timestamp
+        .immediatePredecessor
+
       // Submit two traffic purchases so pruning can remove the older entry.
       // The latest entry is always retained to preserve the member's traffic balance.
       sequencer1.traffic_control.set_traffic_balance(
@@ -196,6 +207,21 @@ trait SequencerPruningIntegrationTest extends CommunityIntegrationTest with Shar
       // initial pruning will remove events up until the safe point
       val result = sequencer1.pruning.prune_at(acknowledgementBound)
       result should fullyMatch regex pruningRegexWithTrafficPurchase
+
+      // The traffic state is not available any more below the pruning point, nor at it, but is after it
+      Seq(trafficStateBeforePruning, acknowledgementBound).foreach { timestamp =>
+        loggerFactory.assertThrowsAndLogs[CommandFailure](
+          sequencer1.traffic_control
+            .traffic_state_of_members_at_timestamp(Seq(participant1.id), timestamp),
+          _.shouldBeCommandFailure(TrafficControlErrors.RequestedTimestampPruned),
+        )
+      }
+      sequencer1.traffic_control
+        .traffic_state_of_members_at_timestamp(
+          Seq(participant1.id),
+          acknowledgementBound.immediateSuccessor,
+        )
+        .trafficStates should contain key participant1.id
 
       // send a bunch of stuff so there's stuff to prune
       participant1.testing.bong(

@@ -53,7 +53,7 @@ object CryptoProvider {
 
     override def signingAlgorithms: CryptoProviderScheme[SigningAlgorithmSpec] =
       CryptoProviderScheme(
-        SigningAlgorithmSpec.Ed25519,
+        SigningAlgorithmSpec.EcDsaSha384,
         NonEmpty(
           Set,
           SigningAlgorithmSpec.Ed25519,
@@ -65,7 +65,7 @@ object CryptoProvider {
 
     override def signingKeys: CryptoProviderScheme[SigningKeySpec] =
       CryptoProviderScheme(
-        SigningKeySpec.EcCurve25519,
+        SigningKeySpec.EcP384,
         NonEmpty.mk(
           Set,
           SigningKeySpec.EcCurve25519,
@@ -149,20 +149,19 @@ object CryptoProvider {
     * part, as well as the public crypto operations (i.e., encrypting, or verifying a signature),
     * are implemented in software using the JCE.
     *
-    * We select [[com.digitalasset.canton.crypto.SigningAlgorithmSpec.EcDsaSha256]] and
+    * We select [[com.digitalasset.canton.crypto.SigningAlgorithmSpec.EcDsaSha384]] and
     * [[com.digitalasset.canton.crypto.EncryptionAlgorithmSpec.RsaOaepSha256]] as the default
     * signing/encryption algorithm specifications for a KMS provider. Neither AWS nor GCP KMS
-    * supports `Ecies`. `EcDsaSha256` is the default for historical reasons, as AWS and GCP KMS
-    * initially did not support `Ed25519`. The same applies to the key specifications. If the chosen
-    * KMS supports other algorithms, such as `Ed25519`, the default scheme can be configured
-    * accordingly.
+    * supports `Ecies`. `EcDsaSha384` (with the P-384 key specification) is the default signing
+    * scheme because 256-bit elliptic curves might be too weak. If the chosen KMS supports other
+    * algorithms, the default scheme can be configured accordingly.
     */
   case object Kms extends CryptoProvider {
     override def name: String = "KMS"
 
     override def signingAlgorithms: CryptoProviderScheme[SigningAlgorithmSpec] =
       CryptoProviderScheme(
-        SigningAlgorithmSpec.EcDsaSha256,
+        SigningAlgorithmSpec.EcDsaSha384,
         NonEmpty(
           Set,
           SigningAlgorithmSpec.Ed25519,
@@ -174,7 +173,7 @@ object CryptoProvider {
 
     override def signingKeys: CryptoProviderScheme[SigningKeySpec] =
       CryptoProviderScheme(
-        SigningKeySpec.EcP256,
+        SigningKeySpec.EcP384,
         NonEmpty.mk(
           Set,
           SigningKeySpec.EcCurve25519,

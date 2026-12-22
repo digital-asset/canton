@@ -3,8 +3,8 @@
 
 package com.digitalasset.canton.platform.config
 
-import com.digitalasset.canton.config.NonNegativeFiniteDuration
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
+import com.digitalasset.canton.config.{NonNegativeFiniteDuration, PositiveFiniteDuration}
 
 import java.time.Duration
 
@@ -13,6 +13,9 @@ import java.time.Duration
   * @param defaultTrackingTimeout
   *   The duration that the command service will keep tracking an active command by default. This
   *   value will be used if a timeout is not specified on a gRPC request.
+  * @param maxTrackingTimeout
+  *   The maximum duration that the command service will keep tracking an active command. A longer
+  *   gRPC request deadline is capped at this value. Must be positive.
   * @param maxCommandsInFlight
   *   Maximum number of submitted commands waiting to be completed in parallel. Commands submitted
   *   after this limit is reached will be rejected.
@@ -27,6 +30,7 @@ import java.time.Duration
 final case class CommandServiceConfig(
     defaultTrackingTimeout: NonNegativeFiniteDuration =
       CommandServiceConfig.DefaultDefaultTrackingTimeout,
+    maxTrackingTimeout: PositiveFiniteDuration = CommandServiceConfig.DefaultMaxTrackingTimeout,
     maxCommandsInFlight: Int = CommandServiceConfig.DefaultMaxCommandsInFlight,
     contractPrefetchingDepth: PositiveInt = CommandServiceConfig.DefaultContractPrefetchingDepth,
     minLedgerTimeMaxDelay: NonNegativeFiniteDuration =
@@ -37,6 +41,7 @@ object CommandServiceConfig {
   val DefaultDefaultTrackingTimeout: NonNegativeFiniteDuration = NonNegativeFiniteDuration(
     Duration.ofMinutes(5)
   )
+  val DefaultMaxTrackingTimeout: PositiveFiniteDuration = PositiveFiniteDuration.ofMinutes(5)
   val DefaultMaxCommandsInFlight: Int = 256
   lazy val Default: CommandServiceConfig = CommandServiceConfig()
   lazy val DefaultContractPrefetchingDepth: PositiveInt = PositiveInt.tryCreate(3)

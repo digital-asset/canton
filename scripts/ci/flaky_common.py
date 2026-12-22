@@ -36,8 +36,9 @@ STREAK_COUNT_LIMIT: Final[int] = 30
 NIGHTLY_CONSECUTIVE_FAILURES: Final[int] = 3
 # Label applied to the tracking issue when a nightly streak is detected.
 NIGHTLY_BROKEN_LABEL: Final[str] = "broken-nightly"
-# Nightly cron from .circleci/config/workflows/canton_nightly.yml: "0 22 * * 1-5".
-NIGHTLY_CRON_HOUR_UTC: Final[int] = 22
+# Keep these in sync with the CircleCI and GitHub Actions nightly schedules.
+CIRCLE_NIGHTLY_CRON_UTC: Final[datetime.time] = datetime.time(22, 0)
+GHA_NIGHTLY_CRON_UTC: Final[datetime.time] = datetime.time(5, 0)
 # Upper bound on how long a nightly run takes to record its failures. A non-nightly job
 # ignores cron slots younger than this, since their nightly run may not have reported yet.
 NIGHTLY_REPORT_DELAY: Final[datetime.timedelta] = datetime.timedelta(hours=12)
@@ -49,7 +50,12 @@ NIGHTLY_JOBS_WITHOUT_PREFIX: Final[frozenset[str]] = frozenset(
     {
         "toxiproxy_test_slow_36",
         "external_parties_test_36",
+        "test_36",
+        "test_data_continuity_dumps",
         "test_36_with_java17",
+        "test_37_with_expensive_checks",
+        "test_37_with_ml_dsa_default_signing",
+        "test_37_requires_external_kms_with_ml_dsa_default_signing",
         "protocol_continuity_test_all",
         "crash_recovery_test_37",
         "postgres_conformance_test_15",
@@ -59,7 +65,7 @@ NIGHTLY_JOBS_WITHOUT_PREFIX: Final[frozenset[str]] = frozenset(
         "topology_chaos_test_36",
         "stability_crash_recovery_test_36",
         "ledger_api_compatibility_test_36",
-        "ledger_api_compatibility_test_37",
+        "ledger_api_compatibility_test_38",
         "model_based_test_36",
     }
 )
@@ -71,10 +77,12 @@ release_line_field = "PVTSSF_lADOAJX-Fc4AbncNzgcWE1k"  # ID of the custom field 
 
 # The value of this dictionary points to the ID of the field value of the `Release Line` field in the
 # flaky test kanban board.
-# If you add a new field, execute listReleaseLineFields.graphql to find the new ID
+# See contributing/release-process/create-release-line.md#enable-flaky-test-reporting
+# for adding and removing tracked release lines.
 branches_to_report = {
     "main": "733298b6",  # ID of the value "main" for the Release Line field in the project
     "main-2.x": "073b4df3",  # ID of the value "main-2.x" for the Release Line field in the project
+    "release-line-3.8": "b30c07df",  # ID of the value "release-line-3.8" for the Release Line field in the project
 }
 
 # At most this many failing tests are reported per CI run: a fundamental problem
@@ -175,8 +183,15 @@ def is_dry_run() -> bool:
     return os.environ.get("FLAKY_DRY_RUN", "") == "1"
 
 
+def is_manual_run() -> bool:
+    """Runs of a `manual_*.yml` workflow, started by hand and often on main, so a failure is not
+    a flake. Matched on the top-level workflow file, as manual job names vary (e.g. the manual
+    KMS tests) and the event cannot tell them from the nightly, which the scheduler dispatches."""
+    return "/.github/workflows/manual_" in os.environ.get("GITHUB_WORKFLOW_REF", "")
+
+
 def should_report_issues():
-    return branch in branches_to_report and is_issue_repo()
+    return branch in branches_to_report and is_issue_repo() and not is_manual_run()
 
 
 def is_issue_repo() -> bool:
@@ -792,7 +807,10 @@ def test_is_nightly_job():
     assert is_nightly_job("nightly_test_upgrades_matrix")
     assert is_nightly_job("toxiproxy_test_slow_36")  # nightly, keeps its historical name
     assert is_nightly_job("external_parties_test_36")  # nightly, keeps its historical name
+    assert is_nightly_job("test_36")  # nightly, keeps its historical name
+    assert is_nightly_job("test_data_continuity_dumps")  # nightly, keeps its historical name
     assert is_nightly_job("test_36_with_java17")  # nightly, keeps its historical name
+    assert is_nightly_job("test_37_with_expensive_checks")  # nightly, listed without prefix
     assert not is_nightly_job("test_37")  # runs per-commit, not nightly
     assert is_nightly_job("protocol_continuity_test_all")  # nightly, keeps its historical name
     assert is_nightly_job("crash_recovery_test_37")  # nightly, keeps its historical name
@@ -803,7 +821,7 @@ def test_is_nightly_job():
     assert is_nightly_job("topology_chaos_test_36")  # nightly, keeps its historical name
     assert is_nightly_job("stability_crash_recovery_test_36")  # nightly, keeps its historical name
     assert is_nightly_job("ledger_api_compatibility_test_36")  # nightly, keeps its historical name
-    assert is_nightly_job("ledger_api_compatibility_test_37")  # GHA nightly, CCI keeps _36
+    assert is_nightly_job("ledger_api_compatibility_test_38")  # GHA nightly, CCI keeps _36
     assert is_nightly_job("model_based_test_36")  # nightly, keeps its historical name
     assert not is_nightly_job("toxiproxy_test_fast")  # runs per-commit, not nightly
     assert not is_nightly_job("unstable_test")  # intentionally unstable, excluded
@@ -908,6 +926,19 @@ def test_format_issue_title_and_should_report_issues():
     public = {'GITHUB_ACTIONS': 'true', 'GITHUB_REPOSITORY': 'digital-asset/canton'}
     with patch(f'{__name__}.branch', 'main'), patch.dict(os.environ, public, clear=True):
         assert not should_report_issues()
+    # manual runs on a tracked branch must not become flakes
+    ref = 'DACH-NY/canton/.github/workflows/%s.yml@refs/heads/main'
+    manual = {**private, 'GITHUB_WORKFLOW_REF': ref % 'manual_kms_tests'}
+    with patch(f'{__name__}.branch', 'main'), patch.dict(os.environ, manual, clear=True):
+        assert not should_report_issues()
+    # the nightly is dispatched by the scheduler and must keep reporting
+    nightly = {
+        **private,
+        'GITHUB_EVENT_NAME': 'workflow_dispatch',
+        'GITHUB_WORKFLOW_REF': ref % 'canton_nightly',
+    }
+    with patch(f'{__name__}.branch', 'main'), patch.dict(os.environ, nightly, clear=True):
+        assert should_report_issues()
 
 
 def test_is_issue_repo():

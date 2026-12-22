@@ -370,6 +370,19 @@ trait SequencerStoreTest
 
       }
 
+      "report the members of a scoped status without acknowledgements" in {
+        val store = mk()
+        for {
+          registeredAlice <- store.registerMember(alice, ts1)
+          _ <- store.acknowledge(registeredAlice.memberId, ts2)
+          full <- store.status(ts3)
+          scoped <- store.statusOfMembers(ts3, Set(alice))
+        } yield {
+          full.members shouldBe Set(SequencerMemberStatus.Active(alice, ts1, Some(ts2)))
+          scoped.members shouldBe Set(SequencerMemberStatus.Active(alice, ts1, None))
+        }
+      }
+
       "report a member as onboarding at times before its registration" in {
         val store = mk()
         for {
@@ -381,7 +394,16 @@ trait SequencerStoreTest
           _ <- store.disableMember(alice)
           whileOnboardingAfterDisabling <- store.status(ts2)
           afterDisabling <- store.status(ts3)
+          // Only the requested members, with the same status
+          scopedWhileOnboarding <- store.statusOfMembers(ts2, Set(alice, bob))
+          scopedAfterDisabling <- store.statusOfMembers(ts3, Set(alice))
+          scopedOther <- store.statusOfMembers(ts3, Set(bob))
+          scopedNone <- store.statusOfMembers(ts3, Set.empty)
         } yield {
+          scopedWhileOnboarding.members shouldBe whileOnboardingAfterDisabling.members
+          scopedAfterDisabling.members shouldBe afterDisabling.members
+          scopedOther.members shouldBe empty
+          scopedNone.members shouldBe empty
           beforeOnboarding.members shouldBe empty
           whileOnboarding.members shouldBe Set(SequencerMemberStatus.Onboarding(alice))
           afterRegistration.members shouldBe Set(SequencerMemberStatus.Active(alice, ts3, None))

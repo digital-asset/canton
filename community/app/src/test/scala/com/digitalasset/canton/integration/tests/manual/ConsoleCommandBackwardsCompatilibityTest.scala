@@ -21,6 +21,7 @@ import com.digitalasset.canton.console.{
 }
 import com.digitalasset.canton.integration.tests.manual.ConsoleCommandBackwardsCompatibilityReaderTest.checkForBreakingChanges
 import com.digitalasset.canton.integration.tests.manual.ConsoleCommandBackwardsCompatibilityTestBase.*
+import com.digitalasset.canton.integration.util.S3Synchronization
 import com.digitalasset.canton.version.ReleaseVersion
 import org.json4s.jackson.Serialization
 import org.json4s.jackson.Serialization.{read, write}
@@ -171,7 +172,10 @@ final class ConsoleCommandBackwardsCompatibilityReaderTest
         // load the console command metadata for the latest release version of the given majorMinor
         def metadataForVersion(): Option[(ReleaseVersion, Seq[NamedConsoleCommandSignature])] =
           S3Dump
-            .getDumpBaseDirectoriesForVersion(latestFromMajorMinor = Some(majorMinor))
+            .getDumpBaseDirectoriesForVersion(
+              latestFromMajorMinor = Some(majorMinor),
+              applyVersionCap = true,
+            )
             .maxByOption { case (_, version) => version }
             .map { case (dumpRef, rv) =>
               val file = better.files.File(dumpRef.localDownloadPath, metadataFileName)

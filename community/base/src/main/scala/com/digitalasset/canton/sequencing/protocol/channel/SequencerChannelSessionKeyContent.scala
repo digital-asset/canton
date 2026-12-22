@@ -56,7 +56,7 @@ object SequencerChannelSessionKeyContent
 
   val versioningTable: VersioningTable = VersioningTable(
     ProtoVersion(-1) -> UnsupportedProtoCodec(),
-    ProtoVersion(30) -> VersionedProtoCodec(ProtocolVersion.sequencerChannel)(
+    ProtoVersion(30) -> VersionedProtoCodec(ProtocolVersion.v38)(
       v30.SequencerChannelSessionKeyContent
     )(
       supportedProtoVersion(_)(fromProtoV30),

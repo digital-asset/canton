@@ -36,9 +36,9 @@ trait CryptoKeyFormatMigrationTest
             @nowarn("msg=Der in object CryptoKeyFormat is deprecated")
             val expectedLegacyFormat = keySpec match {
               case SigningKeySpec.EcCurve25519 => CryptoKeyFormat.Raw
-              case SigningKeySpec.EcP256 | SigningKeySpec.EcP384 | SigningKeySpec.EcSecp256k1 |
-                  SigningKeySpec.MlDsa65 =>
-                CryptoKeyFormat.Der
+              case SigningKeySpec.EcP256 | SigningKeySpec.EcP384 => CryptoKeyFormat.Der
+              case SigningKeySpec.EcSecp256k1 | SigningKeySpec.MlDsa65 =>
+                fail(s"No legacy format for $keySpec")
             }
             legacyPublicKey.format shouldBe expectedLegacyFormat
             legacyPrivateKey.format shouldBe expectedLegacyFormat

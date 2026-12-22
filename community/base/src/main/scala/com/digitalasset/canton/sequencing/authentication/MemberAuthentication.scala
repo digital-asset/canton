@@ -69,7 +69,6 @@ object MemberAuthentication extends MemberAuthentication {
     }
 
   def apply(member: Member): Either[AuthenticationError, MemberAuthentication] = member match {
-    // TODO(#24306) allow sequencer-sequencer authentication only for BFT sequencers on P2P endpoints
     // Potential new future node types must be explicitly allowed to authenticate
     case _: ParticipantId | _: MediatorId | _: SequencerId => Right(this)
   }

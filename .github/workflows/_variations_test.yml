@@ -133,11 +133,11 @@ jobs:
       SLACK_CHANNEL_ID_TEAM_CANTON_NOTIFICATIONS: ${{ vars.SLACK_CHANNEL_ID_TEAM_CANTON_NOTIFICATIONS }}
       # Sheet key the alert's rota mention needs (select_rota.py), same job-level reason.
       GCLOUD_SHEETS_SA_KEY: ${{ secrets.GCLOUD_SHEETS_SA_KEY }}
-      EXECUTOR_JVM_HEAP_SIZE: 14000M
+      EXECUTOR_JVM_HEAP_SIZE: 7000M
     steps:
       - name: Checkout
         uses: actions/checkout@v5
-        with: {fetch-depth: 0}
+        with: {fetch-depth: 1}
 
       - name: Start Postgres container
         id: postgres
@@ -184,6 +184,5 @@ jobs:
     with:
       caller_job: variations_test
       shard_job_result: ${{ needs.variations_test.result }}
-      runner: ${{ inputs.runner }}
       protocol_version: ${{ inputs.protocol_version }}
     secrets: inherit

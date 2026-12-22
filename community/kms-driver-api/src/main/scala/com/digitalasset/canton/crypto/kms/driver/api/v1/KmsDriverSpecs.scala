@@ -26,6 +26,11 @@ object SigningKeySpec {
     * ethereum as defined in https://www.secg.org/sec2-v2.pdf
     */
   case object EcSecp256k1 extends SigningKeySpec
+
+  /** Module-Lattice-Based Digital Signature Standard (ML-DSA) key with parameter set ML-DSA-65 as
+    * defined in https://doi.org/10.6028/NIST.FIPS.204
+    */
+  case object MlDsa65 extends SigningKeySpec
 }
 
 sealed trait SigningAlgoSpec
@@ -44,6 +49,9 @@ object SigningAlgoSpec {
     * https://doi.org/10.6028/NIST.FIPS.186-4
     */
   case object EcDsaSha384 extends SigningAlgoSpec
+
+  /** ML-DSA-65 signature scheme as defined in https://doi.org/10.6028/NIST.FIPS.204 */
+  case object MlDsa65 extends SigningAlgoSpec
 }
 
 sealed trait EncryptionKeySpec extends KeySpec

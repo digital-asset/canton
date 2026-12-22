@@ -29,8 +29,12 @@ import com.digitalasset.canton.integration.plugins.UseBftSequencer.MultiSynchron
 import com.digitalasset.canton.integration.tests.*
 import com.digitalasset.canton.integration.tests.benchmarks.BongTestScenarios
 import com.digitalasset.canton.integration.tests.manual.DataContinuityTest.*
-import com.digitalasset.canton.integration.tests.manual.S3Synchronization.ContinuityDumpRef
-import com.digitalasset.canton.integration.util.{EntitySyntax, MultiSynchronizerFeatureFlag}
+import com.digitalasset.canton.integration.util.S3Synchronization.ContinuityDumpRef
+import com.digitalasset.canton.integration.util.{
+  EntitySyntax,
+  MultiSynchronizerFeatureFlag,
+  S3Synchronization,
+}
 import com.digitalasset.canton.integration.{
   CommunityIntegrationTest,
   ConfigTransforms,

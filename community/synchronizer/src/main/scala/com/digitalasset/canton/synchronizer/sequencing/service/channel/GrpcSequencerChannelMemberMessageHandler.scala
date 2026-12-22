@@ -4,19 +4,22 @@
 package com.digitalasset.canton.synchronizer.sequencing.service.channel
 
 import com.digitalasset.canton.config.ProcessingTimeout
+import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
+import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.lifecycle.FlagCloseable
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.sequencer.api.v30
+import com.digitalasset.canton.sequencer.api.v30.ConnectToSequencerChannelRequest.Request as v30_ChannelRequest
+import com.digitalasset.canton.sequencer.api.v30.ConnectToSequencerChannelResponse.Response as v30_ChannelResponse
 import com.digitalasset.canton.sequencing.channel.ConnectToSequencerChannelResponse
 import com.digitalasset.canton.sequencing.protocol.channel.SequencerChannelId
 import com.digitalasset.canton.topology.Member
 import com.digitalasset.canton.tracing.{SerializableTraceContext, TraceContext, TraceContextGrpc}
 import com.digitalasset.canton.version.ProtocolVersion
 import io.grpc.StatusRuntimeException
-import io.grpc.stub.{ServerCallStreamObserver, StreamObserver}
+import io.grpc.stub.StreamObserver
 
-import v30.ConnectToSequencerChannelRequest.Request as v30_ChannelRequest
-import v30.ConnectToSequencerChannelResponse.Response as v30_ChannelResponse
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** The member message handler represents one side/member of a sequencer channel on the sequencer
   * channel service and forwards messages from the member to another "recipient" member message
@@ -39,31 +42,49 @@ import v30.ConnectToSequencerChannelResponse.Response as v30_ChannelResponse
   *
   * @param member
   *   The member associated with this member message handler.
-  * @param responseObserver
-  *   The GRPC response observer sending responses to this member message handler's client.
-  * @param recipientMemberMessageHandler
-  *   The "recipient" member message handler to whom this handler forwards requests.
+  * @param flowControl
+  *   Manual inbound flow control of this member's call; also owns the response observer used to
+  *   send to this member's client.
+  * @param getRecipientMemberMessageHandler
+  *   Function returning the "recipient" member message handler to whom this handler forwards
+  *   requests.
+  * @param onLeaving
+  *   Called when this member leaves the channel, before that is forwarded to the recipient.
   * @param onHandlerCompleted
   *   Callback to notify the sequencer channel when this handler has completed.
+  * @param maxRequestSize
+  *   Largest serialized request that the sequencer accepts, reported to the member on connect.
   */
 private[channel] final class GrpcSequencerChannelMemberMessageHandler(
     channelId: SequencerChannelId,
     val member: Member,
-    private[channel] val responseObserver: ServerCallStreamObserver[
+    private[channel] val flowControl: GrpcSequencerChannelFlowControl[
       v30.ConnectToSequencerChannelResponse
     ],
-    recipientMemberMessageHandler: => Option[GrpcSequencerChannelMemberMessageHandler],
+    getRecipientMemberMessageHandler: () => Option[GrpcSequencerChannelMemberMessageHandler],
+    onLeaving: () => Unit,
     onHandlerCompleted: GrpcSequencerChannelMemberMessageHandler => Unit,
     protocolVersion: ProtocolVersion,
+    maxRequestSize: NonNegativeInt,
     override protected val timeouts: ProcessingTimeout,
     override protected val loggerFactory: NamedLoggerFactory,
 ) extends FlagCloseable
     with CompletesGrpcResponseObserver[v30.ConnectToSequencerChannelResponse]
     with NamedLogging {
 
+  // When this member's response stream drains, the other member (whose messages we forward here)
+  // may send again.
+  flowControl.setOnReadyHandler(() =>
+    getRecipientMemberMessageHandler().foreach(_.requestNextIfRecipientReady())
+  )
+
+  // Set once this member has been told that all members are connected.
+  private[channel] val connectedNotified = new AtomicBoolean(false)
+
   private[channel] val requestObserver =
     new StreamObserver[v30.ConnectToSequencerChannelRequest] {
       override def onNext(requestP: v30.ConnectToSequencerChannelRequest): Unit = {
+        flowControl.messageReceived()
         val responseE = requestP.request match {
           case v30_ChannelRequest.SessionKey(keyP) =>
             Right(v30_ChannelResponse.SessionKey(keyP): v30_ChannelResponse)
@@ -95,17 +116,27 @@ private[channel] final class GrpcSequencerChannelMemberMessageHandler(
               logger.debug(msg(s"[$channelId] Received payload", "payload"))
             }
             forwardToRecipient(
-              _.receiveOnNext(
-                v30.ConnectToSequencerChannelResponse(responseP, requestP.traceContext)
-              ),
+              recipient => {
+                recipient.receiveOnNext(
+                  v30.ConnectToSequencerChannelResponse(responseP, requestP.traceContext)
+                )
+                // If the recipient requests multiple messages, it may remain ready after receiving one.
+                // Since onReadyHandler only fires on false-to-true transitions, it won't trigger again.
+                // Request the next message here to prevent the channel from stalling.
+                // The method checks recipient readiness and uses the atomic requestPending flag
+                // to prevent concurrent request(1) calls.
+                requestNextIfRecipientReady()
+              },
               s"payload ${traceContext.traceId}",
               () => {
+                // Defensive fallback: practically unreachable since the first member is no longer
+                // asked for messages before the recipient exists.
                 val error =
                   s"Sequencer channel error: Sequencer channel service received payload before recipient is ready"
                 logger.warn(s"[$channelId] " + error)
                 complete(
                   _.onError(
-                    new StatusRuntimeException(io.grpc.Status.UNAVAILABLE.withDescription(error))
+                    new StatusRuntimeException(io.grpc.Status.INTERNAL.withDescription(error))
                   )
                 )
               },
@@ -120,6 +151,7 @@ private[channel] final class GrpcSequencerChannelMemberMessageHandler(
         logger.warn(
           msg(s"[$channelId] Member message handler received error $doubleQuotedError.", "error")
         )
+        onLeaving()
         forwardToRecipient(_.receiveOnError(t), s"error $doubleQuotedError")
 
         // An error on the request observer implies that this handler's response observer is already closed
@@ -130,6 +162,7 @@ private[channel] final class GrpcSequencerChannelMemberMessageHandler(
       override def onCompleted(): Unit = {
         implicit val traceContext: TraceContext = TraceContextGrpc.fromGrpcContext
         logger.info(msg(s"[$channelId] Completed request stream.", "completion"))
+        onLeaving()
         forwardToRecipient(_.receiveOnCompleted(), s"completion")
 
         // Completing the request stream on a channel request implies that the response stream is also complete.
@@ -141,7 +174,7 @@ private[channel] final class GrpcSequencerChannelMemberMessageHandler(
 
       // Helper to produce log message adding suffix only if recipient is available.
       private def msg(message: String, operation: String): String =
-        recipientMemberMessageHandler.fold(message)(recipient =>
+        getRecipientMemberMessageHandler().fold(message)(recipient =>
           message + s" Forwarding $operation to recipient ${recipient.member}."
         )
     }
@@ -150,8 +183,13 @@ private[channel] final class GrpcSequencerChannelMemberMessageHandler(
     */
   private[channel] def notifyMembersConnected()(implicit traceContext: TraceContext): Unit = {
     val connectedToMembersResponse =
-      ConnectToSequencerChannelResponse.connectedToAllEndpoints(protocolVersion).toProtoV30
-    responseObserver.onNext(connectedToMembersResponse)
+      ConnectToSequencerChannelResponse
+        .connectedToAllEndpoints(maxRequestSize, protocolVersion)
+        .toProtoV30
+    sendIfOpen(_.onNext(connectedToMembersResponse)).discard
+    // Only now may messages be requested from this member or forwarded to it, so that the
+    // notification precedes any payload and is not concurrent with forwarded messages.
+    connectedNotified.set(true)
   }
 
   /** Forwards a message to the recipient member message handler if the recipient is available.
@@ -162,7 +200,7 @@ private[channel] final class GrpcSequencerChannelMemberMessageHandler(
       callToForward: GrpcSequencerChannelMemberMessageHandler => Unit,
       message: String,
       onMissingRecipientHandler: () => Unit = () => (),
-  )(implicit traceContext: TraceContext): Unit = recipientMemberMessageHandler.fold {
+  )(implicit traceContext: TraceContext): Unit = getRecipientMemberMessageHandler().fold {
     onMissingRecipientHandler()
   } { recipientRequestHandler =>
     synchronizeWithClosingSync(s"forward $message to recipient")(
@@ -175,9 +213,7 @@ private[channel] final class GrpcSequencerChannelMemberMessageHandler(
   private[channel] def receiveOnNext(
       response: v30.ConnectToSequencerChannelResponse
   )(implicit traceContext: TraceContext): Unit =
-    if (!responseObserver.isCancelled) {
-      responseObserver.onNext(response)
-    } else {
+    if (!sendIfOpen(_.onNext(response))) {
       logger.info(
         s"[$channelId] Not forwarding a message because the response stream is already closed"
       )
@@ -192,6 +228,15 @@ private[channel] final class GrpcSequencerChannelMemberMessageHandler(
     logger.warn(s"[$channelId] Request stream error \"${t.getMessage}\" has terminated connection")
     complete(_.onError(t))
   }
+
+  private[channel] def requestNextIfRecipientReady(): Unit =
+    getRecipientMemberMessageHandler().foreach { recipientHandler =>
+      if (
+        connectedNotified.get && recipientHandler.connectedNotified.get &&
+        !isCompleted && !flowControl.responseObserver.isCancelled && recipientHandler.flowControl.isReady
+      )
+        flowControl.requestNextUnlessPending()
+    }
 
   override protected def notifyOnComplete(): Unit = onHandlerCompleted(this)
 

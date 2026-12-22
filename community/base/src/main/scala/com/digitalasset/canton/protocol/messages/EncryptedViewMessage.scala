@@ -29,7 +29,11 @@ import com.digitalasset.canton.serialization.{
   ProtoConverter,
 }
 import com.digitalasset.canton.store.ConfirmationRequestSessionKeyStore
-import com.digitalasset.canton.topology.{ParticipantId, PhysicalSynchronizerId}
+import com.digitalasset.canton.topology.{
+  OpaquePhysicalSynchronizerId,
+  ParticipantId,
+  PhysicalSynchronizerId,
+}
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.*
 import com.digitalasset.canton.validation.{ProtoValidation, ValidationParam}
@@ -146,11 +150,14 @@ object EncryptedView {
 
 /** A version of [[com.digitalasset.canton.protocol.messages.EncryptedView]], but for multiple
   * views.
+  *
+  * @param decompressedSize
+  *   the size of the serialized view trees, known only to the participant that encrypted them
   */
 final case class EncryptedMultipleViews[+VT <: ViewType](
     viewType: VT,
     viewTrees: Encrypted[CompressedView[MultipleViewTrees[VT#View]]],
-) {
+)(val decompressedSize: Option[Int] = None) {
   lazy val sizeHint: Int = viewTrees.ciphertext.size
 
   /** Computes a deterministic identifier for the encrypted message by hashing its underlying
@@ -186,7 +193,7 @@ object EncryptedMultipleViews {
         CompressedView(multiView),
         viewKey,
       )
-    } yield EncryptedMultipleViews(viewType, encryptedViews)
+    } yield EncryptedMultipleViews(viewType, encryptedViews)(decompressedSize = Some(size))
   }
 
   /** Parses the uncompressed view trees. The number of view trees is bounded by
@@ -457,7 +464,7 @@ object EncryptedViewMessage
       )(PhysicalSynchronizerId.fromProtoPrimitive)
       rpv <- protocolVersionRepresentativeFor(ProtoVersion(32))
     } yield new EncryptedViewMessage(
-      EncryptedMultipleViews(viewType, Encrypted.fromByteString(compressedViewTreesP)),
+      EncryptedMultipleViews(viewType, Encrypted.fromByteString(compressedViewTreesP))(),
       viewHashes,
       viewEncryptionKeyRandomness,
       synchronizerId,
@@ -624,7 +631,7 @@ object EncryptedViewMessage
       )
       _ <- eitherT(
         Either.cond(
-          decryptedMultiView.viewTrees.forall(_.psid == encrypted.psid),
+          decryptedMultiView.viewTrees.forall(_.psid == encrypted.psid.opaque),
           (),
           EncryptedViewMessageError.WrongSynchronizerIdsInEncryptedViewMessage(
             encrypted.psid,
@@ -735,7 +742,7 @@ object EncryptedViewMessageError extends PrettyPrintingCompanion[EncryptedViewMe
 
   final case class WrongSynchronizerIdsInEncryptedViewMessage(
       declaredSynchronizerId: PhysicalSynchronizerId,
-      containedSynchronizerId: Set[PhysicalSynchronizerId],
+      containedSynchronizerId: Set[OpaquePhysicalSynchronizerId],
   ) extends EncryptedViewMessageError
 
   final case class WrongRandomnessLength(

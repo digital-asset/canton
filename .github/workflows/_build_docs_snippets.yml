@@ -6,6 +6,11 @@ on:
         description: GitHub Actions runner label
         required: true
         type: string
+      heap:
+        description: EXECUTOR_JVM_HEAP_SIZE for the sbt test JVMs
+        required: false
+        default: 14000M
+        type: string
     secrets:
       DATADOG_API_KEY:
         required: true
@@ -82,11 +87,11 @@ jobs:
       AWS_DEFAULT_REGION: ${{ secrets.AWS_REGION != '' && secrets.AWS_REGION || 'us-east-1' }}
       AWS_RETRY_MODE: adaptive
       AWS_MAX_ATTEMPTS: "10"
-      EXECUTOR_JVM_HEAP_SIZE: 14000M
+      EXECUTOR_JVM_HEAP_SIZE: ${{ inputs.heap }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
-        with: {fetch-depth: 0}
+        with: {fetch-depth: 1}
 
       - name: Start Postgres container
         id: postgres
@@ -149,5 +154,4 @@ jobs:
     with:
       caller_job: build_docs_snippets
       shard_job_result: ${{ needs.build_docs_snippets.result }}
-      runner: ${{ inputs.runner }}
       protocol_version: ""

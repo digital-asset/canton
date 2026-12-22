@@ -25,7 +25,7 @@ import monocle.macros.syntax.lens.*
 /** Integration test for post-quantum cryptography support in nodes.
   *
   * Covers happy cases (participants and synchronizers with PQC enabled can ping) and unhappy cases
-  * to cover the crypto handshake with experimental schemes.
+  * to cover the crypto handshake between PQC and traditional nodes.
   */
 class PostQuantumCryptoIntegrationTest
     extends CommunityIntegrationTest
@@ -63,11 +63,27 @@ class PostQuantumCryptoIntegrationTest
   // Default JCE
   private val jce: CryptoConfig = CryptoConfig(provider = CryptoProvider.Jce)
 
-  // JCE with experimental PQC schemes enabled but not used by default
+  // JCE without PQC
+  private val jceTrad: CryptoConfig = jce.copy(
+    signing = SigningSchemeConfig(
+      algorithms = CryptoSchemeConfig(
+        allowed = NonEmpty.from(
+          CryptoProvider.Jce.signingAlgorithms.supported -- CryptoProvider.Jce.signingAlgorithms.pqc
+        )
+      ),
+      keys = CryptoSchemeConfig(
+        allowed = NonEmpty.from(
+          CryptoProvider.Jce.signingKeys.supported -- CryptoProvider.Jce.signingKeys.pqc
+        )
+      ),
+    )
+  )
+
+  // JCE with experimental schemes enabled
   private val jceWithExperimental: CryptoConfig = jce.copy(enableExperimental = true)
 
   // JCE with default ML-DSA-65
-  private val jceWithMlDsaDefault: CryptoConfig = jceWithExperimental.copy(
+  private val jceWithMlDsaDefault: CryptoConfig = jce.copy(
     signing = SigningSchemeConfig(
       algorithms = CryptoSchemeConfig(
         default = Some(SigningAlgorithmSpec.MlDsa65)
@@ -79,7 +95,7 @@ class PostQuantumCryptoIntegrationTest
   )
 
   // JCE with only ML-DSA-65
-  private val jceWithMlDsaOnly: CryptoConfig = jceWithExperimental.copy(
+  private val jceWithMlDsaOnly: CryptoConfig = jce.copy(
     signing = SigningSchemeConfig(
       algorithms = CryptoSchemeConfig(
         default = Some(SigningAlgorithmSpec.MlDsa65),
@@ -97,7 +113,7 @@ class PostQuantumCryptoIntegrationTest
       .P4_S1M1_S1M1_S1M1(
         Map(
           syncTrad -> StaticSynchronizerParameters
-            .defaults(cryptoConfig = jce, protocolVersion = testedProtocolVersion),
+            .defaults(cryptoConfig = jceTrad, protocolVersion = testedProtocolVersion),
           syncPqcSupport -> StaticSynchronizerParameters
             .defaults(cryptoConfig = jceWithExperimental, protocolVersion = testedProtocolVersion),
           syncPqcOnly -> StaticSynchronizerParameters.fromConfig(
@@ -107,7 +123,7 @@ class PostQuantumCryptoIntegrationTest
                   Some(NonEmpty.mk(Set, SigningAlgorithmSpec.MlDsa65)),
                 requiredSigningKeySpecs = Some(NonEmpty.mk(Set, SigningKeySpec.MlDsa65)),
               ),
-            jceWithExperimental,
+            jce,
             testedProtocolVersion,
           ),
         )
@@ -117,19 +133,19 @@ class PostQuantumCryptoIntegrationTest
           case (`partPqcOnly`, config) => config.focus(_.crypto).replace(jceWithMlDsaOnly)
           case (`partPqcDefault`, config) => config.focus(_.crypto).replace(jceWithMlDsaDefault)
           case (`partPqcSupport`, config) => config.focus(_.crypto).replace(jceWithExperimental)
-          case (`partTrad`, config) => config.focus(_.crypto).replace(jce)
+          case (`partTrad`, config) => config.focus(_.crypto).replace(jceTrad)
           case (_, config) => config
         },
         ConfigTransforms.updateAllSequencerConfigs {
           case (`seqPqcOnly`, config) => config.focus(_.crypto).replace(jceWithMlDsaOnly)
           case (`seqPqcSupport`, config) => config.focus(_.crypto).replace(jceWithExperimental)
-          case (`seqTrad`, config) => config.focus(_.crypto).replace(jce)
+          case (`seqTrad`, config) => config.focus(_.crypto).replace(jceTrad)
           case (_, config) => config
         },
         ConfigTransforms.updateAllMediatorConfigs {
           case (`medPqcOnly`, config) => config.focus(_.crypto).replace(jceWithMlDsaOnly)
           case (`medPqcSupport`, config) => config.focus(_.crypto).replace(jceWithExperimental)
-          case (`medTrad`, config) => config.focus(_.crypto).replace(jce)
+          case (`medTrad`, config) => config.focus(_.crypto).replace(jceTrad)
           case (_, config) => config
         },
       )

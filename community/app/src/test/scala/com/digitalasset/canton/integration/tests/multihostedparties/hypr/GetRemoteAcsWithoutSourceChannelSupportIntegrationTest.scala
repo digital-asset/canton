@@ -19,8 +19,6 @@ import com.digitalasset.canton.integration.{
 }
 import com.digitalasset.canton.logging.LogEntry
 import com.digitalasset.canton.participant.admin.party.PartyManagementServiceError
-import com.digitalasset.canton.participant.config.AlphaAcsReplicationConfig
-import com.digitalasset.canton.synchronizer.sequencer.config.AlphaSequencerChannelConfig
 import com.digitalasset.canton.topology.ExternalParty
 import com.digitalasset.canton.topology.transaction.HostingParticipant.HostingState
 import com.digitalasset.canton.topology.transaction.ParticipantPermission
@@ -55,15 +53,10 @@ sealed trait GetRemoteAcsWithoutSourceChannelSupportIntegrationTest
 
   override lazy val environmentDefinition: EnvironmentDefinition =
     EnvironmentDefinition.P2_S1M1
-      .addConfigTransforms(
-        ConfigTransforms.updateParticipantConfig("participant2")(
-          _.focus(_.parameters.alphaAcsReplicationSupport)
-            .replace(Some(AlphaAcsReplicationConfig()))
-        ),
-        ConfigTransforms.updateAllSequencerConfigs_(
-          _.focus(_.parameters.alphaSequencerChannelSupport)
-            .replace(Some(AlphaSequencerChannelConfig()))
-        ),
+      .addConfigTransform(
+        ConfigTransforms.updateParticipantConfig("participant1")(
+          _.focus(_.parameters.acsReplicationSupport).replace(None)
+        )
       )
       .withSetup { implicit env =>
         import env.*
@@ -93,7 +86,7 @@ sealed trait GetRemoteAcsWithoutSourceChannelSupportIntegrationTest
     }
   }
 
-  "Nominate and freeze external party on target participant" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel in {
+  "Nominate and freeze external party on target participant" onlyRunWithOrGreaterThan ProtocolVersion.v38 in {
     implicit env =>
       import env.*
 
@@ -119,7 +112,7 @@ sealed trait GetRemoteAcsWithoutSourceChannelSupportIntegrationTest
       }
   }
 
-  "get_remote_acs fails because source participant rejects the proposal" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel in {
+  "get_remote_acs fails because source participant rejects the proposal" onlyRunWithOrGreaterThan ProtocolVersion.v38 in {
     implicit env =>
       import env.*
 

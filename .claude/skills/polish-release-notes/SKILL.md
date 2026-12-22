@@ -103,7 +103,10 @@ A patch release is about stability, performance and reliability. Patch notes are
 - **Compatibility**: unchanged template.
 
 Group What's New entries by audience (application developers, all node operators, participant node operators,
-synchronizer operators) only if there are many. Drop the summary of breaking changes and the Breaking changes section.
+synchronizer operators) only if there are many. Drop the summary of breaking changes (the table) and the Breaking
+changes section only if the release has no breaking changes. If the user decides to keep a breaking change, keep
+both: the Breaking changes section with the entry, and the summary of breaking changes table in Summary with its
+columns set to match the entries. Never drop the table on your own while a breaking change remains.
 A patch release should not contain new functionality, breaking changes or deprecations:
 
 - **New functionality** (new endpoints, commands, config keys, metrics, features): flag each item to the user with
@@ -226,6 +229,8 @@ Fix wrong details. An entry for a change that is not on the line is not a remova
 - For a new message or format version, say who needs to migrate and how (e.g. decoders of a Ledger API result
   must support the new version, or request the old one with a field).
 - Keep tables aligned; move long cell text into a note below the table.
+- Do not hard-wrap long lines: write each paragraph, and each bullet, on a single line and let the viewer soft-wrap
+  it. When polishing, join hard-wrapped lines of existing entries. Code blocks and tables keep their lines.
 
 ## 7. Heavy DB migrations
 

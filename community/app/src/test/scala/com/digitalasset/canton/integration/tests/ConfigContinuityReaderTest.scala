@@ -13,7 +13,7 @@ import com.digitalasset.canton.config.ConfigErrors.{
   ValidationError,
 }
 import com.digitalasset.canton.integration.tests.ConfigContinuityReaderTest.Transforms
-import com.digitalasset.canton.integration.tests.manual.S3Synchronization
+import com.digitalasset.canton.integration.util.S3Synchronization
 import com.digitalasset.canton.version.{ProtocolVersion, ReleaseVersion}
 import com.typesafe.config.{Config, ConfigFactory, ConfigValueFactory}
 import org.scalatest.wordspec.AnyWordSpec
@@ -104,7 +104,7 @@ final class ConfigContinuityReaderTest extends AnyWordSpec with BaseTest with S3
 
   "Data continuity config" should {
     S3Dump
-      .getDumpBaseDirectoriesForVersion(None)
+      .getDumpBaseDirectoriesForVersion(None, applyVersionCap = true)
       // Filter-out dumps that don't contain the config
       .filter { case (_, releaseVersion) => releaseVersion >= ReleaseVersion.tryCreate("3.5.0") }
       // Skip dumps from newer release lines, their configs can have keys this version does not know

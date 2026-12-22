@@ -177,7 +177,7 @@ split_tests_for_parallel_run:
           # The tests run command wants to invoke the test runner for each test. That doesn't work for us.
           # However, what we do instead is we just print the tests it wants to run into a file and pass
           # that content then to sbt ...
-          cat $TEST_NAMES | << parameters.filter >> | sort | uniq | circleci tests run --command "xargs ./scripts/ci/grab-tests.sh" $extraargs --split-by=timings --timings-type=classname --time-default=5m
+          cat $TEST_NAMES | << parameters.filter >> | sort | uniq | circleci-agent tests run --command "xargs ./scripts/ci/grab-tests.sh" $extraargs --split-by=timings --timings-type=classname --time-default=5m
 
           # if we are re-running but don't have anything todo, then the file won't be there and we can halt
           if [ -e tests-to-run.txt ]; then

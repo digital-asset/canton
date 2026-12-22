@@ -72,6 +72,7 @@ EXCLUDED = {
     # GitHub Actions only
     "notify",
     "pick_runner",
+    "validate_jobs",
     # CircleCI, or both
     "assembly_ledger_api_test_tool",
     "benchmark_transaction_snapshot",

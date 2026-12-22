@@ -326,7 +326,7 @@ final class SerializationDeserializationTest
         test(GetTrafficStateForMemberResponse, version)
         test(TopologyStateForInitRequest, version)
         test(SubscriptionRequest, version)
-        if (version >= ProtocolVersion.sequencerChannel) {
+        if (version >= ProtocolVersion.v38) {
           test(ConnectToSequencerChannelRequest, version)
           test(ConnectToSequencerChannelResponse, version)
           test(SequencerChannelMetadata, version)

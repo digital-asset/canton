@@ -39,7 +39,7 @@ object SequencerChannelSessionKey extends VersioningCompanion[SequencerChannelSe
 
   val versioningTable: VersioningTable = VersioningTable(
     ProtoVersion(-1) -> UnsupportedProtoCodec(),
-    ProtoVersion(30) -> VersionedProtoCodec(ProtocolVersion.sequencerChannel)(
+    ProtoVersion(30) -> VersionedProtoCodec(ProtocolVersion.v38)(
       v30.SequencerChannelSessionKey
     )(
       supportedProtoVersionPVV(_)(fromProtoV30),

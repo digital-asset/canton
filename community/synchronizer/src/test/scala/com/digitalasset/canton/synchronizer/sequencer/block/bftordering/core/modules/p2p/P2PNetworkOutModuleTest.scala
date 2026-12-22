@@ -5,9 +5,11 @@ package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.mo
 
 import com.daml.metrics.api.testing.InMemoryMetricsFactory
 import com.daml.metrics.api.{HistogramInventory, MetricName, MetricsContext}
+import com.digitalasset.canton.concurrent.DirectExecutionContext.directExecutionContext
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, Port, PositiveInt}
 import com.digitalasset.canton.discard.Implicits.DiscardOps
+import com.digitalasset.canton.lifecycle.UnlessShutdown
 import com.digitalasset.canton.logging.{
   NamedLoggerFactory,
   NamedLogging,
@@ -28,12 +30,21 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.admin.Se
   PeerNetworkStatus,
 }
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.bindings.p2p.grpc.P2PGrpcConnectionManager.PeerSender
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.bindings.p2p.grpc.P2PGrpcConnectionState
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.bindings.p2p.grpc.P2PGrpcNetworking.{
   P2PEndpoint,
   PlainTextP2PEndpoint,
 }
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.BftBlockOrdererConfig.DefaultSendBlacklistTtl
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.bindings.p2p.grpc.authentication.P2PAddAuthTokenHeaderGrpcServerInterceptor
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.bindings.p2p.grpc.{
+  P2PGrpcConnectionManager,
+  P2PGrpcConnectionState,
+}
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.bindings.pekko.PekkoModuleSystem.PekkoEnv
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.BftBlockOrdererConfig.{
+  DefaultSendBlacklistTtl,
+  P2PConnectionManagementConfig,
+  P2PTransportMetricsConfig,
+}
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.p2p.data.P2PEndpointsStore
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.p2p.data.memory.GenericInMemoryP2PEndpointsStore
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.{
@@ -62,6 +73,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   ModuleRef,
   P2PAddress,
   P2PConnectionEventListener,
+  P2PConnectionSetupId,
   P2PNetworkManager,
   P2PNetworkRef,
 }
@@ -80,6 +92,8 @@ import com.digitalasset.canton.time.SimClock
 import com.digitalasset.canton.tracing.{TraceContext, Traced}
 import com.digitalasset.canton.version.ProtocolVersion
 import com.google.protobuf.ByteString
+import io.grpc.Context
+import io.grpc.stub.CallStreamObserver
 import org.mockito.captor.ArgCaptor
 import org.scalatest.Assertions.fail
 import org.scalatest.wordspec.AnyWordSpec
@@ -90,6 +104,7 @@ import shapeless.HList.*
 import shapeless.syntax.std.traversable.*
 
 import java.time.Instant
+import java.util.concurrent.ExecutorService
 import scala.collection.mutable
 import scala.concurrent.duration.DurationInt
 import scala.jdk.DurationConverters.ScalaDurationOps
@@ -153,12 +168,15 @@ class P2PNetworkOutModuleTest extends AnyWordSpec with BftSequencerBaseTest {
           )
 
           // One node authenticates -> weak quorum reached
-          connect(p2pNetworkManager, otherInitialEndpointsTupled._1)
+          val firstSetupId = connect(p2pNetworkManager, otherInitialEndpointsTupled._1)
           authenticate(p2pNetworkManager, otherInitialEndpointsTupled._1)
 
           context.selfMessages should contain theSameElementsInOrderAs
             Seq[P2PNetworkOut.Network](
-              P2PNetworkOut.Network.Connected(Some(otherInitialEndpointsTupled._1.id)),
+              P2PNetworkOut.Network.Connected(
+                firstSetupId,
+                Some(otherInitialEndpointsTupled._1.id),
+              ),
               P2PNetworkOut.Network
                 .Authenticated(
                   endpointToTestBftNodeId(otherInitialEndpointsTupled._1),
@@ -183,12 +201,15 @@ class P2PNetworkOutModuleTest extends AnyWordSpec with BftSequencerBaseTest {
           verify(consensusSpy, never).asyncSend(Consensus.Start)
 
           // One more nodes authenticated -> strong quorum reached
-          connect(p2pNetworkManager, otherInitialEndpointsTupled._2)
+          val secondSetupId = connect(p2pNetworkManager, otherInitialEndpointsTupled._2)
           authenticate(p2pNetworkManager, otherInitialEndpointsTupled._2)
 
           context.selfMessages should contain theSameElementsInOrderAs
             Seq[P2PNetworkOut.Network](
-              P2PNetworkOut.Network.Connected(Some(otherInitialEndpointsTupled._2.id)),
+              P2PNetworkOut.Network.Connected(
+                secondSetupId,
+                Some(otherInitialEndpointsTupled._2.id),
+              ),
               P2PNetworkOut.Network.Authenticated(
                 endpointToTestBftNodeId(otherInitialEndpointsTupled._2),
                 Some(otherInitialEndpointsTupled._2),
@@ -292,7 +313,7 @@ class P2PNetworkOutModuleTest extends AnyWordSpec with BftSequencerBaseTest {
                 "",
                 Some(networkMessageBody),
                 selfNode,
-                None,
+                sentAt = None,
               ),
             )
           )
@@ -330,7 +351,7 @@ class P2PNetworkOutModuleTest extends AnyWordSpec with BftSequencerBaseTest {
               "",
               Some(networkMessageBody),
               selfNode,
-              None,
+              sentAt = None,
             )
           verify(sendActionSpy, times(1)).apply(
             otherInitialEndpointsTupled._1,
@@ -369,7 +390,7 @@ class P2PNetworkOutModuleTest extends AnyWordSpec with BftSequencerBaseTest {
             traceContext = "",
             Some(networkMessageBody),
             selfNode,
-            None,
+            sentAt = None,
           )
         )
       }
@@ -1087,6 +1108,8 @@ class P2PNetworkOutModuleTest extends AnyWordSpec with BftSequencerBaseTest {
           val removedEndpoint = otherInitialEndpointsTupled._1
 
           authenticate(p2pNetworkManager, removedEndpoint)
+          // Process authentication while the sender is live, before removal tears it down.
+          context.extractSelfMessages().foreach(module.receive)
 
           module.receive(
             P2PNetworkOut.Admin.RemoveEndpoint(
@@ -1160,12 +1183,12 @@ class P2PNetworkOutModuleTest extends AnyWordSpec with BftSequencerBaseTest {
           p2pConnectionState.getBftNodeId(removedEndpoint.id) shouldBe None
           p2pConnectionState.isDefined(removedEndpoint.id) shouldBe false
           p2pConnectionState.getNetworkRef(removedBftNodeId) shouldBe None
-          p2pConnectionState.isConnected(Right(removedBftNodeId)) shouldBe false
+          p2pConnectionState.hasSender(Right(removedBftNodeId)) shouldBe false
           p2pConnectionState.connections.flatMap(_._2) should not contain removedBftNodeId
 
           // Other peers are unaffected
           p2pConnectionState.getBftNodeId(keptEndpoint.id) shouldBe Some(keptBftNodeId)
-          p2pConnectionState.isConnected(Right(keptBftNodeId)) shouldBe true
+          p2pConnectionState.hasSender(Right(keptBftNodeId)) shouldBe true
         }
       }
 
@@ -1300,6 +1323,116 @@ class P2PNetworkOutModuleTest extends AnyWordSpec with BftSequencerBaseTest {
 
     "it is queried about endpoints status" should {
 
+      "keep a surviving setup connected when another setup for the same endpoint is disconnected" in {
+        val endpoint = otherInitialEndpointsTupled._1
+        val (context, _, module, p2pNetworkManager) = setupWithIgnoringDefaultDeps()
+        implicit val ctx: ProgrammableUnitTestContext[P2PNetworkOut.Message] = context
+
+        val survivingSetupId = connect(p2pNetworkManager, endpoint)
+        val failedSetupId = connect(p2pNetworkManager, endpoint)
+        context.extractSelfMessages().foreach(module.receive)
+
+        module.receive(
+          P2PNetworkOut.Network.Disconnected(failedSetupId, endpoint.id)
+        )
+
+        var status: Option[PeerNetworkStatus] = None
+        module.receive(
+          P2PNetworkOut.Admin.GetStatus(s => status = Some(s), Some(Seq(endpoint.id)))
+        )
+        status.value.endpointStatuses should contain(
+          PeerConnectionStatus.PeerEndpointStatus(
+            endpoint.id,
+            isOutgoingConnection = true,
+            PeerEndpointHealth(PeerEndpointHealthStatus.Unauthenticated, description = None),
+          )
+        )
+
+        module.receive(
+          P2PNetworkOut.Network.Disconnected(survivingSetupId, endpoint.id)
+        )
+        status = None
+        module.receive(
+          P2PNetworkOut.Admin.GetStatus(s => status = Some(s), Some(Seq(endpoint.id)))
+        )
+        status.value.endpointStatuses should contain(
+          PeerConnectionStatus.PeerEndpointStatus(
+            endpoint.id,
+            isOutgoingConnection = true,
+            PeerEndpointHealth(PeerEndpointHealthStatus.Disconnected, description = None),
+          )
+        )
+      }
+
+      "refresh authenticated connectivity in the mempool when a disconnected setup was not tracked for its endpoint" in {
+        val endpoint = otherInitialEndpointsTupled._1
+        val bftNodeId = endpointToTestBftNodeId(endpoint)
+        val mempoolSpy = spy(fakeIgnoringModule[Mempool.Message])
+        val p2pConnectionState = new P2PGrpcConnectionState(selfNode, loggerFactory)
+        val (context, _, module, _) =
+          setupWithIgnoringDefaultDeps(
+            mempool = mempoolSpy,
+            p2pConnectionState = p2pConnectionState,
+          )
+        implicit val ctx: ProgrammableUnitTestContext[P2PNetworkOut.Message] = context
+
+        val incomingWinnerSetupId = P2PConnectionSetupId()
+        val outgoingDuplicateSetupId = P2PConnectionSetupId()
+        val incomingWinner = mock[PeerSender]
+        when(incomingWinner.isOutgoingConnection).thenReturn(false)
+        p2pConnectionState
+          .associateP2PEndpointIdToBftNodeId(endpoint.id, bftNodeId) shouldBe Right(())
+        p2pConnectionState.addSenderIfMissing(bftNodeId, incomingWinner) shouldBe true
+
+        module.receive(
+          P2PNetworkOut.Network.Connected(incomingWinnerSetupId, maybeP2pEndpointId = None)
+        )
+        module.receive(
+          P2PNetworkOut.Network.Connected(outgoingDuplicateSetupId, Some(endpoint.id))
+        )
+        module.receive(P2PNetworkOut.Network.Authenticated(bftNodeId, Some(endpoint)))
+        verify(mempoolSpy).asyncSend(Mempool.P2PConnectivityUpdate(aMembership, 2))
+
+        p2pConnectionState.shutdownConnectionAndReturnPeerSender(
+          Right(bftNodeId),
+          clearNetworkRefAssociations = true,
+          closeNetworkRef = true,
+        )
+
+        // The winner's endpoint-less setup ID was never tracked against this endpoint.
+        module.receive(
+          P2PNetworkOut.Network.Disconnected(incomingWinnerSetupId, endpoint.id)
+        )
+
+        verify(mempoolSpy).asyncSend(Mempool.P2PConnectivityUpdate(aMembership, 1))
+      }
+
+      "not report a retained endpoint association as authenticated without a live sender" in {
+        val endpoint = otherInitialEndpointsTupled._1
+        val bftNodeId = endpointToTestBftNodeId(endpoint)
+        val (context, state, module, p2pNetworkManager) = setupWithIgnoringDefaultDeps()
+        implicit val ctx: ProgrammableUnitTestContext[P2PNetworkOut.Message] = context
+
+        connect(p2pNetworkManager, endpoint)
+        p2pNetworkManager.connectionState
+          .associateP2PEndpointIdToBftNodeId(endpoint.id, bftNodeId) shouldBe Right(())
+        context.extractSelfMessages().foreach(module.receive)
+        module.receive(P2PNetworkOut.Network.Authenticated(bftNodeId, Some(endpoint)))
+
+        var status: Option[PeerNetworkStatus] = None
+        module.receive(
+          P2PNetworkOut.Admin.GetStatus(s => status = Some(s), Some(Seq(endpoint.id)))
+        )
+        status.value.endpointStatuses should contain(
+          PeerConnectionStatus.PeerEndpointStatus(
+            endpoint.id,
+            isOutgoingConnection = true,
+            PeerEndpointHealth(PeerEndpointHealthStatus.Unauthenticated, description = None),
+          )
+        )
+        state.maxNodesContemporarilyAuthenticated shouldBe 1
+      }
+
       "report the winning transport's direction in status and metrics for a configured endpoint" in {
         Table("outgoing sender", false, true).forEvery { isOutgoingConnection =>
           val metricsFactory = new InMemoryMetricsFactory
@@ -1336,7 +1469,7 @@ class P2PNetworkOutModuleTest extends AnyWordSpec with BftSequencerBaseTest {
                   isOutgoingConnection,
                   PeerEndpointHealth(
                     PeerEndpointHealthStatus.Authenticated(sequencerId),
-                    None,
+                    description = None,
                   ),
                 )
               )
@@ -1412,18 +1545,18 @@ class P2PNetworkOutModuleTest extends AnyWordSpec with BftSequencerBaseTest {
                   PeerEndpointHealthStatus.Authenticated(
                     endpointToTestSequencerId(otherInitialEndpointsTupled._1)
                   ),
-                  None,
+                  description = None,
                 ),
               ),
               PeerConnectionStatus.PeerEndpointStatus(
                 otherInitialEndpointsTupled._2.id,
                 isOutgoingConnection = true,
-                PeerEndpointHealth(PeerEndpointHealthStatus.Unauthenticated, None),
+                PeerEndpointHealth(PeerEndpointHealthStatus.Unauthenticated, description = None),
               ),
               PeerConnectionStatus.PeerEndpointStatus(
                 anotherEndpoint.id,
                 isOutgoingConnection = false,
-                PeerEndpointHealth(PeerEndpointHealthStatus.UnknownEndpoint, None),
+                PeerEndpointHealth(PeerEndpointHealthStatus.UnknownEndpoint, description = None),
               ),
             )
           ),
@@ -1436,23 +1569,23 @@ class P2PNetworkOutModuleTest extends AnyWordSpec with BftSequencerBaseTest {
                   PeerEndpointHealthStatus.Authenticated(
                     endpointToTestSequencerId(otherInitialEndpointsTupled._1)
                   ),
-                  None,
+                  description = None,
                 ),
               ),
               PeerConnectionStatus.PeerEndpointStatus(
                 otherInitialEndpointsTupled._2.id,
                 isOutgoingConnection = true,
-                PeerEndpointHealth(PeerEndpointHealthStatus.Unauthenticated, None),
+                PeerEndpointHealth(PeerEndpointHealthStatus.Unauthenticated, description = None),
               ),
               PeerConnectionStatus.PeerEndpointStatus(
                 otherInitialEndpointsTupled._3.id,
                 isOutgoingConnection = true,
-                PeerEndpointHealth(PeerEndpointHealthStatus.Disconnected, None),
+                PeerEndpointHealth(PeerEndpointHealthStatus.Disconnected, description = None),
               ),
               PeerConnectionStatus.PeerEndpointStatus(
                 yetAnotherEndpoint.id,
                 isOutgoingConnection = true,
-                PeerEndpointHealth(PeerEndpointHealthStatus.Disconnected, None),
+                PeerEndpointHealth(PeerEndpointHealthStatus.Disconnected, description = None),
               ),
             )
           ),
@@ -1478,14 +1611,14 @@ class P2PNetworkOutModuleTest extends AnyWordSpec with BftSequencerBaseTest {
               PeerConnectionStatus.PeerEndpointStatus(
                 otherInitialEndpointsTupled._2.id,
                 isOutgoingConnection = true,
-                PeerEndpointHealth(PeerEndpointHealthStatus.Disconnected, None),
+                PeerEndpointHealth(PeerEndpointHealthStatus.Disconnected, description = None),
               )
             )
           )
         )
 
         verify(mempoolSpy, never).asyncSend(Mempool.P2PConnectivityUpdate(aMembership, 1))
-        verify(mempoolSpy, times(3)).asyncSend(Mempool.P2PConnectivityUpdate(aMembership, 2))
+        verify(mempoolSpy, times(4)).asyncSend(Mempool.P2PConnectivityUpdate(aMembership, 2))
       }
     }
 
@@ -1501,15 +1634,13 @@ class P2PNetworkOutModuleTest extends AnyWordSpec with BftSequencerBaseTest {
             implicit val ctx: ProgrammableUnitTestContext[P2PNetworkOut.Message] = context
 
             val p2pEndpoint = otherInitialEndpointsTupled._1
-            val bftNodeId = endpointToTestBftNodeId(p2pEndpoint)
 
             // The peer connects to this node first and wins connection deduplication, so the
             //  surviving connection is incoming and has an associated peer sender.
             connect(p2pNetworkManager, p2pEndpoint)
             authenticate(p2pNetworkManager, p2pEndpoint)
             context.extractSelfMessages().foreach(module.receive)
-            val peerSender = mock[PeerSender]
-            p2pConnectionState.addSenderIfMissing(bftNodeId, peerSender) shouldBe true
+            val peerSender = p2pNetworkManager.senders(p2pEndpoint.id)
             p2pConnectionState.isDefined(p2pEndpoint.id) shouldBe true
 
             // The peer's operator removes this node's endpoint, so the peer closes the incoming
@@ -1531,6 +1662,156 @@ class P2PNetworkOutModuleTest extends AnyWordSpec with BftSequencerBaseTest {
       }
 
       "not reconnect to it" when {
+
+        "it resolves to this node until it is removed and re-added" in {
+          val connectionState = new P2PGrpcConnectionState(selfNode, loggerFactory)
+          val (context, _, module, manager) =
+            setupWithIgnoringDefaultDeps(p2pConnectionState = connectionState)
+          implicit val ctx: ProgrammableUnitTestContext[P2PNetworkOut.Message] = context
+          val endpoint = otherInitialEndpointsTupled._1
+          // Make the fake manager remove the ref as the real transport teardown would.
+          manager.onShutdownOutgoingConnection = id =>
+            connectionState
+              .shutdownConnectionAndReturnPeerSender(
+                Left(id),
+                clearNetworkRefAssociations = true,
+                closeNetworkRef = true,
+              )
+              .discard
+
+          val generation = module.getEndpointConfigurationGeneration(endpoint.id)
+          generation should not be empty
+          module.onSelfConnection(endpoint.id, generation)
+          // Process the self-connection event and the disconnect emitted by teardown.
+          context.extractSelfMessages().foreach(module.receive)
+          context.extractSelfMessages().foreach(module.receive)
+          connectionState.isDefined(endpoint.id) shouldBe false
+
+          // Neither a duplicate disconnect nor a duplicate add may restart the paused endpoint.
+          module.receive(P2PNetworkOut.Network.Disconnected(P2PConnectionSetupId(), endpoint.id))
+          module.receive(P2PNetworkOut.Admin.AddEndpoint(endpoint, _ => ()))
+          context.runPipedMessagesAndReceiveOnModule(module)
+          connectionState.isDefined(endpoint.id) shouldBe false
+          module.getEndpointConfigurationGeneration(endpoint.id) shouldBe generation
+
+          // Removal and re-addition create a fresh generation and allow a new connection.
+          module.receive(P2PNetworkOut.Admin.RemoveEndpoint(endpoint.id, _ => ()))
+          context.runPipedMessagesAndReceiveOnModule(module)
+          module.receive(P2PNetworkOut.Admin.AddEndpoint(endpoint, _ => ()))
+          context.runPipedMessagesAndReceiveOnModule(module)
+          connectionState.isDefined(endpoint.id) shouldBe true
+          module.getEndpointConfigurationGeneration(endpoint.id) should not be generation
+
+          // A delayed result from the old configuration must not tear down the new one.
+          val shutdowns = manager.shutdownOutgoingConnectionRequests.size
+          module.onSelfConnection(endpoint.id, generation)
+          context.extractSelfMessages().foreach(module.receive)
+          manager.shutdownOutgoingConnectionRequests.size shouldBe shutdowns
+          connectionState.isDefined(endpoint.id) shouldBe true
+        }
+
+        "a stale incoming self-connection result arrives after removal and re-addition" in {
+          val resultQueuedBeforeRemoval =
+            "result queued before removal, delivered after re-addition"
+          val resultProducedAfterReadd = "result produced and delivered after re-addition"
+          Table("scenario", resultQueuedBeforeRemoval, resultProducedAfterReadd)
+            .forEvery { scenario =>
+              val connectionState = new P2PGrpcConnectionState(selfNode, loggerFactory)
+              val (context, _, module, manager) =
+                setupWithIgnoringDefaultDeps(p2pConnectionState = connectionState)
+              implicit val ctx: ProgrammableUnitTestContext[P2PNetworkOut.Message] = context
+              val endpoint = otherInitialEndpointsTupled._1
+              val connectionManager = new P2PGrpcConnectionManager(
+                selfNode,
+                P2PConnectionManagementConfig(),
+                connectionState,
+                mock[P2PEndpointsStore[PekkoEnv]],
+                authenticationInitialState = None,
+                serverToClientAuthenticationEndpoint = None,
+                module,
+                mock[ModuleRef[BftOrderingMessage]],
+                SequencerMetrics.noop(getClass.getSimpleName).bftOrdering,
+                mock[com.digitalasset.canton.time.Clock],
+                P2PTransportMetricsConfig(enabled = false),
+                mock[ExecutorService],
+                timeouts,
+                loggerFactory,
+              )(directExecutionContext, metricsContext)
+              val observer = mock[CallStreamObserver[BftOrderingMessage]]
+
+              // Create a real receiver while the original endpoint generation is current.
+              val receiver = Context
+                .current()
+                .withValue(
+                  P2PAddAuthTokenHeaderGrpcServerInterceptor.peerEndpointContextKey,
+                  Some(endpoint),
+                )
+                .call(() =>
+                  connectionManager
+                    .createServerSidePeerReceiver(mock[ModuleRef[BftOrderingMessage]], observer)
+                )
+                .value match {
+                case UnlessShutdown.Outcome(peerReceiver) => peerReceiver
+                case UnlessShutdown.AbortedDueToShutdown => fail("Receiver setup aborted")
+              }
+              // Process the Connected notification emitted when the incoming receiver was created.
+              context.extractSelfMessages().foreach(module.receive)
+
+              val generation = module.getEndpointConfigurationGeneration(endpoint.id)
+              def authenticateSelf(): Unit =
+                loggerFactory.assertLogsSeq(SuppressionRule.Level(Level.WARN))(
+                  receiver.onNext(BftOrderingMessage("", None, selfNode, sentAt = None)),
+                  _.exists(
+                    _.warningMessage.contains("the endpoint resolves to this node")
+                  ) shouldBe true,
+                )
+
+              // In the result-queued-before-removal scenario, self-identification queues messages
+              //  before removal, but the test holds them until after re-addition. This bypasses
+              //  mailbox ordering to exercise the generation guard; it does not demonstrate that
+              //  this exact ordering occurs in production.
+              val delayedMessages =
+                if (scenario == resultQueuedBeforeRemoval) {
+                  authenticateSelf()
+                  context.extractSelfMessages()
+                } else Seq.empty
+
+              // Mirror transport teardown so removal clears the original ref before re-addition.
+              manager.onShutdownOutgoingConnection = id =>
+                connectionState
+                  .shutdownConnectionAndReturnPeerSender(
+                    Left(id),
+                    clearNetworkRefAssociations = true,
+                    closeNetworkRef = true,
+                  )
+                  .discard
+
+              // Replace the endpoint configuration while the old receiver or its event is pending.
+              module.receive(P2PNetworkOut.Admin.RemoveEndpoint(endpoint.id, _ => ()))
+              // Complete the piped store removal and deliver EndpointRemoved to clear the old generation.
+              context.runPipedMessagesAndReceiveOnModule(module)
+              module.receive(P2PNetworkOut.Admin.AddEndpoint(endpoint, _ => ()))
+              // Complete the piped store add and deliver EndpointAdded to create the new generation.
+              context.runPipedMessagesAndReceiveOnModule(module)
+              module.getEndpointConfigurationGeneration(endpoint.id) should not be generation
+
+              // Record teardown requests after removal: any later request would target
+              //  the replacement.
+              val shutdowns = manager.shutdownOutgoingConnectionRequests.size
+
+              // In the result-produced-after-re-addition scenario, the receiver created before
+              //  removal identifies itself now and queues a result with the old generation.
+              if (scenario == resultProducedAfterReadd)
+                authenticateSelf()
+              // Deliver the old receiver's messages after the replacement is configured in both scenarios.
+              (delayedMessages ++ context.extractSelfMessages()).foreach(module.receive)
+
+              verify(observer).onError(any[Throwable])
+              manager.shutdownOutgoingConnectionRequests.size shouldBe shutdowns
+              connectionState.isDefined(endpoint.id) shouldBe true
+            }
+        }
+
         "it is not configured anymore, as it happens when its operator removed it" in {
           val p2pConnectionState = new P2PGrpcConnectionState(selfNode, loggerFactory)
           val p2pEndpointsStore = new InMemoryUnitTestP2PEndpointsStore(otherInitialEndpoints.toSet)
@@ -1583,7 +1864,9 @@ class P2PNetworkOutModuleTest extends AnyWordSpec with BftSequencerBaseTest {
             //  must not make this node start connecting to it
             p2pConnectionState.isDefined(anotherEndpoint.id) shouldBe false
 
-            module.receive(P2PNetworkOut.Network.Disconnected(anotherEndpoint.id))
+            module.receive(
+              P2PNetworkOut.Network.Disconnected(P2PConnectionSetupId(), anotherEndpoint.id)
+            )
             context.runPipedMessages() shouldBe empty
 
             p2pConnectionState.isDefined(anotherEndpoint.id) shouldBe false
@@ -1627,7 +1910,7 @@ class P2PNetworkOutModuleTest extends AnyWordSpec with BftSequencerBaseTest {
                 PeerConnectionStatus.PeerEndpointStatus(
                   p2pEndpoint.id,
                   isOutgoingConnection = true,
-                  PeerEndpointHealth(PeerEndpointHealthStatus.Unauthenticated, None),
+                  PeerEndpointHealth(PeerEndpointHealthStatus.Unauthenticated, description = None),
                 )
               )
             )
@@ -1742,6 +2025,7 @@ class P2PNetworkOutModuleTest extends AnyWordSpec with BftSequencerBaseTest {
         output,
         pruning,
         state,
+        p2pConnectionState,
         p2pEndpointsStore,
         isGenesis,
         metrics,
@@ -1762,6 +2046,7 @@ class P2PNetworkOutModuleTest extends AnyWordSpec with BftSequencerBaseTest {
       output: ModuleRef[Output.Message[ProgrammableUnitTestEnv]],
       pruning: ModuleRef[Pruning.Message],
       state: P2PNetworkOutModule.State,
+      p2pConnectionState: P2PGrpcConnectionState,
       p2pEndpointsStore: P2PEndpointsStore[ProgrammableUnitTestEnv],
       isGenesis: Boolean,
       metrics: BftOrderingMetrics,
@@ -1771,7 +2056,7 @@ class P2PNetworkOutModuleTest extends AnyWordSpec with BftSequencerBaseTest {
   ) = {
     val dependencies = P2PNetworkOutModuleDependencies(
       (p2pConnectionEventListener, _) =>
-        new FakeP2PNetworkManager(p2pConnectionEventListener, sendAction),
+        new FakeP2PNetworkManager(p2pConnectionEventListener, p2pConnectionState, sendAction),
       p2pNetworkIn,
       mempool,
       availability,
@@ -1799,27 +2084,36 @@ class P2PNetworkOutModuleTest extends AnyWordSpec with BftSequencerBaseTest {
   private def connect(
       fakeClientP2PNetworkManager: FakeP2PNetworkManager,
       endpoint: P2PEndpoint,
-  ): Unit =
+  ): P2PConnectionSetupId = {
+    val setupId = P2PConnectionSetupId()
+    fakeClientP2PNetworkManager.setupIds.put(endpoint.id, setupId).discard
     fakeClientP2PNetworkManager
       .nodeActions(endpoint.id)
-      .onConnect(Some(endpoint.id))
+      .onConnect(setupId, Some(endpoint.id))
+    setupId
+  }
 
   private def disconnect(
       fakeClientP2PNetworkManager: FakeP2PNetworkManager,
       endpoint: P2PEndpoint,
-  ): Unit =
-    fakeClientP2PNetworkManager
-      .nodeActions(endpoint.id)
-      .onDisconnect(
-        endpoint.id
-      )
+  ): Unit = fakeClientP2PNetworkManager.disconnect(endpoint.id)
 
   private def authenticate(
       fakeClientP2PNetworkManager: FakeP2PNetworkManager,
       endpoint: P2PEndpoint,
       customNode: Option[BftNodeId] = None,
   ): Unit = {
+    if (!fakeClientP2PNetworkManager.setupIds.contains(endpoint.id))
+      connect(fakeClientP2PNetworkManager, endpoint)
     val bftNodeId = customNode.getOrElse(endpointToTestBftNodeId(endpoint))
+    val connectionState = fakeClientP2PNetworkManager.connectionState
+    connectionState.associateP2PEndpointIdToBftNodeId(endpoint.id, bftNodeId) shouldBe Right(())
+    if (!connectionState.hasSender(Right(bftNodeId))) {
+      val sender = mock[PeerSender]
+      when(sender.isOutgoingConnection).thenReturn(true)
+      connectionState.addSenderIfMissing(bftNodeId, sender) shouldBe true
+      fakeClientP2PNetworkManager.senders.put(endpoint.id, sender).discard
+    }
     fakeClientP2PNetworkManager
       .nodeActions(endpoint.id)
       .onNodeId(bftNodeId, Some(endpoint))
@@ -1827,6 +2121,7 @@ class P2PNetworkOutModuleTest extends AnyWordSpec with BftSequencerBaseTest {
 
   private class FakeP2PNetworkManager(
       p2pConnectionEventListener: P2PConnectionEventListener,
+      val connectionState: P2PGrpcConnectionState,
       asyncP2PSendAction: (P2PEndpoint, BftOrderingMessage) => Unit,
   ) extends P2PNetworkManager[ProgrammableUnitTestEnv, BftOrderingMessage]
       with NamedLogging {
@@ -1836,6 +2131,8 @@ class P2PNetworkOutModuleTest extends AnyWordSpec with BftSequencerBaseTest {
 
     val nodeActions: mutable.Map[P2PEndpoint.Id, P2PConnectionEventListener] =
       mutable.Map.empty
+    val setupIds: mutable.Map[P2PEndpoint.Id, P2PConnectionSetupId] = mutable.Map.empty
+    val senders: mutable.Map[P2PEndpoint.Id, PeerSender] = mutable.Map.empty
     override def createNetworkRef[ActorContextT](
         context: ProgrammableUnitTestContext[ActorContextT],
         p2pAddress: P2PAddress,
@@ -1871,7 +2168,20 @@ class P2PNetworkOutModuleTest extends AnyWordSpec with BftSequencerBaseTest {
         p2pEndpointId: P2PEndpoint.Id
     )(implicit traceContext: TraceContext): Unit = {
       shutdownOutgoingConnectionRequests.append(p2pEndpointId)
+      disconnect(p2pEndpointId)
       onShutdownOutgoingConnection(p2pEndpointId)
+    }
+
+    def disconnect(p2pEndpointId: P2PEndpoint.Id)(implicit
+        traceContext: TraceContext
+    ): Unit = {
+      senders.remove(p2pEndpointId).foreach { sender =>
+        connectionState.unassociateSenderAndReturnEndpointIds(sender).discard
+      }
+      nodeActions(p2pEndpointId).onDisconnect(
+        setupIds.getOrElse(p2pEndpointId, P2PConnectionSetupId()),
+        p2pEndpointId,
+      )
     }
   }
 }

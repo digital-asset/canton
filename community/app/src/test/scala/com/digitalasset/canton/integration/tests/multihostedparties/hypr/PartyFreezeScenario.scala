@@ -85,7 +85,7 @@ import scala.jdk.CollectionConverters.*
   * no hosts on the synchronizer, so no request with the party as a stakeholder can be committed and
   * its contracts do not change.
   *
-  * The remote ACS read runs only on the dev protocol version so far. [[readRemoteAcs]] does it;
+  * The remote ACS read runs only on the protocol versions >= 38. [[readRemoteAcs]] does it;
   * [[readAcs]] stands in for it with the repair service, which needs database persistence.
   * [[importPartyAcs]] imports with the party ACS import, after which the target moves on its own;
   * [[importAcs]] imports with the repair service, for cases that move the target themselves.
@@ -544,7 +544,7 @@ final class PartyFreezeScenario private (
 
   /** The remote ACS read: `target` looks up the time as of which its freeze applies, and reads the
     * party's ACS from the source as of that time. Needs ACS replication and sequencer channels, and
-    * runs only on the dev protocol version so far.
+    * protocol version 38 or later.
     *
     * @param frozenAt
     *   t_F, the effective time of the target's freeze.

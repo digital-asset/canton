@@ -31,7 +31,7 @@ object AcsReplicationTargetParticipantMessage
 
   override val versioningTable: VersioningTable = VersioningTable(
     ProtoVersion(-1) -> UnsupportedProtoCodec(),
-    ProtoVersion(30) -> VersionedProtoCodec(ProtocolVersion.sequencerChannel)(
+    ProtoVersion(30) -> VersionedProtoCodec(ProtocolVersion.v38)(
       v30.AcsReplicationTargetParticipantMessage
     )(
       supportedProtoVersion(_)(fromProtoV30),
@@ -68,6 +68,10 @@ object AcsReplicationTargetParticipantMessage
             maxContractOrdinalInclusive,
           )
           .map[Instruction](SendAcsUpTo.apply)
+      case v30.AcsReplicationTargetParticipantMessage.Instruction.Cancel(
+            v30.AcsReplicationTargetParticipantMessage.Cancel(reasonP)
+          ) =>
+        Right(Cancel(reasonP.take(Cancel.MaxReasonLength)))
     }
   } yield AcsReplicationTargetParticipantMessage(instruction)(rpv)
 
@@ -90,6 +94,18 @@ object AcsReplicationTargetParticipantMessage
         v30.AcsReplicationTargetParticipantMessage
           .SendAcsUpTo(maxContractOrdinalInclusive.value)
       )
+  }
+
+  /** The target participant no longer needs the ACS. Not a failure. */
+  final case class Cancel(reason: String) extends Instruction {
+    override def toProtoV30: v30.AcsReplicationTargetParticipantMessage.Instruction =
+      v30.AcsReplicationTargetParticipantMessage.Instruction.Cancel(
+        v30.AcsReplicationTargetParticipantMessage.Cancel(reason)
+      )
+  }
+
+  object Cancel {
+    val MaxReasonLength: Int = 1000
   }
 
   def apply(

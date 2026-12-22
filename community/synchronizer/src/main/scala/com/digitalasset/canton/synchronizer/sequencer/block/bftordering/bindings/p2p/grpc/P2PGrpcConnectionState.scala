@@ -92,7 +92,7 @@ class P2PGrpcConnectionState(
       .getOrElse(p2pEndpointIdToNetworkRef.contains(p2pEndpointId))
   }
 
-  override def isConnected(p2pAddressId: P2PAddress.Id)(implicit
+  override def hasSender(p2pAddressId: P2PAddress.Id)(implicit
       traceContext: TraceContext
   ): Boolean = {
     val state = stateRef.get()

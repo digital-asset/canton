@@ -65,6 +65,10 @@ object ConsensusSegment {
     */
   sealed trait Internal extends Message
   object Internal {
+    final case class PreparesStoredSendCommit(
+        commit: SignedMessage[ConsensusMessage.Commit]
+    ) extends Internal
+
     final case class OrderedBlockStored(
         commitCertificate: CommitCertificate
     ) extends Message {

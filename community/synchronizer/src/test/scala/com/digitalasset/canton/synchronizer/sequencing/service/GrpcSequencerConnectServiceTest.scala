@@ -14,7 +14,7 @@ import com.digitalasset.canton.time.SimClock
 import com.digitalasset.canton.topology.*
 import com.digitalasset.canton.topology.client.{SynchronizerTopologyClient, TopologySnapshot}
 import com.digitalasset.canton.topology.transaction.*
-import com.digitalasset.canton.version.ProtocolVersion
+import com.digitalasset.canton.version.{ProtocolVersion, ReleaseVersion}
 import com.digitalasset.canton.{BaseTest, HasExecutionContext, ProtocolVersionChecksAnyWordSpec}
 import com.digitalasset.nonempty.NonEmpty
 import io.grpc.Status.Code
@@ -31,7 +31,10 @@ class GrpcSequencerConnectServiceTest
 
   lazy private val sequencerLimits = SequencerLimits()
 
-  private class Env(initialTimeBound: Option[CantonTimestamp] = None) {
+  private class Env(
+      initialTimeBound: Option[CantonTimestamp] = None,
+      minimumClientBinaryVersion: Map[ProtocolVersion, ReleaseVersion] = Map.empty,
+  ) {
     val synchronizerId = DefaultTestIdentities.synchronizerId
     val psid: PhysicalSynchronizerId = synchronizerId.toPhysical
     val sequencerId = DefaultTestIdentities.sequencerId
@@ -68,6 +71,7 @@ class GrpcSequencerConnectServiceTest
       sequencerLimits,
       sanitizePublicErrorMessages = false,
       disableReleaseVersionHandshakeCheck = false,
+      minimumClientBinaryVersion,
       SequencerTestMetrics(this.getClass.getSimpleName),
       loggerFactory,
     )(parallelExecutionContext)
@@ -325,5 +329,6 @@ class GrpcSequencerConnectServiceTest
       val response = env.service.handshake(request).futureValue
       response.serverProtocolVersion shouldBe protocolVersion
     }
+
   }
 }

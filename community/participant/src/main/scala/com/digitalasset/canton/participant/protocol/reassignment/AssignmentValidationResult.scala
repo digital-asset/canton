@@ -27,7 +27,7 @@ import com.digitalasset.canton.participant.protocol.conflictdetection.{Activenes
 import com.digitalasset.canton.participant.protocol.validation.AuthenticationError
 import com.digitalasset.canton.participant.store.PersistedContractInstance
 import com.digitalasset.canton.protocol.{ReassignmentId, RootHash, UpdateId}
-import com.digitalasset.canton.topology.{PhysicalSynchronizerId, SynchronizerId}
+import com.digitalasset.canton.topology.{OpaquePhysicalSynchronizerId, SynchronizerId}
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.ErrorUtil
 import com.digitalasset.canton.util.ReassignmentTag.{Source, Target}
@@ -40,7 +40,7 @@ final case class AssignmentValidationResult private[reassignment] (
     contracts: ContractsReassignmentBatch,
     submitterMetadata: ReassignmentSubmitterMetadata,
     reassignmentId: ReassignmentId,
-    sourcePsid: Source[PhysicalSynchronizerId],
+    sourcePsid: Source[OpaquePhysicalSynchronizerId],
     hostedConfirmingParties: Set[LfPartyId],
     isReassigningParticipant: Boolean,
     commonValidationResult: CommonValidationResult,

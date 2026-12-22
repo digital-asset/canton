@@ -40,7 +40,7 @@ service SequencerChannelService {
 // SequencerChannelSessionKeyAck response message to the destination sequencer channel client.
 //
 message ConnectToSequencerChannelRequest {
-  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.AlphaProtoVersion";
+  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.StableProtoVersion";
 
   // Required
   oneof request {
@@ -62,7 +62,7 @@ message ConnectToSequencerChannelRequest {
 }
 
 message ConnectToSequencerChannelResponse {
-  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.AlphaProtoVersion";
+  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.StableProtoVersion";
 
   // Required
   oneof response {
@@ -84,16 +84,16 @@ message ConnectToSequencerChannelResponse {
 }
 
 message PingRequest {
-  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.AlphaProtoVersion";
+  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.StableProtoVersion";
 }
 
 message PingResponse {
-  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.AlphaProtoVersion";
+  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.StableProtoVersion";
 }
 
 // Metadata for a sequencer channel to be established between two members.
 message SequencerChannelMetadata {
-  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.AlphaProtoVersion";
+  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.StableProtoVersion";
   // Channel identifier
   // Required
   string channel_id = 1;
@@ -109,7 +109,12 @@ message SequencerChannelMetadata {
 
 // Notification that a sequencer channel has been connected to the members specified in the SequencerChannelMetadata.
 message SequencerChannelConnectedToAllEndpoints {
-  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.AlphaProtoVersion";
+  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.StableProtoVersion";
+
+  // Largest serialized ConnectToSequencerChannelRequest, in bytes, that the sequencer accepts on this channel.
+  // Members use it to check their messages before sending.
+  // Required
+  uint32 max_request_size = 1;
 }
 
 // Session key that secures the communication between two members, encrypted to the receiver and signed by the
@@ -117,7 +122,7 @@ message SequencerChannelConnectedToAllEndpoints {
 // The sequencer channel service relays this message field by field and drops fields it does not know, so a new
 // field also requires upgrading the sequencers.
 message SequencerChannelSessionKey {
-  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.AlphaProtoVersion";
+  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.StableProtoVersion";
 
   // SequencerChannelSessionKeyContent, encrypted to one of the receiver's current encryption keys.
   // Required
@@ -133,7 +138,7 @@ message SequencerChannelSessionKey {
 
 // Plaintext of SequencerChannelSessionKey.encrypted_session_key.
 message SequencerChannelSessionKeyContent {
-  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.AlphaProtoVersion";
+  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.StableProtoVersion";
 
   // Required
   com.digitalasset.canton.crypto.v30.SymmetricKey session_key = 1;
@@ -146,5 +151,5 @@ message SequencerChannelSessionKeyContent {
 
 // Acknowledgement that the session key has been received
 message SequencerChannelSessionKeyAck {
-  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.AlphaProtoVersion";
+  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.StableProtoVersion";
 }

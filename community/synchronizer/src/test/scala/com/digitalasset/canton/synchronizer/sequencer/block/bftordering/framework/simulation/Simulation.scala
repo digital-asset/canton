@@ -34,6 +34,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.{
   Module,
   ModuleName,
+  P2PConnectionSetupId,
 }
 import com.digitalasset.canton.time.SimClock
 import com.digitalasset.canton.tracing.TraceContext
@@ -401,7 +402,10 @@ class Simulation[OnboardingDataT, SystemNetworkMessageT, SystemInputMessageT, Cl
             ) =>
           implicit val tc: TraceContext = traceContext
           logger.debug(s"Establish connection '$from' -> '$to' via endpoint $maybeP2PEndpoint")
-          p2pConnectionEventListener.onConnect(maybeP2PEndpoint.map(_.id))
+          p2pConnectionEventListener.onConnect(
+            P2PConnectionSetupId(),
+            maybeP2PEndpoint.map(_.id),
+          )
           p2pConnectionEventListener.onNodeId(to, maybeP2PEndpoint)
           val machine = tryGetMachine(from)
           runNodeCollector(from, EventOriginator.FromNetwork, machine.nodeCollector)

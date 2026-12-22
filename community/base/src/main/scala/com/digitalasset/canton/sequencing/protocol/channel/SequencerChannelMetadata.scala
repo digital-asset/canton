@@ -43,7 +43,7 @@ object SequencerChannelMetadata extends VersioningCompanion[SequencerChannelMeta
 
   val versioningTable: VersioningTable = VersioningTable(
     ProtoVersion(-1) -> UnsupportedProtoCodec(),
-    ProtoVersion(30) -> VersionedProtoCodec(ProtocolVersion.sequencerChannel)(
+    ProtoVersion(30) -> VersionedProtoCodec(ProtocolVersion.v38)(
       v30.SequencerChannelMetadata
     )(
       supportedProtoVersionPVV(_)(fromProtoV30),

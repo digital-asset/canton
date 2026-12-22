@@ -10,7 +10,7 @@ import com.digitalasset.canton.ProtoDeserializationError.InvariantViolation
 import com.digitalasset.canton.protocol.{ReassignmentId, Stakeholders, v30, v31}
 import com.digitalasset.canton.serialization.ProtoConverter
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
-import com.digitalasset.canton.topology.{ParticipantId, PhysicalSynchronizerId}
+import com.digitalasset.canton.topology.{OpaquePhysicalSynchronizerId, ParticipantId}
 import com.digitalasset.canton.util.ReassignmentTag.{Source, Target}
 import com.digitalasset.canton.validation.ProtoUnvalidated.syntax.*
 import com.digitalasset.canton.validation.{
@@ -28,8 +28,8 @@ final case class UnassignmentData(
     submitterMetadata: ReassignmentSubmitterMetadata,
     contractsBatch: ContractsReassignmentBatch,
     reassigningParticipants: Set[ParticipantId],
-    sourcePsid: Source[PhysicalSynchronizerId],
-    targetPsid: Target[PhysicalSynchronizerId],
+    sourcePsid: Source[OpaquePhysicalSynchronizerId],
+    targetPsid: Target[OpaquePhysicalSynchronizerId],
     targetTimestamp: Target[CantonTimestamp],
     // Data unknown by the submitter
     unassignmentTs: CantonTimestamp,
@@ -53,8 +53,8 @@ final case class UnassignmentData(
       submitterMetadata: ReassignmentSubmitterMetadata = this.submitterMetadata,
       contractsBatch: ContractsReassignmentBatch = this.contractsBatch,
       reassigningParticipants: Set[ParticipantId] = this.reassigningParticipants,
-      sourcePsid: Source[PhysicalSynchronizerId] = this.sourcePsid,
-      targetPsid: Target[PhysicalSynchronizerId] = this.targetPsid,
+      sourcePsid: Source[OpaquePhysicalSynchronizerId] = this.sourcePsid,
+      targetPsid: Target[OpaquePhysicalSynchronizerId] = this.targetPsid,
       targetTimestamp: Target[CantonTimestamp] = this.targetTimestamp,
       unassignmentTs: CantonTimestamp = this.unassignmentTs,
   ): UnassignmentData =
@@ -120,7 +120,7 @@ object UnassignmentData
     submitterMetadata = unassignmentRequest.submitterMetadata.copy(maxSequencingTime = None),
     contractsBatch = unassignmentRequest.contracts,
     reassigningParticipants = unassignmentRequest.reassigningParticipants,
-    sourcePsid = unassignmentRequest.sourceSynchronizer,
+    sourcePsid = unassignmentRequest.sourceSynchronizer.map(_.opaque),
     targetPsid = unassignmentRequest.targetSynchronizer,
     unassignmentTs = unassignmentTs,
     targetTimestamp = unassignmentRequest.targetTimestamp,
@@ -176,7 +176,7 @@ object UnassignmentData
         sourcePhysicalSynchronizerIdP,
         "source_physical_synchronizer_id",
         pvv,
-      )(PhysicalSynchronizerId.fromProtoPrimitive)
+      )(OpaquePhysicalSynchronizerId.fromProtoPrimitive)
       .map(Source(_))
 
     targetSynchronizer <- ProtoValidation
@@ -184,7 +184,7 @@ object UnassignmentData
         targetPhysicalSynchronizerIdP,
         "target_physical_synchronizer_id",
         pvv,
-      )(PhysicalSynchronizerId.fromProtoPrimitive)
+      )(OpaquePhysicalSynchronizerId.fromProtoPrimitive)
       .map(Target(_))
 
     targetTimestamp <- ProtoConverter

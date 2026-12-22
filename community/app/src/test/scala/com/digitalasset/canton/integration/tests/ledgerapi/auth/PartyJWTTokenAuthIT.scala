@@ -142,7 +142,7 @@ class PartyJWTTokenAuthIT
               ),
               multiHashSignatures = Seq(
                 lapicrypto.Signature(
-                  format = lapicrypto.SignatureFormat.SIGNATURE_FORMAT_RAW,
+                  format = keySpec.signatureFormat,
                   signature = signature,
                   signedBy = generated.publicKeyFingerprint,
                   signingAlgorithmSpec = keySpec.signatureAlgorithmSpec,
@@ -507,6 +507,25 @@ class PartyJWTTokenAuthIT
         case pk: ECPrivateKey => JwtSigner.ES384(pk)
         case pk => throw new RuntimeException("expected ECPrivateKey: " + pk)
       },
+    )
+  }
+
+  "using EcSecp256k1" should {
+    runTests(
+      prefix = "EcSecp256k1",
+      keySpec = ExternalPartyKeySpec.EcSecp256k1,
+      jwtSigner = {
+        case pk: ECPrivateKey => JwtSigner.ES256K(pk)
+        case pk => throw new RuntimeException("expected ECPrivateKey: " + pk)
+      },
+    )
+  }
+
+  "using MlDsa65" should {
+    runTests(
+      prefix = "MlDsa65",
+      keySpec = ExternalPartyKeySpec.MlDsa65,
+      jwtSigner = pk => JwtSigner.MlDsa65(pk),
     )
   }
 

@@ -45,7 +45,7 @@ final class OfflineRootKeyScriptsIntegrationTest
         ConfigTransforms.updateAllParticipantConfigs_(
           _.focus(_.init.identity).replace(Manual)
         ),
-        // Enable experimental crypto to test with PQC schemes
+        // Enable experimental schemes
         ConfigTransforms.updateAllParticipantConfigs_(
           _.focus(_.crypto.enableExperimental).replace(true)
         ),

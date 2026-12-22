@@ -178,11 +178,13 @@ trait Sequencer
     * used for information purpose only and not to get a deterministic traffic state as the state
     * will depend on current time. To get the state at a specific timestamp, use
     * [[getTrafficStateAt]] instead. If the list is empty, return the status of all members. The
-    * response covers the members known in topology. If `includeOnboardingMembers` is set, it also
-    * covers the members that traffic was purchased for ahead of their registration (still
-    * onboarding). Other requested members will not be in the response. Members with no sent or
-    * received event will return an empty status. Returns an error if the sequencer is awaiting LSU
-    * traffic state initialization.
+    * response covers the members known in topology, except for an exact timestamp selector, for
+    * which it covers the members registered at that timestamp, disabled ones included, and the
+    * state is read as of that timestamp rather than as of now. If `includeOnboardingMembers` is
+    * set, it also covers the members that traffic was purchased for ahead of their registration
+    * (still onboarding). Other requested members will not be in the response. Members with no sent
+    * or received event will return an empty status. Returns an error if the sequencer is awaiting
+    * LSU traffic state initialization.
     */
   def trafficStatus(
       members: Seq[Member],

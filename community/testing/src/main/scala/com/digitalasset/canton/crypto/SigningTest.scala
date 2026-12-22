@@ -124,7 +124,7 @@ trait SigningTest extends AsyncWordSpec with BaseTest with CryptoTestHelper with
                 SignatureFormat.Raw: @nowarn(
                   "msg=Raw in object SignatureFormat is deprecated"
                 )
-              ) or be(SignatureFormat.Symbolic))
+              ) or be(SignatureFormat.Symbolic) or be(SignatureFormat.Der))
 
               val migratedSignature = Signature
                 .fromProtoVersioned(legacySignature.toProtoVersioned(testedProtocolVersion))
@@ -153,8 +153,11 @@ trait SigningTest extends AsyncWordSpec with BaseTest with CryptoTestHelper with
               )
             } yield {
               checkMigration(signature)
-              // Check also the format "guess" when there is no signing algo spec
-              checkMigration(signatureWithoutSigningAlgo)
+              // Check also the format "guess" when there is no signing algo spec. ML-DSA signatures
+              // always have one.
+              if (signingAlgorithmSpec != SigningAlgorithmSpec.MlDsa65)
+                checkMigration(signatureWithoutSigningAlgo)
+              else succeed
             }
           }
 
@@ -240,17 +243,21 @@ trait SigningTest extends AsyncWordSpec with BaseTest with CryptoTestHelper with
                           wrongFormatSig,
                           SigningKeyUsage.ProtocolOnly,
                         )
-                        .left
-                        .value
                       if (
+                        signingAlgorithmSpec == SigningAlgorithmSpec.MlDsa65 &&
+                        otherSignatureFormat == SignatureFormat.Der
+                      ) {
+                        // Legacy ML-DSA `Der` signatures are migrated to `Concat`
+                        res shouldBe Either.unit
+                      } else if (
                         signingAlgorithmSpec.supportedSignatureFormats.contains(
                           otherSignatureFormat
                         )
                       ) {
                         // The algo supports the format, but the signature should be bad when interpreted in this other format
-                        res shouldBe a[InvalidSignature]
+                        res.left.value shouldBe a[InvalidSignature]
                       } else
-                        res shouldBe a[UnsupportedSignatureFormat]
+                        res.left.value shouldBe a[UnsupportedSignatureFormat]
                     }
                 }
               res = crypto.pureCrypto.verifySignature(

@@ -20,6 +20,8 @@ import com.digitalasset.daml.lf.transaction.{
 import com.digitalasset.daml.lf.value.Value
 import com.digitalasset.daml.lf.value.Value.ContractId
 
+import TestNodeBuilder.upgradedTemplateId
+
 trait TestNodeBuilder {
 
   def serializationVersion(packageId: PackageId): Option[SerializationVersion] = None
@@ -91,13 +93,14 @@ trait TestNodeBuilder {
       result: Option[Value] = None,
       choiceObservers: Set[Ref.Party] = Set.empty,
       children: ImmArray[NodeId] = ImmArray.empty,
+      upgradePackageId: Option[PackageId] = None,
   ): Node.Exercise =
     Node.Exercise(
       choiceObservers = choiceObservers,
       choiceAuthorizers = None,
       targetCoid = contract.coid,
       packageName = contract.packageName,
-      templateId = contract.templateId,
+      templateId = upgradedTemplateId(contract.templateId, upgradePackageId),
       interfaceId = interfaceId,
       choiceId = choice,
       consuming = consuming,
@@ -116,11 +119,12 @@ trait TestNodeBuilder {
   def fetch(
       contract: Node.Create,
       byKey: Boolean,
+      upgradePackageId: Option[PackageId] = None,
   ): Node.Fetch =
     Node.Fetch(
       coid = contract.coid,
       packageName = contract.packageName,
-      templateId = contract.templateId,
+      templateId = upgradedTemplateId(contract.templateId, upgradePackageId),
       actingParties = contract.signatories.map(Ref.Party.assertFromString),
       signatories = contract.signatories,
       stakeholders = contract.stakeholders,
@@ -130,10 +134,14 @@ trait TestNodeBuilder {
       interfaceId = None,
     )
 
-  def lookupByKey(contract: Node.Create, found: Boolean = true): Node.QueryByKey =
+  def lookupByKey(
+      contract: Node.Create,
+      found: Boolean = true,
+      upgradePackageId: Option[PackageId] = None,
+  ): Node.QueryByKey =
     Node.QueryByKey(
       packageName = contract.packageName,
-      templateId = contract.templateId,
+      templateId = upgradedTemplateId(contract.templateId, upgradePackageId),
       exhaustive = !found,
       key = contract.keyOpt.getOrElse(
         throw new IllegalArgumentException(
@@ -148,10 +156,11 @@ trait TestNodeBuilder {
       key: GlobalKeyWithMaintainers,
       result: Vector[ContractId],
       exhaustive: Boolean,
+      upgradePackageId: Option[PackageId] = None,
   ): Node.QueryByKey =
     Node.QueryByKey(
       packageName = key.globalKey.packageName,
-      templateId = key.globalKey.templateId,
+      templateId = upgradedTemplateId(key.globalKey.templateId, upgradePackageId),
       exhaustive = exhaustive,
       key = key,
       result = result,
@@ -179,5 +188,13 @@ object TestNodeBuilder extends TestNodeBuilder {
     case object FromPackage extends CreateSerializationVersion
     final case class Version(version: SerializationVersion) extends CreateSerializationVersion
   }
+
+  def upgradedTemplateId(
+      templateId: TypeConId,
+      upgradePackageId: Option[PackageId] = None,
+  ): TypeConId =
+    upgradePackageId
+      .map(p => TypeConId(p, templateId.qualifiedName))
+      .getOrElse(templateId)
 
 }

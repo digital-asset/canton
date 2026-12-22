@@ -161,6 +161,14 @@ trait AcsDigestStore extends AutoCloseable with Purgeable { this: NamedLogging =
       traceContext: TraceContext
   ): FutureUnlessShutdown[Option[Checkpoint]]
 
+  def checkpointsBetween(
+      fromExclusiveO: Option[Offset],
+      toInclusive: Offset,
+      checkpointTypes: Option[NonEmpty[Set[CheckpointType]]],
+  )(implicit
+      traceContext: TraceContext
+  ): FutureUnlessShutdown[Seq[Checkpoint]]
+
   /** Returns the latest checkpoint of tick type */
   def latestTickCheckpoint()(implicit
       traceContext: TraceContext

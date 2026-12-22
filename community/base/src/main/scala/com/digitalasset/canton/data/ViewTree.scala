@@ -6,8 +6,7 @@ package com.digitalasset.canton.data
 import com.digitalasset.canton.logging.pretty.PrettyPrintingFromCompanion
 import com.digitalasset.canton.protocol.{RootHash, Stakeholders, ViewHash}
 import com.digitalasset.canton.sequencing.protocol.MediatorGroupRecipient
-import com.digitalasset.canton.topology.{ParticipantId, PhysicalSynchronizerId}
-import com.digitalasset.canton.util.ReassignmentTag.{Source, Target}
+import com.digitalasset.canton.topology.{OpaquePhysicalSynchronizerId, ParticipantId}
 import com.digitalasset.canton.{LfPartyId, LfWorkflowId}
 
 /** Common supertype of all view trees that are sent as
@@ -38,7 +37,7 @@ trait ViewTree extends PrettyPrintingFromCompanion {
   /** The synchronizer to which the
     * [[com.digitalasset.canton.protocol.messages.EncryptedViewMessage]] should be sent to
     */
-  def psid: PhysicalSynchronizerId
+  def psid: OpaquePhysicalSynchronizerId
 
   /** The mediator group that is responsible for coordinating this request */
   def mediator: MediatorGroupRecipient
@@ -56,9 +55,6 @@ trait FullReassignmentViewTree extends ViewTree {
   val viewPosition: ViewPosition =
     ViewPosition.root // Use a dummy value, as there is only one view.
 
-  def sourceSynchronizer: Source[PhysicalSynchronizerId]
-  def targetSynchronizer: Target[PhysicalSynchronizerId]
-
   // Submissions
   def submitterMetadata: ReassignmentSubmitterMetadata = commonData.submitterMetadata
   def submitter: LfPartyId = submitterMetadata.submitter
@@ -68,7 +64,7 @@ trait FullReassignmentViewTree extends ViewTree {
   override def informees: Set[LfPartyId] =
     view.contracts.stakeholders.all + commonData.submitterMetadata.submittingAdminParty
   def stakeholders: Stakeholders = commonData.stakeholders
-  def confirmingParties: Set[LfPartyId] = commonData.confirmingParties
+  def reassignmentConfirmingParties: Set[LfPartyId] = commonData.reassignmentConfirmingParties
 
   def reassigningParticipants: Set[ParticipantId] = commonData.reassigningParticipants
   def isReassigningParticipant(participantId: ParticipantId): Boolean =

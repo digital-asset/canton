@@ -103,10 +103,6 @@ trait AcsCommitmentToolingIntegrationTest
         ConfigTransforms.updateMaxDeduplicationDurations(maxCommandDeduplicationDuration),
         ConfigTransforms.enableMultiSynchronizerTopologyFeatureFlag,
         ConfigTransforms.enableOldAcsCommitmentProcessor,
-        // The test holds back P2's first ACS commitments via the `ProgrammableSequencer` for longer than the default
-        // slow future warning timeout, so the supervised `GrpcSequencerService` send processing would log a warning
-        _.focus(_.parameters.timeouts.processing.slowFutureWarn)
-          .replace(config.NonNegativeDuration.ofSeconds(30)),
       )
       .updateTestingConfig(
         _.focus(_.commitmentSendDelay).replace(
@@ -204,8 +200,8 @@ trait AcsCommitmentToolingIntegrationTest
         // TODO(#27011): Move to test where we demonstrate the commitmentState filter
         // user-manual-entry-begin: InspectSentCommitments
         import com.digitalasset.canton.admin.api.client.commands.ParticipantAdminCommands.Inspection.{
-          TimeRange,
           SynchronizerTimeRange,
+          TimeRange,
         }
         participant1.commitments.lookup_sent_acs_commitments(
           synchronizerTimeRanges = Seq(
@@ -278,8 +274,8 @@ trait AcsCommitmentToolingIntegrationTest
         // TODO(#27011): Move to test where we demonstrate the commitmentState filter
         // user-manual-entry-begin: InspectReceivedCommitments
         import com.digitalasset.canton.admin.api.client.commands.ParticipantAdminCommands.Inspection.{
-          TimeRange,
           SynchronizerTimeRange,
+          TimeRange,
         }
 
         participant1.commitments.lookup_received_acs_commitments(

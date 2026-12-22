@@ -25,7 +25,7 @@ import io.circe.Json
   *   The key ID, in canton this will always be the standard JSON Web Key Thumbprint as defined by
   *   RFC 7638
   * @param kty
-  *   The key type, for example "EC" or "OKP"
+  *   The key type, for example "EC", "OKP" or "AKP"
   * @param alg
   *   The signing algorithm, for example "ES256" or "EdDSA"
   * @param additionalAttributes
@@ -59,6 +59,11 @@ object Jwk {
 
     /** Octet Key Pair, used for Edwards curves. */
     case object OKP extends Kty { override val value = "OKP" }
+
+    /** Algorithm Key Pair, used for ML-DSA as defined in
+      * <https://datatracker.ietf.org/doc/html/rfc9964>.
+      */
+    case object AKP extends Kty { override val value = "AKP" }
   }
 
   sealed trait Alg {
@@ -75,6 +80,8 @@ object Jwk {
     case object EdDSA extends Alg { override val value = "EdDSA" }
 
     case object ES256K extends Alg { override val value = "ES256K" }
+
+    case object MlDsa65 extends Alg { override val value = "ML-DSA-65" }
   }
 }
 

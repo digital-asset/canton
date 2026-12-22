@@ -186,7 +186,12 @@ final class GeneratorsParticipant(
         reassignmentCounter <- Arbitrary.arbitrary[ReassignmentCounter]
         // TODO(#26599): Add generator for LapiActiveContract
         lapiActiveContract <- Gen.const(
-          LapiActiveContract(None, synchronizerId.toProtoPrimitive, reassignmentCounter.unwrap)
+          LapiActiveContract(
+            None,
+            synchronizerId.toProtoPrimitive,
+            reassignmentCounter.unwrap,
+            None,
+          )
         )
       } yield ActiveContract.create(lapiActiveContract)(version)
     )
@@ -196,6 +201,7 @@ final class GeneratorsParticipant(
     ((_: AcsReplicationSourceParticipantMessage.DataOrStatus) match {
       case _: AcsReplicationSourceParticipantMessage.AcsBatch => ()
       case _: AcsReplicationSourceParticipantMessage.EndOfAcs => ()
+      case _: AcsReplicationSourceParticipantMessage.Error => ()
     }).discard
   }
 
@@ -431,6 +437,8 @@ final class GeneratorsParticipant(
           .oneOf[AcsReplicationSourceParticipantMessage.DataOrStatus](
             Arbitrary.arbitrary[AcsReplicationSourceParticipantMessage.AcsBatch],
             Arbitrary.arbitrary[AcsReplicationSourceParticipantMessage.EndOfAcs],
+            Gen.alphaNumStr
+              .map(reason => AcsReplicationSourceParticipantMessage.Error(s"error $reason")),
           )
       } yield AcsReplicationSourceParticipantMessage.apply(
         message,
@@ -443,6 +451,7 @@ final class GeneratorsParticipant(
     ((_: AcsReplicationTargetParticipantMessage.Instruction) match {
       case _: AcsReplicationTargetParticipantMessage.Initialize => ()
       case _: AcsReplicationTargetParticipantMessage.SendAcsUpTo => ()
+      case _: AcsReplicationTargetParticipantMessage.Cancel => ()
     }).discard
   }
 
@@ -450,10 +459,12 @@ final class GeneratorsParticipant(
       : Arbitrary[AcsReplicationTargetParticipantMessage] = Arbitrary(
     for {
       contractOrdinal <- nonNegativeLongArb.arbitrary
+      reason <- Gen.alphaNumStr
       instruction <- Gen
         .oneOf[AcsReplicationTargetParticipantMessage.Instruction](
           AcsReplicationTargetParticipantMessage.Initialize(contractOrdinal),
           AcsReplicationTargetParticipantMessage.SendAcsUpTo(contractOrdinal),
+          AcsReplicationTargetParticipantMessage.Cancel(reason),
         )
     } yield AcsReplicationTargetParticipantMessage.apply(instruction, version)
   )

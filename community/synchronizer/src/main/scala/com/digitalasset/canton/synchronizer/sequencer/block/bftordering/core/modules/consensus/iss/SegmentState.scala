@@ -40,10 +40,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   SegmentStatus,
 }
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.FairBoundedQueue
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.FairBoundedQueue.{
-  DeduplicationStrategy,
-  EnqueueResult,
-}
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.FairBoundedQueue.EnqueueResult
 import com.digitalasset.canton.time.Clock
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.collection.BoundedQueue.DropStrategy
@@ -106,9 +103,6 @@ class SegmentState(
       // Drop newest to preserve continuity of messages
       DropStrategy.DropNewest,
       // We need to deduplicate to protect against nodes spamming with others' messages
-      DeduplicationStrategy.PerNode(
-        Some(metrics.consensus.postponedViewMessagesQueueDuplicatesMeter)
-      ),
       maxSizeGauge = Some(metrics.consensus.postponedViewMessagesQueueMaxSize),
       metrics = Some(metrics),
       sizeGauge = Some(metrics.consensus.postponedViewMessagesQueueSize),
@@ -190,21 +184,25 @@ class SegmentState(
     }
 
   private def processMessagesStored(pbftMessagesStored: PbftMessagesStored): Seq[ProcessResult] = {
+    val isCurrent = !inViewChange && pbftMessagesStored.viewNumber == currentViewNumber
     def blockMessageStored(msgStored: PbftMessagesStored) = {
       val blockIndex = segment.relativeBlockIndex(msgStored.blockMetadata.blockNumber)
       val block = segmentBlocks(blockIndex)
-      block.processMessagesStored(msgStored)
+      block.processMessagesStored(msgStored, isCurrent)
     }
     pbftMessagesStored match {
       case ppStored: PrePrepareStored =>
-        ppStoreCoordinator.onPrePrepareStored(ppStored).toList ++ blockMessageStored(
+        ppStoreCoordinator
+          .onPrePrepareStored(ppStored)
+          .filter(_ => isCurrent)
+          .toList ++ blockMessageStored(
           pbftMessagesStored
         )
       case _: PreparesStored =>
         blockMessageStored(pbftMessagesStored)
       case _: NewViewStored =>
         segmentBlocks.forgetNE.flatMap { block =>
-          block.processMessagesStored(pbftMessagesStored)
+          block.processMessagesStored(pbftMessagesStored, isCurrent)
         }
     }
   }

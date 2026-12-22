@@ -8,7 +8,14 @@ import cats.implicits.{toBifunctorOps, toTraverseOps}
 import cats.syntax.either.*
 import cats.syntax.parallel.*
 import com.digitalasset.base.error.{ErrorCategory, ErrorCode, Explanation, Resolution, RpcError}
+import com.digitalasset.canton.ProtoDeserializationError.InvariantViolation
 import com.digitalasset.canton.admin.participant.v30
+import com.digitalasset.canton.admin.participant.v30.{
+  LookupAcsCommitmentStatesRequest,
+  LookupAcsCommitmentStatesResponse,
+  LookupComputedAcsDigestsRequest,
+  LookupComputedAcsDigestsResponse,
+}
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.data.{CantonTimestamp, CantonTimestampSecond}
 import com.digitalasset.canton.error.CantonErrorGroups.ParticipantErrorGroup.ParticipantInspectionServiceErrorGroup
@@ -18,8 +25,12 @@ import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.logging.{ErrorLoggingContext, NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.networking.grpc.CantonGrpcUtil
 import com.digitalasset.canton.networking.grpc.CantonGrpcUtil.{GrpcFUSExtended, wrapErrUS}
-import com.digitalasset.canton.participant.admin.inspection.SyncStateInspection
 import com.digitalasset.canton.participant.admin.inspection.SyncStateInspection.InFlightCount
+import com.digitalasset.canton.participant.admin.inspection.{
+  CommitmentInspection,
+  SyncStateInspection,
+}
+import com.digitalasset.canton.participant.protocol.messages.TimeRange
 import com.digitalasset.canton.participant.pruning.{
   AcsCommitmentProcessor,
   CommitmentContractMetadata,
@@ -56,6 +67,7 @@ import scala.concurrent.{ExecutionContext, Future}
 
 class GrpcParticipantInspectionService(
     syncStateInspection: SyncStateInspection,
+    commitmentInspection: CommitmentInspection,
     ips: IdentityProvidingServiceClient,
     indexedStringStore: IndexedStringStore,
     synchronizerAliasManager: SynchronizerAliasManager,
@@ -234,6 +246,106 @@ class GrpcParticipantInspectionService(
     } yield {
       v30.GetIntervalsBehindForCounterParticipantsResponse(mapped.toSeq)
     }
+
+    CantonGrpcUtil.mapErrNewEUS(result)
+  }
+
+  override def lookupComputedAcsDigests(
+      request: LookupComputedAcsDigestsRequest
+  ): Future[LookupComputedAcsDigestsResponse] = {
+    implicit val traceContext: TraceContext = TraceContextGrpc.fromGrpcContext
+
+    val result = for {
+      synchronizerId <- wrapErrUS(
+        SynchronizerId
+          .fromProtoPrimitive(request.synchronizerId, "synchronizer_id")
+      )
+      counterparticipantId <- wrapErrUS(
+        ParticipantId
+          .fromProtoPrimitive(request.counterparticipantId, "counterparticipant_id")
+      )
+      timeRange <- wrapErrUS(
+        ProtoConverter.parseRequired(
+          TimeRange.fromProtoV30,
+          "time_range",
+          request.timeRange,
+        )
+      )
+      _ <- wrapErrUS(
+        Either.cond(
+          timeRange.endInclusive > timeRange.startExclusive,
+          (),
+          InvariantViolation(
+            "time_range",
+            s"Illegal time range length: ${timeRange.startExclusive}, ${timeRange.endInclusive}",
+          ),
+        )
+      )
+      computedDigests <- EitherT
+        .right[RpcError](
+          commitmentInspection.lookupAcsComputedDigests(
+            synchronizerId,
+            timeRange,
+            counterparticipantId,
+            request.includeIntermediateDigests,
+          )
+        )
+    } yield LookupComputedAcsDigestsResponse(
+      synchronizerId.toProtoPrimitive,
+      computedDigests.map(_.toProtoV30),
+    )
+
+    CantonGrpcUtil.mapErrNewEUS(result)
+  }
+
+  override def lookupAcsCommitmentStates(
+      request: LookupAcsCommitmentStatesRequest
+  ): Future[LookupAcsCommitmentStatesResponse] = {
+    implicit val traceContext: TraceContext = TraceContextGrpc.fromGrpcContext
+
+    val result = for {
+      synchronizerId <- wrapErrUS(
+        SynchronizerId
+          .fromProtoPrimitive(request.synchronizerId, "synchronizer_id")
+      )
+      counterparticipantId <- wrapErrUS(
+        ParticipantId
+          .fromProtoPrimitive(request.counterparticipantId, "counterparticipant_id")
+      )
+      timeRange <- wrapErrUS(
+        ProtoConverter.parseRequired(
+          TimeRange.fromProtoV30,
+          "time_range",
+          request.timeRange,
+        )
+      )
+      limit <- wrapErrUS(
+        ProtoConverter.parsePositiveInt("limit", request.limit)
+      )
+      _ <- wrapErrUS(
+        Either.cond(
+          timeRange.endInclusive > timeRange.startExclusive,
+          (),
+          InvariantViolation(
+            "time_range",
+            s"Illegal time range length: ${timeRange.startExclusive}, ${timeRange.endInclusive}",
+          ),
+        )
+      )
+
+      states <- EitherT
+        .right[RpcError](
+          commitmentInspection.lookupAcsCommitmentStates(
+            synchronizerId,
+            timeRange,
+            counterparticipantId,
+            limit,
+          )
+        )
+    } yield v30.LookupAcsCommitmentStatesResponse(
+      synchronizerId.toProtoPrimitive,
+      states.map(_.toProtoV30),
+    )
 
     CantonGrpcUtil.mapErrNewEUS(result)
   }

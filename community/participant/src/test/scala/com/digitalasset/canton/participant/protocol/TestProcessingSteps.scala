@@ -50,8 +50,8 @@ import com.digitalasset.canton.topology.client.TopologySnapshot
 import com.digitalasset.canton.topology.{
   DefaultTestIdentities,
   Member,
+  OpaquePhysicalSynchronizerId,
   ParticipantId,
-  PhysicalSynchronizerId,
 }
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.version.HasToByteString
@@ -363,7 +363,7 @@ object TestProcessingSteps {
       rootHash: RootHash,
       informees: Set[LfPartyId] = Set.empty,
       viewPosition: ViewPosition = ViewPosition(List(MerkleSeqIndex(List.empty))),
-      psid: PhysicalSynchronizerId = DefaultTestIdentities.physicalSynchronizerId,
+      psid: OpaquePhysicalSynchronizerId = DefaultTestIdentities.physicalSynchronizerId.opaque,
       mediator: MediatorGroupRecipient = MediatorGroupRecipient(MediatorGroupIndex.zero),
   ) extends ViewTree
       with HasToByteString {

@@ -331,7 +331,8 @@ object SynchronizerRegistryError extends SynchronizerRegistryErrorGroup {
       """This error indicates that the synchronizer id does not match the one that the
         participant expects. If this error happens on a first connect, then the synchronizer id
         defined in the synchronizer connection settings does not match the remote synchronizer.
-        If this happens on a reconnect, then the remote synchronizer has been reset for some reason."""
+        If this happens on a reconnect, then the remote synchronizer has been reset for some reason.
+        This can also happen after an upgrade if the participant tries to reconnect to the predecessor's sequencers."""
     )
     @Resolution("Carefully verify the connection settings.")
     object SynchronizerIdMismatch
@@ -346,6 +347,43 @@ object SynchronizerRegistryError extends SynchronizerRegistryErrorGroup {
               "The synchronizer reports a different synchronizer id than the participant is expecting"
           )
           with SynchronizerRegistryError
+    }
+
+    @Explanation(
+      """The connection is configured for one physical synchronizer, but its sequencers belong to a later
+        |physical synchronizer. Either the participant missed a synchronizer upgrade, or the connection
+        |was pointed at the successor's sequencers before the upgrade time."""
+    )
+    @Resolution(
+      """Upgrade the participant's binary if it doesn't support the successor's protocol version, then
+        |point the connection back at the configured synchronizer's sequencers while they are still
+        |running, so it upgrades normally. If the participant already connected to the successor's
+        |sequencers on an earlier Canton version, first restore it from a backup taken before that connection.
+        |Use `repair.perform_late_lsu` only as a last resort, if the configured synchronizer was
+        |decommissioned. Get the successor's physical synchronizer ID and the announced upgrade time from
+        |the synchronizer operator, and confirm with them that no other upgrade happened in between. If one
+        |did, contact Canton support. If none did, run `repair.perform_late_lsu` with the configured
+        |physical synchronizer ID from this error as the current ID, the successor ID, the announced upgrade
+        |time, and a connection config for the successor's sequencers, then reconnect."""
+    )
+    object SynchronizerUpgradeMissed
+        extends ErrorCode(
+          id = "SYNCHRONIZER_UPGRADE_MISSED",
+          ErrorCategory.InvalidGivenCurrentSystemStateOther,
+        ) {
+      final case class Error(
+          alias: SynchronizerAlias,
+          configured: PhysicalSynchronizerId,
+          observed: PhysicalSynchronizerId,
+      )(implicit
+          val loggingContext: ErrorLoggingContext
+      ) extends CantonError.Impl(
+            cause = s"The connection for $alias is configured for $configured. " +
+              s"The sequencers report the later ID $observed."
+          )
+          with SynchronizerRegistryError
+
+      override def logLevel: Level = Level.WARN
     }
 
     @Explanation("""This error indicates that the synchronizer alias was previously used to

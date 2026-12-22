@@ -113,6 +113,24 @@ trait TrafficConsumedStoreTest
         }
       }
 
+      "lookup the latest entry below a timestamp separately for each member" in {
+        val store = mk()
+        val carol = ParticipantId("carol")
+        for {
+          _ <- store.store(Seq(consumedAlice1, consumedAlice2, consumedBob1))
+          alice1 <- store.lookupLatestBeforeInclusiveForMember(alice, t3)
+          bob1 <- store.lookupLatestBeforeInclusiveForMember(bob, t3)
+          bobAtT0 <- store.lookupLatestBeforeInclusiveForMember(bob, t0)
+          // carol never consumed anything
+          carol1 <- store.lookupLatestBeforeInclusiveForMember(carol, t3)
+        } yield {
+          alice1 shouldBe Some(consumedAlice2)
+          bob1 shouldBe Some(consumedBob1)
+          bobAtT0 shouldBe None
+          carol1 shouldBe None
+        }
+      }
+
       "be idempotent if inserting the same consumed twice" in {
         val store = mk()
         for {
@@ -141,6 +159,19 @@ trait TrafficConsumedStoreTest
           // We should keep bob's consumed entry because it's the only one below 2.5
           bobConsumed should contain theSameElementsInOrderAs List(consumedBob1)
         }
+      }
+
+      "keep every balance of a member that has none at or below the pruning timestamp" in {
+        val store = mk()
+        for {
+          _ <- store.store(Seq(consumedAlice2))
+          _ <- store.store(Seq(consumedAlice3))
+          _ <- store.pruneBelowExclusive(t1)
+          aliceConsumed <- store.lookup(alice)
+        } yield aliceConsumed should contain theSameElementsInOrderAs List(
+          consumedAlice2,
+          consumedAlice3,
+        )
       }
 
       "remove all balances below a given timestamp for which there is an update" in {

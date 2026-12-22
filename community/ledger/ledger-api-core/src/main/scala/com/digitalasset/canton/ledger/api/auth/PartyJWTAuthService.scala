@@ -24,6 +24,7 @@ import com.digitalasset.canton.crypto.{
   SignatureFormat,
   SignatureWithoutSigner,
   SigningAlgorithmSpec,
+  SigningKeySpec,
   SigningKeyUsage,
   SynchronizerCryptoClient,
 }
@@ -220,6 +221,7 @@ class PartyJWTAuthService(
           SignatureWithoutSigner(
             format = SignatureFormat.Concat,
             signingAlgorithmSpec = SigningAlgorithmSpec.Ed25519,
+            expectedKeySpec = SigningKeySpec.EcCurve25519,
             signature = ByteString.copyFrom(signatureBytes),
           )
         )
@@ -233,6 +235,7 @@ class PartyJWTAuthService(
           SignatureWithoutSigner(
             format = SignatureFormat.Der,
             signingAlgorithmSpec = SigningAlgorithmSpec.EcDsaSha256,
+            expectedKeySpec = SigningKeySpec.EcP256,
             signature = ByteString.copyFrom(der),
           )
         }
@@ -246,9 +249,45 @@ class PartyJWTAuthService(
           SignatureWithoutSigner(
             format = SignatureFormat.Der,
             signingAlgorithmSpec = SigningAlgorithmSpec.EcDsaSha384,
+            expectedKeySpec = SigningKeySpec.EcP384,
             signature = ByteString.copyFrom(der),
           )
         }
+    }
+
+    private object ES256K extends Verifier {
+      def alg = "ES256K"
+
+      def fromJwtSignature(signatureBytes: Array[Byte]): Either[String, SignatureWithoutSigner] =
+        concatToDer(64, signatureBytes).map { der =>
+          SignatureWithoutSigner(
+            format = SignatureFormat.Der,
+            signingAlgorithmSpec = SigningAlgorithmSpec.EcDsaSha256,
+            expectedKeySpec = SigningKeySpec.EcSecp256k1,
+            signature = ByteString.copyFrom(der),
+          )
+        }
+    }
+
+    /** ML-DSA-65 as defined in <https://datatracker.ietf.org/doc/html/rfc9964>. The JWS signature
+      * is the raw 3309-byte ML-DSA signature, which is also what Canton expects.
+      */
+    private object MlDsa65 extends Verifier {
+      def alg = "ML-DSA-65"
+
+      private val signatureSize = 3309
+
+      def fromJwtSignature(signatureBytes: Array[Byte]): Either[String, SignatureWithoutSigner] =
+        Either.cond(
+          signatureBytes.length == signatureSize,
+          SignatureWithoutSigner(
+            format = SignatureFormat.fromSigningAlgoSpec(SigningAlgorithmSpec.MlDsa65),
+            signingAlgorithmSpec = SigningAlgorithmSpec.MlDsa65,
+            expectedKeySpec = SigningKeySpec.MlDsa65,
+            signature = ByteString.copyFrom(signatureBytes),
+          ),
+          s"Invalid signature size: expected $signatureSize bytes but got ${signatureBytes.length}",
+        )
     }
 
     /** Coversion of concat-based signature format (used by some JWT signature algorithms) to
@@ -270,7 +309,7 @@ class PartyJWTAuthService(
         Right(seq.getEncoded(asn1.ASN1Encoding.DER))
       }
 
-    private val supported = List(EdDSA, ES256, ES384)
+    private val supported = List(EdDSA, ES256, ES384, ES256K, MlDsa65)
 
     def get(alg: String): Either[String, Verifier] =
       supported.find(_.alg == alg).toRight(s"no verifier for alg=$alg")

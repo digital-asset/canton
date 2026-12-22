@@ -81,6 +81,16 @@ class BlockingAcsDigestStore(
   ): FutureUnlessShutdown[Option[Checkpoint]] =
     blockAndThen(delegate.latestCheckpointUpTo(toInclusive, checkpointTypes))
 
+  override def checkpointsBetween(
+      fromExclusiveO: Option[Offset],
+      toInclusive: Offset,
+      checkpointTypes: Option[NonEmpty[Set[CheckpointType]]],
+  )(implicit
+      traceContext: TraceContext
+  ): FutureUnlessShutdown[Seq[Checkpoint]] = blockAndThen(
+    delegate.checkpointsBetween(fromExclusiveO, toInclusive, checkpointTypes)
+  )
+
   override def firstCheckpointAfter(
       fromExclusive: Offset,
       checkpointTypes: Option[NonEmpty[Set[CheckpointType]]],

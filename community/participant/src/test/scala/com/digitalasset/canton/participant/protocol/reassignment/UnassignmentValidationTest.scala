@@ -27,6 +27,7 @@ import com.digitalasset.canton.participant.protocol.reassignment.ReassignmentPro
   ParsedReassignmentRequest,
   ReassignmentProcessorError,
   UnknownPhysicalSynchronizer,
+  UnsupportedProtocolVersion,
 }
 import com.digitalasset.canton.participant.protocol.reassignment.ReassignmentValidationError.StakeholderHostingErrors.stakeholdersNoReassigningParticipant
 import com.digitalasset.canton.participant.protocol.reassignment.ReassignmentValidationError.{
@@ -40,6 +41,7 @@ import com.digitalasset.canton.participant.protocol.reassignment.ReassignmentVal
 }
 import com.digitalasset.canton.participant.protocol.submission.SeedGenerator
 import com.digitalasset.canton.participant.protocol.submission.TransactionTreeFactory.PackageUnknownTo
+import com.digitalasset.canton.participant.sync.SyncServiceError.SyncServiceAlarm
 import com.digitalasset.canton.protocol.*
 import com.digitalasset.canton.sequencing.protocol.{MediatorGroupRecipient, Recipients}
 import com.digitalasset.canton.topology.*
@@ -210,6 +212,31 @@ class UnassignmentValidationTest
 
       assignmentExclusivity(ProtocolVersion.v36) shouldBe defined
       assignmentExclusivity(ProtocolVersion.v37) shouldBe None
+    }
+
+    "abstain if the target synchronizer runs an unsupported protocol version" in {
+      val unsupportedTarget = PhysicalSynchronizerId(
+        targetSynchronizer.unwrap.logical,
+        NonNegativeInt.zero,
+        ProtocolVersion.parseUnchecked(999),
+      )
+      val unsupportedTargetOpaque = unsupportedTarget.opaque
+
+      val result = loggerFactory.assertLogs(
+        performValidation(targetPsid = Target(unsupportedTarget)).futureValueUS.value,
+        _.shouldBeCantonError(
+          SyncServiceAlarm,
+          _ should startWith(
+            s"Unsupported protocol version of synchronizer $unsupportedTargetOpaque"
+          ),
+        ),
+      )
+
+      result.reassigningParticipantValidationResult.errors.loneElement should matchPattern {
+        case UnsupportedProtocolVersion(`unsupportedTargetOpaque`, _) =>
+      }
+      result.reassigningParticipantValidationResult.isAbstain shouldBe true
+      result.isSuccessful.futureValueUS shouldBe false
     }
 
     val invalidContractReason = "invalid-contract"

@@ -25,6 +25,7 @@ import com.digitalasset.canton.sequencing.protocol.{
   SequencerDeliverError,
   SignedContent,
 }
+import com.digitalasset.canton.sequencing.traffic.EventCostCalculator
 import com.digitalasset.canton.synchronizer.block.*
 import com.digitalasset.canton.synchronizer.block.BlockSequencerStateManager.ChunkState
 import com.digitalasset.canton.synchronizer.block.data.memory.InMemorySequencerBlockStore
@@ -39,6 +40,7 @@ import com.digitalasset.canton.synchronizer.metrics.SequencerMetrics
 import com.digitalasset.canton.synchronizer.sequencer.Sequencer.SignedSubmissionRequest
 import com.digitalasset.canton.synchronizer.sequencer.block.BlockSequencerFactory.OrderingTimeFixMode
 import com.digitalasset.canton.synchronizer.sequencer.config.{
+  SequencerBatchingConfig,
   SequencerLsuConfig,
   SequencerNodeParameters,
   TimeAdvancingTopologyConfig,
@@ -46,8 +48,11 @@ import com.digitalasset.canton.synchronizer.sequencer.config.{
 import com.digitalasset.canton.synchronizer.sequencer.errors.SequencerError
 import com.digitalasset.canton.synchronizer.sequencer.store.InMemorySequencerStore
 import com.digitalasset.canton.synchronizer.sequencer.{BlockSequencerConfig, SequencerIntegration}
-import com.digitalasset.canton.synchronizer.sequencing.traffic.RateLimitManagerTesting
 import com.digitalasset.canton.synchronizer.sequencing.traffic.store.memory.InMemoryTrafficPurchasedStore
+import com.digitalasset.canton.synchronizer.sequencing.traffic.{
+  RateLimitManagerTesting,
+  SequencerRateLimitManagerImpl,
+}
 import com.digitalasset.canton.time.{Clock, SimClock}
 import com.digitalasset.canton.topology.client.StoreBasedSynchronizerTopologyClient
 import com.digitalasset.canton.topology.processing.{
@@ -77,24 +82,60 @@ final class BlockSequencerTest
     with RateLimitManagerTesting {
 
   "BlockSequencer" should {
-    "process a lot of blocks during catch up" in withEnv { implicit env =>
+    "process a lot of blocks during catch up" in withEnv() { implicit env =>
       env.fakeBlockOrderer.completed.future.map(_ => succeed)
     }
+
+    "save the pruning lower bound before pruning the traffic" in withEnv(
+      interruptedPruneRateLimiter
+    ) { env =>
+      for {
+        _ <- env.dbSequencerStore
+          .registerMember(topologyTransactionFactory.sequencer1, CantonTimestamp.Epoch)
+          .failOnShutdown
+        status <- env.blockSequencer.pruningStatus.failOnShutdown
+        pruneAt = status.safePruningTimestamp
+        _ <- env.blockSequencer.prune(pruneAt).value.failOnShutdown
+        lowerBound <- env.dbSequencerStore.fetchLowerBound().failOnShutdown
+      } yield lowerBound.map(_._1) shouldBe Some(pruneAt)
+    }
   }
+
+  // Pruning the traffic is interrupted, as by a shutdown
+  private def interruptedPruneRateLimiter: SequencerRateLimitManagerImpl =
+    new SequencerRateLimitManagerImpl(
+      defaultTrafficPurchasedManager,
+      trafficConsumedStore,
+      loggerFactory,
+      timeouts,
+      SequencerBatchingConfig(),
+      SequencerMetrics.noop("sequencer-rate-limit-manager-test"),
+      cryptoClient,
+      testedProtocolVersion,
+      sequencerTrafficConfig,
+      eventCostCalculator = new EventCostCalculator(loggerFactory),
+      lsuSequencingBounds = None,
+    ) {
+      override def prune(upToExclusive: CantonTimestamp)(implicit
+          traceContext: TraceContext
+      ): FutureUnlessShutdown[String] = FutureUnlessShutdown.abortedDueToShutdown
+    }
 
   private val topologyTransactionFactory =
     new TopologyTransactionTestFactory(loggerFactory, executorService)
 
   private val N = 1_000_000
 
-  private def withEnv[T](test: Environment => Future[T]): Future[T] = {
-    val env = new Environment
+  private def withEnv[T](
+      rateLimiter: => SequencerRateLimitManagerImpl = defaultRateLimiter
+  )(test: Environment => Future[T]): Future[T] = {
+    val env = new Environment(rateLimiter)
     complete {
       test(env)
     } lastly env.close()
   }
 
-  private class Environment extends AutoCloseable {
+  private class Environment(rateLimiter: SequencerRateLimitManagerImpl) extends AutoCloseable {
     private val actorSystem = ActorSystem()
     implicit val materializer: Materializer = Materializer(actorSystem)
 
@@ -155,7 +196,7 @@ final class BlockSequencerTest
     val fakeBlockOrderer = new FakeBlockOrderer(N)
     val sequencerMetrics = SequencerMetrics.noop("block-sequencer-test")
     private val fakeBlockSequencerStateManager = new FakeBlockSequencerStateManager
-    private val fakeDbSequencerStore = new InMemorySequencerStore(
+    val dbSequencerStore = new InMemorySequencerStore(
       testedProtocolVersion,
       sequencer1,
       loggerFactory,
@@ -175,7 +216,7 @@ final class BlockSequencerTest
         loggerFactory,
       )
 
-    private val blockSequencer =
+    val blockSequencer =
       new BlockSequencer(
         blockOrderer = fakeBlockOrderer,
         name = "test",
@@ -183,14 +224,14 @@ final class BlockSequencerTest
         sequencerId = sequencer1,
         fakeBlockSequencerStateManager,
         store,
-        dbSequencerStore = fakeDbSequencerStore,
+        dbSequencerStore = dbSequencerStore,
         BlockSequencerConfig(),
         balanceStore,
         storage,
         FutureSupervisor.Noop,
         health = None,
         clock = new SimClock(loggerFactory = loggerFactory),
-        blockRateLimitManager = defaultRateLimiter,
+        blockRateLimitManager = rateLimiter,
         blockProcessingParameters = BlockProcessingParameters(
           orderingTimeFixMode = OrderingTimeFixMode.MakeStrictlyIncreasing,
           lsuSequencingBounds = None,

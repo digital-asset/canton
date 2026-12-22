@@ -501,10 +501,12 @@ class DeclarativeParticipantApi(
             rights = DeclarativeUserRightsConfig(
               actAs = rights.actAs.map(_.toProtoPrimitive),
               readAs = rights.readAs.map(_.toProtoPrimitive),
+              executeAs = rights.executeAs.map(_.toProtoPrimitive),
+              actAsAnyParty = rights.actAsAnyParty,
+              readAsAnyParty = rights.readAsAnyParty,
+              executeAsAnyParty = rights.executeAsAnyParty,
               participantAdmin = rights.participantAdmin,
               identityProviderAdmin = rights.identityProviderAdmin,
-              readAsAnyParty = rights.readAsAnyParty,
-              actAsAnyParty = rights.actAsAnyParty,
             ),
             primaryPartyAuthentication = primaryPartyAuthentication,
           )(resourceVersion = metadata.resourceVersion)
@@ -623,18 +625,18 @@ class DeclarativeParticipantApi(
           existing.identityProviderAdmin,
           desired.identityProviderAdmin,
         )
+        val (grantActAs, revokeActAs) =
+          grantOrRevokeSet(existing.actAs, desired.actAs)
+        val (grantReadAs, revokeReadAs) =
+          grantOrRevokeSet(existing.readAs, desired.readAs)
+        val (grantExecuteAs, revokeExecuteAs) =
+          grantOrRevokeSet(existing.executeAs, desired.executeAs)
+        val (grantActAsAny, revokeActAsAny) =
+          grantOrRevoke(existing.actAsAnyParty, desired.actAsAnyParty)
         val (grantReadAsAny, revokeReadAsAny) =
           grantOrRevoke(existing.readAsAnyParty, desired.readAsAnyParty)
         val (grantExecuteAsAny, revokeExecuteAsAny) =
           grantOrRevoke(existing.executeAsAnyParty, desired.executeAsAnyParty)
-        val (grantActAsAny, revokeActAsAny) =
-          grantOrRevoke(existing.actAsAnyParty, desired.actAsAnyParty)
-        val (grantReadAs, revokeReadAs) =
-          grantOrRevokeSet(existing.readAs, desired.readAs)
-        val (grantExecuteAs, revokeExecuteAs) =
-          grantOrRevokeSet(existing.readAs, desired.readAs)
-        val (grantActAs, revokeActAs) =
-          grantOrRevokeSet(existing.actAs, desired.actAs)
         val grantE =
           if (
             grantParticipantAdmin || grantIdpAdmin || grantReadAsAny || grantReadAs.nonEmpty || grantActAs.nonEmpty || grantExecuteAsAny || grantExecuteAs.nonEmpty || grantActAsAny

@@ -187,6 +187,17 @@ You can follow the process in the GHA
 
   You can reach out to Raf or Sören for guidance.
 
+### Clean up
+
+In the final part of the release process, a PR targeting main should be opened to:
+- add the release notes,
+- add the missing DB migrations,
+- update table ContinuityTestsVersionCap.
+
+In addition, for each `release-line-3.y` with y > 4 (because we are making a 3.4.4 patch release), a PR targeting `release-line-3.y` should be opened to:
+- add the release notes,
+- update table ContinuityTestsVersionCap.
+
 ## Snapshot release
 
 ### Creating a manual snapshot (Canton only)
@@ -265,6 +276,23 @@ If you need to restart from scratch, check the following before starting the pro
   ```
 
 - Release branch (`release-3.4.4`) does not exist on GitHub.
+
+## Maven Central publish failed or timed out
+
+The Central Portal can report `PUBLISHING` for more than an hour, so a publish step can time out.
+Check before you re-run:
+
+- Open the log of the failed run. Find the last line `current state: ...` and the line `Timed out waiting for deployment <id>`.
+- Open `https://repo1.maven.org/maven2/com/digitalasset/canton/canton-api/<version>/` and
+  `https://repo1.maven.org/maven2/com/daml/util-observability_2.13/<version>/`.
+- If both are public, the publish worked. A re-run skips Maven Central and runs the steps after it.
+- If a deployment is still `PUBLISHING` and the files are not public, wait. A re-run can fail with
+  `currently being published in another deployment`.
+
+The `Update main after release` job runs only if `Publish Libraries` and `Publish Release` are both green.
+If it did not run but the artifacts are public, run `RELEASE_TAG=v<version> release/propose.sh finish_release_process` by hand.
+Without `CI` set, the script pushes the branch `update-main-for-<version>` but does not open the PR.
+Open the PR from that branch to `main` yourself.
 
 # Making a patch release for 2.3
 

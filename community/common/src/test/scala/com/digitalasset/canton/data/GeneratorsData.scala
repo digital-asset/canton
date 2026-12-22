@@ -18,7 +18,12 @@ import com.digitalasset.canton.data.ViewPosition.{MerklePathElement, MerkleSeqIn
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.protocol.*
 import com.digitalasset.canton.sequencing.protocol.MediatorGroupRecipient
-import com.digitalasset.canton.topology.{GeneratorsTopology, ParticipantId, PhysicalSynchronizerId}
+import com.digitalasset.canton.topology.{
+  GeneratorsTopology,
+  OpaquePhysicalSynchronizerId,
+  ParticipantId,
+  PhysicalSynchronizerId,
+}
 import com.digitalasset.canton.util.ReassignmentTag.{Source, Target}
 import com.digitalasset.canton.util.collection.SeqUtil
 import com.digitalasset.canton.version.{GeneratorsVersion, ProtocolVersion}
@@ -516,7 +521,7 @@ final class GeneratorsData(
   implicit val assignmentCommonDataArb: Arbitrary[AssignmentCommonData] = Arbitrary(
     for {
       salt <- Arbitrary.arbitrary[Salt]
-      sourcePsid <- Arbitrary.arbitrary[Source[PhysicalSynchronizerId]]
+      sourcePsid <- Arbitrary.arbitrary[OpaquePhysicalSynchronizerId].map(Source(_))
       targetPsid <- Arbitrary.arbitrary[Target[PhysicalSynchronizerId]]
 
       targetMediator <- Arbitrary.arbitrary[MediatorGroupRecipient]
@@ -597,9 +602,7 @@ final class GeneratorsData(
 
       contracts <- Arbitrary.arbitrary[ContractsReassignmentBatch]
 
-      targetSynchronizerId <- Arbitrary
-        .arbitrary[Target[PhysicalSynchronizerId]]
-        .map(_.map(_.copy(protocolVersion = protocolVersion)))
+      targetSynchronizerId <- Arbitrary.arbitrary[Target[OpaquePhysicalSynchronizerId]]
       targetTimestamp <- Arbitrary.arbitrary[Target[CantonTimestamp]]
 
       hashOps = TestHash // Not used for serialization
@@ -646,14 +649,14 @@ final class GeneratorsData(
       contracts <- Arbitrary.arbitrary[ContractsReassignmentBatch]
       reassigningParticipants <- boundedSetGen[ParticipantId]
       sourceSynchronizer <- Arbitrary.arbitrary[PhysicalSynchronizerId].map(Source(_))
-      targetSynchronizer <- Arbitrary.arbitrary[PhysicalSynchronizerId].map(Target(_))
+      targetSynchronizer <- Arbitrary.arbitrary[OpaquePhysicalSynchronizerId].map(Target(_))
       targetTimestamp <- Arbitrary.arbitrary[Target[CantonTimestamp]]
       unassignmentTs <- Arbitrary.arbitrary[CantonTimestamp]
     } yield UnassignmentData(
       submitterMetadata.copy(maxSequencingTime = None),
       contracts,
       reassigningParticipants,
-      sourceSynchronizer,
+      sourceSynchronizer.map(_.opaque),
       targetSynchronizer,
       targetTimestamp,
       unassignmentTs,

@@ -374,7 +374,7 @@ class TopologyManagerTest extends AnyWordSpec with BaseTest with HasExecutionCon
       maxUnsentQueueSize: NonNegativeInt = NonNegativeInt.tryCreate(10),
       disableOptionalTopologyChecks: Boolean = false,
   ) = {
-    val outbox = new SynchronizerOutboxQueue(timeouts, loggerFactory)
+    val outbox = new SynchronizerOutboxQueueImpl(timeouts, loggerFactory)
     val manager = new SynchronizerTopologyManager(
       Factory.sequencer1.uid,
       wallClock,

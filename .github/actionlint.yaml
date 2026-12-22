@@ -1,3 +1,7 @@
 self-hosted-runner:
   labels:
-    - dach-ny-canton
+    - 0.14usd-02cpu-007gb
+    - 0.27usd-04cpu-015gb
+    - 0.28usd-04cpu-015gb
+    - 0.54usd-08cpu-030gb
+    - 0.56usd-08cpu-030gb

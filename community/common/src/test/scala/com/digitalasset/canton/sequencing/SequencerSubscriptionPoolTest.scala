@@ -35,6 +35,7 @@ import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.{BaseTest, FailOnShutdown, HasExecutionContext, SequencerCounter}
 import org.scalatest.wordspec.AnyWordSpec
 
+import java.util.concurrent.atomic.AtomicBoolean
 import scala.concurrent.duration.*
 
 class SequencerSubscriptionPoolTest
@@ -321,6 +322,33 @@ class SequencerSubscriptionPoolTest
         )
         listener.shouldStabilizeOnState(ComponentHealthState.Ok())
       }
+    }
+
+    "retry when a connection fails between being obtained and the subscription start" in {
+      val connectionFailedOnce = new AtomicBoolean(false)
+
+      loggerFactory.assertLogs(
+        withConnectionAndSubscriptionPools(
+          nbConnections = PositiveInt.one,
+          trustThreshold = PositiveInt.one,
+          index => mkConnectionAttributes(synchronizerIndex = 1, sequencerIndex = index),
+          livenessMargin = NonNegativeInt.zero,
+          // The connection fails after the subscription pool obtains it from the connection pool
+          beforeSubscriptionCreation = connection =>
+            if (!connectionFailedOnce.getAndSet(true)) connection.fail(reason = "test"),
+        ) { (subscriptionPool, listener) =>
+          subscriptionPool.start()
+
+          connectionFailedOnce.get shouldBe true
+          // Eventually, the connection is restarted,
+          // the subscription pool obtains it in the validated state and starts the subscription
+          listener.shouldStabilizeOnState(ComponentHealthState.Ok())
+          subscriptionPool.subscriptions should have size 1
+        },
+        _.warningMessage should (include("Failed to start subscription") and include(
+          "Connection is not started"
+        )),
+      )
     }
 
     "keep retrying the same sequencer when it is the only one and its handler crashes" in {

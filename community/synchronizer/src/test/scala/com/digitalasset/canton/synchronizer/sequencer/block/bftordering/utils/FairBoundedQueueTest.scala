@@ -5,11 +5,9 @@ package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils
 
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.BaseTest
+import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.BftOrderingIdentifiers.BftNodeId
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.FairBoundedQueue.{
-  DeduplicationStrategy,
-  EnqueueResult,
-}
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.FairBoundedQueue.EnqueueResult
 import com.digitalasset.canton.util.collection.BoundedQueue.DropStrategy
 import org.scalatest.wordspec.AnyWordSpec
 
@@ -31,12 +29,11 @@ class FairBoundedQueueTest extends AnyWordSpec with BaseTest {
     }
 
     "enqueue messages one by one, drop messages according to strategies, and dump" in {
-      Table[Int, Int, DropStrategy, DeduplicationStrategy, Seq[Enqueue], Seq[ItemType]](
+      Table[Int, Int, DropStrategy, Seq[Enqueue], Seq[ItemType]](
         (
           "max queue size",
           "per node quota",
           "drop strategy",
-          "deduplication strategy",
           "items to enqueue and results",
           "final dump",
         ),
@@ -44,7 +41,6 @@ class FairBoundedQueueTest extends AnyWordSpec with BaseTest {
           /*max queue size = */ 5,
           /*per-node quota = */ 2,
           DropStrategy.DropOldest,
-          DeduplicationStrategy.Noop,
           Seq(
             Enqueue(node1, 1, EnqueueResult.Success),
             Enqueue(node2, 2, EnqueueResult.Success),
@@ -57,7 +53,6 @@ class FairBoundedQueueTest extends AnyWordSpec with BaseTest {
           /*max queue size = */ 3,
           /*per-node quota = */ 2,
           DropStrategy.DropOldest,
-          DeduplicationStrategy.Noop,
           Seq(
             Enqueue(node1, 1, EnqueueResult.Success),
             Enqueue(node2, 2, EnqueueResult.Success),
@@ -70,7 +65,6 @@ class FairBoundedQueueTest extends AnyWordSpec with BaseTest {
           /*max queue size = */ 5,
           /*per-node quota = */ 2,
           DropStrategy.DropNewest,
-          DeduplicationStrategy.Noop,
           Seq(
             Enqueue(node1, 1, EnqueueResult.Success),
             Enqueue(node2, 2, EnqueueResult.Success),
@@ -85,7 +79,6 @@ class FairBoundedQueueTest extends AnyWordSpec with BaseTest {
           /*max queue size = */ 3,
           /*per-node quota = */ 2,
           DropStrategy.DropNewest,
-          DeduplicationStrategy.Noop,
           Seq(
             Enqueue(node1, 1, EnqueueResult.Success),
             Enqueue(node2, 2, EnqueueResult.Success),
@@ -98,7 +91,6 @@ class FairBoundedQueueTest extends AnyWordSpec with BaseTest {
           /*max queue size = */ 4,
           /*per-node quota = */ 1,
           DropStrategy.DropOldest,
-          DeduplicationStrategy.Noop,
           Seq(
             Enqueue(node1, 1, EnqueueResult.Success),
             Enqueue(node2, 2, EnqueueResult.Success),
@@ -111,7 +103,6 @@ class FairBoundedQueueTest extends AnyWordSpec with BaseTest {
           /*max queue size = */ 3,
           /*per-node quota = */ 2,
           DropStrategy.DropOldest,
-          DeduplicationStrategy.Noop,
           Seq(
             Enqueue(node1, 1, EnqueueResult.Success),
             Enqueue(node2, 2, EnqueueResult.Success),
@@ -127,30 +118,17 @@ class FairBoundedQueueTest extends AnyWordSpec with BaseTest {
           /*max queue size = */ 2,
           /*per-node quota = */ 2,
           DropStrategy.DropOldest,
-          DeduplicationStrategy.Noop,
           Seq(
             Enqueue(node1, 1, EnqueueResult.Success),
             Enqueue(node1, 1, EnqueueResult.Success),
           ),
           Seq(1, 1),
         ),
-        (
-          /*max queue size = */ 2,
-          /*per-node quota = */ 2,
-          DropStrategy.DropOldest,
-          DeduplicationStrategy.PerNode(),
-          Seq(
-            Enqueue(node1, 1, EnqueueResult.Success),
-            Enqueue(node1, 1, EnqueueResult.Duplicate(node1)),
-          ),
-          Seq(1),
-        ),
       ).forEvery {
         (
             maxQueueSize,
             perNodeQuota,
             dropStrategy,
-            deduplicationStrategy,
             itemsToEnqueue,
             finalDump,
         ) =>
@@ -158,12 +136,100 @@ class FairBoundedQueueTest extends AnyWordSpec with BaseTest {
             maxQueueSize,
             perNodeQuota,
             dropStrategy,
-            deduplicationStrategy,
           )
           itemsToEnqueue.foreach(itemsToEnqueue =>
             queue.enqueue(itemsToEnqueue.nodeId, itemsToEnqueue.item) shouldBe itemsToEnqueue.result
           )
           queue.dump shouldBe finalDump
+      }
+    }
+
+    "enqueue messages one by one, drop messages according to strategies, and dump (with item size limit)" in {
+      Table[Int, Int, DropStrategy, Seq[Enqueue], Seq[
+        (BftNodeId, ItemType)
+      ]](
+        (
+          "per node quota",
+          "per node item size limit",
+          "drop strategy",
+          "items to enqueue and results",
+          "final dump",
+        ),
+        (
+          /*per-node quota = */ 2,
+          /*per-node item size limit = */ 5,
+          DropStrategy.DropOldest,
+          Seq(
+            Enqueue(node1, 1, EnqueueResult.Success),
+            Enqueue(node2, 2, EnqueueResult.Success),
+            Enqueue(node1, 3, EnqueueResult.Success),
+            Enqueue(node1, 4, EnqueueResult.PerNodeQuotaExceeded(node1)),
+          ),
+          Seq(node2 -> 2, node1 -> 4),
+        ),
+        (
+          /*per-node quota = */ 4,
+          /*per-node item size limit = */ 5,
+          DropStrategy.DropOldest,
+          Seq(
+            Enqueue(node1, 2, EnqueueResult.Success),
+            Enqueue(node2, 2, EnqueueResult.Success),
+            Enqueue(node1, 2, EnqueueResult.Success),
+            Enqueue(
+              node1,
+              4,
+              EnqueueResult.PerNodeQuotaExceeded(node1),
+            ), // even though per-node quota is not exceeded, the total item size limit is exceeded so we remove the two oldest items.
+          ),
+          Seq(node2 -> 2, node1 -> 4),
+        ),
+        (
+          /*per-node quota = */ 4,
+          /*per-node item size limit = */ 5,
+          DropStrategy.DropNewest,
+          Seq(
+            Enqueue(node1, 2, EnqueueResult.Success),
+            Enqueue(node2, 2, EnqueueResult.Success),
+            Enqueue(node1, 2, EnqueueResult.Success),
+            Enqueue(node1, 4, EnqueueResult.PerNodeQuotaExceeded(node1)),
+          ),
+          Seq(node1 -> 2, node2 -> 2, node1 -> 2),
+        ),
+        (
+          /*per-node quota = */ 4,
+          /*per-node item size limit = */ 5,
+          DropStrategy.DropOldest,
+          Seq(
+            Enqueue(node1, 1, EnqueueResult.Success),
+            Enqueue(node2, 2, EnqueueResult.Success),
+            Enqueue(
+              node1,
+              6,
+              EnqueueResult.PerNodeQuotaExceeded(node1),
+            ), // everything from node1 gets dropped because the item size limit is exceeded
+          ),
+          Seq(node2 -> 2),
+        ),
+      ).forEvery {
+        (
+            perNodeQuota,
+            perNodeItemSizeLimit,
+            dropStrategy,
+            itemsToEnqueue,
+            finalDump,
+        ) =>
+          val maxQueueSize = 10
+          val queue = new FairBoundedQueue[ItemType](
+            maxQueueSize,
+            perNodeQuota,
+            dropStrategy,
+            maxTotalItemSizePerNodeQuota = Some(PositiveInt.tryCreate(perNodeItemSizeLimit)),
+            itemSizeOf = x => x.toInt,
+          )
+          itemsToEnqueue.foreach(itemsToEnqueue =>
+            queue.enqueue(itemsToEnqueue.nodeId, itemsToEnqueue.item) shouldBe itemsToEnqueue.result
+          )
+          queue.dumpWithNodeInfo shouldBe finalDump
       }
     }
 

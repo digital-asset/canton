@@ -26,6 +26,9 @@ final case class CommitmentPeriod private (
     toInclusive = toInclusive.toProtoPrimitive,
   )
 
+  def overlaps(other: CommitmentPeriod): Boolean =
+    fromExclusive < other.toInclusive && toInclusive > other.fromExclusive
+
   override def prettyCompanion: PrettyPrintingCompanion[CommitmentPeriod] = CommitmentPeriod
 }
 

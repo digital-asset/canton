@@ -40,7 +40,7 @@ import org.apache.pekko.stream.scaladsl.{Sink, Source}
 import org.scalatest.concurrent.PatienceConfiguration.Timeout
 import org.scalatest.time.{Minutes, Span}
 
-import java.io.{InputStream, OutputStream, PipedInputStream, PipedOutputStream}
+import java.io.{IOException, InputStream, OutputStream, PipedInputStream, PipedOutputStream}
 import java.nio.ByteBuffer
 import java.nio.channels.Channels
 import java.util.zip.GZIPInputStream
@@ -48,7 +48,7 @@ import scala.annotation.tailrec
 import scala.concurrent.duration.*
 import scala.concurrent.{ExecutionContext, Future}
 import scala.jdk.CollectionConverters.*
-import scala.util.{Try, Using}
+import scala.util.{Failure, Success, Try, Using}
 
 /** Try to deserialize and validate the topology state from CN as periodically exported on GCP.
   * Note: run `gcloud auth application-default login` before running this test locally for it to
@@ -123,10 +123,13 @@ trait CantonNetworkRecentTopologyIntegrationTest
           buffer.limit()
         }
 
-        if (chunkBytesRead.success.value > 0) {
-          processNextChunk(currentPos + chunkBytesRead.success.value)
-        } else {
-          ()
+        chunkBytesRead match {
+          case Success(bytesRead) if bytesRead > 0 => processNextChunk(currentPos + bytesRead)
+          case Success(_) => ()
+          // The consumer closes the pipe once its test has read enough, so stop downloading.
+          case Failure(e: IOException) if e.getMessage == "Pipe closed" =>
+            logger.debug(s"Consumer closed the pipe at position $currentPos, stopping download")
+          case Failure(e) => throw e
         }
       }
     }
@@ -144,17 +147,24 @@ trait CantonNetworkRecentTopologyIntegrationTest
       .asScala
       .toSeq
 
-    // Find the latest topology_snapshot folder by extracting folder names and sorting.
+    // Find the latest complete topology_snapshot folder by extracting folder names and sorting.
     // Blob names look like: mainzrh/sv-1/topology_snapshot_2026-04-15T08:12:31.642741Z/onboarding-state
     // If the file is compressed, it will be e.g. "onboarding-state.zst"
+    // The exporter can upload the onboarding state before the metadata, so a folder without
+    // metadata may still be in progress: skip it and use the latest complete one.
     val onboardingStatePattern = s"$prefix(topology_snapshot_[^/]+)/onboarding-state.*".r
+    val metadataBlobNames = blobs.map(_.getName).filter(_.endsWith("/metadata")).toSet
     blobs
-      .flatMap(blob => onboardingStatePattern.findFirstMatchIn(blob.getName).map(_.matched))
+      .flatMap(blob => onboardingStatePattern.findFirstMatchIn(blob.getName))
+      .filter(m => metadataBlobNames.contains(s"$prefix${m.group(1)}/metadata"))
+      .map(_.matched)
       .distinct
       .sorted
       .maxOption
       .getOrElse(
-        fail(s"No topology snapshot folders found in bucket $bucketName under prefix $prefix")
+        fail(
+          s"No complete topology snapshot folder (onboarding-state and metadata) found in bucket $bucketName under prefix $prefix"
+        )
       )
   }
 

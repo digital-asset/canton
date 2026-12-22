@@ -62,7 +62,7 @@ import com.digitalasset.canton.topology.transaction.SignedTopologyTransaction.Ge
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.Thereafter.syntax.*
 import com.digitalasset.canton.util.{EitherTUtil, ErrorUtil}
-import com.digitalasset.canton.version.ProtocolVersionCompatibility
+import com.digitalasset.canton.version.{ProtocolVersion, ProtocolVersionCompatibility}
 import com.digitalasset.nonempty.NonEmpty
 import io.opentelemetry.api.trace.Tracer
 import org.apache.pekko.stream.Materializer
@@ -245,7 +245,8 @@ trait SynchronizerRegistryHelpers extends FlagCloseable with NamedLogging with H
             participantNodeParameters.exitOnFatalFailures,
             synchronizerLoggerFactory,
           ),
-          participantNodeParameters.alphaAcsReplicationSupport
+          participantNodeParameters.acsReplicationSupport
+            .filter(_ => psid.protocolVersion >= ProtocolVersion.v38)
             .map(_ =>
               new SequencerChannelClientFactory(
                 psid,

@@ -356,7 +356,7 @@ class RecordOrderPublisher private (
   def setSuccessor(successor: Option[SynchronizerSuccessor]): Unit = {
     synchronizerSuccessor.set(successor)
     successor.foreach { successor =>
-      successor.psid.parseAsPhysical match {
+      successor.psid.parseAsPhysical(allowDeletedPv = false) match {
         case Left(err) =>
           logger.warn(OpaquePhysicalSynchronizerId.unparseablePSIdMessage(successor, err))(
             TraceContext.empty
@@ -364,8 +364,10 @@ class RecordOrderPublisher private (
         case Right(_) =>
       }
 
-      if (successor.upgradeTime <= initTimestamp) {
-        lsuAutomaticAttemptAlreadyDone.set(true)
+      if (
+        successor.upgradeTime <= initTimestamp &&
+        lsuAutomaticAttemptAlreadyDone.compareAndSet(false, true)
+      ) {
         // Upon node restart past the upgrade time, we attempt an automatic LSU
         performLsu(successor)(TraceContext.createNew("startup-automatic-lsu"))
       }

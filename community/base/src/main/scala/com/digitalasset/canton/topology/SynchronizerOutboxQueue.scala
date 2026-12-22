@@ -21,6 +21,23 @@ import com.digitalasset.canton.topology.transaction.SignedTopologyTransaction.Ge
 import com.digitalasset.canton.tracing.{TraceContext, Traced}
 import com.digitalasset.canton.util.Mutex
 
+sealed trait SynchronizerOutboxQueue extends FlagCloseable {
+  def enqueue(
+      txs: Seq[GenericSignedTopologyTransaction]
+  )(implicit traceContext: TraceContext): AsyncResult[Unit]
+
+  def numUnsentTransactions: Int
+  def numInProcessTransactions: Int
+
+  def dequeue(limit: PositiveInt)(implicit
+      traceContext: TraceContext
+  ): UnlessShutdown[Seq[GenericSignedTopologyTransaction]]
+
+  def requeue()(implicit traceContext: TraceContext): Unit
+
+  def completeCycle()(implicit traceContext: TraceContext): UnlessShutdown[Unit]
+}
+
 /** The [[SynchronizerOutboxQueue]] connects a [[SynchronizerTopologyManager]] and a
   * `SynchronizerOutbox`. The topology manager enqueues transactions that the synchronizer outbox
   * will pick up and send to the synchronizer to be sequenced and distributed to the nodes in the
@@ -33,11 +50,11 @@ import com.digitalasset.canton.util.Mutex
   * [[com.digitalasset.canton.topology.SynchronizerOutboxQueue#completeCycle]], before
   * [[com.digitalasset.canton.topology.SynchronizerOutboxQueue#dequeue]] is called again.
   */
-class SynchronizerOutboxQueue(
+class SynchronizerOutboxQueueImpl(
     override val timeouts: ProcessingTimeout,
     override val loggerFactory: NamedLoggerFactory,
-) extends NamedLogging
-    with FlagCloseable {
+) extends SynchronizerOutboxQueue
+    with NamedLogging {
 
   private val unsentQueue =
     new scala.collection.mutable.Queue[
@@ -51,7 +68,7 @@ class SynchronizerOutboxQueue(
 
   /** To be called by the topology manager whenever new topology transactions have been validated.
     */
-  def enqueue(
+  override def enqueue(
       txs: Seq[GenericSignedTopologyTransaction]
   )(implicit traceContext: TraceContext): AsyncResult[Unit] = {
     logger.debug(s"enqueuing: ${txs.map(_.hash)}")
@@ -64,8 +81,8 @@ class SynchronizerOutboxQueue(
     }
   }
 
-  def numUnsentTransactions: Int = (lock.exclusive(unsentQueue.size))
-  def numInProcessTransactions: Int = (lock.exclusive(inProcessQueue.size))
+  override def numUnsentTransactions: Int = (lock.exclusive(unsentQueue.size))
+  override def numInProcessTransactions: Int = (lock.exclusive(inProcessQueue.size))
 
   /** Marks up to `limit` transactions as pending and returns those transactions.
     * @param limit
@@ -73,7 +90,7 @@ class SynchronizerOutboxQueue(
     * @return
     *   the topology transactions that have been marked as pending.
     */
-  def dequeue(limit: PositiveInt)(implicit
+  override def dequeue(limit: PositiveInt)(implicit
       traceContext: TraceContext
   ): UnlessShutdown[Seq[GenericSignedTopologyTransaction]] =
     unlessClosing[UnlessShutdown, Seq[GenericSignedTopologyTransaction]] {
@@ -98,7 +115,7 @@ class SynchronizerOutboxQueue(
   /** Marks the currently pending transactions as unsent and adds them to the front of the queue in
     * the same order.
     */
-  def requeue()(implicit traceContext: TraceContext): Unit =
+  override def requeue()(implicit traceContext: TraceContext): Unit =
     if (!isClosing) {
       val tmpHashes = (lock.exclusive {
         // using the show interpolator to force the pretty instance for Traced instead of the normal toString
@@ -114,7 +131,7 @@ class SynchronizerOutboxQueue(
 
   /** Clears the currently pending transactions.
     */
-  def completeCycle()(implicit traceContext: TraceContext): UnlessShutdown[Unit] =
+  override def completeCycle()(implicit traceContext: TraceContext): UnlessShutdown[Unit] =
     unlessClosing {
       val txHashes = (
         lock.exclusive {
@@ -147,4 +164,40 @@ class SynchronizerOutboxQueue(
       )
     )(logger)
   }
+}
+
+/** An implementation of queue which throws instead of doing any actual work.
+  *
+  * It should be used for topology managers which are forbidden to store transactions (generating
+  * and signing).
+  */
+class ThrowingSynchronizerOutboxQueue(
+    override val timeouts: ProcessingTimeout,
+    override val loggerFactory: NamedLoggerFactory,
+) extends SynchronizerOutboxQueue
+    with NamedLogging {
+
+  override def enqueue(txs: Seq[GenericSignedTopologyTransaction])(implicit
+      traceContext: TraceContext
+  ): AsyncResult[Unit] = throw new RuntimeException(
+    s"No operations should be called on ${getClass.getName}"
+  )
+
+  override def numUnsentTransactions: Int = 0
+  override def numInProcessTransactions: Int = 0
+
+  override def dequeue(limit: PositiveInt)(implicit
+      traceContext: TraceContext
+  ): UnlessShutdown[Seq[GenericSignedTopologyTransaction]] = throw new RuntimeException(
+    s"No operations should be called on ${getClass.getName}"
+  )
+
+  override def requeue()(implicit traceContext: TraceContext): Unit = throw new RuntimeException(
+    s"No operations should be called on ${getClass.getName}"
+  )
+
+  override def completeCycle()(implicit traceContext: TraceContext): UnlessShutdown[Unit] =
+    throw new RuntimeException(
+      s"No operations should be called on ${getClass.getName}"
+    )
 }

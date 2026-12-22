@@ -636,6 +636,8 @@ trait EventStorageBackend {
       recordTime: CantonTimestamp,
   )(connection: Connection): Option[Offset]
 
+  def fetchAcsCommitmentIds(synchronizerId: SynchronizerId): IdPageQuery
+
   def fetchAcsCommitments(
       eventSequentialIds: SequentialIdBatch,
       synchronizerId: SynchronizerId,
@@ -722,6 +724,7 @@ object EventStorageBackend {
     final def eventSeqId: Long = commonEventProperties.eventSequentialId
     final def workflowId: Option[String] = commonEventProperties.workflowId
     final def synchronizerId: String = commonEventProperties.synchronizerId
+    final def recordTime: Timestamp = commonEventProperties.recordTime
 
     def templateId: FullIdentifier
     def witnessParties: Set[String]
@@ -735,7 +738,6 @@ object EventStorageBackend {
     def commonUpdateProperties: CommonUpdateProperties
     final def commandId: Option[String] = commonUpdateProperties.commandId
     final def updateId: String = commonUpdateProperties.updateId
-    final def recordTime: Timestamp = commonUpdateProperties.recordTime
     final def traceContext: Array[Byte] = commonUpdateProperties.traceContext
     final def trafficCost: Option[Long] = commonUpdateProperties.trafficCost
   }
@@ -796,13 +798,13 @@ object EventStorageBackend {
       nodeId: Int,
       workflowId: Option[String],
       synchronizerId: String,
+      recordTime: Timestamp,
   )
 
   final case class CommonUpdateProperties(
       updateId: String,
       commandId: Option[String],
       traceContext: Array[Byte],
-      recordTime: Timestamp,
       trafficCost: Option[Long],
   )
 

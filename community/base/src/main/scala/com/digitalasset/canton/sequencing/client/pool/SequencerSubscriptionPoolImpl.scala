@@ -204,7 +204,7 @@ final class SequencerSubscriptionPoolImpl private[sequencing] (
               // This should however not interfere with our processing, and obtain a new connection.
               newSubscriptions.foreach(_.register())
 
-              if (newConnections.sizeIs < nbToRequest) scheduleNext()
+              if (newSubscriptions.sizeIs < nbToRequest) scheduleNext()
 
             case Left(_) if nbToRequest < 0 =>
               val toRemove = trackedSubscriptions.take(-nbToRequest)

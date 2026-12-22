@@ -54,18 +54,12 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   OrderingTopology,
   SequencingParameters,
 }
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.*
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.Consensus.ConsensusMessage.SegmentCompletedEpoch
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.Consensus.SegmentCancelledEpoch
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.ConsensusSegment.ConsensusMessage.*
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.ConsensusSegment.Start
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.ConsensusStatus.SegmentStatus
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.{
-  Availability,
-  Consensus,
-  ConsensusSegment,
-  ConsensusStatus,
-  P2PNetworkOut,
-}
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.Miscellaneous.TestBootstrapTopologyActivationTime
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.{
   BftSequencerBaseTest,
@@ -728,6 +722,11 @@ class IssSegmentModuleTest
           )
         )
         p2pBuffer.clear()
+
+        parentBuffer should contain only Consensus.ConsensusMessage.EarlyFetchPrePrepare(
+          remotePrePrepare.message
+        )
+        parentBuffer.clear()
 
         // Upon receiving enough other Prepares, module should multicast a Commit
         consensus.receive(
@@ -1488,6 +1487,10 @@ class IssSegmentModuleTest
           Seq.empty,
           Seq.empty,
         )
+        parentBuffer should contain only Consensus.ConsensusMessage.EarlyFetchPrePrepare(
+          remotePrePrepare.message
+        )
+        parentBuffer.clear()
 
         // Run the pipeToSelf, should then store the PrePrepare and send the Prepare
         val prePrepareStored =
@@ -1518,15 +1521,16 @@ class IssSegmentModuleTest
         consensus.receive(PbftSignedNetworkMessage(basePrepare(from = otherIds(1))))
         context.runPipedMessagesAndReceiveOnModule(consensus)
 
-        // Run the pipeToSelf, should then store and send the Prepare
-        val preparesStored =
-          PreparesStored(remotePrePrepare.message.blockMetadata, ViewNumber.First)
-        context.runPipedMessagesThenVerifyAndReceiveOnModule(consensus) { message =>
-          message shouldBe MessageFromPipeToSelf(
-            Some(preparesStored),
+        // The commit is sent only after the actor processes the prepare write completion.
+        val storedEvents = context.runPipedMessages()
+        storedEvents shouldBe Seq(
+          MessageFromPipeToSelf(
+            Some(ConsensusSegment.Internal.PreparesStoredSendCommit(baseCommit(from = myId))),
             FutureId(3),
           )
-        }
+        )
+        p2pBuffer shouldBe empty
+        storedEvents.foreach(consensus.receive)
         val progress =
           context.blockingAwait(store.loadEpochProgress(epochStateEpoch))
         progress shouldBe EpochInProgress(
@@ -1547,7 +1551,6 @@ class IssSegmentModuleTest
           )
         )
         p2pBuffer.clear()
-        consensus.receive(preparesStored)
 
         // Upon receiving enough other Commits, should call pipeToSelf to addOrderedBlock
         consensus.receive(PbftSignedNetworkMessage(baseCommit(from = remoteNode)))
@@ -1591,6 +1594,317 @@ class IssSegmentModuleTest
           hasCompletedLedSegment = false,
         )
         consensus.allFuturesHaveFinished shouldBe true
+      }
+
+      // Baseline scenario
+      val processWriteCompletionBeforeViewChange =
+        "the actor processes the prepare write completion before view change"
+      // Race scenarios
+      val startViewChangeBeforeWriteCompletes =
+        "view change starts before the prepare write completes"
+      val processWriteCompletionDuringViewChange =
+        "the actor processes the prepare write completion during view change"
+      val processWriteCompletionAfterNewView =
+        "the actor processes the prepare write completion after new view installation"
+      Seq(
+        processWriteCompletionBeforeViewChange,
+        startViewChangeBeforeWriteCompletes,
+        processWriteCompletionDuringViewChange,
+        processWriteCompletionAfterNewView,
+      ).foreach { scenario =>
+        s"handle an outgoing commit when $scenario" in {
+          implicit val context: ProgrammableUnitTestContext[ConsensusSegment.Message] =
+            new ProgrammableUnitTestContext(resolveAwaits = true)
+          implicit val config: BftBlockOrdererConfig = BftBlockOrdererConfig()
+          implicit val metricsContext: MetricsContext = MetricsContext.Empty
+          val p2pBuffer = new ArrayBuffer[P2PNetworkOut.Message](defaultBufferSize)
+          val parentBuffer =
+            new ArrayBuffer[Consensus.Message[ProgrammableUnitTestEnv]](defaultBufferSize)
+          val remoteNode = otherIds(0)
+          val membership = Membership.forTesting(myId, otherIds.toSet)
+          val epoch = Epoch(SecondEpochInfo, membership, membership)
+          val segmentIndex = epoch.segments.indexWhere(_.originalLeader == remoteNode)
+          val segment = epoch.segments(segmentIndex)
+          val metrics = SequencerMetrics.noop(getClass.getSimpleName).bftOrdering
+          val store = new InMemoryUnitTestEpochStore[ProgrammableUnitTestEnv]()
+          val state = new SegmentState(
+            segment,
+            segmentIndex,
+            epoch,
+            clock,
+            completedBlocks = Seq.empty,
+            fail(_),
+            metrics,
+            loggerFactory,
+          )
+          val consensus = createIssSegmentModule[ProgrammableUnitTestEnv](
+            p2pNetworkOutModuleRef = fakeRecordingModule(p2pBuffer),
+            parentModuleRef = fakeRecordingModule(parentBuffer),
+            otherNodes = otherIds.toSet,
+            leader = remoteNode,
+            storeMessages = true,
+            epochStore = store,
+            cryptoProvider = ProgrammableUnitTestEnv.noSignatureCryptoProvider,
+          )(epochInfo = SecondEpochInfo, overrideSegmentState = Some(state))
+          val metadata = BlockMetadata(SecondEpochNumber, segment.firstBlockNumber)
+          val prePrepare = PrePrepare
+            .create(
+              metadata,
+              ViewNumber.First,
+              oneRequestOrderingBlock3Ack,
+              CanonicalCommitSet.empty,
+              remoteNode,
+            )
+            .fakeSign
+          def prepare(from: BftNodeId) = prepareFromPrePrepare(prePrepare.message)(from = from)
+          val commit = commitFromPrePrepare(prePrepare.message)(from = myId)
+
+          // Store the proposal, then reach a prepare quorum and start storing the prepares.
+          consensus.receive(Start)
+          consensus.receive(PbftSignedNetworkMessage(prePrepare))
+          context.runPipedMessagesUntilNoMorePiped(consensus)
+          p2pBuffer.clear()
+          consensus.receive(PbftSignedNetworkMessage(prepare(remoteNode)))
+          consensus.receive(PbftSignedNetworkMessage(prepare(otherIds(1))))
+          context.runPipedMessagesAndReceiveOnModule(consensus)
+
+          val stored =
+            if (scenario == startViewChangeBeforeWriteCompletes) {
+              // Leave the write pending.
+              Seq.empty
+            } else {
+              // Complete the write but hold its notification from the actor.
+              val messages = context.runPipedMessages()
+              messages should matchPattern {
+                case Seq(
+                      MessageFromPipeToSelf(
+                        Some(ConsensusSegment.Internal.PreparesStoredSendCommit(_)),
+                        _,
+                      )
+                    ) =>
+              }
+              messages
+            }
+
+          if (scenario != startViewChangeBeforeWriteCompletes) {
+            // Buffer enough peer commits to complete the block once the local commit is usable.
+            Seq(remoteNode, otherIds(1)).foreach { from =>
+              consensus.receive(
+                PbftSignedNetworkMessage(commitFromPrePrepare(prePrepare.message)(from = from))
+              )
+            }
+          }
+
+          if (scenario == processWriteCompletionBeforeViewChange) {
+            // Baseline: process the notification and complete the block before the timeout.
+            stored.foreach(consensus.receive)
+            p2pBuffer should contain(
+              P2PNetworkOut.Multicast(
+                P2PNetworkOut.BftOrderingNetworkMessage.ConsensusMessage(commit),
+                otherIds.toSet,
+              )
+            )
+            p2pBuffer.clear()
+            context.runPipedMessagesUntilNoMorePiped(consensus)
+            state.isBlockComplete(metadata.blockNumber) shouldBe true
+          }
+
+          consensus.receive(PbftNormalTimeout(metadata, ViewNumber.First))
+
+          if (scenario == processWriteCompletionAfterNewView) {
+            // Install a certificate-free new view before delivering the held notification.
+            val newLeader = state.leader
+            val viewChanges = allIds.take(3).map { from =>
+              ViewChange.create(metadata, SecondViewNumber, Seq.empty, from).fakeSign
+            }
+            val prePrepares = segment.slotNumbers.map { blockNumber =>
+              bottomBlock(metadata.copy(blockNumber = blockNumber), SecondViewNumber, newLeader)
+            }
+            val newView =
+              NewView.create(metadata, SecondViewNumber, viewChanges, prePrepares, newLeader)
+            consensus.receive(PbftSignedNetworkMessage(newView.fakeSign))
+            state.isViewChangeInProgress shouldBe false
+          }
+
+          // Deliver the held notification, or complete the pending write and process its
+          //  notification. The baseline scenario already processed it, so do not deliver it twice.
+          if (scenario != processWriteCompletionBeforeViewChange) stored.foreach(consensus.receive)
+          context.runPipedMessagesUntilNoMorePiped(consensus)
+
+          // The baseline scenario's commit was cleared before the timeout.
+          //  No additional old-view commit should be sent after view change starts.
+          val outgoing = p2pBuffer.collect {
+            case P2PNetworkOut.Multicast(
+                  P2PNetworkOut.BftOrderingNetworkMessage.ConsensusMessage(message),
+                  _,
+                ) =>
+              message.message
+          }
+          outgoing.collect {
+            case message: Commit if message.viewNumber == ViewNumber.First => message
+          } shouldBe empty
+          if (scenario != processWriteCompletionAfterNewView) {
+            val viewChange = outgoing.collect { case vc: ViewChange => vc }.loneElement
+            if (scenario == processWriteCompletionBeforeViewChange) {
+              // If the block completed before view change, it advertises a commit certificate.
+              viewChange.consensusCerts.collect { case cc: CommitCertificate =>
+                cc.prePrepare
+              } should contain(
+                prePrepare
+              )
+            } else {
+              // The ViewChange has no certificate if the write completion was not yet processed.
+              viewChange.consensusCerts shouldBe empty
+            }
+          }
+          if (
+            scenario == processWriteCompletionDuringViewChange || scenario == processWriteCompletionAfterNewView
+          ) {
+            // Buffered commits must not complete an abandoned view, but persisted prepares
+            //  must remain available as evidence in a subsequent view change.
+            val progress = context.blockingAwait(store.loadEpochProgress(epoch))
+            progress.completedBlocks shouldBe empty
+            state.isBlockComplete(metadata.blockNumber) shouldBe false
+            parentBuffer.collect { case msg: Consensus.ConsensusMessage.BlockOrdered =>
+              msg
+            } shouldBe empty
+            p2pBuffer.clear()
+            if (scenario == processWriteCompletionDuringViewChange) {
+              // Escalate the ongoing view change to check that the next ViewChange includes
+              //  the prepare certificate whose write completion was processed after the first.
+              consensus.receive(PbftNestedViewChangeTimeout(metadata, SecondViewNumber))
+            } else {
+              // Start another view change to check that the prepare certificate remains
+              //  available even when the write completion was processed after NewView
+              //  installation.
+              consensus.receive(PbftNormalTimeout(metadata, SecondViewNumber))
+            }
+            context.runPipedMessagesUntilNoMorePiped(consensus)
+            val nestedChanges = p2pBuffer.collect {
+              case P2PNetworkOut.Multicast(
+                    P2PNetworkOut.BftOrderingNetworkMessage.ConsensusMessage(
+                      SignedMessage(vc: ViewChange, _)
+                    ),
+                    _,
+                  ) =>
+                vc
+            }
+            nestedChanges.loneElement.consensusCerts should contain(
+              PrepareCertificate(
+                prePrepare,
+                Seq(prepare(myId), prepare(remoteNode), prepare(otherIds(1))).sortBy(_.from),
+              )
+            )
+            if (scenario == processWriteCompletionDuringViewChange) locally {
+              // Recovery from the persisted progress must retain the same prepare certificate.
+              implicit val context: ProgrammableUnitTestContext[ConsensusSegment.Message] =
+                new ProgrammableUnitTestContext(resolveAwaits = true)
+              val recoveredState = new SegmentState(
+                segment,
+                segmentIndex,
+                epoch,
+                clock,
+                progress.completedBlocks,
+                fail(_),
+                metrics,
+                loggerFactory,
+              )
+              val recovered = createIssSegmentModule[ProgrammableUnitTestEnv](
+                p2pNetworkOutModuleRef = fakeRecordingModule(p2pBuffer),
+                otherNodes = otherIds.toSet,
+                leader = remoteNode,
+                storeMessages = true,
+                epochStore = store,
+                epochInProgress = progress,
+                cryptoProvider = ProgrammableUnitTestEnv.noSignatureCryptoProvider,
+              )(epochInfo = SecondEpochInfo, overrideSegmentState = Some(recoveredState))
+              p2pBuffer.clear()
+              recovered.receive(Start)
+              context.runPipedMessagesUntilNoMorePiped(recovered)
+              p2pBuffer.clear()
+              recovered.receive(PbftNestedViewChangeTimeout(metadata, SecondViewNumber))
+              context.runPipedMessagesUntilNoMorePiped(recovered)
+              val nestedChanges = p2pBuffer.collect {
+                case P2PNetworkOut.Multicast(
+                      P2PNetworkOut.BftOrderingNetworkMessage.ConsensusMessage(
+                        SignedMessage(vc: ViewChange, _)
+                      ),
+                      _,
+                    ) =>
+                  vc
+              }
+              nestedChanges.loneElement.consensusCerts should contain(
+                PrepareCertificate(
+                  prePrepare,
+                  Seq(prepare(myId), prepare(remoteNode), prepare(otherIds(1))).sortBy(_.from),
+                )
+              )
+            }
+          }
+          succeed
+        }
+      }
+
+      "not complete an old-view block when the actor processes pre-prepare write completion during view change" in {
+        implicit val context: ProgrammableUnitTestContext[ConsensusSegment.Message] =
+          new ProgrammableUnitTestContext(resolveAwaits = true)
+        implicit val config: BftBlockOrdererConfig = BftBlockOrdererConfig()
+        implicit val metricsContext: MetricsContext = MetricsContext.Empty
+        val remoteNode = otherIds(0)
+        val membership = Membership.forTesting(myId, otherIds.toSet)
+        val epoch = Epoch(SecondEpochInfo, membership, membership)
+        val segmentIndex = epoch.segments.indexWhere(_.originalLeader == remoteNode)
+        val segment = epoch.segments(segmentIndex)
+        val state = new SegmentState(
+          segment,
+          segmentIndex,
+          epoch,
+          clock,
+          Seq.empty,
+          fail(_),
+          SequencerMetrics.noop(getClass.getSimpleName).bftOrdering,
+          loggerFactory,
+        )
+        val store = new InMemoryUnitTestEpochStore[ProgrammableUnitTestEnv]()
+        val parentBuffer =
+          new ArrayBuffer[Consensus.Message[ProgrammableUnitTestEnv]](defaultBufferSize)
+        val consensus = createIssSegmentModule[ProgrammableUnitTestEnv](
+          parentModuleRef = fakeRecordingModule(parentBuffer),
+          otherNodes = otherIds.toSet,
+          leader = remoteNode,
+          storeMessages = true,
+          epochStore = store,
+          cryptoProvider = ProgrammableUnitTestEnv.noSignatureCryptoProvider,
+        )(epochInfo = SecondEpochInfo, overrideSegmentState = Some(state))
+        val metadata = BlockMetadata(SecondEpochNumber, segment.firstBlockNumber)
+        val prePrepare = PrePrepare
+          .create(
+            metadata,
+            ViewNumber.First,
+            oneRequestOrderingBlock3Ack,
+            CanonicalCommitSet.empty,
+            remoteNode,
+          )
+          .fakeSign
+
+        consensus.receive(Start)
+        consensus.receive(PbftSignedNetworkMessage(prePrepare))
+        context.runPipedMessagesAndReceiveOnModule(consensus)
+        otherIds.foreach { from =>
+          consensus.receive(
+            PbftSignedNetworkMessage(commitFromPrePrepare(prePrepare.message)(from = from))
+          )
+        }
+        consensus.receive(PbftNormalTimeout(metadata, ViewNumber.First))
+        // Verify that view change starts before processing the pending pre-prepare write completion.
+        state.isViewChangeInProgress shouldBe true
+        context.runPipedMessagesUntilNoMorePiped(consensus)
+
+        state.isBlockComplete(metadata.blockNumber) shouldBe false
+        context.blockingAwait(store.loadEpochProgress(epoch)).completedBlocks shouldBe empty
+        parentBuffer.collect { case msg: Consensus.ConsensusMessage.BlockOrdered =>
+          msg
+        } shouldBe empty
       }
 
       "not request proposals from Availability after receiving CommitCert w/ view > 0" in {
@@ -2731,6 +3045,71 @@ class IssSegmentModuleTest
             from,
           ),
         )
+      }
+    }
+
+    "not early fetch if preprepare is not valid (but signatures were valid)" in {
+      implicit val context: ProgrammableUnitTestContext[ConsensusSegment.Message] =
+        new ProgrammableUnitTestContext
+      val p2pBuffer = new ArrayBuffer[P2PNetworkOut.Message](defaultBufferSize)
+      val parentBuffer =
+        new ArrayBuffer[Consensus.Message[ProgrammableUnitTestEnv]](defaultBufferSize)
+      val leader = otherIds(0)
+      val consensus = createIssSegmentModule[ProgrammableUnitTestEnv](
+        p2pNetworkOutModuleRef = fakeRecordingModule(p2pBuffer),
+        parentModuleRef = fakeRecordingModule(parentBuffer),
+        otherNodes = otherIds.toSet,
+        leader = leader,
+        cryptoProvider = ProgrammableUnitTestEnv.noSignatureCryptoProvider,
+      )(
+        epochInfo = SecondEpochInfo
+      )
+
+      consensus.receive(ConsensusSegment.Start)
+      context.runPipedMessagesAndReceiveOnModule(consensus)
+
+      val blockMetadata = secondEpochBlockMetadata4Nodes.head
+
+      Table(
+        ("How many acks", "produces warning"),
+        (1, true),
+        (2, false),
+      ).forEvery { (numAcks, producesWarning) =>
+        val remotePrePrepare =
+          PrePrepare.create(
+            blockMetadata,
+            ViewNumber.First,
+            OrderingBlock(
+              Seq(
+                ProofOfAvailability(
+                  aBatchId,
+                  otherIds
+                    .map(AvailabilityAck(_, Signature.noSignature))
+                    .take(numAcks),
+                  EpochNumber.First,
+                )
+              )
+            ),
+            CanonicalCommitSet(Set.empty),
+            otherIds(0),
+          )
+
+        loggerFactory.assertLoggedWarningsAndErrorsSeq(
+          consensus.receive(PbftSignedNetworkMessage(remotePrePrepare.fakeSign)),
+          xs =>
+            if (producesWarning) {
+              xs.loneElement.warningMessage should include("PrePrepare validation failed")
+            } else { xs shouldBe empty },
+        )
+
+        p2pBuffer shouldBe empty
+        val expectedParentBuffer =
+          if (producesWarning) Seq.empty
+          else
+            Seq(
+              Consensus.ConsensusMessage.EarlyFetchPrePrepare(remotePrePrepare)
+            )
+        parentBuffer should contain theSameElementsAs expectedParentBuffer
       }
     }
   }

@@ -22,10 +22,8 @@ sealed trait AcsReplicationStage extends Product with Serializable
 
 object AcsReplicationStage {
   // Stages are listed in order of occurrence
-  /** The first step of the ACS replication. The participant verifies that the PartyToParticipant
-    * topology transaction with the mapping has been authorized and is visible on the Ledger API.
-    * From that, the topology serial and effective time is obtained. Serial is used for further
-    * verifications while the effective time is used for the ACS transfer.
+  /** The first step of ACS replication. The participant checks the hosting states of the source and
+    * target at the replication timestamp, then records the topology transaction's effective time.
     */
   final case class VerifyingOnboardingTopologyAuthorization(params: AcsReplicationParameters)
       extends AcsReplicationStage

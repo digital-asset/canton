@@ -73,7 +73,7 @@ final case class UnassignmentRequest(
       .create(hashOps)(
         viewSalt,
         contracts,
-        targetSynchronizer,
+        targetSynchronizer.map(_.opaque),
         targetTimestamp,
         sourceProtocolVersion,
       )

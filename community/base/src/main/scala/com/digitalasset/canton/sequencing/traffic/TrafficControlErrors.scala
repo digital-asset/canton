@@ -65,6 +65,28 @@ object TrafficControlErrors extends TrafficControlErrorGroup {
   }
 
   @Explanation(
+    """This error indicates that the requested timestamp is at or below the pruning point of this sequencer
+      |(or the point it was onboarded at), or before the upgrade time on the successor of a long-term synchronizer upgrade.
+      |The traffic state at that timestamp is therefore not available."""
+  )
+  @Resolution(
+    """Request a timestamp after the pruning point (or at or after the upgrade time)."""
+  )
+  object RequestedTimestampPruned
+      extends ErrorCode(
+        id = "REQUESTED_TIMESTAMP_PRUNED",
+        ErrorCategory.InvalidGivenCurrentSystemStateOther,
+      ) {
+    final case class Error(timestamp: CantonTimestamp)(implicit
+        val loggingContext: ErrorLoggingContext
+    ) extends CantonError.Impl(
+          cause =
+            s"Traffic state at $timestamp is not available: this sequencer holds no traffic data for it"
+        )
+        with TrafficControlError
+  }
+
+  @Explanation(
     """This error indicates that some of the requested timestamps have no corresponding events.
       |This may be because the events have already been pruned, because there was never
       |any event sequenced at these timestamps."""

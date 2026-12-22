@@ -5,7 +5,7 @@ package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.mo
 
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
-import com.digitalasset.canton.crypto.Hash
+import com.digitalasset.canton.crypto.{Hash, Signature}
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.protocol.BftOrdererLimitsView
@@ -31,7 +31,12 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   ViewNumber,
 }
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.SignedMessage
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.availability.OrderingBlock
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.availability.{
+  AvailabilityAck,
+  BatchId,
+  OrderingBlock,
+  ProofOfAvailability,
+}
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.bfttime.CanonicalCommitSet
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.ordering.iss.{
   BlockMetadata,
@@ -558,7 +563,7 @@ class SegmentStateTest extends AsyncWordSpec with BftSequencerBaseTest {
         assertNoLogs(
           segment.processEvent(PbftSignedNetworkMessage(commit))
         ) should contain theSameElementsInOrderAs List(
-          SendPbftMessage(commit, Some(StorePrepares(Seq(prepare))), traceContext)
+          StorePreparesAndSendCommit(commit, Seq(prepare), traceContext)
         )
       }
 
@@ -713,7 +718,7 @@ class SegmentStateTest extends AsyncWordSpec with BftSequencerBaseTest {
         )
 
         assertNoLogs(segment.processEvent(PbftSignedNetworkMessage(commit))) shouldBe List(
-          SendPbftMessage(commit, Some(StorePrepares(Seq(prepare))), traceContext)
+          StorePreparesAndSendCommit(commit, Seq(prepare), traceContext)
         )
 
         extractCompletedBlocks(
@@ -727,7 +732,7 @@ class SegmentStateTest extends AsyncWordSpec with BftSequencerBaseTest {
       segment.isViewChangeInProgress shouldBe false
     }
 
-    "a block with a commit certificate in a valid new-view should immediately be considered completed" in {
+    "a block with a commit certificate in a valid new-view should immediately be considered completed and early fetch prepare certificate" in {
       val originalLeader = myId
       val segment = createSegmentState(originalLeader)
 
@@ -755,8 +760,24 @@ class SegmentStateTest extends AsyncWordSpec with BftSequencerBaseTest {
         _.message should include("early PbftNormalCaseMessage"),
       ) shouldBe empty
 
-      val bottomPP1 = createBottomPrePrepare(slotNumbers(1), view2, otherId1)
-      val bottomPP2 = createBottomPrePrepare(slotNumbers(2), view2, otherId1)
+      val pp2 = createPrePrepare(
+        slotNumbers(1),
+        view1,
+        otherId1,
+        block = OrderingBlock(
+          Seq(
+            createProofOfAvailability("batch", Seq(otherId1, otherId2, otherId3))
+          )
+        ),
+        commitsForCommitSet = commits.toSet,
+      )
+      val preparesForPP2 = Seq(
+        createPrepare(slotNumbers(1), view1, otherId1, pp2.message.hash),
+        createPrepare(slotNumbers(1), view1, otherId2, pp2.message.hash),
+        createPrepare(slotNumbers(1), view1, otherId3, pp2.message.hash),
+      )
+      val prepareCertificate = PrepareCertificate(pp2, preparesForPP2)
+      val bottomPP3 = createBottomPrePrepare(slotNumbers(2), view2, otherId1)
 
       // this view change message from another node contains a commit certificate for block1
       // which is included in the new-view message
@@ -764,7 +785,7 @@ class SegmentStateTest extends AsyncWordSpec with BftSequencerBaseTest {
         .create(
           blockMetaData,
           view2,
-          Seq(commitCertificate),
+          Seq[ConsensusCertificate](commitCertificate, prepareCertificate),
           otherId1,
         )
         .fakeSign
@@ -779,8 +800,8 @@ class SegmentStateTest extends AsyncWordSpec with BftSequencerBaseTest {
           ),
           Vector(
             pp1,
-            bottomPP1,
-            bottomPP2,
+            pp2,
+            bottomPP3,
           ),
           from = otherId1,
         )
@@ -807,11 +828,14 @@ class SegmentStateTest extends AsyncWordSpec with BftSequencerBaseTest {
         // as a result of processing the new-view that contains a commit certificate for block1,
         // block one gets completed as see in the presence of the result below and the absence of prepares for it
         CompletedBlock(CommitCertificate(pp1, commits), traceContext),
+        // as a result of processing the new-view that contains a prepare certificate for block2,
+        // block two gets signed our prepare and early fetched
         SignPbftMessage(
-          createPrepare(slotNumbers(1), view2, myId, bottomPP1.message.hash).message
+          createPrepare(slotNumbers(1), view2, myId, pp2.message.hash).message
         ),
+        EarlyFetchPrePrepare(pp2),
         SignPbftMessage(
-          createPrepare(slotNumbers(2), view2, myId, bottomPP2.message.hash).message
+          createPrepare(slotNumbers(2), view2, myId, bottomPP3.message.hash).message
         ),
       )
 
@@ -1355,9 +1379,9 @@ class SegmentStateTest extends AsyncWordSpec with BftSequencerBaseTest {
         // Feed back the signed local Commit. Its send action persists the Prepare quorum first;
         //  explicitly acknowledge that storage before allowing the block to finish.
         assertNoLogs(segment.processEvent(PbftSignedNetworkMessage(commit))) shouldBe Seq(
-          SendPbftMessage(
+          StorePreparesAndSendCommit(
             commit,
-            Some(StorePrepares((localPrepares.take(1) ++ otherPrepares).sortBy(_.from))),
+            (localPrepares.take(1) ++ otherPrepares).sortBy(_.from),
             traceContext,
           )
         )
@@ -1557,14 +1581,10 @@ class SegmentStateTest extends AsyncWordSpec with BftSequencerBaseTest {
 
       assertNoLogs(
         segment.processEvent(PbftSignedNetworkMessage(commit.fakeSign))
-      ) should contain only SendPbftMessage(
+      ) should contain only StorePreparesAndSendCommit(
         commit.fakeSign,
-        Some(
-          StorePrepares(
-            Seq(prepare1(), prepare1(from = otherId1), prepare1(from = otherId2))
-              .sortBy(_.from)
-          )
-        ),
+        Seq(prepare1(), prepare1(from = otherId1), prepare1(from = otherId2))
+          .sortBy(_.from),
         traceContext,
       )
 
@@ -2545,16 +2565,27 @@ object SegmentStateTest {
       blockNumber: Long,
       view: Long,
       from: BftNodeId,
+      block: OrderingBlock = OrderingBlock.empty,
+      commitsForCommitSet: Set[SignedMessage[Commit]] = Set.empty,
   )(implicit synchronizerProtocolVersion: ProtocolVersion): SignedMessage[PrePrepare] =
     PrePrepare
       .create(
         BlockMetadata.mk(epochInfo.number, blockNumber),
         ViewNumber(view),
-        OrderingBlock.empty,
-        CanonicalCommitSet(Set.empty),
+        block,
+        CanonicalCommitSet(commitsForCommitSet),
         from,
       )
       .fakeSign
+
+  def createProofOfAvailability(
+      batch: String,
+      nodesThatAcked: Seq[BftNodeId],
+  ): ProofOfAvailability = {
+    val batchId = BatchId.createForTesting(batch)
+    val acks = nodesThatAcked.map(node => AvailabilityAck(node, Signature.noSignature))
+    ProofOfAvailability(batchId, acks, epochInfo.number)
+  }
 
   def createPrepare(
       blockNumber: Long,

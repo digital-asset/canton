@@ -8,6 +8,7 @@ import com.digitalasset.canton.data.Offset
 import com.digitalasset.canton.ledger.participant.state.InternalIndexService
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
+import com.digitalasset.canton.participant.admin.data.AcsSnapshotFormat
 import com.digitalasset.canton.participant.admin.party.LapiAcsHelper
 import com.digitalasset.canton.participant.sync.CantonSyncService
 import com.digitalasset.canton.topology.{PartyId, SynchronizerId}
@@ -72,7 +73,8 @@ private[participant] object ParticipantCommon {
                 atOffset,
                 excludedStakeholders,
                 synchronizerId,
-                contractSynchronizerRenames,
+                format = AcsSnapshotFormat.Expanded,
+                contractSynchronizerRenames = contractSynchronizerRenames,
               )
               .map(_.writeDelimitedTo(out) match {
                 // throwing intentionally to immediately interrupt any further Pekko source stream processing

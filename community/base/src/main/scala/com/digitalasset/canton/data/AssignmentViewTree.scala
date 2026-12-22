@@ -15,7 +15,11 @@ import com.digitalasset.canton.protocol.{ReassignmentId, RootHash, Stakeholders,
 import com.digitalasset.canton.sequencing.protocol.MediatorGroupRecipient
 import com.digitalasset.canton.serialization.ProtoConverter
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
-import com.digitalasset.canton.topology.{ParticipantId, PhysicalSynchronizerId}
+import com.digitalasset.canton.topology.{
+  OpaquePhysicalSynchronizerId,
+  ParticipantId,
+  PhysicalSynchronizerId,
+}
 import com.digitalasset.canton.util.ReassignmentTag.{Source, Target}
 import com.digitalasset.canton.validation.ProtoUnvalidated.syntax.*
 import com.digitalasset.canton.validation.{
@@ -143,6 +147,9 @@ object AssignmentViewTree
   *
   * @param salt
   *   Salt for blinding the Merkle hash
+  * @param sourceSynchronizerId
+  *   The synchronizer from which the contract is reassigned. Its protocol version is not validated,
+  *   as participants that are not connected to it may not support it.
   * @param targetSynchronizerId
   *   The synchronizer on which the contract is assigned
   * @param targetMediatorGroup
@@ -158,8 +165,8 @@ object AssignmentViewTree
   */
 final case class AssignmentCommonData private (
     override val salt: Salt,
-    sourceSynchronizerId: Source[PhysicalSynchronizerId],
-    targetSynchronizerId: Target[PhysicalSynchronizerId],
+    sourceSynchronizerId: Source[OpaquePhysicalSynchronizerId],
+    targetSynchronizerId: Target[OpaquePhysicalSynchronizerId],
     targetMediatorGroup: MediatorGroupRecipient,
     stakeholders: Stakeholders,
     uuid: UUID,
@@ -262,7 +269,7 @@ object AssignmentCommonData
 
   def create(hashOps: HashOps)(
       salt: Salt,
-      sourcePsid: Source[PhysicalSynchronizerId],
+      sourcePsid: Source[OpaquePhysicalSynchronizerId],
       targetPsid: Target[PhysicalSynchronizerId],
       targetMediatorGroup: MediatorGroupRecipient,
       stakeholders: Stakeholders,
@@ -273,7 +280,7 @@ object AssignmentCommonData
   ): AssignmentCommonData = AssignmentCommonData(
     salt = salt,
     sourceSynchronizerId = sourcePsid,
-    targetSynchronizerId = targetPsid,
+    targetSynchronizerId = targetPsid.map(_.opaque),
     targetMediatorGroup = targetMediatorGroup,
     stakeholders = stakeholders,
     uuid = uuid,
@@ -389,14 +396,14 @@ object AssignmentCommonData
           sourceSynchronizerP,
           "source_physical_synchronizer_id",
           pvv,
-        )(PhysicalSynchronizerId.fromProtoPrimitive)
+        )(OpaquePhysicalSynchronizerId.fromProtoPrimitive)
         .map(Source(_))
       targetSynchronizerId <- ProtoValidation
         .validateThen(
           targetSynchronizerP,
           "target_physical_synchronizer_id",
           pvv,
-        )(PhysicalSynchronizerId.fromProtoPrimitive)
+        )(OpaquePhysicalSynchronizerId.fromProtoPrimitive)
         .map(Target(_))
       targetMediatorGroup <- ProtoConverter.parseNonNegativeInt(
         "target_mediator_group",
@@ -630,10 +637,11 @@ final case class FullAssignmentTree(tree: AssignmentViewTree)
     tree.mediatorMessage(submittingParticipantSignature, protocolVersion.unwrap)
 
   // Synchronizers
-  override def sourceSynchronizer: Source[PhysicalSynchronizerId] = commonData.sourceSynchronizerId
-  override def targetSynchronizer: Target[PhysicalSynchronizerId] = commonData.targetSynchronizerId
+  def sourceSynchronizer: Source[OpaquePhysicalSynchronizerId] =
+    commonData.sourceSynchronizerId
+  def targetSynchronizer: Target[OpaquePhysicalSynchronizerId] = commonData.targetSynchronizerId
 
-  override def psid: PhysicalSynchronizerId = commonData.targetSynchronizerId.unwrap
+  override def psid: OpaquePhysicalSynchronizerId = commonData.targetSynchronizerId.unwrap
   override def mediator: MediatorGroupRecipient = commonData.targetMediatorGroup
 
   override def toBeSigned: Option[RootHash] = Some(tree.rootHash)

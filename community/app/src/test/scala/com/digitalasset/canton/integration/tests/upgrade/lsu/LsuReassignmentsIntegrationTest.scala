@@ -134,7 +134,7 @@ final class LsuReassignmentsIntegrationTest extends LsuBase {
       }
 
       // Initial target should be the old synchronizer
-      iou1ReassignmentTargetPsid shouldBe fixture.currentPsid
+      iou1ReassignmentTargetPsid shouldBe fixture.currentPsid.opaque
 
       environment.simClock.value.advanceTo(upgradeTime.immediateSuccessor)
       transferTraffic()

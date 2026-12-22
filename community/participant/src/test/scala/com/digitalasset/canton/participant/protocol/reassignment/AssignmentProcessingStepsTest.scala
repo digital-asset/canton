@@ -506,7 +506,7 @@ final class AssignmentProcessingStepsTest
 
       val upgradedTargetPsid = targetPsid.map(_.incrementSerial.value)
 
-      originalTargetPsid shouldBe targetPsid
+      originalTargetPsid shouldBe targetPsid.map(_.opaque)
       otherTargetPsid.map(_.logical) should not be targetPsid.map(_.logical)
       upgradedTargetPsid.map(_.logical) shouldBe targetPsid.map(_.logical)
 
@@ -605,7 +605,7 @@ final class AssignmentProcessingStepsTest
         assignmentProcessingSteps.computeActivenessSet(mkParsedRequest(assignmentTree2)).left.value
 
       inside(error) { case UnexpectedSynchronizer(_, targetD, currentD) =>
-        assert(targetD == anotherSynchronizer)
+        assert(targetD == anotherSynchronizer.opaque)
         assert(currentD == targetPsid.unwrap)
       }
     }
@@ -939,7 +939,7 @@ final class AssignmentProcessingStepsTest
         ),
         submitterInfo(submitter),
         reassignmentId,
-        sourcePsid,
+        sourcePsid.map(_.opaque),
         isReassigningParticipant = false,
         hostedConfirmingParties = contract.metadata.stakeholders,
         commonValidationResult = AssignmentValidationResult.CommonValidationResult(
@@ -1375,7 +1375,7 @@ final class AssignmentProcessingStepsTest
           targetValidationPackageId,
           initialReassignmentCounter,
         ),
-        sourcePsid,
+        sourcePsid.map(_.opaque),
         targetSynchronizer,
         targetMediator,
         uuid,
@@ -1402,7 +1402,7 @@ final class AssignmentProcessingStepsTest
         submitterInfo(submitter),
         unassignmentData.contractsBatch,
         unassignmentData.sourcePsid,
-        unassignmentData.targetPsid,
+        unassignmentData.targetPsid.map(_.tryAsPhysical),
         targetMediator,
         uuid,
         Target(testedProtocolVersion),

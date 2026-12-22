@@ -1571,31 +1571,34 @@ class DbTopologyStore[+StoreId <: TopologyStoreId](
         functionFullName,
       )
 
-      // We materialize the last chunk key rather than using a subquery within the delete statement, as the update must
-      // be idempotent. We use `(store_id, valid_from, batch_idx)` as the key because the table has this as a unique
-      // constraint which implies an internal index allowing efficient range access. The primary key, `id` did not share
-      // any index with `store_id` so would not have had an efficient lookup.
-      lastKeyInChunk <- storage.query(
+      // We materialize the chunk's id bounds rather than using a subquery within the delete statement, as the update
+      // must be idempotent. We use `(store_id, id)` as the key because of the matching index
+      // `idx_common_topology_transactions_store_id_id`.
+      //
+      // The delete is bounded on both sides on purpose: chunks are deleted from the low end of the key range, and the
+      // table statistics keep counting the already deleted rows until the next analyze. With only an upper bound, the
+      // planner therefore overestimates the number of affected rows and falls back to a sequential scan of the whole
+      // (shared) table for every chunk. The lower bound keeps the estimate down to the narrow id range of the chunk.
+      chunkBounds <- storage.query(
         sql"""
-        select valid_from, batch_idx from (
-          select valid_from, batch_idx from common_topology_transactions where store_id = $storeIndex
-          order by valid_from ASC, batch_idx ASC #${storage.limit(chunkSize.value)}
+        select min(id), max(id) from (
+          select id from common_topology_transactions where store_id = $storeIndex
+          order by id ASC #${storage.limit(chunkSize.value)}
         ) as chunk
-        order by valid_from DESC, batch_idx DESC #${storage.limit(1)}
-        """.as[(Long, Int)].headOption,
+        """.as[(Option[Long], Option[Long])].headOption,
         functionFullName,
       )
       deleted <-
-        lastKeyInChunk match {
-          case Some((validFrom, batchIdx)) =>
+        chunkBounds match {
+          case Some((Some(minId), Some(maxId))) =>
             storage.update(
               sql"""delete from common_topology_transactions
                     where store_id = $storeIndex
-                    and (valid_from, batch_idx) <= ( $validFrom, $batchIdx )
+                    and id >= $minId and id <= $maxId
                     """.asUpdate,
               functionFullName,
             )
-          case None => FutureUnlessShutdown.pure(0)
+          case _ => FutureUnlessShutdown.pure(0)
         }
     } yield {
       logger.info(

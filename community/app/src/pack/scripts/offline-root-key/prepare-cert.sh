@@ -315,13 +315,7 @@ else
       fi
   fi
 
-  if [[ $ROOT_KEY_SPEC == "SIGNING_KEY_SPEC_EC_CURVE25519" ]]; then
-    # The fingerprint for ED25519 keys is computed from the raw key material, which is 32 bytes long
-    # and at the end of DER file
-    ROOT_NAMESPACE_FINGERPRINT=$(tail -c 32 "$ROOT_PUB_KEY" | compute_canton_fingerprint)
-  else
-    ROOT_NAMESPACE_FINGERPRINT=$(compute_canton_fingerprint < "$ROOT_PUB_KEY")
-  fi
+  ROOT_NAMESPACE_FINGERPRINT=$(public_key_fingerprint "$ROOT_PUB_KEY" "$ROOT_KEY_SPEC")
   echo "Root namespace fingerprint: $ROOT_NAMESPACE_FINGERPRINT"
 
   NAMESPACE_MAPPING=""

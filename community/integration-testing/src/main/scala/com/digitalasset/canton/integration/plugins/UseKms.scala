@@ -87,8 +87,11 @@ abstract class UseKms extends EnvironmentSetupPlugin with AutoCloseable with NoT
 
   private def changeCryptoConfig(conf: CryptoConfig): CryptoConfig =
     enableEncryptedPrivateStore match {
+      // An ML-DSA-65 default signing key is not supported with an encrypted private key store
       case EncryptedPrivateStoreStatus.Enable =>
-        enableEncryptedPrivateStore(addKmsConfig(conf))
+        ConfigTransforms.dropMlDsaDefaultSigningScheme(
+          enableEncryptedPrivateStore(addKmsConfig(conf))
+        )
       case EncryptedPrivateStoreStatus.Revert =>
         revertEncryptedPrivateStore(addKmsConfig(conf))
       // if the encrypted private store is disabled, the private crypto API must be backed by an external KMS
@@ -117,9 +120,7 @@ abstract class UseKms extends EnvironmentSetupPlugin with AutoCloseable with NoT
       .replace(None)
 
   private def enableExternalKms(conf: CryptoConfig): CryptoConfig =
-    conf
-      .focus(_.provider)
-      .replace(CryptoProvider.Kms)
+    conf.focus(_.provider).replace(CryptoProvider.Kms)
 
   private def transformConfig(config: CantonConfig): CantonConfig = {
     // change the overall configs

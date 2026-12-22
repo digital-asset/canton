@@ -31,7 +31,7 @@ object EncryptedViewMessageUtils {
         viewType,
         Encrypted
           .fromByteString[CompressedView[MultipleViewTrees[viewType.View]]](encryptedViewBytes),
-      ),
+      )(),
       NonEmpty.mk(Seq, viewHash),
       viewEncryptionKeyRandomness,
       synchronizerId,

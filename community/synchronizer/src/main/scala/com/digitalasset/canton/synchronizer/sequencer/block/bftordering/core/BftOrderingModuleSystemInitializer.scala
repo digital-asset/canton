@@ -203,6 +203,7 @@ private[bftordering] class BftOrderingModuleSystemInitializer[
         mempool = { availabilityRef =>
           val cfg = MempoolModuleConfig(
             config.maxMempoolQueueSize,
+            config.maxMempoolQueueBytes,
             config.minRequestsInBatch,
             config.maxBatchCreationInterval,
             checkTags = config.standalone.isEmpty,
@@ -210,7 +211,11 @@ private[bftordering] class BftOrderingModuleSystemInitializer[
           new MempoolModule(
             cfg,
             bootstrapTopologyInfo.currentTopology,
-            new MempoolState(currentMembership.orderingTopology.weakQuorum),
+            new MempoolState(
+              currentMembership.orderingTopology.weakQuorum,
+              cfg.maxQueueSize,
+              cfg.maxQueueBytes,
+            ),
             metrics,
             availabilityRef,
             loggerFactory,

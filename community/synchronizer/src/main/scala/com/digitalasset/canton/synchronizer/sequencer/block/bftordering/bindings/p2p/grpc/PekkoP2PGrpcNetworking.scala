@@ -181,6 +181,18 @@ object PekkoP2PGrpcNetworking {
       extends P2PNetworkManager[PekkoModuleSystem.PekkoEnv, BftOrderingMessage]
       with NamedLogging {
 
+    private val validPekkoCharacters = "-_.*$+:@&=,!~';"
+    private def mangleToValidPekkoNames(name: String): String =
+      name
+        .map(c =>
+          if (
+            (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9') || validPekkoCharacters.contains(c)
+          ) c
+          else '_'
+        )
+        .mkString
+
     override def createNetworkRef[ActorContextT](
         context: PekkoActorContext[ActorContextT],
         p2pAddress: P2PAddress,
@@ -207,7 +219,9 @@ object PekkoP2PGrpcNetworking {
       //  - The connection crashes and B cleans up the network ref
       //  - A reconnects and authenticates successfully to B
       val actorName =
-        s"pekko-p2p-grpc-connection-managing-actor-$p2pEndpointActorNameComponent-$bftNodeIdActorNameComponent-${UUID.randomUUID()}"
+        mangleToValidPekkoNames(
+          s"pekko-p2p-grpc-connection-managing-actor-$p2pEndpointActorNameComponent-$bftNodeIdActorNameComponent-${UUID.randomUUID()}"
+        )
 
       val outstandingMessages = new AtomicInteger()
 

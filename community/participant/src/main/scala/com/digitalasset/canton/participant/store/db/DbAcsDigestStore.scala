@@ -169,6 +169,51 @@ class DbAcsDigestStore(
     )
   }
 
+  override def checkpointsBetween(
+      fromExclusiveO: Option[Offset],
+      toInclusive: Offset,
+      checkpointTypes: Option[NonEmpty[Set[CheckpointType]]],
+  )(implicit
+      traceContext: TraceContext
+  ): FutureUnlessShutdown[Seq[Checkpoint]] = {
+    val query = checkpointTypes match {
+      case None =>
+        (sql"""
+           select change_offset, ts, checkpoint_type
+           from par_acs_running_digests_checkpoint
+           where synchronizer_idx = $synchronizerIdx
+             and """ ++ (fromExclusiveO.fold(sql"")(fromExclusive =>
+          sql"""change_offset > $fromExclusive and"""
+        )) ++ sql"""
+             change_offset <= $toInclusive
+           order by change_offset
+        """).as[Checkpoint]
+      case Some(types) =>
+        import storage.DbStorageConverters.setParameterArrayInt
+
+        val inClause = DbStorage.toInClause("checkpoint_type", types)
+
+        (sql"""
+           select change_offset, ts, checkpoint_type
+           from par_acs_running_digests_checkpoint
+           where synchronizer_idx = $synchronizerIdx
+             and """ ++ (fromExclusiveO.fold(sql"")(fromExclusive =>
+          sql"""change_offset > $fromExclusive and"""
+        )) ++ sql"""
+             change_offset <= $toInclusive
+             and """ ++ inClause ++ sql"""
+           order by change_offset
+        """).as[Checkpoint]
+    }
+    logger.trace(
+      s"querying checkpoints between $fromExclusiveO and $toInclusive for types ${checkpointTypes.getOrElse("all")}"
+    )
+    storage.query(
+      query,
+      "read the ACS running digest journal checkpoints within a given time range",
+    )
+  }
+
   override def firstCheckpointAfter(
       fromExclusive: Offset,
       checkpointTypes: Option[NonEmpty[Set[CheckpointType]]],

@@ -19,6 +19,7 @@ object KmsDriverSpecsConverter {
     case SigningAlgoSpec.Ed25519 => crypto.SigningAlgorithmSpec.Ed25519
     case SigningAlgoSpec.EcDsaSha256 => crypto.SigningAlgorithmSpec.EcDsaSha256
     case SigningAlgoSpec.EcDsaSha384 => crypto.SigningAlgorithmSpec.EcDsaSha384
+    case SigningAlgoSpec.MlDsa65 => crypto.SigningAlgorithmSpec.MlDsa65
   }
 
   def convertToCryptoSigningKeySpec(
@@ -28,6 +29,7 @@ object KmsDriverSpecsConverter {
     case SigningKeySpec.EcP256 => crypto.SigningKeySpec.EcP256
     case SigningKeySpec.EcP384 => crypto.SigningKeySpec.EcP384
     case SigningKeySpec.EcSecp256k1 => crypto.SigningKeySpec.EcSecp256k1
+    case SigningKeySpec.MlDsa65 => crypto.SigningKeySpec.MlDsa65
   }
 
   def convertToCryptoEncryptionAlgoSpec(
@@ -54,8 +56,7 @@ object KmsDriverSpecsConverter {
       case crypto.SigningAlgorithmSpec.Ed25519 => Right(SigningAlgoSpec.Ed25519)
       case crypto.SigningAlgorithmSpec.EcDsaSha256 => Right(SigningAlgoSpec.EcDsaSha256)
       case crypto.SigningAlgorithmSpec.EcDsaSha384 => Right(SigningAlgoSpec.EcDsaSha384)
-      case crypto.SigningAlgorithmSpec.MlDsa65 =>
-        Left("KMS Driver v1 does not support ML-DSA signing algorithm")
+      case crypto.SigningAlgorithmSpec.MlDsa65 => Right(SigningAlgoSpec.MlDsa65)
     }
 
   def convertToDriverSigningKeySpec(
@@ -66,8 +67,7 @@ object KmsDriverSpecsConverter {
       case crypto.SigningKeySpec.EcP256 => Right(SigningKeySpec.EcP256)
       case crypto.SigningKeySpec.EcP384 => Right(SigningKeySpec.EcP384)
       case crypto.SigningKeySpec.EcSecp256k1 => Right(SigningKeySpec.EcSecp256k1)
-      case crypto.SigningKeySpec.MlDsa65 =>
-        Left("KMS Driver v1 does not support ML-DSA signing keys")
+      case crypto.SigningKeySpec.MlDsa65 => Right(SigningKeySpec.MlDsa65)
     }
 
   def convertToDriverEncryptionAlgoSpec(

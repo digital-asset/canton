@@ -890,18 +890,6 @@ class BftOrderingMetrics private[metrics] (
         0,
       )
 
-    val postponedViewMessagesQueueDuplicatesMeter: Meter =
-      openTelemetryMetricsFactory.meter(
-        MetricInfo(
-          prefix :+ "postponed-view-messages-duplicates",
-          summary =
-            "Count of messages dropped as duplicates by queue containing postponed view messages",
-          description =
-            "Count of messages dropped as duplicates by queue containing postponed view messages.",
-          qualification = MetricQualification.Saturation,
-        )
-      )
-
     val postponedViewMessagesQueueDropMeter: Meter =
       openTelemetryMetricsFactory.meter(
         MetricInfo(

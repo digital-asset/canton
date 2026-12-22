@@ -5,6 +5,7 @@ package com.digitalasset.canton.sequencing.client.channel.endpoint
 
 import cats.data.EitherT
 import cats.syntax.either.*
+import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
 import com.digitalasset.canton.crypto.Encrypted
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
@@ -21,6 +22,7 @@ import com.digitalasset.canton.sequencing.client.channel.endpoint.ChannelStage.{
 }
 import com.digitalasset.canton.sequencing.client.channel.endpoint.SequencerChannelSecurity.SessionKeyRejection
 import com.digitalasset.canton.sequencing.protocol.channel.{
+  SequencerChannelConnectedToAllEndpoints,
   SequencerChannelId,
   SequencerChannelSessionKey,
 }
@@ -103,32 +105,52 @@ private[endpoint] class ChannelStageBootstrap(
   override def handleMessage(response: Response)(implicit
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, String, StageTransition] = response match {
-    case _: Response.Connected => handleConnected()
+    case Response.Connected(connectedP) => handleConnected(connectedP)
     case other => wrongMessageError(other)
   }
 
-  private def handleConnected()(implicit
+  private def handleConnected(connectedP: v30.SequencerChannelConnectedToAllEndpoints)(implicit
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, String, StageTransition] =
-    if (sessionKeyOwner) {
-      for {
-        sessionKey <- data.security.generateSessionKey()
-        m = ConnectToSequencerChannelRequest.sessionKey(sessionKey, data.protocolVersion)
-      } yield (List(("session key", m)), new ChannelStageAwaitingSessionKeyAck(data))
-    } else {
-      EitherT.rightT[FutureUnlessShutdown, String]((Nil, new ChannelStageAwaitingSessionKey(data)))
-    }
+    for {
+      connected <- EitherT.fromEither[FutureUnlessShutdown](
+        SequencerChannelConnectedToAllEndpoints
+          .fromProtoV30(connectedP)
+          .leftMap(error => s"Invalid connected message: ${error.message}")
+      )
+      sequencerMaxRequestSize = connected.maxRequestSize
+      transition <-
+        if (sessionKeyOwner) {
+          for {
+            sessionKey <- data.security.generateSessionKey()
+            m = ConnectToSequencerChannelRequest.sessionKey(sessionKey, data.protocolVersion)
+          } yield (
+            List(("session key", m)),
+            new ChannelStageAwaitingSessionKeyAck(data, sequencerMaxRequestSize),
+          ): StageTransition
+        } else {
+          EitherT.rightT[FutureUnlessShutdown, String](
+            (
+              Nil,
+              new ChannelStageAwaitingSessionKey(data, sequencerMaxRequestSize),
+            ): StageTransition
+          )
+        }
+    } yield transition
 }
 
 /** Stage of the endpoint that does not own the session key. It accepts only the session key, so
   * that it cannot become securely connected without one.
   */
-private[endpoint] class ChannelStageAwaitingSessionKey(data: InternalData)(implicit
+private[endpoint] class ChannelStageAwaitingSessionKey(
+    data: InternalData,
+    sequencerMaxRequestSize: NonNegativeInt,
+)(implicit
     executionContext: ExecutionContext
 ) extends ChannelStage(data, "AwaitingSessionKey")(
       executionContext
     ) {
-  private def newStage = new ChannelStageSecurelyConnected(data)
+  private def newStage = new ChannelStageSecurelyConnected(data, sequencerMaxRequestSize)
 
   override def initialization()(implicit
       traceContext: TraceContext
@@ -177,12 +199,15 @@ private[endpoint] class ChannelStageAwaitingSessionKey(data: InternalData)(impli
 /** Stage of the endpoint that owns the session key. It accepts only the acknowledgement, so that it
   * never takes a session key from the other member.
   */
-private[endpoint] class ChannelStageAwaitingSessionKeyAck(data: InternalData)(implicit
+private[endpoint] class ChannelStageAwaitingSessionKeyAck(
+    data: InternalData,
+    sequencerMaxRequestSize: NonNegativeInt,
+)(implicit
     executionContext: ExecutionContext
 ) extends ChannelStage(data, "AwaitingSessionKeyAck")(
       executionContext
     ) {
-  private def newStage = new ChannelStageSecurelyConnected(data)
+  private def newStage = new ChannelStageSecurelyConnected(data, sequencerMaxRequestSize)
 
   override def initialization()(implicit
       traceContext: TraceContext
@@ -197,7 +222,14 @@ private[endpoint] class ChannelStageAwaitingSessionKeyAck(data: InternalData)(im
   }
 }
 
-private[endpoint] class ChannelStageSecurelyConnected(data: InternalData)(implicit
+/** @param sequencerMaxRequestSize
+  *   Largest serialized request that the sequencer accepts on this channel, as it reported on
+  *   connect.
+  */
+private[endpoint] class ChannelStageSecurelyConnected(
+    data: InternalData,
+    val sequencerMaxRequestSize: NonNegativeInt,
+)(implicit
     executionContext: ExecutionContext
 ) extends ChannelStage(data, "SecurelyConnected")(
       executionContext

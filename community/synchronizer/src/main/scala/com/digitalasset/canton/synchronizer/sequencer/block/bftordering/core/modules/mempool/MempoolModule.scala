@@ -86,7 +86,7 @@ class MempoolModule[E <: Env[E]](
             from.foreach(_.asyncSend(SequencerNode.RequestRejected(reason)))
             span.setStatus(StatusCode.ERROR, "blacklisted"); span.end()
             metrics.ingress.labels.outcome.values.BlackListed
-          } else if (mempoolState.receivedOrderRequests.sizeIs == config.maxQueueSize) {
+          } else if (mempoolState.queueSize == config.maxQueueSize) {
             val reason = SequencerNode.RequestRejected.QueueFull(config.maxQueueSize)
             logger.info(reason.rejectionMessage)
             from.foreach(_.asyncSend(SequencerNode.RequestRejected(reason)))
@@ -109,13 +109,22 @@ class MempoolModule[E <: Env[E]](
               from.foreach(_.asyncSend(SequencerNode.RequestRejected(reason)))
               span.setStatus(StatusCode.ERROR, "max_request_size_exceeded"); span.end()
               metrics.ingress.labels.outcome.values.RequestTooBig
+            } else if (!mempoolState.enqueueRequest(r, span)) {
+              val reason = SequencerNode.RequestRejected.QueueBytesFull(
+                mempoolState.queuedBytes,
+                payloadSize,
+                config.maxQueueBytes.value,
+              )
+              logger.info(reason.rejectionMessage)
+              from.foreach(_.asyncSend(SequencerNode.RequestRejected(reason)))
+              span.setStatus(StatusCode.ERROR, "queue_full"); span.end()
+              metrics.ingress.labels.outcome.values.QueueFull
             } else {
               logger.debug(
                 s"Mempool accepting client request with tag '${orderingRequest.tag}' of size $payloadSize"
               )
-              mempoolState.enqueueRequest(r, span)
               from.foreach(_.asyncSend(SequencerNode.RequestAccepted))
-              if (mempoolState.receivedOrderRequests.sizeIs >= config.minRequestsInBatch.toInt) {
+              if (mempoolState.queueSize >= config.minRequestsInBatch.toInt) {
                 // every time we receive a new transaction we only try to create new batches if we've reached
                 // the configured minimum batch size. alternatively batches are also attempted creation on the configured
                 // interval or when explicitly requested by availability
@@ -183,9 +192,7 @@ class MempoolModule[E <: Env[E]](
 
   @SuppressWarnings(Array("org.wartremover.warts.While"))
   private def createAndSendBatches()(implicit context: E#ActorContextT[Mempool.Message]): Unit = {
-    while (
-      mempoolState.receivedOrderRequests.nonEmpty && mempoolState.toBeProvidedToAvailability > 0
-    ) {
+    while (!mempoolState.isQueueEmpty && mempoolState.toBeProvidedToAvailability > 0) {
       mempoolState.toBeProvidedToAvailability -= 1
       createAndSendBatch()
     }

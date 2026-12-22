@@ -25,7 +25,7 @@ import com.digitalasset.canton.participant.protocol.ProcessingSteps.InternalCont
 import com.digitalasset.canton.participant.protocol.conflictdetection.{ActivenessResult, CommitSet}
 import com.digitalasset.canton.participant.protocol.validation.AuthenticationError
 import com.digitalasset.canton.protocol.{ReassignmentId, RootHash, UpdateId}
-import com.digitalasset.canton.topology.PhysicalSynchronizerId
+import com.digitalasset.canton.topology.OpaquePhysicalSynchronizerId
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.ReassignmentTag
 import com.digitalasset.canton.util.ReassignmentTag.Target
@@ -45,9 +45,9 @@ final case class UnassignmentValidationResult(
     reassigningParticipantValidationResult: UnassignmentValidationResult.ReassigningParticipantValidationResult,
 ) extends ReassignmentValidationResult {
   val submitterMetadata: ReassignmentSubmitterMetadata = unassignmentData.submitterMetadata
-  val sourceSynchronizer: ReassignmentTag.Source[PhysicalSynchronizerId] =
+  val sourceSynchronizer: ReassignmentTag.Source[OpaquePhysicalSynchronizerId] =
     unassignmentData.sourcePsid
-  val targetSynchronizer: Target[PhysicalSynchronizerId] = unassignmentData.targetPsid
+  val targetSynchronizer: Target[OpaquePhysicalSynchronizerId] = unassignmentData.targetPsid
   val stakeholders: Set[LfPartyId] = unassignmentData.stakeholders.all
   val targetTimestamp: Target[CantonTimestamp] = unassignmentData.targetTimestamp
 

@@ -49,7 +49,7 @@ import com.digitalasset.canton.tracing.{TraceContext, TraceContextGrpc}
 import com.digitalasset.canton.util.OptionUtil
 import com.digitalasset.canton.validation.ProtoUnvalidated.syntax.*
 import com.digitalasset.canton.validation.{ProtoUnvalidatedString, ProtoValidation, ValidationParam}
-import com.digitalasset.canton.version.{ProtocolVersion, ProtocolVersionValidation}
+import com.digitalasset.canton.version.{ProtocolVersion, ProtocolVersionValidation, ReleaseVersion}
 import io.grpc.Status
 import org.slf4j.event.Level
 
@@ -59,6 +59,7 @@ class GrpcSequencerAuthenticationService(
     authenticationService: MemberAuthenticationService,
     protocolVersion: ProtocolVersion,
     disableReleaseVersionHandshakeCheck: Boolean,
+    minimumClientBinaryVersion: Map[ProtocolVersion, ReleaseVersion],
     sequencerLimits: SequencerLimits,
     protected val loggerFactory: NamedLoggerFactory,
 )(implicit executionContext: ExecutionContext)
@@ -326,6 +327,7 @@ class GrpcSequencerAuthenticationService(
           minClientVersionP = None,
           clientBinaryVersion = OptionUtil.emptyStringAsNone(clientVersion),
           disableReleaseVersionHandshakeCheck = disableReleaseVersionHandshakeCheck,
+          minimumClientBinaryVersion = minimumClientBinaryVersion,
         )
         .leftMap((_, false))
     } yield ()

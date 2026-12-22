@@ -205,6 +205,9 @@ trait UpdateStreamsDbMetrics {
 
   // Private constructor to avoid being instantiated multiple times by accident
   final class AcsCommitmentsStreamMetrics private[UpdateStreamsDbMetrics] {
+    val fetchAcsCommitmentIds: DatabaseMetrics =
+      createDbMetrics("fetch_acs_commitment_event_ids")
+
     val fetchAcsCommitments: DatabaseMetrics =
       createDbMetrics("fetch_acs_commitments")
   }

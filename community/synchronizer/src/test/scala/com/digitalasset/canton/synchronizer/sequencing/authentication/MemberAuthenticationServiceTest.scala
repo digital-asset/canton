@@ -17,6 +17,7 @@ import com.digitalasset.canton.crypto.{
   SynchronizerCryptoClient,
   SynchronizerSnapshotSyncCryptoApi,
 }
+import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.sequencing.authentication.MemberAuthentication.{
@@ -27,6 +28,7 @@ import com.digitalasset.canton.sequencing.authentication.MemberAuthentication.{
 }
 import com.digitalasset.canton.sequencing.authentication.grpc.AuthenticationTokenWithExpiry
 import com.digitalasset.canton.sequencing.authentication.{AuthenticationToken, MemberAuthentication}
+import com.digitalasset.canton.synchronizer.config.SequencerPublicApiAuthConfig
 import com.digitalasset.canton.synchronizer.sequencer.config.SequencerBatchingConfig
 import com.digitalasset.canton.time.{NonNegativeFiniteDuration, SimClock}
 import com.digitalasset.canton.topology.client.TopologySnapshot
@@ -72,6 +74,7 @@ class MemberAuthenticationServiceTest extends AsyncWordSpec with BaseTest with F
         PositiveInt.tryCreate(10),
         loggerFactory,
       ),
+      authConfig: SequencerPublicApiAuthConfig = SequencerPublicApiAuthConfig(),
   ): MemberAuthenticationService =
     new MemberAuthenticationService(
       physicalSynchronizerId,
@@ -86,6 +89,7 @@ class MemberAuthenticationServiceTest extends AsyncWordSpec with BaseTest with F
       DefaultProcessingTimeouts.testing,
       SequencerBatchingConfig(),
       loggerFactory,
+      authConfig,
     ) {
       override def isParticipantActive(participant: ParticipantId)(implicit
           traceContext: TraceContext
@@ -115,6 +119,103 @@ class MemberAuthenticationServiceTest extends AsyncWordSpec with BaseTest with F
     MemberAuthentication(member).getOrElse(fail("unsupported"))
 
   "MemberAuthenticationService" should {
+
+    "apply login overrides without bypassing topology membership in either snapshot" in {
+      def check(
+          authConfig: SequencerPublicApiAuthConfig,
+          currentCanLogin: Boolean,
+          headCanLogin: Boolean,
+          currentActive: Boolean = true,
+          headActive: Boolean = true,
+      ): FutureUnlessShutdown[Boolean] = {
+        val crypto = mock[SynchronizerCryptoClient]
+        val current = mock[SynchronizerSnapshotSyncCryptoApi]
+        val head = mock[SynchronizerSnapshotSyncCryptoApi]
+        val currentTopology = mock[TopologySnapshot]
+        val headTopology = mock[TopologySnapshot]
+        when(crypto.currentSnapshotApproximation(anyTraceContext))
+          .thenReturn(FutureUnlessShutdown.pure(current))
+        when(crypto.headSnapshot).thenReturn(head)
+        when(current.ipsSnapshot).thenReturn(currentTopology)
+        when(head.ipsSnapshot).thenReturn(headTopology)
+        Seq(
+          (currentTopology, currentCanLogin, currentActive),
+          (headTopology, headCanLogin, headActive),
+        ).foreach { case (snapshot, canLogin, active) =>
+          when(snapshot.timestamp).thenReturn(CantonTimestamp.Epoch)
+          when(
+            snapshot.isParticipantActiveAndCanLoginAt(
+              org.mockito.ArgumentMatchers.eq(p1),
+              org.mockito.ArgumentMatchers.eq(CantonTimestamp.Epoch),
+            )(anyTraceContext)
+          )
+            .thenReturn(FutureUnlessShutdown.pure(canLogin))
+          when(snapshot.isParticipantActive(org.mockito.ArgumentMatchers.eq(p1))(anyTraceContext))
+            .thenReturn(FutureUnlessShutdown.pure(active))
+        }
+        val sut = new MemberAuthenticationService(
+          physicalSynchronizerId,
+          crypto,
+          store,
+          clock,
+          JDuration.ofMinutes(1),
+          JDuration.ofHours(1),
+          useExponentialRandomTokenExpiration = false,
+          _ => (),
+          FutureUnlessShutdown.unit,
+          DefaultProcessingTimeouts.testing,
+          SequencerBatchingConfig(),
+          loggerFactory,
+          authConfig,
+        )
+        sut.isMemberCurrentlyActive(p1)
+      }
+
+      val default = SequencerPublicApiAuthConfig()
+      val allow = SequencerPublicApiAuthConfig(allowLogin = Set(p1.uid))
+      val deny = SequencerPublicApiAuthConfig(denyLogin = Set(p1.uid))
+      for {
+        unrestricted <- check(default, currentCanLogin = true, headCanLogin = true)
+        currentRestricted <- check(default, currentCanLogin = false, headCanLogin = true)
+        headRestricted <- check(default, currentCanLogin = true, headCanLogin = false)
+        allowed <- check(allow, currentCanLogin = false, headCanLogin = false)
+        currentInactive <- check(allow, false, false, currentActive = false)
+        headInactive <- check(allow, false, false, headActive = false)
+        denied <- check(deny, currentCanLogin = true, headCanLogin = true)
+        overlap <- check(allow.copy(denyLogin = Set(p1.uid)), true, true)
+        otherUid <- check(
+          SequencerPublicApiAuthConfig(allowLogin = Set(participant2.uid)),
+          false,
+          false,
+        )
+      } yield {
+        unrestricted shouldBe true
+        currentRestricted shouldBe false
+        headRestricted shouldBe false
+        allowed shouldBe true
+        currentInactive shouldBe false
+        headInactive shouldBe false
+        denied shouldBe false
+        overlap shouldBe false
+        otherUid shouldBe false
+      }
+    }
+
+    "deny challenges and signatures for locally denied members even when topology allows login" in {
+      val sut = service(
+        participantIsActive = true,
+        authConfig = SequencerPublicApiAuthConfig(denyLogin = Set(p1.uid)),
+      )
+      for {
+        challengeError <- leftOrFail(sut.generateChallenge(p1))("locally denied challenge")
+        signatureError <- leftOrFail(
+          sut.validateSignature(p1, noSignature, Nonce.generate(syncCrypto.pureCrypto))
+        )("locally denied signature")
+      } yield {
+        challengeError shouldBe MemberAccessDisabled(p1)
+        signatureError shouldBe MemberAccessDisabled(p1)
+      }
+    }
 
     def generateToken(sut: MemberAuthenticationService) =
       for {

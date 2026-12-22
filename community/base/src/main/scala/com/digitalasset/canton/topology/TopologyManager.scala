@@ -738,7 +738,7 @@ abstract class TopologyManager[+StoreID <: TopologyStoreId, +CryptoType <: BaseC
     }
   }
 
-  private def signTransaction[Op <: TopologyChangeOp, M <: TopologyMapping](
+  def signTransaction[Op <: TopologyChangeOp, M <: TopologyMapping](
       transaction: TopologyTransaction[Op, M],
       signingKeys: Seq[Fingerprint],
       namespacesToSignFor: Seq[Namespace],

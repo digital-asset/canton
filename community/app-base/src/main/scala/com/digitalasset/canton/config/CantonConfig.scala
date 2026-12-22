@@ -91,7 +91,11 @@ import com.digitalasset.canton.sequencing.authentication.{
   AuthenticationTokenManagerExponentialBackoffJitterConfig,
 }
 import com.digitalasset.canton.sequencing.client.SequencerClientConfig
-import com.digitalasset.canton.synchronizer.config.{DeclarativeSequencerConfig, PublicServerConfig}
+import com.digitalasset.canton.synchronizer.config.{
+  DeclarativeSequencerConfig,
+  PublicServerConfig,
+  SequencerPublicApiAuthConfig,
+}
 import com.digitalasset.canton.synchronizer.mediator.{
   DeduplicationStoreConfig,
   DelayedVerdictSenderConfig,
@@ -118,13 +122,13 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.{
   WeightedDistribution,
 }
 import com.digitalasset.canton.synchronizer.sequencer.config.{
-  AlphaSequencerChannelConfig,
   AsyncWriterConfig,
   LsuRepair,
   LsuSequencingBoundsOverride,
   RemoteSequencerConfig,
   SequencerBatchingConfig,
   SequencerCachingConfigs,
+  SequencerChannelConfig,
   SequencerLimits,
   SequencerLsuConfig,
   SequencerNodeConfig,
@@ -134,6 +138,7 @@ import com.digitalasset.canton.synchronizer.sequencer.config.{
 }
 import com.digitalasset.canton.synchronizer.sequencer.time.DisasterRecoverySequencingTimeUpperBound
 import com.digitalasset.canton.synchronizer.sequencer.traffic.SequencerTrafficConfig
+import com.digitalasset.canton.topology.UniqueIdentifier
 import com.digitalasset.canton.tracing.{TraceContext, TracingConfig}
 import com.digitalasset.canton.util.BytesUnit
 import com.digitalasset.daml.lf.engine.EngineLoggingConfig
@@ -537,7 +542,7 @@ trait SharedCantonConfig[Self] extends ConfigDefaults[Option[DefaultPorts], Self
         deprecatedApis = participantConfig.features.deprecated,
         enableRepairService = features.enableRepairCommands,
         damlTopUpEnabled = participantConfig.trafficAccounting.damlTopUpEnabled,
-        alphaAcsReplicationSupport = participantParameters.alphaAcsReplicationSupport,
+        acsReplicationSupport = participantParameters.acsReplicationSupport,
         batchingConfig = participantParameters.batching,
         cachingConfigs = participantParameters.caching,
       )
@@ -563,7 +568,7 @@ trait SharedCantonConfig[Self] extends ConfigDefaults[Option[DefaultPorts], Self
           sequencerNodeConfig.parameters.maxConfirmationRequestsBurstFactor,
         asyncWriter = sequencerNodeConfig.parameters.asyncWriter.toParameters,
         timeAdvancingTopology = sequencerNodeConfig.parameters.timeAdvancingTopology,
-        alphaSequencerChannelSupport = sequencerNodeConfig.parameters.alphaSequencerChannelSupport,
+        sequencerChannelSupport = sequencerNodeConfig.parameters.sequencerChannelSupport,
         requestLimits = sequencerNodeConfig.publicApi.limits,
         maxAuthTokensPerMember = sequencerNodeConfig.publicApi.maxAuthTokensPerMember,
         maxSubscriptionsPerMember = sequencerNodeConfig.publicApi.maxSubscriptionsPerMember,
@@ -577,6 +582,7 @@ trait SharedCantonConfig[Self] extends ConfigDefaults[Option[DefaultPorts], Self
         lsuConfig = sequencerNodeConfig.parameters.lsu,
         disableReleaseVersionHandshakeCheck =
           sequencerNodeConfig.parameters.disableReleaseVersionHandshakeCheck,
+        minimumClientBinaryVersion = sequencerNodeConfig.parameters.minimumClientBinaryVersion,
         enablePrevalidation = sequencerNodeConfig.parameters.enablePrevalidation,
         enableAsyncSequencerLogging = sequencerNodeConfig.parameters.enableAsyncSequencerLogging,
         batchingConfig = sequencerNodeConfig.parameters.batching,
@@ -1255,6 +1261,9 @@ object CantonConfig {
     lazy implicit val bftBlockOrdererP2PNetworkAuthenticationConfigReader
         : ConfigReader[BftBlockOrdererConfig.P2PNetworkAuthenticationConfig] =
       deriveReader[BftBlockOrdererConfig.P2PNetworkAuthenticationConfig]
+    lazy implicit val bftBlockOrdererP2PAuthenticationCallbackConfigReader
+        : ConfigReader[BftBlockOrdererConfig.P2PAuthenticationCallbackConfig] =
+      deriveReader[BftBlockOrdererConfig.P2PAuthenticationCallbackConfig]
     lazy implicit val bftBlockOrdererP2PConnectionManagementConfigReader
         : ConfigReader[BftBlockOrdererConfig.P2PConnectionManagementConfig] =
       deriveReader[BftBlockOrdererConfig.P2PConnectionManagementConfig]
@@ -1389,13 +1398,14 @@ object CantonConfig {
         : ConfigReader[LsuSequencingBoundsOverride] =
       deriveReader[LsuSequencingBoundsOverride]
 
-    lazy implicit final val alphaSequencerChannelConfigReader
-        : ConfigReader[AlphaSequencerChannelConfig] =
-      deriveReader[AlphaSequencerChannelConfig]
+    lazy implicit final val sequencerChannelConfigReader: ConfigReader[SequencerChannelConfig] =
+      deriveReader[SequencerChannelConfig]
 
     lazy implicit final val sequencerNodeParametersConfigReader
-        : ConfigReader[SequencerNodeParameterConfig] =
+        : ConfigReader[SequencerNodeParameterConfig] = {
+      import SequencerNodeParameterConfig.minimumClientBinaryVersionReader
       deriveReader[SequencerNodeParameterConfig].applyDeprecations
+    }
 
     lazy implicit final val SequencerHealthConfigReader: ConfigReader[SequencerHealthConfig] =
       deriveReader[SequencerHealthConfig]
@@ -1566,15 +1576,6 @@ object CantonConfig {
             )
         }
 
-      implicit val deprecatedFields: DeprecatedFieldsFor[LedgerApiServerParametersConfig] =
-        new DeprecatedFieldsFor[LedgerApiServerParametersConfig] {
-          override def deprecatePath: List[DeprecatedConfigPath] = List(
-            DeprecatedConfigPath("contract-id-seeding", since = "3.6.0"),
-            DeprecatedConfigPath("use-weighted-batching", since = "3.7.0"),
-            DeprecatedConfigPath("batching-parallelism", since = "3.8.0"),
-          )
-        }
-
       deriveReader[LedgerApiServerParametersConfig].applyDeprecations
     }
 
@@ -1639,7 +1640,7 @@ object CantonConfig {
         deriveReader[PackageMetadataViewConfig].applyDeprecations
 
       implicit val partyReplicatorTestInterceptorReader
-          : ConfigReader[AlphaAcsReplicationConfig.TestInterceptor] =
+          : ConfigReader[AcsReplicationConfig.TestInterceptor] =
         (_: ConfigCursor) =>
           sys.error("party replicator test interceptor cannot be created from pureconfig")
       implicit val onlinePartyReplicationTargetConfig
@@ -1658,12 +1659,12 @@ object CantonConfig {
 
       implicit val lsuReader: ConfigReader[LsuConfig] = deriveReader[LsuConfig].applyDeprecations
 
-      implicit val alphaAcsReplicationSourceReader: ConfigReader[AlphaAcsReplicationSourceConfig] =
-        deriveReader[AlphaAcsReplicationSourceConfig]
-      implicit val alphaAcsReplicationTargetReader: ConfigReader[AlphaAcsReplicationTargetConfig] =
-        deriveReader[AlphaAcsReplicationTargetConfig]
-      implicit val alphaAcsReplicationReader: ConfigReader[AlphaAcsReplicationConfig] =
-        deriveReader[AlphaAcsReplicationConfig]
+      implicit val acsReplicationSourceReader: ConfigReader[AcsReplicationSourceConfig] =
+        deriveReader[AcsReplicationSourceConfig]
+      implicit val acsReplicationTargetReader: ConfigReader[AcsReplicationTargetConfig] =
+        deriveReader[AcsReplicationTargetConfig]
+      implicit val acsReplicationReader: ConfigReader[AcsReplicationConfig] =
+        deriveReader[AcsReplicationConfig]
 
       deriveReader[ParticipantNodeParameterConfig].applyDeprecations
     }
@@ -1736,6 +1737,15 @@ object CantonConfig {
     }.applyDeprecations
     implicit val mediatorNodeConfigReader: ConfigReader[MediatorNodeConfig] =
       deriveReader[MediatorNodeConfig]
+
+    implicit val sequencerPublicApiAuthConfigReader: ConfigReader[SequencerPublicApiAuthConfig] = {
+      implicit val uidReader: ConfigReader[UniqueIdentifier] = ConfigReader.fromString(str =>
+        UniqueIdentifier
+          .fromProtoPrimitive_(str)
+          .leftMap(err => CannotConvert(str, "UniqueIdentifier", err.message))
+      )
+      deriveReader[SequencerPublicApiAuthConfig]
+    }
 
     implicit val publicServerConfigReader: ConfigReader[PublicServerConfig] =
       deriveReader[PublicServerConfig]
@@ -2111,6 +2121,13 @@ object CantonConfig {
         : ConfigWriter[SequencerWriterConfig.LowLatency] =
       deriveWriter[SequencerWriterConfig.LowLatency]
 
+    lazy implicit val sequencerPublicApiAuthConfigWriter
+        : ConfigWriter[SequencerPublicApiAuthConfig] = {
+      implicit val uidWriter: ConfigWriter[UniqueIdentifier] =
+        ConfigWriter[String].contramap(_.toProtoPrimitive)
+      deriveWriter[SequencerPublicApiAuthConfig]
+    }
+
     lazy implicit val publicServerConfigWriter: ConfigWriter[PublicServerConfig] =
       deriveWriter[PublicServerConfig]
 
@@ -2140,6 +2157,9 @@ object CantonConfig {
     lazy implicit val bftBlockOrdererBftP2PNetworkAuthenticationConfigWriter
         : ConfigWriter[BftBlockOrdererConfig.P2PNetworkAuthenticationConfig] =
       deriveWriter[BftBlockOrdererConfig.P2PNetworkAuthenticationConfig]
+    lazy implicit val bftBlockOrdererP2PAuthenticationCallbackConfigWriter
+        : ConfigWriter[BftBlockOrdererConfig.P2PAuthenticationCallbackConfig] =
+      deriveWriter[BftBlockOrdererConfig.P2PAuthenticationCallbackConfig]
     lazy implicit val bftBlockOrdererBftP2PTransportMetricsConfigWriter
         : ConfigWriter[BftBlockOrdererConfig.P2PTransportMetricsConfig] =
       deriveWriter[BftBlockOrdererConfig.P2PTransportMetricsConfig]
@@ -2242,6 +2262,7 @@ object CantonConfig {
 
     lazy implicit final val sequencerNodeParameterConfigWriter
         : ConfigWriter[SequencerNodeParameterConfig] = {
+      import SequencerNodeParameterConfig.minimumClientBinaryVersionWriter
       implicit val asyncWriterConfigWriter: ConfigWriter[AsyncWriterConfig] =
         deriveWriter[AsyncWriterConfig]
       implicit val timeAdvancingTopologyConfigWriter: ConfigWriter[TimeAdvancingTopologyConfig] =
@@ -2256,8 +2277,8 @@ object CantonConfig {
         deriveWriter[SequencerLsuConfig]
       implicit val lsuRepairConfigWriter: ConfigWriter[LsuRepair] = deriveWriter[LsuRepair]
 
-      implicit val alphaSequencerChannelConfigWriter: ConfigWriter[AlphaSequencerChannelConfig] =
-        deriveWriter[AlphaSequencerChannelConfig]
+      implicit val sequencerChannelConfigWriter: ConfigWriter[SequencerChannelConfig] =
+        deriveWriter[SequencerChannelConfig]
 
       deriveWriter[SequencerNodeParameterConfig]
     }
@@ -2463,7 +2484,7 @@ object CantonConfig {
       implicit val packageMetadataViewConfigWriter: ConfigWriter[PackageMetadataViewConfig] =
         deriveWriter[PackageMetadataViewConfig]
       implicit val partyReplicatorTestInterceptorWriter
-          : ConfigWriter[AlphaAcsReplicationConfig.TestInterceptor] =
+          : ConfigWriter[AcsReplicationConfig.TestInterceptor] =
         ConfigWriter.toString(_ => "None")
       implicit val alphaOnlinePartyReplicationTargetConfigWriter
           : ConfigWriter[AlphaOnlinePartyReplicationTargetConfig] =
@@ -2476,12 +2497,12 @@ object CantonConfig {
       implicit val purgeWriter: ConfigWriter[PurgeConfig] = deriveWriter[PurgeConfig]
       implicit val lsuHandshakeWriter: ConfigWriter[LsuHandshake] = deriveWriter[LsuHandshake]
       implicit val lsuWriter: ConfigWriter[LsuConfig] = deriveWriter[LsuConfig]
-      implicit val alphaAcsReplicationSourceConfig: ConfigWriter[AlphaAcsReplicationSourceConfig] =
-        deriveWriter[AlphaAcsReplicationSourceConfig]
-      implicit val alphaAcsReplicationTargetConfig: ConfigWriter[AlphaAcsReplicationTargetConfig] =
-        deriveWriter[AlphaAcsReplicationTargetConfig]
-      implicit val alphaAcsReplicationConfig: ConfigWriter[AlphaAcsReplicationConfig] =
-        deriveWriter[AlphaAcsReplicationConfig]
+      implicit val acsReplicationSourceConfig: ConfigWriter[AcsReplicationSourceConfig] =
+        deriveWriter[AcsReplicationSourceConfig]
+      implicit val acsReplicationTargetConfig: ConfigWriter[AcsReplicationTargetConfig] =
+        deriveWriter[AcsReplicationTargetConfig]
+      implicit val acsReplicationConfig: ConfigWriter[AcsReplicationConfig] =
+        deriveWriter[AcsReplicationConfig]
       deriveWriter[ParticipantNodeParameterConfig]
     }
     lazy implicit final val timeTrackerConfigWriter: ConfigWriter[SynchronizerTimeTrackerConfig] = {

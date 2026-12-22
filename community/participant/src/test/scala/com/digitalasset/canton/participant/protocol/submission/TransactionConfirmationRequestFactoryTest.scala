@@ -135,7 +135,7 @@ trait TransactionConfirmationRequestFactoryTest
 
   // Input factory
   protected val transactionFactory: ExampleTransactionFactory =
-    new ExampleTransactionFactory()(ledgerTime = ledgerTime)
+    new ExampleTransactionFactory()(psid = physicalSynchronizerId, ledgerTime = ledgerTime)
 
   // Device under test
   private def confirmationRequestFactory(

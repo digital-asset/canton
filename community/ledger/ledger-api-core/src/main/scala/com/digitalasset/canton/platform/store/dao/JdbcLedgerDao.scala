@@ -382,6 +382,7 @@ private[platform] class JdbcLedgerDao(
   )(queryExecutionContext)
 
   private val acsCommitmentsStreamReader = new AcsCommitmentsStreamReader(
+    globalIdQueriesLimiter = globalIdQueriesLimiter,
     globalPayloadQueriesLimiter = globalPayloadQueriesLimiter,
     dbDispatcher = dbDispatcher,
     queryValidRange = queryValidRange,

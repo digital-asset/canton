@@ -110,7 +110,17 @@ final class GrpcSequencerServiceTest
     private val maxRequestSize = NonNegativeInt.tryCreate(1000)
     val sequencerSubscriptionFactory = mock[DirectSequencerSubscriptionFactory]
     private val topologyClient = mock[SynchronizerTopologyClient]
-    private val mockTopologySnapshot = mock[TopologySnapshot]
+    val mockTopologySnapshot = mock[TopologySnapshot]
+    val headTopologySnapshot = mock[TopologySnapshot]
+    when(topologyClient.headSnapshot(anyTraceContext)).thenReturn(headTopologySnapshot)
+    Seq(mockTopologySnapshot, headTopologySnapshot).foreach { snapshot =>
+      when(snapshot.timestamp).thenReturn(CantonTimestamp.Epoch)
+      when(
+        snapshot.isParticipantActiveAndCanLoginAt(any[ParticipantId], any[CantonTimestamp])(
+          anyTraceContext
+        )
+      ).thenReturn(FutureUnlessShutdown.pure(true))
+    }
     when(topologyClient.getSynchronizerLimits)
       .thenReturn(testedSynchronizerLimits)
     when(topologyClient.currentSnapshotApproximation(any[TraceContext]))
@@ -517,6 +527,89 @@ final class GrpcSequencerServiceTest
         _.warningMessage should (include("is not authorized to send:")
           and include("just tried to use sequencer on behalf of")),
       )
+    }
+
+    "reject submissions restricted by topology even when the authentication policy allows login" in {
+      implicit env =>
+        when(
+          env.mockTopologySnapshot
+            .isParticipantActiveAndCanLoginAt(any[ParticipantId], any[CantonTimestamp])(
+              anyTraceContext
+            )
+        )
+          .thenReturn(FutureUnlessShutdown.pure(false))
+
+        loggerFactory.assertLogs(
+          sendAndCheckError(defaultRequest) { case ex: StatusRuntimeException =>
+            ex.getMessage should include("SEQUENCER_SUBMISSION_REQUEST_REFUSED")
+            Mockito
+              .verify(env.sequencer, Mockito.never())
+              .sendAsyncSigned(any[SignedContent[SubmissionRequest]])(anyTraceContext)
+            Mockito.verifyNoInteractions(env.checkMemberActive)
+            succeed
+          },
+          _.warningMessage should include("is not active or login is disabled"),
+        )
+    }
+
+    "reject submissions restricted by head topology even when current topology allows login" in {
+      implicit env =>
+        when(
+          env.headTopologySnapshot
+            .isParticipantActiveAndCanLoginAt(any[ParticipantId], any[CantonTimestamp])(
+              anyTraceContext
+            )
+        ).thenReturn(FutureUnlessShutdown.pure(false))
+
+        loggerFactory.assertLogs(
+          sendAndCheckError(defaultRequest) { case ex: StatusRuntimeException =>
+            ex.getMessage should include("SEQUENCER_SUBMISSION_REQUEST_REFUSED")
+            Mockito
+              .verify(env.sequencer, Mockito.never())
+              .sendAsyncSigned(any[SignedContent[SubmissionRequest]])(anyTraceContext)
+            succeed
+          },
+          _.warningMessage should include("is not active or login is disabled"),
+        )
+    }
+
+    "admit submissions permitted by topology regardless of the authentication override" in {
+      implicit env =>
+        when(env.checkMemberActive(any[Member], any[TraceContext]))
+          .thenReturn(FutureUnlessShutdown.pure(false))
+
+        send(defaultRequest).map { _ =>
+          Mockito.verifyNoInteractions(env.checkMemberActive)
+          Mockito
+            .verify(env.sequencer)
+            .sendAsyncSigned(any[SignedContent[SubmissionRequest]])(anyTraceContext)
+          succeed
+        }
+    }
+
+    "admit submissions once the member's login is allowed again" in { implicit env =>
+      when(
+        env.mockTopologySnapshot
+          .isParticipantActiveAndCanLoginAt(any[ParticipantId], any[CantonTimestamp])(
+            anyTraceContext
+          )
+      )
+        .thenReturn(FutureUnlessShutdown.pure(false), FutureUnlessShutdown.pure(true))
+
+      for {
+        _ <- loggerFactory.assertLogs(
+          sendAndCheckError(defaultRequest) { case ex: StatusRuntimeException =>
+            ex.getMessage should include("SEQUENCER_SUBMISSION_REQUEST_REFUSED")
+          },
+          _.warningMessage should include("is not active or login is disabled"),
+        )
+        _ <- send(defaultRequest)
+      } yield {
+        Mockito
+          .verify(env.sequencer)
+          .sendAsyncSigned(any[SignedContent[SubmissionRequest]])(anyTraceContext)
+        succeed
+      }
     }
 
     "reject on confirmation rate excess" in { implicit env =>

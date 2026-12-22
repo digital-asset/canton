@@ -15,6 +15,7 @@ import org.scalacheck.Arbitrary.arbitrary
 import org.scalacheck.{Arbitrary, Gen}
 
 import java.time.{Duration, Instant, LocalDate}
+import scala.annotation.nowarn
 import scala.jdk.CollectionConverters.*
 import scala.util.chaining.scalaUtilChainingOps
 
@@ -529,6 +530,7 @@ object Generators {
       .setIncludeIncompleteReassignments(includeIncompleteReassignments)
       .build()
 
+  @nowarn("msg=setReassignmentCounter in class Builder is deprecated")
   def activeContractGen: Gen[v2.StateServiceOuterClass.ActiveContract] =
     for {
       createdEvent <- createdEventGen
@@ -541,6 +543,7 @@ object Generators {
       .setReassignmentCounter(reassignmentCounter)
       .build()
 
+  @nowarn("msg=setReassignmentCounter in class Builder is deprecated")
   def unassignedEventGen: Gen[v2.ReassignmentOuterClass.UnassignedEvent] =
     for {
       reassignmentId <- Arbitrary.arbString.arbitrary
@@ -565,6 +568,7 @@ object Generators {
       .addAllWitnessParties(witnessParties.asJava)
       .build()
 
+  @nowarn("msg=setReassignmentCounter in class Builder is deprecated")
   def assignedEventGen: Gen[v2.ReassignmentOuterClass.AssignedEvent] =
     for {
       source <- Arbitrary.arbString.arbitrary

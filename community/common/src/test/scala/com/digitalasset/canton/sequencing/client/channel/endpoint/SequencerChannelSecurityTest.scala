@@ -8,6 +8,7 @@ import cats.syntax.either.*
 import com.daml.metrics.ExecutorServiceMetrics
 import com.daml.metrics.api.noop.NoOpMetricsFactory
 import com.digitalasset.canton.config.CryptoProvider.Jce
+import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
 import com.digitalasset.canton.config.{
   CachingConfigs,
   CryptoConfig,
@@ -26,6 +27,8 @@ import com.digitalasset.canton.sequencer.api.v30.ConnectToSequencerChannelRespon
 import com.digitalasset.canton.sequencing.channel.errors.SequencerChannelErrors
 import com.digitalasset.canton.sequencing.client.SubscriptionCloseReason
 import com.digitalasset.canton.sequencing.client.channel.SequencerChannelProtocolProcessor
+import com.digitalasset.canton.sequencing.client.channel.SequencerChannelProtocolProcessor.SendPayloadError
+import com.digitalasset.canton.sequencing.client.channel.SequencerChannelProtocolProcessor.SendPayloadError.PayloadTooLarge
 import com.digitalasset.canton.sequencing.client.channel.endpoint.SequencerChannelSecurity.SessionKeyRejection
 import com.digitalasset.canton.sequencing.protocol.channel.{
   SequencerChannelId,
@@ -134,7 +137,7 @@ class SequencerChannelSecurityTest
 
   "SequencerChannelSecurity" should {
 
-    "share the session key between the owner and the expected receiver" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel in {
+    "share the session key between the owner and the expected receiver" onlyRunWithOrGreaterThan ProtocolVersion.v38 in {
       val owner = security(member = tp, connectTo = sp)
       val receiver = security(member = sp, connectTo = tp)
 
@@ -151,21 +154,21 @@ class SequencerChannelSecurityTest
         .futureValue shouldBe payload
     }
 
-    "reject a session key signed for another channel" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel in {
+    "reject a session key signed for another channel" onlyRunWithOrGreaterThan ProtocolVersion.v38 in {
       val owner = security(member = tp, connectTo = sp, channel = otherChannelId)
       val receiver = security(member = sp, connectTo = tp)
 
       register(receiver, generate(owner)).left.value shouldBe a[SessionKeyRejection.Tampered]
     }
 
-    "reject a session key signed for another synchronizer" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel in {
+    "reject a session key signed for another synchronizer" onlyRunWithOrGreaterThan ProtocolVersion.v38 in {
       val owner = security(member = tp, connectTo = sp, synchronizer = otherPsid)
       val receiver = security(member = sp, connectTo = tp)
 
       register(receiver, generate(owner)).left.value shouldBe a[SessionKeyRejection.Tampered]
     }
 
-    "reject another member's encrypted session key re-signed as its own" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel in {
+    "reject another member's encrypted session key re-signed as its own" onlyRunWithOrGreaterThan ProtocolVersion.v38 in {
       // The colluding member signs the expected sender's encrypted key as its own. The channel id
       // is the same, so that only the sender in the context hash tells the two apart.
       val honestKey = generate(security(member = tp, connectTo = sp))
@@ -191,7 +194,7 @@ class SequencerChannelSecurityTest
       ).left.value shouldBe a[SessionKeyRejection.Tampered]
     }
 
-    "reject a replaced encrypted session key before decrypting it" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel in {
+    "reject a replaced encrypted session key before decrypting it" onlyRunWithOrGreaterThan ProtocolVersion.v38 in {
       val receiver = security(member = sp, connectTo = tp)
       val signed = generate(security(member = tp, connectTo = sp))
       // Decrypting this replacement fails, which would be reported as MaybeTransient.
@@ -205,7 +208,7 @@ class SequencerChannelSecurityTest
       ).left.value shouldBe a[SessionKeyRejection.Tampered]
     }
 
-    "reject a session key encrypted to an encryption key that is not current" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel in {
+    "reject a session key encrypted to an encryption key that is not current" onlyRunWithOrGreaterThan ProtocolVersion.v38 in {
       val receiver = security(member = sp, connectTo = tp)
       val notCurrentKey = crypto
         .generateEncryptionKey()
@@ -224,7 +227,7 @@ class SequencerChannelSecurityTest
       ).left.value shouldBe a[SessionKeyRejection.MaybeTransient]
     }
 
-    "compute the hashes of the specification" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel in {
+    "compute the hashes of the specification" onlyRunWithOrGreaterThan ProtocolVersion.v38 in {
       // The expected values were computed independently of this code from the encoding: a 4-byte
       // big-endian hash purpose, then each input length-prefixed with a 4-byte big-endian length,
       // SHA-256, and the multihash prefix 0x1220. Every version must produce the same bytes: the
@@ -249,7 +252,7 @@ class SequencerChannelSecurityTest
         .toHexString shouldBe "122049103a7eba2f54e58206ad06b983295dffc409ffd5d0e13e95337a47ad664309"
     }
 
-    "keep the encrypted session key within the RSA-2048 OAEP plaintext limit" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel in {
+    "keep the encrypted session key within the RSA-2048 OAEP plaintext limit" onlyRunWithOrGreaterThan ProtocolVersion.v38 in {
       // RSA-2048 with OAEP-SHA256 encrypts at most 190 bytes; it is the default for KMS nodes.
       val jceCrypto = Crypto
         .create(
@@ -302,13 +305,15 @@ class SequencerChannelSecurityTest
         .contextHash shouldBe content.contextHash
     }
 
-    "never print the session key" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel in {
+    "never print the session key" onlyRunWithOrGreaterThan ProtocolVersion.v38 in {
       val content = contentFromTpToSp()
       content.toString shouldBe s"SequencerChannelSessionKeyContent(contextHash = ${content.contextHash})"
     }
   }
 
   "ChannelStage" should {
+
+    val sequencerMaxRequestSize: NonNegativeInt = NonNegativeInt.tryCreate(10 * 1024 * 1024)
 
     def stageData(member: Member, connectTo: Member): ChannelStage.InternalData =
       ChannelStage.InternalData(
@@ -323,8 +328,11 @@ class SequencerChannelSecurityTest
     def receive(stage: ChannelStage, message: v30.SequencerChannelSessionKey): Unit =
       stage.handleMessage(Response.SessionKey(message)).value.futureValueUS.discard
 
-    "reject a session key at the session key owner" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel in {
-      val ownerStage = new ChannelStageAwaitingSessionKeyAck(stageData(member = tp, connectTo = sp))
+    "reject a session key at the session key owner" onlyRunWithOrGreaterThan ProtocolVersion.v38 in {
+      val ownerStage = new ChannelStageAwaitingSessionKeyAck(
+        stageData(member = tp, connectTo = sp),
+        sequencerMaxRequestSize,
+      )
       val sessionKey = generate(security(member = sp, connectTo = tp))
 
       ownerStage
@@ -335,8 +343,11 @@ class SequencerChannelSecurityTest
         .value should include("cannot process message SessionKey")
     }
 
-    "reject an acknowledgement before the session key at the receiver" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel in {
-      val receiverStage = new ChannelStageAwaitingSessionKey(stageData(member = sp, connectTo = tp))
+    "reject an acknowledgement before the session key at the receiver" onlyRunWithOrGreaterThan ProtocolVersion.v38 in {
+      val receiverStage = new ChannelStageAwaitingSessionKey(
+        stageData(member = sp, connectTo = tp),
+        sequencerMaxRequestSize,
+      )
 
       receiverStage
         .handleMessage(Response.SessionKeyAcknowledgement(v30.SequencerChannelSessionKeyAck()))
@@ -346,8 +357,11 @@ class SequencerChannelSecurityTest
         .value should include("cannot process message SessionKeyAcknowledgement")
     }
 
-    "raise the alarm for a tampered session key" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel in {
-      val receiverStage = new ChannelStageAwaitingSessionKey(stageData(member = sp, connectTo = tp))
+    "raise the alarm for a tampered session key" onlyRunWithOrGreaterThan ProtocolVersion.v38 in {
+      val receiverStage = new ChannelStageAwaitingSessionKey(
+        stageData(member = sp, connectTo = tp),
+        sequencerMaxRequestSize,
+      )
       val owner = security(member = tp, connectTo = sp)
       val tampered = SequencerChannelSessionKey(
         generate(owner).encryptedSessionKey,
@@ -361,8 +375,11 @@ class SequencerChannelSecurityTest
       )
     }
 
-    "warn about a session key from an incompatible version" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel in {
-      val receiverStage = new ChannelStageAwaitingSessionKey(stageData(member = sp, connectTo = tp))
+    "warn about a session key from an incompatible version" onlyRunWithOrGreaterThan ProtocolVersion.v38 in {
+      val receiverStage = new ChannelStageAwaitingSessionKey(
+        stageData(member = sp, connectTo = tp),
+        sequencerMaxRequestSize,
+      )
       val withoutSignature =
         generate(security(member = tp, connectTo = sp)).toProtoV30.copy(sessionKeySignature = None)
 
@@ -375,7 +392,7 @@ class SequencerChannelSecurityTest
 
   "SequencerChannelClientEndpoint" should {
 
-    "close and serve nothing when the relay sends its own session key" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel in {
+    "close and serve nothing when the relay sends its own session key" onlyRunWithOrGreaterThan ProtocolVersion.v38 in {
       val received = new ConcurrentLinkedQueue[ByteString]()
       val processor = new SequencerChannelProtocolProcessor {
         override implicit def executionContext: ExecutionContext = parallelExecutionContext
@@ -419,7 +436,9 @@ class SequencerChannelSecurityTest
           )
         )
 
-      relaySends(Response.Connected(v30.SequencerChannelConnectedToAllEndpoints()))
+      relaySends(
+        Response.Connected(v30.SequencerChannelConnectedToAllEndpoints(maxRequestSize = 1))
+      )
       val (relayKey, relayMessage) = sessionKeyOfRelay()
       loggerFactory.assertLogs(relaySends(Response.SessionKey(relayMessage.toProtoV30)))
       endpoint.closeReason.futureValue should matchPattern {
@@ -442,6 +461,121 @@ class SequencerChannelSecurityTest
       received shouldBe empty
       processor.isChannelConnected shouldBe false
       sent.asScala.map(_.request.isMetadata).toSeq shouldBe Seq(true)
+    }
+
+    /** SP's endpoint, securely connected to TP through a relay that reports the sequencer's limit.
+      * Returns the endpoint and the payload requests it sends.
+      */
+    def securelyConnectedEndpoint(
+        sequencerMaxRequestSize: Int,
+        maxBytesToDecompress: Int,
+    ): (SequencerChannelClientEndpoint, () => Seq[v30.ConnectToSequencerChannelRequest]) = {
+      val processor = new SequencerChannelProtocolProcessor {
+        override implicit def executionContext: ExecutionContext = parallelExecutionContext
+        override protected def psid: PhysicalSynchronizerId = SequencerChannelSecurityTest.this.psid
+        override protected def timeouts = SequencerChannelSecurityTest.this.timeouts
+        override protected def loggerFactory = SequencerChannelSecurityTest.this.loggerFactory
+        override def handlePayload(payload: ByteString)(implicit
+            traceContext: TraceContext
+        ): EitherT[FutureUnlessShutdown, String, Unit] = EitherTUtil.unitUS
+      }
+      val sent = new ConcurrentLinkedQueue[v30.ConnectToSequencerChannelRequest]()
+      val endpoint = new SequencerChannelClientEndpoint(
+        channelId,
+        member = sp,
+        connectTo = tp,
+        processor,
+        identityFactory.forOwnerAndSynchronizer(sp, psid),
+        isSessionKeyOwner = false,
+        testedProtocolVersion,
+        MaxBytesToDecompress(NonNegativeInt.tryCreate(maxBytesToDecompress)),
+        Context.ROOT.withCancellation(),
+        FlagCloseable(logger, timeouts),
+        timeouts,
+        loggerFactory,
+      )
+      processor.setChannelEndpoint(endpoint).value
+      endpoint.setRequestObserver(new StreamObserver[v30.ConnectToSequencerChannelRequest] {
+        override def onNext(value: v30.ConnectToSequencerChannelRequest): Unit =
+          sent.add(value).discard
+        override def onError(t: Throwable): Unit = ()
+        override def onCompleted(): Unit = ()
+      })
+      Seq(
+        Response.Connected(v30.SequencerChannelConnectedToAllEndpoints(sequencerMaxRequestSize)),
+        Response.SessionKey(generate(security(member = tp, connectTo = sp)).toProtoV30),
+      ).foreach(response =>
+        endpoint.observer.onNext(
+          v30.ConnectToSequencerChannelResponse(
+            response,
+            Some(SerializableTraceContext(TraceContext.empty).toProtoV30),
+          )
+        )
+      )
+      eventually()(processor.isChannelConnected shouldBe true)
+      (endpoint, () => sent.asScala.filter(_.request.isPayload).toSeq)
+    }
+
+    def send(
+        endpoint: SequencerChannelClientEndpoint,
+        payload: ByteString,
+    ): Either[SendPayloadError, Unit] =
+      endpoint.sendPayload("test payload", payload).value.futureValueUS
+
+    // Random bytes do not shrink when the endpoint compresses the payload.
+    def randomPayload(size: Int): ByteString =
+      ByteString.copyFrom(scala.util.Random.nextBytes(size))
+
+    "reject a payload above the receiver's decompression limit before sending it" onlyRunWithOrGreaterThan ProtocolVersion.v38 in {
+      val (endpoint, sentPayloads) =
+        securelyConnectedEndpoint(
+          sequencerMaxRequestSize = 1024 * 1024,
+          maxBytesToDecompress = 1000,
+        )
+
+      send(endpoint, randomPayload(1000)) shouldBe Right(())
+      inside(send(endpoint, randomPayload(1001)).left.value) { case PayloadTooLarge(message) =>
+        message should (include("1001 bytes") and include(
+          "limit of 1000 bytes that the receiving member decompresses"
+        ))
+      }
+      sentPayloads() should have size 1
+    }
+
+    "reject a payload whose request exceeds the sequencer's limit before sending it" onlyRunWithOrGreaterThan ProtocolVersion.v38 in {
+      val payload = randomPayload(10000)
+      val (unlimited, sentUnlimited) =
+        securelyConnectedEndpoint(
+          sequencerMaxRequestSize = 1024 * 1024,
+          maxBytesToDecompress = 10000,
+        )
+      send(unlimited, payload) shouldBe Right(())
+      val requestSize = sentUnlimited().loneElement.serializedSize
+
+      val (atLimit, sentAtLimit) =
+        securelyConnectedEndpoint(requestSize, maxBytesToDecompress = 10000)
+      send(atLimit, payload) shouldBe Right(())
+      sentAtLimit() should have size 1
+
+      val (belowLimit, sentBelowLimit) =
+        securelyConnectedEndpoint(requestSize - 1, maxBytesToDecompress = 10000)
+      inside(send(belowLimit, payload).left.value) { case PayloadTooLarge(message) =>
+        message should (include(s"request of $requestSize bytes") and include(
+          s"sequencer's message size limit of ${requestSize - 1} bytes"
+        ))
+      }
+      sentBelowLimit() shouldBe empty
+    }
+
+    "accept any payload up to its maximum payload size" onlyRunWithOrGreaterThan ProtocolVersion.v38 in {
+      val (endpoint, sentPayloads) = securelyConnectedEndpoint(
+        sequencerMaxRequestSize = 64 * 1024,
+        maxBytesToDecompress = 10 * 1024 * 1024,
+      )
+      val maxPayloadSize = endpoint.maxPayloadSize.value.unwrap
+
+      send(endpoint, randomPayload(maxPayloadSize)) shouldBe Right(())
+      sentPayloads() should have size 1
     }
   }
 }

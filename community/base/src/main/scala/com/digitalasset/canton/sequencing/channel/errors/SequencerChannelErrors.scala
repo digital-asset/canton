@@ -18,24 +18,23 @@ import com.digitalasset.canton.logging.ErrorLoggingContext
 object SequencerChannelErrors extends SequencerErrorGroup {
 
   @Explanation(
-    """The sequencer channel pool of this sequencer has no free capacity:
-      |either the maximum number of sequencer channels or of concurrent channel connections
-      |has been reached."""
+    """Either this sequencer has reached its limit on channels or on channel calls, or the
+      |requesting member has reached its limit on channels it can open or on channel calls it can
+      |hold. A call counts until gRPC has ended it, which can be after its channel is closed."""
   )
   @Resolution(
     """Retry with backoff. If the error persists, ask the sequencer operator to raise the channel
-      |pool limits, or check for members keeping channels or pending connections open."""
+      |pool limits, or check for members keeping channels open."""
   )
   object PoolCapacityExhausted
       extends ErrorCode(
         "SEQUENCER_CHANNEL_POOL_CAPACITY_EXHAUSTED",
         ErrorCategory.ContentionOnSharedResources,
       ) {
-    final case class Error()(implicit val loggingContext: ErrorLoggingContext)
-        extends CantonError.Impl(
-          cause = "Sequencer channel pool has reached its maximum capacity. Try again later."
-        ) {
-      // Callers log the rejection themselves (the pool at INFO, ping at DEBUG),
+    final case class Error(override val cause: String)(implicit
+        val loggingContext: ErrorLoggingContext
+    ) extends CantonError.Impl(cause) {
+      // Callers log the rejection themselves (the channel service at INFO, ping at DEBUG),
       // so don't log again on creation.
       override def logOnCreation: Boolean = false
     }

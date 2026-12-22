@@ -238,7 +238,7 @@ class GrpcPartyManagementService(
   private def ensureOnlinePartyReplicationEnabled() = partyReplicatorO
     .toRight(
       toStatusRuntimeException(Status.UNIMPLEMENTED)(
-        "Online party replication commands require the `alpha-online-party-replication-support` and `alpha-acs-replication-support` configurations"
+        "Online party replication commands require the `alpha-online-party-replication-support` and `acs-replication-support` configurations"
       )
     )
 
@@ -264,7 +264,7 @@ class GrpcPartyManagementService(
   private def ensureSequencerChannelAcsReplicationEnabled() = acsReplicatorO
     .toRight(
       toStatusRuntimeException(Status.UNIMPLEMENTED)(
-        "ACS replication commands require the `alpha-acs-replication-support` configuration"
+        "ACS replication commands require the `acs-replication-support` configuration"
       )
     )
 
@@ -1231,6 +1231,13 @@ class GrpcPartyManagementService(
         sync.readyConnectedSynchronizerById(synchronizerId),
         PartyManagementServiceError.InvalidState.Error(
           s"A connection to synchronizer $synchronizerId is required to perform this operation."
+        ): PartyManagementServiceError,
+      )
+      _ <- EitherT.cond[FutureUnlessShutdown](
+        connectedSynchronizer.psid.protocolVersion >= ProtocolVersion.v38,
+        (),
+        PartyManagementServiceError.InvalidState.Error(
+          s"get_remote_acs requires protocol version 38 or higher, but synchronizer $synchronizerId runs ${connectedSynchronizer.psid.protocolVersion}"
         ): PartyManagementServiceError,
       )
 

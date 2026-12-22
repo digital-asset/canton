@@ -4,7 +4,7 @@
 package com.digitalasset.canton.sequencing.protocol
 
 import com.digitalasset.canton.config.CantonRequireTypes.{String68, String73}
-import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, NonNegativeLong}
+import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, NonNegativeLong, PositiveInt}
 import com.digitalasset.canton.crypto.{AsymmetricEncrypted, Hash, Signature, SymmetricKey}
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.discard.Implicits.DiscardOps
@@ -210,9 +210,9 @@ final class GeneratorsProtocol(
   implicit val sequencerChannelConnectedToAllEndpointsArb
       : Arbitrary[SequencerChannelConnectedToAllEndpoints] =
     Arbitrary(
-      SequencerChannelConnectedToAllEndpoints.apply(
-        protocolVersion
-      )
+      Arbitrary
+        .arbitrary[PositiveInt]
+        .map(size => SequencerChannelConnectedToAllEndpoints(size.toNonNegative, protocolVersion))
     )
 
   implicit val sequencerChannelSessionKeyArb: Arbitrary[SequencerChannelSessionKey] =
@@ -253,8 +253,10 @@ final class GeneratorsProtocol(
           byteStringArb.arbitrary.map(
             ConnectToSequencerChannelResponse.Payload(_): ConnectToSequencerChannelResponse.Response
           ),
-          sequencerChannelConnectedToAllEndpointsArb.arbitrary.map(_ =>
-            ConnectToSequencerChannelResponse.Connected
+          sequencerChannelConnectedToAllEndpointsArb.arbitrary.map(
+            ConnectToSequencerChannelResponse.Connected(
+              _
+            ): ConnectToSequencerChannelResponse.Response
           ),
         )
       } yield ConnectToSequencerChannelResponse.apply(

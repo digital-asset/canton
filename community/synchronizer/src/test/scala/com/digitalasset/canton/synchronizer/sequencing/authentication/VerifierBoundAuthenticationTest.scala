@@ -85,6 +85,7 @@ class VerifierBoundAuthenticationTest extends AnyWordSpec with BaseTest with Has
       sequencer2MemberAuthSvc,
       version,
       disableReleaseVersionHandshakeCheck = true,
+      minimumClientBinaryVersion = Map.empty,
       SequencerLimits(),
       loggerFactory,
     )

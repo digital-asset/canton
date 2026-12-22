@@ -753,7 +753,7 @@ class MediatorNodeBootstrap(
       )
       _ = topologyClient.setSynchronizerTimeTracker(timeTracker)
 
-      outboxQueue = new SynchronizerOutboxQueue(timeouts, loggerFactory)
+      outboxQueue = new SynchronizerOutboxQueueImpl(timeouts, loggerFactory)
 
       topologyManager = new SynchronizerTopologyManager(
         nodeId = mediatorId.uid,
