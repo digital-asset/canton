@@ -19,7 +19,9 @@ on:
       - '.github/dependabot.yml'
       - '.github/workflows/lint_and_test_py_scripts.yml'
       # Re-run when the pinned toolchain changes, so a broken ruff/pytest env is caught here.
+      # The nixpkgs pin, and with it the ruff version, lives in nix/sources.json.
       - 'shell.nix'
+      - 'nix/sources.json'
 
 permissions:
   contents: read

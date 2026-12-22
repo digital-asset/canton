@@ -263,7 +263,7 @@ class MaliciousParticipantNode(
         rootHashMessage =
           RootHashMessage(
             rootHash,
-            fullTree.psid,
+            cryptoSnapshot.psid,
             ViewType.UnassignmentViewType,
             cryptoSnapshot.ipsSnapshot.timestamp,
             EmptyRootHashMessagePayload,
@@ -307,7 +307,7 @@ class MaliciousParticipantNode(
       s"Malicious participant $participantId submitting assignment request for $reassignmentId"
     )
     val sourceSynchronizer = reassignmentData.sourcePsid
-    val targetSynchronizer = reassignmentData.targetPsid
+    val targetSynchronizer = Target(reassignmentData.targetPsid.unwrap.tryAsPhysical)
 
     val stakeholders = reassignmentData.contractsBatch.stakeholders
 

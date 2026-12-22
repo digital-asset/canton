@@ -5,7 +5,10 @@ ABSDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 # shellcheck source=./common.sh
 source "$ABSDIR/common.sh"
 
-info "Using tag '$CIRCLE_TAG'"
+# CircleCI sets CIRCLE_TAG on tag builds. Keep it as a fallback for the release lines that run there.
+RELEASE_TAG="${RELEASE_TAG:-${CIRCLE_TAG:-}}"
+
+info "Using tag '$RELEASE_TAG'"
 hub --version
 
 private_github_token="${PRIVATE_GITHUB_TOKEN:-${GITHUB_TOKEN:-}}"
@@ -65,12 +68,12 @@ release_upload_missing_assets() {
 
 # we only publish formal releases to github
 # so if we're not running on a release tag, drop out
-if [[  "$CIRCLE_TAG" != v* ]]; then
+if [[  "$RELEASE_TAG" != v* ]]; then
   warn "Skipping Github releasing publishing as not a formal release"
   exit 0
 fi
 
-if ! [[ "$CIRCLE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9a-zA-Z]+)?$ ]]; then
+if ! [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9a-zA-Z]+)?$ ]]; then
   warn "Skipping Github releasing on non-RC snapshot release"
 else
   # verify we can release this build and extract its version

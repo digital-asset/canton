@@ -13,7 +13,7 @@ on:
 jobs:
   remind-upcoming-rota:
     name: Remind the people starting a rota shift in about a month
-    runs-on: dach-ny-canton
+    runs-on: 0.14usd-02cpu-007gb
     # Internal-only: reads the private rota sheet and DMs via DA Slack. Skip on the OSS mirror.
     if: github.repository == 'DACH-NY/canton'
     # Hard cap so a hung nix build or script cannot pin the self-hosted runner.

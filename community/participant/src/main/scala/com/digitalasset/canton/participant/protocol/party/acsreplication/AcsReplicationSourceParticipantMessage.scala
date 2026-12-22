@@ -36,7 +36,7 @@ object AcsReplicationSourceParticipantMessage
 
   override val versioningTable: VersioningTable = VersioningTable(
     ProtoVersion(-1) -> UnsupportedProtoCodec(),
-    ProtoVersion(30) -> VersionedProtoCodec(ProtocolVersion.sequencerChannel)(
+    ProtoVersion(30) -> VersionedProtoCodec(ProtocolVersion.v38)(
       v30.AcsReplicationSourceParticipantMessage
     )(
       supportedProtoVersion(_)(fromProtoV30),
@@ -74,6 +74,14 @@ object AcsReplicationSourceParticipantMessage
             signatureP,
           )
         } yield EndOfAcs(acsDigest, acsDigestByteString, signature): DataOrStatus
+      case v30.AcsReplicationSourceParticipantMessage.DataOrStatus.Error(
+            v30.AcsReplicationSourceParticipantMessage.Error(reasonP)
+          ) =>
+        Either.cond(
+          reasonP.nonEmpty,
+          Error(reasonP.take(Error.MaxReasonLength)),
+          ProtoDeserializationError.FieldNotSet("reason"),
+        )
     }
   } yield AcsReplicationSourceParticipantMessage(dataOrStatus)(rpv)
 
@@ -146,7 +154,7 @@ object AcsReplicationSourceParticipantMessage
 
     override val versioningTable: VersioningTable = VersioningTable(
       ProtoVersion(-1) -> UnsupportedProtoCodec(),
-      ProtoVersion(30) -> VersionedProtoCodec(ProtocolVersion.sequencerChannel)(
+      ProtoVersion(30) -> VersionedProtoCodec(ProtocolVersion.v38)(
         v30.AcsDigest
       )(
         supportedProtoVersion(_)(fromProtoV30),
@@ -199,6 +207,20 @@ object AcsReplicationSourceParticipantMessage
           Some(signature.toProtoV30),
         )
       )
+  }
+
+  /** The source participant cannot send the ACS. The target participant ends this attempt with the
+    * reason.
+    */
+  final case class Error(reason: String) extends DataOrStatus {
+    override def toProtoV30: v30.AcsReplicationSourceParticipantMessage.DataOrStatus =
+      v30.AcsReplicationSourceParticipantMessage.DataOrStatus.Error(
+        v30.AcsReplicationSourceParticipantMessage.Error(reason)
+      )
+  }
+
+  object Error {
+    val MaxReasonLength: Int = 1000
   }
 
   def apply(

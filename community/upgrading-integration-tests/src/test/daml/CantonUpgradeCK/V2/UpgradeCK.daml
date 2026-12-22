@@ -21,3 +21,25 @@ template UpgradingCK with
         with newOwner : Party
       controller owner
         do create this with owner = newOwner, field = field + 1
+
+    nonconsuming choice GetCK: UpgradingCK
+      with reader: Party
+      controller reader
+      do pure this
+
+-- The issuer will be a confirming party of a third party read
+template GetUpgradingCK with
+    issuer : Party
+    reader : Party
+
+  where
+    signatory issuer
+    observer reader
+
+    nonconsuming choice CallGetCK: UpgradingCK
+      with cid: ContractId UpgradingCK
+      controller reader
+      do
+        ck <- exercise cid GetCK with reader
+        pure ck
+

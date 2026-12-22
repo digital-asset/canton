@@ -168,10 +168,9 @@ Finally, assemble the signature and the prepared transaction:
 .. snippet:: offline_root_namespace_key
     .. shell(cwd=community/app/src/pack/scripts/offline-root-key):: ./assemble-cert.sh --prepared-transaction "/tmp/canton/certs/root_namespace.prep" --signature "/tmp/canton/certs/root_namespace.signature" --signature-algorithm "ed25519" --output "/tmp/canton/certs/root_namespace"
 
-The signature algorithm depends on the root key specification. See the ``assemble-cert.sh`` script for how it matches the value of ``signature-algorithm`` argument to canton signature and format:
+The signature algorithm depends on the root key specification. See the ``resolve_signature_algorithm`` function of the ``utils.sh`` script, which ``assemble-cert.sh`` uses, for how it matches the value of ``signature-algorithm`` argument to canton signature and format:
 
-.. literalinclude:: CANTON/community/app/src/pack/scripts/offline-root-key/assemble-cert.sh
-    :dedent: 4
+.. literalinclude:: CANTON/community/app/src/pack/scripts/offline-root-key/utils.sh
     :start-after: [start-doc-entry: algo spec]
     :end-before: [end-doc-entry: algo spec]
     :caption: Signature algorithms

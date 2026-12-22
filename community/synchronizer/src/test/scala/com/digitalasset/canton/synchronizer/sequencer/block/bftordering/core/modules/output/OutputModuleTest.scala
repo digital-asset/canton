@@ -19,6 +19,7 @@ import com.digitalasset.canton.synchronizer.metrics.{
   SequencerHistograms,
   SequencerMetrics,
 }
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.*
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.BftSequencerBaseTest.FakeSigner
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.BftBlockOrdererConfig
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.BftBlockOrdererConfig.{
@@ -30,6 +31,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.int
   OrderingTopologyProvider,
   TopologyActivationTime,
 }
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.*
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.data.memory.GenericInMemoryEpochStore
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.consensus.iss.data.{
   Bootstrap,
@@ -55,23 +57,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.mod
 }
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.output.time.BftTime
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.output.time.BftTime.MinimumBlockTimeGranularity
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.{
-  BaseIgnoringUnitTestEnv,
-  FakePipeToSelfCellUnitTestContext,
-  FakePipeToSelfCellUnitTestEnv,
-  IgnoringUnitTestContext,
-  IgnoringUnitTestEnv,
-  PeanoQueue,
-  ProgrammableUnitTestContext,
-  ProgrammableUnitTestEnv,
-}
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.BftOrderingIdentifiers.{
-  BftNodeId,
-  BlockNumber,
-  EpochLength,
-  EpochNumber,
-  ViewNumber,
-}
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.BftOrderingIdentifiers.*
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.data.availability.{
   BatchId,
   OrderingBlock,
@@ -98,29 +84,16 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
   OrderingRequest,
   OrderingRequestBatch,
 }
+import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.*
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.ConsensusSegment.ConsensusMessage.Commit
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.Output.{
   TopologyFetched,
   UpdateLeaderSelection,
 }
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.modules.{
-  Availability,
-  Consensus,
-  Mempool,
-  Output,
-  SequencerNode,
-}
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.{
   BlockSubscription,
   EmptyBlockSubscription,
   ModuleRef,
-}
-import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.{
-  BftSequencerBaseTest,
-  failingCryptoProvider,
-  fakeCellModule,
-  fakeIgnoringModule,
-  fakeModuleExpectingSilence,
 }
 import com.digitalasset.canton.tracing.{NoReportingTracerProvider, TraceContext, Traced}
 import com.digitalasset.canton.util.{MaxBytesToDecompress, SingleUseCell}
@@ -2055,6 +2028,84 @@ class OutputModuleTest
         succeed
       }
 
+      "restart fetching if early fetch is for the wrong batches" in {
+        val batch2 = OrderingRequestBatch.create(
+          Seq(Traced(OrderingRequest(aTag, messageId = "", ByteString.copyFromUtf8("batch2")))),
+          EpochNumber.First,
+        )
+        val batchId2 = BatchId.from(batch2, logger)(implicitly, TraceContext.empty)
+        batchId should not equal batchId2
+
+        // two different blocks (because order matter)
+        val orderedBlockForOutput1 = anOrderedBlockForOutput(batchIds = Seq(batchId, batchId2))
+        val orderedBlockForOutput2 = anOrderedBlockForOutput(batchIds = Seq(batchId2, batchId))
+
+        val store = createOutputMetadataStore[ProgrammableUnitTestEnv]
+        val availabilityRef = mock[ModuleRef[Availability.Message[ProgrammableUnitTestEnv]]]
+        val output =
+          createOutputModule[ProgrammableUnitTestEnv](
+            store = store,
+            availabilityRef = availabilityRef,
+          )()
+        output.receive(Output.Start)
+        val orderingBlock1 =
+          OrderingBlock(orderedBlockForOutput1.orderedBlock.batchRefs)
+        val blockConsensusStarted1 = Output.BlockConsensusStarted(
+          blockNumber,
+          originalLeader,
+          orderingBlock1,
+        )
+        output.receive(blockConsensusStarted1)
+        verify(availabilityRef, times(1)).asyncSend(
+          eqTo(
+            Availability.LocalOutputFetch
+              .EarlyFetchBlockData(blockNumber, originalLeader, orderingBlock1)
+          )
+        )(any[TraceContext], any[MetricsContext])
+
+        loggerFactory.assertLoggedWarningsAndErrorsSeq(
+          // The block completes but with different content (order matter)
+          output.receive(Output.BlockOrdered(orderedBlockForOutput2)),
+          logEntries =>
+            logEntries.loneElement.warningMessage should include(
+              "Received early fetched data for block 0 after block was ordered, but the batch IDs do not match"
+            ),
+        )
+        // fetch again but with correct batch IDs
+        verify(availabilityRef, times(1)).asyncSend(
+          eqTo(Availability.LocalOutputFetch.FetchBlockData(orderedBlockForOutput2))
+        )(any[TraceContext], any[MetricsContext])
+
+        val canonicalFetch = output.blocksBeingFetched(blockNumber)
+        canonicalFetch.batchIds shouldBe Seq(batchId2, batchId)
+
+        output.receive(Output.BlockOrdered(orderedBlockForOutput2))
+        verify(availabilityRef, times(1)).asyncSend(
+          eqTo(Availability.LocalOutputFetch.FetchBlockData(orderedBlockForOutput2))
+        )(any[TraceContext], any[MetricsContext])
+        output.orderedBlocksWaitingEarlyFetch.get(blockNumber) shouldBe Some(
+          orderedBlockForOutput2
+        )
+
+        loggerFactory.assertLoggedWarningsAndErrorsSeq(
+          output.receive(
+            Output.EarlyBlockDataFetched(blockNumber, Seq(batchId -> batch, batchId2 -> batch2))
+          ),
+          logEntries =>
+            logEntries.loneElement.warningMessage should include(
+              "Received early fetched data for block 0 after block was ordered, but the batch IDs do not match"
+            ),
+        )
+        output.blocksBeingFetched.get(blockNumber) shouldBe Some(canonicalFetch)
+        output.orderedBlocksWaitingEarlyFetch.get(blockNumber) shouldBe Some(
+          orderedBlockForOutput2
+        )
+        verify(availabilityRef, times(1)).asyncSend(
+          eqTo(Availability.LocalOutputFetch.FetchBlockData(orderedBlockForOutput2))
+        )(any[TraceContext], any[MetricsContext])
+
+        succeed
+      }
     }
 
     "not create multiple spans for same block" when {
@@ -2198,11 +2249,14 @@ class OutputModuleTest
       //  `previousStoredBlock` advanced), blocks above it are still legitimately in flight.
       val staleWatermark = 100L
 
-      def consensusStartedFor(blockNumber: Long): Output.BlockConsensusStarted =
+      def consensusStartedFor(
+          blockNumber: Long,
+          batches: Seq[ProofOfAvailability] = Seq.empty,
+      ): Output.BlockConsensusStarted =
         Output.BlockConsensusStarted(
           BlockNumber(blockNumber),
           BftNodeId("leader"),
-          OrderingBlock(Seq.empty),
+          OrderingBlock(batches),
         )
 
       // Create abandoned early-fetch state via the regular message paths, so that follow-up
@@ -2218,11 +2272,21 @@ class OutputModuleTest
       output.receive(consensusStartedFor(20L))
       output.receive(consensusStartedFor(120L))
 
-      output.receive(consensusStartedFor(30L))
+      output.receive(
+        consensusStartedFor(
+          30L,
+          batches = Seq(ProofOfAvailability(batchId, Seq.empty, EpochNumber.First)),
+        )
+      )
       output.receive(
         Output.BlockOrdered(anOrderedBlockForOutput(blockNumber = 30L, batchIds = Seq(batchId)))
       )
-      output.receive(consensusStartedFor(130L))
+      output.receive(
+        consensusStartedFor(
+          130L,
+          batches = Seq(ProofOfAvailability(batchId, Seq.empty, EpochNumber.First)),
+        )
+      )
       output.receive(
         Output.BlockOrdered(anOrderedBlockForOutput(blockNumber = 130L, batchIds = Seq(batchId)))
       )

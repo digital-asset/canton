@@ -20,6 +20,7 @@ import com.digitalasset.canton.integration.{
   SharedEnvironment,
   TestConsoleEnvironment,
 }
+import com.digitalasset.canton.participant.admin.data.AcsSnapshotFormat
 import com.digitalasset.canton.participant.admin.party.AcsReplicationTestInterceptor
 import com.digitalasset.canton.participant.admin.party.AcsReplicationTestInterceptor.{
   Proceed,
@@ -33,6 +34,7 @@ import com.digitalasset.canton.topology.transaction.ParticipantPermission
 import com.digitalasset.canton.topology.{ExternalParty, ForceFlag, PartyId}
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.version.ProtocolVersion
+import com.digitalasset.nonempty.NonEmpty
 import monocle.macros.syntax.lens.*
 
 import java.util.concurrent.ConcurrentHashMap
@@ -105,14 +107,14 @@ sealed trait GetRemoteAcsParallelIntegrationTest
   override lazy val environmentDefinition: EnvironmentDefinition =
     EnvironmentDefinition.P2_S1M1
       .addConfigTransforms(
-        ConfigTransforms.enableAlphaAcsReplicationSupport(
-          Map("participant2" -> (() => stallingInterceptor()))
+        ConfigTransforms.setAcsReplicationTestInterceptors(
+          NonEmpty(Map, "participant2" -> (() => stallingInterceptor()))
         )*
       )
       // Request contracts in multiple batches so that the TP can be stalled mid-transfer.
       .addConfigTransform(
         ConfigTransforms.updateParticipantConfig("participant2")(
-          _.focus(_.parameters.alphaAcsReplicationSupport)
+          _.focus(_.parameters.acsReplicationSupport)
             .modify(_.map(_.focus(_.target.acsBatchSize).replace(PositiveInt.tryCreate(10))))
         )
       )
@@ -208,7 +210,7 @@ sealed trait GetRemoteAcsParallelIntegrationTest
   }
 
   "Executing get_remote_acs in parallel for two different parties on the same TP" should {
-    "Create external parties with contracts" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel in {
+    "Create external parties with contracts" onlyRunWithOrGreaterThan ProtocolVersion.v38 in {
       implicit env =>
         import env.*
 
@@ -231,7 +233,7 @@ sealed trait GetRemoteAcsParallelIntegrationTest
         nominateAndFreeze(danaE)
     }
 
-    "Call get_remote_acs in parallel on TP for both parties" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel in {
+    "Call get_remote_acs in parallel on TP for both parties" onlyRunWithOrGreaterThan ProtocolVersion.v38 in {
       implicit env =>
         import env.*
 
@@ -278,7 +280,7 @@ sealed trait GetRemoteAcsParallelIntegrationTest
         }
     }
 
-    "Invoke export_party_acs on SP for comparison" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel in {
+    "Invoke export_party_acs on SP for comparison" onlyRunWithOrGreaterThan ProtocolVersion.v38 in {
       implicit env =>
         import env.*
 
@@ -340,19 +342,18 @@ sealed trait GetRemoteAcsParallelIntegrationTest
         }
     }
 
-    "Compare results of TP.get_remote_acs with SP.export_party_acs" onlyRunWithOrGreaterThan ProtocolVersion.sequencerChannel in {
-      _ =>
+    "Compare results of TP.get_remote_acs with SP.export_party_acs" onlyRunWithOrGreaterThan ProtocolVersion.v38 in {
+      implicit env =>
         import better.files.File
+        import env.*
 
         Seq(aliceE, danaE).foreach { party =>
-          val remoteReadFile = File(remoteReadFileName(party))
-          val exportAcsFile = File(exportAcsFileName(party))
-
-          assert(
-            remoteReadFile.isSameContentAs(exportAcsFile),
-            s"get_remote_acs file ${remoteReadFileName(party)} of $party " +
-              s"unexpectedly differs from export_party_acs file ${exportAcsFileName(party)}",
-          )
+          withClue(s"$party: ") {
+            val exported = repair.acs.read_from_file(exportAcsFileName(party))
+            exported should not be empty
+            repair.acs.read_from_file(remoteReadFileName(party)) shouldBe
+              exported.map(AcsSnapshotFormat.Compact.render)
+          }
         }
 
         assert(

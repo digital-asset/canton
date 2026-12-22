@@ -450,6 +450,23 @@ class InMemorySequencerStore(
   )(implicit traceContext: TraceContext): FutureUnlessShutdown[SequencerPruningStatus] =
     FutureUnlessShutdown.pure(internalStatus(now))
 
+  override def statusOfMembers(now: CantonTimestamp, members: Set[Member])(implicit
+      traceContext: TraceContext
+  ): FutureUnlessShutdown[SequencerPruningStatus] =
+    FutureUnlessShutdown.pure {
+      SequencerPruningStatus(
+        lowerBound = CantonTimestamp.Epoch,
+        now = now,
+        members = memberMap.collect {
+          case (member, registeredMember)
+              if members.contains(member) &&
+                (registeredMember.registeredFrom.exists(_ <= now) ||
+                  memberOnboardedAt.get(member).exists(_ <= now)) =>
+            memberStatusAt(member, registeredMember, now, lastAcknowledged = None)
+        }.toSet,
+      )
+    }
+
   private def internalStatus(
       now: CantonTimestamp
   ): SequencerPruningStatus =

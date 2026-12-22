@@ -16,13 +16,16 @@ from com.daml.ledger.api.v2 import commands_pb2, value_pb2, completion_pb2, cryp
 from external_party_onboarding import onboard_external_party
 from interactive_topology_util import (
     DEFAULT_PROTOCOL_VERSION,
+    DEFAULT_SIGNING_SPEC,
     PROTOCOL_VERSION_HELP,
+    SIGNING_SPECS,
+    SigningPrivateKey,
+    SigningSpec,
     check_protocol_version_argument,
+    public_key_to_der,
+    sign_hash,
 )
 from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ec import EllipticCurvePrivateKey
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.hazmat.primitives import hashes
 from daml_transaction_hashing_common import create_nodes_dict
 import daml_transaction_hashing_v2
 import daml_transaction_hashing_v3
@@ -139,9 +142,10 @@ def get_events(
 def execute_and_get_contract_id(
     prepared_transaction: interactive_submission_service_pb2.PreparedTransaction,
     party: str,
-    party_private_key: EllipticCurvePrivateKey,
+    party_private_key: SigningPrivateKey,
     pub_fingerprint: str,
     hashing_scheme_version=interactive_submission_service_pb2.HashingSchemeVersion.HASHING_SCHEME_VERSION_V2,
+    signing_spec: SigningSpec = DEFAULT_SIGNING_SPEC,
 ):
     # [Compute transaction hash]
     if hashing_scheme_version == interactive_submission_service_pb2.HashingSchemeVersion.HASHING_SCHEME_VERSION_V3:
@@ -153,10 +157,8 @@ def execute_and_get_contract_id(
         prepared_transaction, create_nodes_dict(prepared_transaction)
     )
     print("Computed hash: " + transaction_hash.hex())
-    # Sign it
-    signature = party_private_key.sign(
-        transaction_hash, signature_algorithm=ec.ECDSA(hashes.SHA256())
-    )
+    # Sign it with the signing algorithm that goes with the key spec of the party's key
+    signature = sign_hash(party_private_key, transaction_hash, signing_spec)
     # [Signed hash]
     # Create the execute request
     execute_request = interactive_submission_service_pb2.ExecuteSubmissionRequest(
@@ -168,10 +170,10 @@ def execute_and_get_contract_id(
                     party=party,
                     signatures=[
                         crypto_pb2.Signature(
-                            format=crypto_pb2.SignatureFormat.SIGNATURE_FORMAT_DER,
+                            format=signing_spec.signature_format,
                             signature=signature,
                             signed_by=pub_fingerprint,
-                            signing_algorithm_spec=crypto_pb2.SigningAlgorithmSpec.SIGNING_ALGORITHM_SPEC_EC_DSA_SHA_256,
+                            signing_algorithm_spec=signing_spec.algorithm_spec,
                         )
                     ],
                 )
@@ -282,12 +284,13 @@ def inspect_and_validate_transaction(
 
 def create_ping_contract(
     initiator: str,
-    initiator_private_key: EllipticCurvePrivateKey,
+    initiator_private_key,
     initiator_fingerprint: str,
     responder: str,
     synchronizer_id: str,
     auto_accept: bool,
     hashing_scheme_version=interactive_submission_service_pb2.HashingSchemeVersion.HASHING_SCHEME_VERSION_V2,
+    signing_spec: SigningSpec = DEFAULT_SIGNING_SPEC,
 ) -> event_pb2.CreatedEvent:
     # [Call the PrepareSubmission RPC]
     prepare_create_response = prepare_create_ping_contract(
@@ -310,6 +313,7 @@ def create_ping_contract(
         initiator_private_key,
         initiator_fingerprint,
         hashing_scheme_version,
+        signing_spec,
     )
 
     # [Get created event from contract Id]
@@ -334,7 +338,7 @@ def create_ping_contract(
 
 def exercise_respond_choice(
     responder: str,
-    responder_private_key: EllipticCurvePrivateKey,
+    responder_private_key,
     responder_fingerprint: str,
     synchronizer_id: str,
     contract_id: str,
@@ -342,6 +346,7 @@ def exercise_respond_choice(
     template_id: value_pb2.Identifier,
     auto_accept: bool,
     hashing_scheme_version=interactive_submission_service_pb2.HashingSchemeVersion.HASHING_SCHEME_VERSION_V2,
+    signing_spec: SigningSpec = DEFAULT_SIGNING_SPEC,
 ):
     # [Create the exercise command]
     ping_exercise_command = commands_pb2.Command(
@@ -392,6 +397,7 @@ def exercise_respond_choice(
         responder_private_key,
         responder_fingerprint,
         hashing_scheme_version,
+        signing_spec,
     )
 
     # The contract was archived by exercising the choice, we get an archived event this time
@@ -412,21 +418,22 @@ def demo_interactive_submissions(
     hashing_scheme_version=interactive_submission_service_pb2.HashingSchemeVersion.HASHING_SCHEME_VERSION_V2,
     *,
     protocol_version: str = DEFAULT_PROTOCOL_VERSION,
+    signing_spec: SigningSpec = DEFAULT_SIGNING_SPEC,
 ):
     alice_pk, alice_pub_fingerprint = onboard_external_party(
-        "alice", [participant_id], 1, synchronizer_id, lapi_channel, protocol_version=protocol_version
+        "alice", [participant_id], 1, synchronizer_id, lapi_channel, protocol_version=protocol_version, signing_spec=signing_spec
     )
     print("Alice onboarded successfully")
     alice = "alice::" + alice_pub_fingerprint
     bob_pk, bob_pub_fingerprint = onboard_external_party(
-        "bob", [participant_id], 1, synchronizer_id, lapi_channel, protocol_version=protocol_version
+        "bob", [participant_id], 1, synchronizer_id, lapi_channel, protocol_version=protocol_version, signing_spec=signing_spec
     )
     print("Bob onboarded successfully")
     bob = "bob::" + bob_pub_fingerprint
 
     # Alice creates the ping contract
     ping_created_event = create_ping_contract(
-        alice, alice_pk, alice_pub_fingerprint, bob, synchronizer_id, auto_accept, hashing_scheme_version
+        alice, alice_pk, alice_pub_fingerprint, bob, synchronizer_id, auto_accept, hashing_scheme_version, signing_spec
     )
 
     # Bob exercises the respond choice, which archives the contract
@@ -440,6 +447,7 @@ def demo_interactive_submissions(
         ping_created_event.template_id,
         auto_accept,
         hashing_scheme_version,
+        signing_spec,
     )
 
 
@@ -470,6 +478,12 @@ if __name__ == "__main__":
         type=str,
         help=PROTOCOL_VERSION_HELP,
         default=DEFAULT_PROTOCOL_VERSION,
+    )
+    parser.add_argument(
+        "--key-spec",
+        choices=SIGNING_SPECS.keys(),
+        help="Key spec of the keys of the external parties, which also defines the signing algorithm",
+        default=DEFAULT_SIGNING_SPEC.name,
     )
 
     subparsers = parser.add_subparsers(required=True, dest="subcommand")
@@ -528,10 +542,11 @@ if __name__ == "__main__":
             args.accept_all_transactions,
             hashing_scheme_version,
             protocol_version=args.protocol_version,
+            signing_spec=SIGNING_SPECS[args.key_spec],
         )
     elif args.subcommand == "create-party":
         party_private_key, party_fingerprint = onboard_external_party(
-            args.name, [args.participant_id], 1, args.synchronizer_id, lapi_channel, protocol_version=args.protocol_version
+            args.name, [args.participant_id], 1, args.synchronizer_id, lapi_channel, protocol_version=args.protocol_version, signing_spec=SIGNING_SPECS[args.key_spec]
         )
         private_key_file = (
             args.private_key_file or f"{args.name}::{party_fingerprint}-private-key.der"
@@ -548,12 +563,7 @@ if __name__ == "__main__":
                 )
             )
         with open(public_key_file, "wb") as key_file:
-            key_file.write(
-                party_private_key.public_key().public_bytes(
-                    encoding=serialization.Encoding.DER,
-                    format=serialization.PublicFormat.SubjectPublicKeyInfo,
-                )
-            )
+            key_file.write(public_key_to_der(party_private_key))
         print(f"Party ID: {args.name}::{party_fingerprint}")
         print(f"Written private key to: {private_key_file}")
         print(f"Written public key to: {public_key_file}")

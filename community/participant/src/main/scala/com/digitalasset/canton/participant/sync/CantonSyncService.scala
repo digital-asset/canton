@@ -23,6 +23,7 @@ import com.digitalasset.canton.crypto.{
   HashOps,
   RandomOps,
   SyncCryptoApiParticipantProvider,
+  SynchronizerCrypto,
 }
 import com.digitalasset.canton.data.*
 import com.digitalasset.canton.discard.Implicits.*
@@ -203,6 +204,38 @@ class CantonSyncService(
     with HasCloseContext
     with SyncServiceHandle {
 
+  /** Creates an offline topology manager for a synchronizer the participant is not connected to.
+    *
+    * The instance is created on demand, it's the responsibility of the caller to close the instance
+    * when it's no longer used.
+    */
+  private[participant] def createOfflineTopologyManger(
+      psid: PhysicalSynchronizerId
+  )(implicit traceContext: TraceContext): Option[SynchronizerTopologyManager] = {
+    logger.info(s"Creating an offline topology manager for psid $psid")
+
+    for {
+      topologyFactory <- syncPersistentStateManager.topologyFactoryFor(psid)
+      syncPersistentState <- syncPersistentStateManager.get(psid)
+    } yield topologyFactory.createTopologyManager(
+      participantId = participantId,
+      syncPersistentState = syncPersistentState,
+      ledgerApiStore = ledgerApiIndexer.asEval.map(_.ledgerApiStore),
+      packageMetadataView = getPackageMetadataView,
+      crypto = SynchronizerCrypto(
+        syncCrypto.crypto,
+        syncPersistentState staticSynchronizerParameters,
+      ),
+      synchronizerLoggerFactory =
+        loggerFactory.append("psid", psid.toString).appendUnnamedKey("offline", "offline"),
+      disableOptionalTopologyChecks = parameters.disableOptionalTopologyChecks,
+      dispatchQueueBackpressureLimit =
+        parameters.general.topologyConfig.dispatchQueueBackpressureLimit,
+      disableUpgradeValidation = parameters.disableUpgradeValidation,
+      useThrowingQueue = true,
+    )
+  }
+
   private[canton] val pendingLsuOperationsStore: PendingLsuOperation.Store =
     PendingOperationStore(
       syncPersistentStateManager.storage,
@@ -367,18 +400,34 @@ class CantonSyncService(
           AdminWorkflowServices.PingPackages.keySet ++
             AdminWorkflowServices.AcsReplicationPackages.keySet ++
             trafficCreditPackagesIfShouldVet
-        logger.debug("Checking whether admin workflows need to be vetted still.")
 
-        topologyClient.headSnapshot
-          .determinePackagesWithNoVettingEntry(participantId, packagesToVet)
-          .flatMap { packagesNotVetted =>
-            if (packagesNotVetted.nonEmpty) {
-              vetPackages(packagesNotVetted, topologyClient.psid)
-            } else {
-              logger.debug("Admin workflow packages are already present. Skipping loading.")
+        logger.info("Checking whether admin workflows need to be vetted still.")
+
+        val snapshot = topologyClient.headSnapshot
+
+        for {
+          announcedLsu <- snapshot.announcedLsu()
+          packagesNotVetted <- snapshot
+            .determinePackagesWithNoVettingEntry(participantId, packagesToVet)
+
+          _ <-
+            if (packagesNotVetted.nonEmpty)
+              announcedLsu match {
+                case None =>
+                  logger.info("Vetting missing admin packages")
+                  vetPackages(packagesNotVetted, topologyClient.psid)
+
+                case Some((successor, _)) =>
+                  logger.info(
+                    s"Some packages should be vetted but topology is frozen due to ongoing LSU to ${successor.psid}. Skipping vetting."
+                  )
+                  FutureUnlessShutdown.unit
+              }
+            else {
+              logger.info("Admin workflow packages are already vetted. Skipping vetting.")
               FutureUnlessShutdown.unit
             }
-          }
+        } yield ()
 
       case None =>
         logger.info(
@@ -386,7 +435,7 @@ class CantonSyncService(
         )
         FutureUnlessShutdown.unit
     }
-    parameters.processingTimeouts.unbounded.awaitUS_(s"Vet Admin Workflow packages")(vettingF)
+    parameters.processingTimeouts.unbounded.awaitUS_(s"Vet admin workflow packages")(vettingF)
   }
 
   subscribeToConnections(_.withTraceContext { implicit traceContext => lsid =>
@@ -1053,9 +1102,7 @@ class CantonSyncService(
   ): Option[SynchronizerTopologyClientWithInit] =
     connectionsManager.lookupTopologyClient(psid)
 
-  def lookupTopologyManager(
-      psid: PhysicalSynchronizerId
-  ): Option[SynchronizerTopologyManager] =
+  def lookupTopologyManager(psid: PhysicalSynchronizerId): Option[SynchronizerTopologyManager] =
     connectionsManager.lookupTopologyManager(psid)
 
   /** Adds a new synchronizer to the sync service's configuration.
@@ -1567,7 +1614,7 @@ class CantonSyncService(
         ) { persistentState =>
           getLsuAnnounced(persistentState).map {
             _.flatMap { successor =>
-              successor.psid.parseAsPhysical match {
+              successor.psid.parseAsPhysical() match {
                 case Left(err) =>
                   logger.warn(OpaquePhysicalSynchronizerId.unparseablePSIdMessage(successor, err))
                   None
@@ -1692,7 +1739,7 @@ class CantonSyncService(
     )
 
   /** Get the synchronizer connection corresponding to the alias. Fail if no connection can be
-    * found. If more than one connections are found, takes the highest one.
+    * found. If more than one connection is found, takes the highest one.
     *
     * @param synchronizerAlias
     *   Synchronizer alias

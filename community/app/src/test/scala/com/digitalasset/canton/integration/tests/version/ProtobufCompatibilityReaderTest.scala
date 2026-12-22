@@ -10,7 +10,7 @@ import com.digitalasset.canton.integration.tests.ProtobufCompatibilityTest.{
   protobufImageFileName,
   runCommandWithLogger,
 }
-import com.digitalasset.canton.integration.tests.manual.S3Synchronization
+import com.digitalasset.canton.integration.util.S3Synchronization
 import com.digitalasset.canton.version.ReleaseVersion
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
@@ -348,6 +348,7 @@ final class ProtobufCompatibilityReaderTest
   // The 3.4 image does not contain these messages
   private def transactionProtoMovedToSnapshot(majorMinor: (Int, Int)): Seq[String] =
     if (Ordering[(Int, Int)].lt(majorMinor, (3, 5))) Seq.empty
+    else if (Ordering[(Int, Int)].gteq(majorMinor, (3, 8))) Seq.empty
     else transactionProtoMovedToSnapshotChanges
 
   // 3.6 and later releases already ship the current google protobuf files
@@ -444,57 +445,61 @@ final class ProtobufCompatibilityReaderTest
         .toList ::: previousSupportedMinors
 
     versionsToTest.foreach { majorMinor =>
-      S3Dump.getDumpBaseDirectoriesForVersion(Some(majorMinor)).foreach { case (dumpRef, version) =>
-        s"be compatible with $version" in {
-          val protoImageFile = dumpRef.localDownloadPath / protobufImageFileName
+      S3Dump.getDumpBaseDirectoriesForVersion(Some(majorMinor), applyVersionCap = true).foreach {
+        case (dumpRef, version) =>
+          s"be compatible with $version" in {
+            val protoImageFile = dumpRef.localDownloadPath / protobufImageFileName
 
-          File.temporaryFile(suffix = protobufImageFileName) { protoImageFileWithoutAlphaMessages =>
-            ProtobufCompatibilityTest.removeAlphaProtoVersionMessagesFromImage(
-              source = protoImageFile,
-              target = protoImageFileWithoutAlphaMessages,
-            )
-            // run the compatibility test against the buf image that doesn't contain alpha messages
-            val processLogger = new BufferedProcessLogger()
-            val _ = runCommandWithLogger(
-              processLogger,
-              "scripts/ci/buf-checks.sh",
-              protoImageFileWithoutAlphaMessages.toJava.getAbsolutePath,
-            )
-            val errorOutput =
-              processLogger.outputLines().map(_.replaceAll(raw".proto:\d+:\d+:", ".proto:"))
+            File.temporaryFile(suffix = protobufImageFileName) {
+              protoImageFileWithoutAlphaMessages =>
+                ProtobufCompatibilityTest.removeAlphaProtoVersionMessagesFromImage(
+                  source = protoImageFile,
+                  target = protoImageFileWithoutAlphaMessages,
+                )
+                // run the compatibility test against the buf image that doesn't contain alpha messages
+                val processLogger = new BufferedProcessLogger()
+                val _ = runCommandWithLogger(
+                  processLogger,
+                  "scripts/ci/buf-checks.sh",
+                  protoImageFileWithoutAlphaMessages.toJava.getAbsolutePath,
+                )
+                val errorOutput =
+                  processLogger.outputLines().map(_.replaceAll(raw".proto:\d+:\d+:", ".proto:"))
 
-            val acceptedBreakingChanges =
-              acceptedBreakingChangesByVersion.getOrElse(
-                majorMinor,
-                Nil,
-              ) ++ googleProtobufBreakingChanges(majorMinor) ++ removalOfPv34(majorMinor) ++
-                transactionProtoMovedToSnapshot(majorMinor) ++
-                reassignmentSubmissionTracking(majorMinor) ++ maxSequencingTimeTracking(majorMinor)
+                val acceptedBreakingChanges =
+                  acceptedBreakingChangesByVersion.getOrElse(
+                    majorMinor,
+                    Nil,
+                  ) ++ googleProtobufBreakingChanges(majorMinor) ++ removalOfPv34(majorMinor) ++
+                    transactionProtoMovedToSnapshot(majorMinor) ++
+                    reassignmentSubmissionTracking(majorMinor) ++ maxSequencingTimeTracking(
+                      majorMinor
+                    )
 
-            val unacceptableBreakages = errorOutput.filter(!acceptedBreakingChanges.contains(_))
-            if (unacceptableBreakages.nonEmpty) {
-              fail(
-                s"""Detected a backwards breaking change in a protobuf file.
+                val unacceptableBreakages = errorOutput.filter(!acceptedBreakingChanges.contains(_))
+                if (unacceptableBreakages.nonEmpty) {
+                  fail(
+                    s"""Detected a backwards breaking change in a protobuf file.
                    |Check with release owners whether this breaking change is acceptable or not.
                    |If it IS acceptable, add the entire line (removing the line number + column) to `acceptedBreaking` in this test.
                    |
                    |Breaking changes:
                    |${unacceptableBreakages.mkString("\n")}
                    |""".stripMargin
-              )
-            }
+                  )
+                }
 
-            val superfluousExceptions = acceptedBreakingChanges.filter(!errorOutput.contains(_))
-            if (superfluousExceptions.nonEmpty) {
-              fail(
-                s"""Some exceptions in `acceptedBreakingChanges` are not valid anymore. Remove them from the list.
+                val superfluousExceptions = acceptedBreakingChanges.filter(!errorOutput.contains(_))
+                if (superfluousExceptions.nonEmpty) {
+                  fail(
+                    s"""Some exceptions in `acceptedBreakingChanges` are not valid anymore. Remove them from the list.
                    |
                    |${superfluousExceptions.mkString("\n")}""".stripMargin
-              )
+                  )
+                }
             }
+            succeed
           }
-          succeed
-        }
       }
     }
   }

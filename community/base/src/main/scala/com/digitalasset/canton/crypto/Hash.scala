@@ -68,6 +68,7 @@ object HashAlgorithm extends PrettyPrintingCompanion[HashAlgorithm] {
     override private[crypto] def internalBlockSizeInBytes: Int = 64
 
     override def experimental: Boolean = false
+    override def pqc: Boolean = false
   }
 
   def lookup(index: Long, length: Long): Either[String, HashAlgorithm] =

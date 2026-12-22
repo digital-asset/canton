@@ -2,9 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # [Imports start]
-from cryptography.hazmat.primitives.asymmetric.ec import EllipticCurvePrivateKey
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.hazmat.primitives import hashes
+from dataclasses import dataclass
+import json
+import os
+from typing import Optional, Union
+
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, mldsa
+from cryptography.hazmat.primitives import hashes, serialization
 from grpc import Channel
 
 from com.digitalasset.canton.topology.admin.v30 import (
@@ -108,6 +112,82 @@ def handle_grpc_error(func):
     return wrapper
 
 
+# [start signing specs]
+# How to generate a key of each key type of key_specs.json. A key spec of a key type that is not listed here
+# cannot be used. EC keys also need their curve in EC_CURVES.
+KEY_GENERATORS = {
+    "ED25519": lambda spec: ed25519.Ed25519PrivateKey.generate(),
+    "EC": lambda spec: ec.generate_private_key(EC_CURVES[spec.curve]()),
+    "ML-DSA-65": lambda spec: mldsa.MLDSA65PrivateKey.generate(),
+}
+EC_CURVES = {
+    "P-256": ec.SECP256R1,
+    "P-384": ec.SECP384R1,
+    "secp256k1": ec.SECP256K1,
+}
+
+
+SigningPrivateKey = Union[
+    ed25519.Ed25519PrivateKey, ec.EllipticCurvePrivateKey, mldsa.MLDSA65PrivateKey
+]
+
+
+@dataclass(frozen=True)
+class SigningSpec:
+    """
+    A signing key spec supported by Canton, with the signing algorithm that goes with it: an entry of key_specs.json.
+
+    key_spec, algorithm_spec and signature_format are the names of the enum values that describe the key and its
+    signatures to Canton. The protobuf messages of the Admin API and of the Ledger API accept them as they are.
+    """
+
+    # Name used on the command line
+    name: str
+    # The key type that KEY_GENERATORS is keyed by
+    key_type: str
+    key_spec: str
+    algorithm_spec: str
+    # The signature format of Canton in which the algorithm signs, which for ML-DSA is a plain byte string
+    signature_format: str
+    curve: Optional[str] = None
+    # The hash that ECDSA hashes the data to sign with, for example sha256. None for the algorithms that sign
+    # the data as it is.
+    digest: Optional[str] = None
+
+    def generate_key(self) -> SigningPrivateKey:
+        if self.key_type not in KEY_GENERATORS:
+            raise ValueError(
+                f"No key generator for the key type {self.key_type} of {self.name}: add it to KEY_GENERATORS"
+            )
+        return KEY_GENERATORS[self.key_type](self)
+
+
+with open(os.path.join(os.path.dirname(__file__), "key_specs.json")) as key_specs_file:
+    SIGNING_SPECS = {
+        entry["name"]: SigningSpec(**entry) for entry in json.load(key_specs_file)
+    }
+# [end signing specs]
+
+DEFAULT_SIGNING_SPEC = SIGNING_SPECS["ml-dsa-65"]
+
+
+def public_key_to_der(private_key: SigningPrivateKey) -> bytes:
+    """Returns the public key of a private key in the X.509 SubjectPublicKeyInfo DER format."""
+    return private_key.public_key().public_bytes(
+        encoding=serialization.Encoding.DER,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+
+
+def compute_public_key_fingerprint(public_key_bytes: bytes, signing_spec: SigningSpec) -> str:
+    """Computes the Canton fingerprint of a public key in the X.509 SubjectPublicKeyInfo DER format."""
+    if signing_spec.key_spec == "SIGNING_KEY_SPEC_EC_CURVE25519":
+        # The fingerprint of an Ed25519 key is computed from the 32 bytes of raw key at the end of the DER
+        # encoding, the fingerprint of all other keys from the DER encoding
+        return compute_fingerprint(public_key_bytes[-32:])
+    return compute_fingerprint(public_key_bytes)
+
+
 # Computes a canton compatible hash using sha256
 # purpose: Canton prefixes content with a hash purpose
 # https://github.com/digital-asset/canton/blob/main/community/base/src/main/scala/com/digitalasset/canton/crypto/HashPurpose.scala
@@ -185,23 +265,27 @@ def compute_multi_transaction_hash(hashes: [bytes]) -> bytes:
 
 
 def sign_hash(
-    private_key: EllipticCurvePrivateKey,
+    private_key: SigningPrivateKey,
     data: bytes,
+    signing_spec: SigningSpec = DEFAULT_SIGNING_SPEC,
 ):
     """
-    Signs the given data using an elliptic curve private key.
+    Signs the given data with the signing algorithm of the given key spec.
 
     Args:
-        private_key (EllipticCurvePrivateKey): The private key used for signing.
+        private_key: The private key used for signing, of the key spec: see SigningSpec.generate_key.
         data (bytes): The data to be signed.
+        signing_spec (SigningSpec): The key spec of the private key.
 
     Returns:
         bytes: The generated signature.
     """
-    return private_key.sign(
-        data=data,
-        signature_algorithm=ec.ECDSA(hashes.SHA256()),
-    )
+    if signing_spec.digest:
+        # ECDSA hashes the data with the hash of its algorithm
+        digest = getattr(hashes, signing_spec.digest.upper())()
+        return private_key.sign(data, ec.ECDSA(digest))
+    # Ed25519 and ML-DSA sign the data as it is
+    return private_key.sign(data)
 
 
 def build_add_transaction_request(
@@ -279,7 +363,7 @@ def build_namespace_mapping(
     public_key_fingerprint: str,
     public_key_bytes: bytes,
     key_format: crypto_pb2.CryptoKeyFormat,
-    key_scheme: crypto_pb2.SigningKeyScheme,
+    key_spec: crypto_pb2.SigningKeySpec,
     *,
     protocol_version: str = DEFAULT_PROTOCOL_VERSION,
 ):
@@ -290,7 +374,7 @@ def build_namespace_mapping(
         public_key_fingerprint (str): The fingerprint of the public key.
         public_key_bytes (bytes): The raw bytes of the public key.
         key_format (crypto_pb2.CryptoKeyFormat): The format of the public key.
-        key_scheme (crypto_pb2.SigningKeyScheme): The signing scheme of the key.
+        key_spec (crypto_pb2.SigningKeySpec): The key spec of the key.
         protocol_version (str): The protocol version of the synchronizer that the transaction is for, "36" or "37". Defaults to "36".
 
     Returns:
@@ -305,8 +389,8 @@ def build_namespace_mapping(
                 # Must match the format to which the key was exported
                 format=key_format,
                 public_key=public_key_bytes,
-                # Must match the scheme of the key
-                scheme=key_scheme,
+                # Must match the spec of the key
+                key_spec=key_spec,
                 # Keys in NamespaceDelegation are used only for namespace operations
                 usage=[
                     crypto_pb2.SigningKeyUsage.SIGNING_KEY_USAGE_NAMESPACE,
@@ -397,7 +481,7 @@ def submit_signed_transactions(
     channel: Channel,
     signed_transactions,
     synchronizer_id: str,
-) -> (EllipticCurvePrivateKey, str):
+) -> None:
     """
     Submits signed topology transactions to the Canton topology API.
 

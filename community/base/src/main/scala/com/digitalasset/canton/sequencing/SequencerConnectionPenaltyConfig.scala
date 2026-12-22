@@ -4,6 +4,7 @@
 package com.digitalasset.canton.sequencing
 
 import cats.syntax.either.*
+import cats.syntax.traverse.*
 import com.digitalasset.canton.admin.sequencer.v30
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeDouble, PositiveDouble, PositiveInt}
 import com.digitalasset.canton.logging.pretty.{
@@ -104,17 +105,14 @@ object SequencerConnectionPenaltyConfig
         halfLifeP,
       )
       zeroThreshold <- ProtoConverter.parsePositiveDouble("zero_threshold", zeroThresholdP)
-      penaltyValues <- ProtoConverter.parseRequired(
-        PenaltyValues.fromProtoV30,
-        "penalty_values",
-        penaltyValuesP,
-      )
+      // Penalty values were added later
+      penaltyValuesO <- penaltyValuesP.traverse(PenaltyValues.fromProtoV30)
     } yield SequencerConnectionPenaltyConfig(
       enabled = enabledP,
       decayInterval = decayInterval,
       halfLife = halfLife,
       zeroThreshold = zeroThreshold,
-      penaltyValues = penaltyValues,
+      penaltyValues = penaltyValuesO.getOrElse(PenaltyValues.default),
     )
   }
 }

@@ -310,21 +310,10 @@ object MockKmsDriver extends Kms.SupportedSchemes {
     SigningKeySpec,
   }
 
-  // The Mock KMS driver supports all schemes supported by JCE except for ML-DSA-65 which is not supported by the KMS Driver v1
-  val supportedSigningKeySpecs: NonEmpty[Set[SigningKeySpec]] =
-    // ML-DSA-65 is not supported by the KMS Driver v1
-    NonEmpty
-      .from(Jce.signingKeys.supported - SigningKeySpec.MlDsa65)
-      .getOrElse(
-        throw new RuntimeException("MockKmsDriver must support at least one signing key spec")
-      )
+  // The Mock KMS driver supports all schemes supported by JCE
+  val supportedSigningKeySpecs: NonEmpty[Set[SigningKeySpec]] = Jce.signingKeys.supported
   val supportedSigningAlgoSpecs: NonEmpty[Set[SigningAlgorithmSpec]] =
-    // ML-DSA-65 is not supported by the KMS Driver v1
-    NonEmpty
-      .from(Jce.signingAlgorithms.supported - SigningAlgorithmSpec.MlDsa65)
-      .getOrElse(
-        throw new RuntimeException("MockKmsDriver must support at least one signing algo spec")
-      )
+    Jce.signingAlgorithms.supported
   val supportedEncryptionKeySpecs: NonEmpty[Set[EncryptionKeySpec]] = Jce.encryptionKeys.supported
   val supportedEncryptionAlgoSpecs: NonEmpty[Set[EncryptionAlgorithmSpec]] =
     Jce.encryptionAlgorithms.supported

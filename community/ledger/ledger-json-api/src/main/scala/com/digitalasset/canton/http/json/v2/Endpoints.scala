@@ -5,8 +5,9 @@ package com.digitalasset.canton.http.json.v2
 
 import com.daml.grpc.adapter.ExecutionSequencerFactory
 import com.daml.grpc.adapter.client.pekko.ClientAdapter
+import com.digitalasset.base.error.ErrorCategory
 import com.digitalasset.base.error.utils.DecodedCantonError
-import com.digitalasset.canton.auth.{AuthInterceptor, ClaimSet}
+import com.digitalasset.canton.auth.{AuthInterceptor, Authorizer, ClaimSet, RequiredClaim}
 import com.digitalasset.canton.http.json.v2.JsSchema.JsCantonError
 import com.digitalasset.canton.http.{
   RequestTimeoutDirective,
@@ -34,6 +35,7 @@ import io.circe.{Decoder, Encoder}
 import io.grpc.stub.StreamObserver
 import io.grpc.{Status, StatusRuntimeException}
 import org.apache.pekko.NotUsed
+import org.apache.pekko.http.scaladsl.model.EntityStreamSizeException
 import org.apache.pekko.stream.scaladsl.{Flow, Sink, Source}
 import org.apache.pekko.stream.{
   AbruptStageTerminationException,
@@ -75,19 +77,7 @@ trait Endpoints extends NamedLogging {
       traceContext: TraceContext
   ): Try[Either[JsCantonError, R]] => Try[Either[CustomError, R]] = {
     case Success(Right(value)) => Success(Right(value))
-    case Success(Left(error)) =>
-      Success(
-        Left(
-          (
-            error.grpcCodeValue
-              .map(Status.fromCodeValue(_))
-              .map(_.getCode)
-              .getOrElse(Status.Code.UNKNOWN)
-              .asSttpStatus,
-            error,
-          )
-        )
-      )
+    case Success(Left(error)) => Success(Left((httpStatus(error), error)))
     case Failure(t: Throwable) if handleError.isDefinedAt(t) =>
       Success(handleError(traceContext)(t))
     case Failure(unhandled) =>
@@ -103,6 +93,17 @@ trait Endpoints extends NamedLogging {
           )
       }
   }
+
+  private def httpStatus(error: JsCantonError): StatusCode =
+    error.code match {
+      case JsonApiErrors.RequestBodyTooLarge.id => StatusCode.PayloadTooLarge
+      case _ =>
+        error.grpcCodeValue
+          .map(Status.fromCodeValue(_))
+          .map(_.getCode)
+          .getOrElse(Status.Code.UNKNOWN)
+          .asSttpStatus
+    }
 
   def json[R: Decoder: Encoder: Schema, P](
       endpoint: Endpoint[CallerContext, P, CustomError, Unit, Any],
@@ -271,9 +272,34 @@ trait Endpoints extends NamedLogging {
   )(implicit
       authInterceptor: AuthInterceptor
   ): Full[CallerContext, CallerContext, TracedInput[Input], CustomError, Output, R, Future] =
+    serve(endpoint, validateJwtToken(endpoint), service)
+
+  /** Rejects callers without `requiredClaims` before the request body is read. */
+  def withRequiredClaims[Input, Output, R](
+      endpoint: Endpoint[CallerContext, Input, CustomError, Output, R],
+      service: CallerContext => TracedInput[Input] => Future[Either[JsCantonError, Output]],
+      requiredClaims: RequiredClaim[Unit]*
+  )(implicit
+      authInterceptor: AuthInterceptor,
+      authorizer: Authorizer,
+  ): Full[CallerContext, CallerContext, TracedInput[Input], CustomError, Output, R, Future] =
+    serve(
+      endpoint,
+      caller =>
+        authenticate(endpoint)(caller).map(_.flatMap { case (authenticatedCaller, claims) =>
+          requireClaims(requiredClaims)(authenticatedCaller, claims)
+        }),
+      service,
+    )
+
+  private def serve[Input, Output, R](
+      endpoint: Endpoint[CallerContext, Input, CustomError, Output, R],
+      security: CallerContext => Future[Either[CustomError, CallerContext]],
+      service: CallerContext => TracedInput[Input] => Future[Either[JsCantonError, Output]],
+  ): Full[CallerContext, CallerContext, TracedInput[Input], CustomError, Output, R, Future] =
     endpoint
       .mapIn(traceHeadersMapping[Input]())
-      .serverSecurityLogic(validateJwtToken(endpoint))
+      .serverSecurityLogic(security)
       .serverLogic(caller =>
         tracedInput => {
           Future
@@ -301,6 +327,22 @@ trait Endpoints extends NamedLogging {
             .transform(handleErrorResponse(caller.traceContext()))
         }
       )
+
+  private def requireClaims(
+      requiredClaims: Seq[RequiredClaim[Unit]]
+  )(caller: CallerContext, claims: ClaimSet)(implicit
+      authorizer: Authorizer
+  ): Either[CustomError, CallerContext] = {
+    implicit val traceContext: TraceContext = caller.traceContext()
+    authorizer
+      .authorize(claims, requiredClaims*)(())
+      .map(_ => caller)
+      .left
+      .flatMap { error =>
+        requestLogger.logAuthError(caller.call, error)
+        handleError[CallerContext](traceContext)(error)
+      }
+  }
 
   /** Security logic of websocket endpoints. Websockets additionally accept the JWT from the
     * [[Endpoints.jwtCookieName]] cookie, which browsers attach to handshakes started by any web
@@ -332,7 +374,14 @@ trait Endpoints extends NamedLogging {
 
   private def validateJwtToken(endpointInfo: EndpointMetaOps)(caller: CallerContext)(implicit
       authInterceptor: AuthInterceptor
-  ): Future[Either[CustomError, CallerContext]] = {
+  ): Future[Either[CustomError, CallerContext]] =
+    authenticate(endpointInfo)(caller).map(_.map { case (authenticatedCaller, _) =>
+      authenticatedCaller
+    })
+
+  private def authenticate(endpointInfo: EndpointMetaOps)(caller: CallerContext)(implicit
+      authInterceptor: AuthInterceptor
+  ): Future[Either[CustomError, (CallerContext, ClaimSet)]] = {
     implicit val traceContext = caller.traceContext()
     implicit val lc = LoggingContextWithTrace(loggerFactory)
     authInterceptor
@@ -343,11 +392,11 @@ trait Endpoints extends NamedLogging {
       .map { claims =>
         val authenticatedCaller = caller.copy(claimSet = Some(claims))
         requestLogger.logAuth(caller.call, claims)
-        Right(authenticatedCaller)
+        Right(authenticatedCaller -> claims)
       }
       .recoverWith { error =>
         requestLogger.logAuthError(caller.call, error)
-        Future.successful(handleError(lc.traceContext)(error).left.map {
+        Future.successful(handleError[(CallerContext, ClaimSet)](lc.traceContext)(error).left.map {
           case (statusCode, jsCantonError) =>
             (
               statusCode,
@@ -409,12 +458,19 @@ trait Endpoints extends NamedLogging {
                 s"Request failed with legacy error ${sre.getStatus} / ${sre.getMessage}",
                 sre.getCause,
               )
-              JsCantonError.fromUnstructuredError(
-                code = Option(sre.getStatus.getDescription)
-                  .getOrElse("Status description not available"),
-                cause = sre.getMessage,
-                grpcCodeValue = Some(sre.getStatus.getCode.value()),
-              )
+              if (redactLegacyErrorDetails(sre.getStatus.getCode))
+                JsCantonError.redacted(
+                  grpcCode = sre.getStatus.getCode,
+                  correlationId = None,
+                  traceId = traceContext.traceId,
+                )
+              else
+                JsCantonError.fromUnstructuredError(
+                  code = Option(sre.getStatus.getDescription)
+                    .getOrElse("Status description not available"),
+                  cause = sre.getMessage,
+                  grpcCodeValue = Some(sre.getStatus.getCode.value()),
+                )
             },
         )
       )
@@ -480,6 +536,11 @@ trait Endpoints extends NamedLogging {
           ),
         )
       )
+    // The request body exceeds `maxInboundMessageSize`, which pekko-http checks when it is read
+    case tooLarge: EntityStreamSizeException =>
+      val error =
+        JsCantonError.fromErrorCode(JsonApiErrors.RequestBodyTooLarge.Reject(tooLarge.limit))
+      Left((httpStatus(error), error))
     // Special case for timed out requests
     case _: AbruptStageTerminationException =>
       Left(
@@ -517,6 +578,16 @@ trait Endpoints extends NamedLogging {
 
 object Endpoints {
   final case class Jwt(token: String)
+
+  private val redactedLegacyStatusCodes: Set[Status.Code] = {
+    val (redactedCategories, unredactedCategories) = ErrorCategory.all.partition(_.redactDetails)
+    val redactedCodes = redactedCategories.flatMap(_.grpcCode).toSet
+    val unredactedCodes = unredactedCategories.flatMap(_.grpcCode).toSet
+    (redactedCodes -- unredactedCodes) + Status.Code.UNKNOWN
+  }
+
+  private def redactLegacyErrorDetails(code: Status.Code): Boolean =
+    redactedLegacyStatusCodes.contains(code)
 
   // added to ease burden if we change what is included in SECURITY_INPUT
   final case class CallerContext(

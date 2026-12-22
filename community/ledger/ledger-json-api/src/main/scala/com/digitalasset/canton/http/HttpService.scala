@@ -18,7 +18,7 @@ import com.daml.tls.{
   TlsServerConfig,
   TlsVersion,
 }
-import com.digitalasset.canton.auth.AuthInterceptor
+import com.digitalasset.canton.auth.{AuthInterceptor, Authorizer}
 import com.digitalasset.canton.config.{ApiLoggingConfig, ServerConfig}
 import com.digitalasset.canton.http.HttpService.HttpServiceHandle
 import com.digitalasset.canton.http.json.v2.V2Routes
@@ -72,6 +72,7 @@ class HttpService(
     lc: LoggingContextOf[InstanceUUID],
     metrics: HttpApiMetrics,
     authInterceptor: AuthInterceptor,
+    authorizer: Authorizer,
 ) extends ResourceOwner[HttpServiceHandle]
     with NamedLogging
     with NoTracing {

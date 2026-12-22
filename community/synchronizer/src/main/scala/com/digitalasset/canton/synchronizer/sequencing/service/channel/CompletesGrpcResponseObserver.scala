@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 private[channel] trait CompletesGrpcResponseObserver[T] {
   this: AutoCloseable =>
 
-  private[channel] def responseObserver: ServerCallStreamObserver[T]
+  private[channel] def flowControl: GrpcSequencerChannelFlowControl[T]
 
   private lazy val responseObserverClosed = new AtomicBoolean(false)
   private val lock = new Mutex()
@@ -32,9 +32,25 @@ private[channel] trait CompletesGrpcResponseObserver[T] {
   ): Unit =
     lock.exclusive {
       if (!responseObserverClosed.get()) {
-        onComplete(responseObserver)
+        onComplete(flowControl.responseObserver)
         responseObserverClosed.set(true)
         notifyOnComplete()
       }
     }
+
+  /** Sends via the response observer unless it is already completed or cancelled. Serialized with
+    * [[complete]] and other sends, as gRPC requires calls on one observer to not run concurrently.
+    *
+    * @return
+    *   whether `send` was invoked
+    */
+  final protected def sendIfOpen(send: ServerCallStreamObserver[T] => Unit): Boolean =
+    lock.exclusive {
+      if (!responseObserverClosed.get() && !flowControl.responseObserver.isCancelled) {
+        send(flowControl.responseObserver)
+        true
+      } else false
+    }
+
+  final protected def isCompleted: Boolean = responseObserverClosed.get()
 }

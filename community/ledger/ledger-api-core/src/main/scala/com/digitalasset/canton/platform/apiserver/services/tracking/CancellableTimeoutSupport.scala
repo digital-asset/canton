@@ -4,12 +4,13 @@
 package com.digitalasset.canton.platform.apiserver.services.tracking
 
 import com.daml.ledger.resources.ResourceOwner
+import com.digitalasset.canton.concurrent.Threading
 import com.digitalasset.canton.config
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.tracing.TraceContext
 
-import java.util.{Timer, TimerTask}
+import java.util.concurrent.{ScheduledExecutorService, TimeUnit}
 import scala.concurrent.Promise
 import scala.util.Try
 import scala.util.control.NonFatal
@@ -28,12 +29,25 @@ object CancellableTimeoutSupport {
       loggerFactory: NamedLoggerFactory,
   ): ResourceOwner[CancellableTimeoutSupport] =
     ResourceOwner
-      .forTimer(() => new Timer(timerThreadName, true))
+      .forExecutorService(() => newScheduler(timerThreadName, loggerFactory))
       .map(new CancellableTimeoutSupportImpl(_, loggerFactory))
+
+  /** Creates a scheduler that removes cancelled timeouts from its queue immediately. Without this,
+    * every cancelled timeout stays in memory until its (possibly client-controlled) deadline.
+    */
+  private[tracking] def newScheduler(
+      threadName: String,
+      loggerFactory: NamedLoggerFactory,
+  ): ScheduledExecutorService =
+    Threading.singleThreadScheduledExecutor(
+      threadName,
+      loggerFactory.getLogger(classOf[CancellableTimeoutSupport]),
+      removeOnCancel = true,
+    )
 }
 
 private[tracking] class CancellableTimeoutSupportImpl(
-    timer: Timer,
+    scheduler: ScheduledExecutorService,
     val loggerFactory: NamedLoggerFactory,
 ) extends CancellableTimeoutSupport
     with NamedLogging {
@@ -42,18 +56,17 @@ private[tracking] class CancellableTimeoutSupportImpl(
       promise: Promise[T],
       onTimeout: => Try[T],
   )(implicit traceContext: TraceContext): AutoCloseable = {
-    val timerTask = new TimerTask {
-      override def run(): Unit =
-        try {
-          promise.tryComplete(onTimeout).discard
-        } catch {
-          case NonFatal(e) =>
-            val exceptionMessage =
-              "Exception thrown in complete. Resources might have not been appropriately cleaned"
-            logger.error(exceptionMessage, e)
-        }
-    }
-    timer.schedule(timerTask, duration.underlying.toMillis)
-    () => timerTask.cancel().discard
+    val timeoutTask: Runnable = () =>
+      try {
+        promise.tryComplete(onTimeout).discard
+      } catch {
+        case NonFatal(e) =>
+          val exceptionMessage =
+            "Exception thrown in complete. Resources might have not been appropriately cleaned"
+          logger.error(exceptionMessage, e)
+      }
+    val scheduled =
+      scheduler.schedule(timeoutTask, duration.underlying.toMillis, TimeUnit.MILLISECONDS)
+    () => scheduled.cancel(false).discard
   }
 }

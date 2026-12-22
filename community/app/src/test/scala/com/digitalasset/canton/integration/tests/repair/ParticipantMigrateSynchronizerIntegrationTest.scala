@@ -51,9 +51,11 @@ import com.digitalasset.canton.{BaseTest, SynchronizerAlias}
 import org.apache.pekko.stream.scaladsl.Sink
 import org.scalatest.Assertion
 
+import scala.annotation.nowarn
 import scala.jdk.CollectionConverters.*
 import scala.util.{Success, Try}
 
+@nowarn("msg=Marked as deprecated in proto file")
 final class ParticipantMigrateSynchronizerIntegrationTest
     extends CommunityIntegrationTest
     with SharedEnvironment
@@ -531,6 +533,52 @@ final class ParticipantMigrateSynchronizerIntegrationTest
     }
 
     mediator1.stop()
+  }
+
+  "Restarting after the purge does not start ACS commitment processing for the purged synchronizer" in {
+    implicit env =>
+      import env.*
+
+      def commitmentPipelines =
+        participant1.underlying.value.participantServices.acsCommitmentProcessorManager.asEval.value.synchronizers.keySet
+
+      // Without the fix, the restart starts a digest processor for the purged synchronizer, which fails
+      // because there is no active connection to it. The second stop then fails to close it.
+      participant1.stop()
+      participant1.start()
+      participant1.synchronizers.reconnect_all()
+
+      eventually()(commitmentPipelines should contain(acmeId.logical))
+      commitmentPipelines should not contain daId.logical
+
+      participant1.stop()
+      participant1.start()
+      participant1.synchronizers.reconnect_all()
+  }
+
+  "Restarting after deleting the config of the purged synchronizer does not start ACS commitment processing for it" in {
+    implicit env =>
+      import env.*
+
+      def commitmentPipelines =
+        participant1.underlying.value.participantServices.acsCommitmentProcessorManager.asEval.value.synchronizers.keySet
+
+      participant1.repair.delete_synchronizer_config(daId)
+      participant1.synchronizers.config(daName) shouldBe empty
+
+      // This is the reported state: the synchronizer stays registered, so its stores are loaded on
+      // restart. Without the fix, a digest processor is started for it, which fails, and the next
+      // stop (or going passive) fails to close it.
+      (1 to 2).foreach { _ =>
+        participant1.stop()
+        participant1.start()
+        participant1.synchronizers.reconnect_all()
+
+        participant1.underlying.value.sync.aliasManager
+          .synchronizerIdForAlias(daName) shouldBe Some(daId.logical)
+        eventually()(commitmentPipelines should contain(acmeId.logical))
+        commitmentPipelines should not contain daId.logical
+      }
   }
 }
 

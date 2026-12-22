@@ -53,6 +53,7 @@ import monocle.Monocle.toAppliedFocusOps
 import org.scalatest.{Assertion, Tag}
 
 import java.util.UUID
+import scala.annotation.nowarn
 import scala.concurrent.{Future, Promise}
 import scala.jdk.CollectionConverters.CollectionHasAsScala
 import scala.language.implicitConversions
@@ -908,6 +909,7 @@ sealed trait RepairServiceIntegrationTestStableLf extends RepairServiceIntegrati
     }
   }
 
+  @nowarn("msg=Marked as deprecated in proto file")
   private def assertContractPurgeEvent(
       contract: RepairContract,
       alice: Party,
@@ -1242,6 +1244,7 @@ sealed trait RepairServiceMultiSynchronizerTests extends RepairServiceIntegratio
   * are represented as Created/Archive events for contracts with a zero reassignment counter and as
   * Assigned/Unassigned events otherwise.
   */
+@nowarn("msg=Marked as deprecated in proto file")
 sealed trait RepairServiceMixedRepresentationTests extends RepairServiceIntegrationTest {
 
   /** Returns the updates on `daId` referencing any of the `contracts`, starting after

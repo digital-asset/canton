@@ -34,7 +34,6 @@ jobs:
     runs-on: ${{ inputs.runner }}
     env:
       DATADOG_API_KEY: ${{ secrets.DATADOG_API_KEY }}
-      GOOGLE_ARTIFACT_REGISTRY: europe-maven.pkg.dev/da-images/public-maven-unstable
       MAVEN_USERNAME: ${{ secrets.MAVEN_USERNAME }}
       MAVEN_PASSWORD: ${{ secrets.MAVEN_PASSWORD }}
       gpg_code_signing: ${{ secrets.GPG_CODE_SIGNING }}
@@ -42,7 +41,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
         with:
-          fetch-depth: 0
+          fetch-depth: 1
 
       - name: Restore compile and sbt caches
         uses: ./.github/actions/build/restore_compile_sbt_caches
@@ -58,9 +57,18 @@ jobs:
         id: track_start
         uses: ./.github/actions/build/track_cpu_memory
 
-      - name: Publish to Google Artifact Registry
+      - name: Publish to unstable Google Artifact Registry
+        if: ${{ inputs.is_nightly_workflow || inputs.is_manual }}
         uses: ./.github/actions/publish/publish_libs_to_gar
         with:
+          gar_maven_repo: europe-maven.pkg.dev/da-images/public-maven-unstable
+          release_suffix: ${{ steps.release_suffix.outputs.release_suffix }}
+
+      - name: Publish to stable Google Artifact Registry
+        if: ${{ !inputs.is_nightly_workflow && !inputs.is_manual && startsWith(github.ref, 'refs/tags/v') }}
+        uses: ./.github/actions/publish/publish_libs_to_gar
+        with:
+          gar_maven_repo: europe-maven.pkg.dev/da-images/public-maven
           release_suffix: ${{ steps.release_suffix.outputs.release_suffix }}
 
       - name: Publish to Maven Central

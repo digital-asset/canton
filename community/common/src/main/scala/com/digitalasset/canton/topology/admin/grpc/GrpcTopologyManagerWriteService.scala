@@ -6,16 +6,20 @@ package com.digitalasset.canton.topology.admin.grpc
 import cats.data.EitherT
 import cats.syntax.bifunctor.*
 import cats.syntax.either.*
+import cats.syntax.eq.*
+import cats.syntax.option.*
 import cats.syntax.parallel.*
 import cats.syntax.traverse.*
-import com.digitalasset.base.error.RpcError
+import com.digitalasset.base.error.{ErrorCategory, ErrorCode, Explanation, Resolution, RpcError}
 import com.digitalasset.canton.ProtoDeserializationError.{FieldNotSet, ProtoDeserializationFailure}
 import com.digitalasset.canton.crypto.*
-import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
+import com.digitalasset.canton.error.CantonErrorGroups.TopologyManagementErrorGroup.TopologyManagerErrorGroup
+import com.digitalasset.canton.error.{CantonBaseError, CantonError}
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
-import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
+import com.digitalasset.canton.lifecycle.{FutureUnlessShutdown, LifeCycle}
+import com.digitalasset.canton.logging.{ErrorLoggingContext, NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.networking.grpc.CantonGrpcUtil
-import com.digitalasset.canton.protocol.TopologyLimitsView
+import com.digitalasset.canton.protocol.{TopologyLimitsView, v30 as protocolV30}
 import com.digitalasset.canton.serialization.ProtoConverter
 import com.digitalasset.canton.topology.*
 import com.digitalasset.canton.topology.admin.grpc.TopologyStoreId as AdminTopologyStoreId
@@ -33,7 +37,8 @@ import com.digitalasset.canton.topology.transaction.*
 import com.digitalasset.canton.topology.transaction.SignedTopologyTransaction.GenericSignedTopologyTransaction
 import com.digitalasset.canton.topology.transaction.TopologyTransaction.TxHash
 import com.digitalasset.canton.tracing.{TraceContext, TraceContextGrpc}
-import com.digitalasset.canton.util.{EitherTUtil, ErrorUtil, GrpcStreamingUtils}
+import com.digitalasset.canton.util.Thereafter.syntax.ThereafterOps
+import com.digitalasset.canton.util.{EitherTUtil, ErrorUtil, GrpcStreamingUtils, MonadUtil}
 import com.digitalasset.canton.validation.ProtoValidation
 import com.digitalasset.canton.version.{ProtocolVersion, ProtocolVersionValidation, ReleaseVersion}
 import com.digitalasset.canton.{ProtoDeserializationError, config}
@@ -43,6 +48,7 @@ import io.grpc.stub.StreamObserver
 import org.apache.pekko.stream.Materializer
 import org.apache.pekko.stream.scaladsl.Sink
 
+import scala.annotation.nowarn
 import scala.concurrent.{ExecutionContext, Future}
 import scala.util.{Failure, Success}
 
@@ -67,12 +73,17 @@ class GrpcTopologyManagerWriteService(
     managers: => Seq[
       TopologyStoreInitializationStatus[TopologyStoreId, TopologyManager.Aux]
     ],
+    createOfflineTopologyManager: PhysicalSynchronizerId => Option[
+      TopologyManager[TopologyStoreId, BaseCrypto]
+    ],
     physicalSynchronizerIdLookup: PsidLookup,
     temporaryStoreRegistry: TemporaryStoreRegistry,
     override val loggerFactory: NamedLoggerFactory,
 )(implicit val ec: ExecutionContext, materializer: Materializer)
     extends v30.TopologyManagerWriteServiceGrpc.TopologyManagerWriteService
     with NamedLogging {
+
+  import GrpcTopologyManagerWriteService.*
 
   override def authorize(requests: v30.AuthorizeRequest): Future[v30.AuthorizeResponse] = {
     implicit val traceContext: TraceContext = TraceContextGrpc.fromGrpcContext
@@ -150,7 +161,7 @@ class GrpcTopologyManagerWriteService(
         val validatedMappingE = for {
           // we treat serial=0 as "serial was not set". negative values should be rejected by parsePositiveInt
           serial <- Option
-            .when(serial != 0)(serial)
+            .when(serial =!= 0)(serial)
             .traverse(ProtoConverter.parsePositiveInt("serial", _))
           op <- ProtoConverter.parseEnum(TopologyChangeOp.fromProtoV30, "operation", op)
           signingKeys <- ProtoValidation.validateThen(
@@ -255,6 +266,46 @@ class GrpcTopologyManagerWriteService(
       requestP: v30.SignTransactionsRequest
   ): Future[v30.SignTransactionsResponse] = {
     implicit val traceContext: TraceContext = TraceContextGrpc.fromGrpcContext
+
+    val resultET = for {
+      targetStoreId <- EitherT.fromEither[FutureUnlessShutdown](
+        parseTopologyStoreId(requestP.store)
+      )
+      managerInstance <- lookupTopologyManagerWithOfflineFallback(targetStoreId)
+      result <- runWithTopologyManagerInstance(managerInstance) { topologyManager =>
+        doSignTransactions(
+          requestP,
+          topologyManager,
+        ).map(txs => v30.SignTransactionsResponse(txs))
+      }
+    } yield result
+
+    CantonGrpcUtil.mapErrNewEUS(resultET)
+  }
+
+  private[this] def runWithTopologyManagerInstance[T](
+      topologyManagerInstance: TopologyManagerInstance
+  )(
+      action: TopologyManager[TopologyStoreId, BaseCrypto] => EitherT[
+        FutureUnlessShutdown,
+        RpcError,
+        T,
+      ]
+  ): EitherT[FutureUnlessShutdown, RpcError, T] = {
+    def closeTopologyManagersIfNeeded(): Unit =
+      if (topologyManagerInstance.isOfflineInstance) {
+        LifeCycle.close(topologyManagerInstance.topologyManager)(logger)
+      }
+
+    action(topologyManagerInstance.topologyManager).thereafter(_ => closeTopologyManagersIfNeeded())
+  }
+
+  private def doSignTransactions(
+      requestP: v30.SignTransactionsRequest,
+      topologyManager: TopologyManager[TopologyStoreId, BaseCrypto],
+  )(implicit traceContext: TraceContext): EitherT[FutureUnlessShutdown, RpcError, Seq[
+    protocolV30.SignedTopologyTransaction
+  ]] = {
     val requestE = for {
       signedTxs <- ProtoValidation.validateLengthThen(
         requestP.transactions,
@@ -268,6 +319,16 @@ class GrpcTopologyManagerWriteService(
           tx,
         )
       )
+      unsignedTxs <- ProtoValidation.validateLengthThen(
+        requestP.unsignedTransactions,
+        "unsigned_transactions",
+        ProtocolVersionValidation.AlwaysValidation,
+        ProtoValidation.MaxCollectionSize,
+      ) { (tx, _) =>
+        TopologyTransaction.fromTrustedByteString(
+          TopologyTransactionDeserializationContext(TopologyLimitsView.default)
+        )(tx)
+      }
       signingKeys <-
         ProtoValidation.validateThen(
           requestP.signedBy,
@@ -283,24 +344,34 @@ class GrpcTopologyManagerWriteService(
           ProtoValidation.MaxCollectionSize,
         )
         .flatMap(ForceFlags.fromProtoV30)
-    } yield (signedTxs, signingKeys, forceFlags)
+    } yield (signedTxs, signingKeys, forceFlags, unsignedTxs)
 
-    val res = for {
+    for {
       request <- EitherT
         .fromEither[FutureUnlessShutdown](requestE)
         .leftMap(ProtoDeserializationFailure.Wrap(_))
-      (signedTxs, signingKeys, forceFlags) = request
-
-      targetManager <- targetManagerET(requestP.store)
+      (signedTxs, signingKeys, forceFlags, unsignedTxs) = request
 
       extendedTransactions <- signedTxs.parTraverse(tx =>
-        targetManager
+        topologyManager
           .extendSignature(tx, signingKeys, namespacesToSignFor = Seq.empty, forceFlags)
           .leftWiden[RpcError]
       )
-    } yield extendedTransactions
 
-    CantonGrpcUtil.mapErrNewEUS(res.map(txs => v30.SignTransactionsResponse(txs.map(_.toProtoV30))))
+      nowSignedTransactions <- MonadUtil.sequentialTraverse(unsignedTxs)(tx =>
+        topologyManager
+          .signTransaction(
+            tx,
+            signingKeys,
+            namespacesToSignFor = Seq.empty,
+            isProposal = true,
+            topologyManager.managerVersion.serialization,
+            existingTransaction = None,
+            forceFlags,
+          )
+          .leftWiden[RpcError]
+      )
+    } yield (extendedTransactions ++ nowSignedTransactions).map(_.toProtoV30)
   }
 
   override def addTransactions(
@@ -484,6 +555,72 @@ class GrpcTopologyManagerWriteService(
       }
     } yield ()
 
+  private[this] def lookupTopologyManagerWithOfflineFallback(targetStoreId: AdminTopologyStoreId)(
+      implicit traceContext: TraceContext
+  ): EitherT[FutureUnlessShutdown, RpcError, TopologyManagerInstance] =
+    EitherT.fromEither[FutureUnlessShutdown](
+      findOnlineTargetManager(targetStoreId).flatMap {
+        case Left(targetInternalStore) =>
+          targetInternalStore.forSynchronizer
+            .flatMap(createOfflineTopologyManager)
+            .map(manager => TopologyManagerInstance(manager, isOfflineInstance = true))
+            .toRight[RpcError](
+              TopologyManagerError.TopologyStoreUnknown.Failure(targetInternalStore)
+            )
+
+        case Right(topologyManager) =>
+          Right(TopologyManagerInstance(topologyManager, isOfflineInstance = false))
+      }
+    )
+
+  private[this] def parseTopologyStoreId(store: Option[v30.StoreId])(implicit
+      traceContext: TraceContext
+  ): Either[RpcError, AdminTopologyStoreId] =
+    ProtoConverter
+      .parseRequired(
+        AdminTopologyStoreId.fromProtoV30(_, "store"),
+        "store",
+        store,
+      )
+      .leftMap(ProtoDeserializationFailure.Wrap(_))
+
+  private[this] def parseOptionalTopologyStoreId(store: Option[v30.StoreId])(implicit
+      traceContext: TraceContext
+  ): Either[RpcError, Option[AdminTopologyStoreId]] = store.traverse(
+    AdminTopologyStoreId
+      .fromProtoV30(_, "store")
+      .leftMap[RpcError](ProtoDeserializationFailure.Wrap(_))
+  )
+
+  private[this] def validateProposalStores(
+      proposalStores: Seq[AdminTopologyStoreId],
+      storeForAllProposals: AdminTopologyStoreId,
+  )(implicit
+      traceContext: TraceContext
+  ): EitherT[FutureUnlessShutdown, RpcError, Unit] = {
+    val invalidStores = proposalStores.filterNot(_ === storeForAllProposals)
+
+    EitherT.fromEither[FutureUnlessShutdown](
+      Either.cond(
+        invalidStores.isEmpty,
+        (),
+        TopologyManagementStoreError.InconsistentStores.Error(proposalStores, storeForAllProposals),
+      )
+    )
+  }
+
+  private[this] def findOnlineTargetManager(targetStoreId: AdminTopologyStoreId)(implicit
+      traceContext: TraceContext
+  ): Either[RpcError, Either[TopologyStoreId, TopologyManager[TopologyStoreId, BaseCrypto]]] =
+    for {
+      targetStoreInternal <- targetStoreId
+        .toInternal(physicalSynchronizerIdLookup)
+        .leftMap(TopologyManagerError.TopologyStoreUnknown.NoActiveSynchronizer(_))
+      managerO <- managers
+        .find(_.storeId === targetStoreInternal)
+        .traverse(_.toEither)
+    } yield managerO.toRight(targetStoreInternal)
+
   /** @return
     *   the appropriate [[com.digitalasset.canton.topology.TopologyManager]] corresponding to the
     *   provided store ID. The manager uses [[com.digitalasset.canton.crypto.BaseCrypto]] to
@@ -491,33 +628,18 @@ class GrpcTopologyManagerWriteService(
     *   as [[com.digitalasset.canton.topology.LocalTopologyManager]] or
     *   [[com.digitalasset.canton.topology.SynchronizerTopologyManager]].
     */
-  private def targetManagerET(
-      store: Option[v30.StoreId]
-  )(implicit
+  private[this] def targetManagerET(store: Option[v30.StoreId])(implicit
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, RpcError, TopologyManager[TopologyStoreId, BaseCrypto]] =
-    for {
-      targetStore <- EitherT.fromEither[FutureUnlessShutdown](
-        ProtoConverter
-          .parseRequired(
-            AdminTopologyStoreId.fromProtoV30(_, "store"),
-            "store",
-            store,
-          )
-          .leftMap(ProtoDeserializationFailure.Wrap(_))
-      )
-      targetStoreInternal <- EitherT
-        .fromEither[FutureUnlessShutdown](targetStore.toInternal(physicalSynchronizerIdLookup))
-        .leftMap(TopologyManagerError.TopologyStoreUnknown.NoActiveSynchronizer(_))
-      manager <- EitherT
-        .fromEither[FutureUnlessShutdown](
-          managers
-            .find(_.storeId == targetStoreInternal)
-            .toRight(TopologyManagerError.TopologyStoreUnknown.Failure(targetStoreInternal))
-            .flatMap(_.toEither)
+    EitherT.fromEither[FutureUnlessShutdown](
+      for {
+        targetStoreId <- parseTopologyStoreId(store)
+        targetManagerResult <- findOnlineTargetManager(targetStoreId)
+        targetManager <- targetManagerResult.leftMap(targetStoreInternal =>
+          TopologyManagerError.TopologyStoreUnknown.Failure(targetStoreInternal)
         )
-        .leftWiden[RpcError]
-    } yield manager
+      } yield targetManager
+    )
 
   /** RPC to generate topology transactions that can be signed
     */
@@ -525,22 +647,59 @@ class GrpcTopologyManagerWriteService(
       request: GenerateTransactionsRequest
   ): Future[GenerateTransactionsResponse] = {
     implicit val traceContext: TraceContext = TraceContextGrpc.fromGrpcContext
-    val resultET = for {
-      proposals <- EitherT
-        .fromEither[FutureUnlessShutdown](
-          ProtoValidation.validateLength(
-            request.proposals,
-            "proposals",
-            ProtocolVersionValidation.AlwaysValidation,
-            ProtoValidation.MaxCollectionSize,
-          )
+
+    val proposalsE =
+      ProtoValidation
+        .validateLength(
+          request.proposals,
+          "proposals",
+          ProtocolVersionValidation.AlwaysValidation,
+          ProtoValidation.MaxCollectionSize,
         )
         .leftMap(ProtoDeserializationFailure.Wrap(_): RpcError)
-      txAndHashes <- proposals.parTraverse { proposal =>
+
+    val resultET = for {
+      proposals <- EitherT.fromEither[FutureUnlessShutdown](proposalsE)
+      proposalStores <- EitherT.fromEither[FutureUnlessShutdown](proposals.traverse { proposal =>
+        parseTopologyStoreId(proposal.store): @nowarn("cat=deprecation")
+      })
+      targetStoreIdO <- EitherT.fromEither[FutureUnlessShutdown](
+        parseOptionalTopologyStoreId(request.store)
+      )
+
+      generatedTransactions <- targetStoreIdO match {
+        case Some(targetStoreId) =>
+          for {
+            _ <- validateProposalStores(proposalStores, targetStoreId)
+
+            topologyManagerInstance <- lookupTopologyManagerWithOfflineFallback(targetStoreId)
+
+            generatedTransactions <- runWithTopologyManagerInstance(topologyManagerInstance) {
+              topologyManager => doGenerateTransaction(proposals, topologyManager.some)
+            }
+          } yield generatedTransactions
+        case None => doGenerateTransaction(proposals, topologyManagerO = None)
+      }
+    } yield GenerateTransactionsResponse(generatedTransactions)
+
+    CantonGrpcUtil.mapErrNewEUS(resultET)
+  }
+
+  private def doGenerateTransaction(
+      proposals: Seq[v30.GenerateTransactionsRequest.Proposal],
+      topologyManagerO: Option[TopologyManager[TopologyStoreId, BaseCrypto]],
+  )(implicit
+      traceContext: TraceContext
+  ): EitherT[FutureUnlessShutdown, RpcError, Seq[
+    GenerateTransactionsResponse.GeneratedTransaction
+  ]] = {
+
+    val resultET = for {
+      txAndHashes <- MonadUtil.sequentialTraverse(proposals) { proposal =>
         val v30.GenerateTransactionsRequest.Proposal(opP, serialP, mappingPO, store) = proposal
         val validatedMappingE = for {
           serial <- Option
-            .when(serialP != 0)(serialP)
+            .when(serialP =!= 0)(serialP)
             .traverse(ProtoConverter.parsePositiveInt("serial", _))
           op <- ProtoConverter.parseEnum(TopologyChangeOp.fromProtoV30, "operation", opP)
           mapping <- mappingPO match {
@@ -566,7 +725,11 @@ class GrpcTopologyManagerWriteService(
             .fromEither[FutureUnlessShutdown](validatedMappingE)
             .leftMap(ProtoDeserializationFailure.Wrap(_))
           (serial, op, mapping) = serialOpMapping
-          manager <- targetManagerET(store)
+
+          manager <- topologyManagerO match {
+            case Some(topologyManager) => EitherT.pure(topologyManager)
+            case None => targetManagerET(store)
+          }
           _ <- checkV30MappingCanExpressHostingStates(
             manager,
             mappingPO.isV30,
@@ -588,15 +751,70 @@ class GrpcTopologyManagerWriteService(
       }
     } yield txAndHashes
 
-    CantonGrpcUtil.mapErrNewEUS(
-      resultET.map { txAndHashes =>
-        GenerateTransactionsResponse(
-          txAndHashes.map { case (serializedTransaction, hash) =>
-            GenerateTransactionsResponse.GeneratedTransaction(serializedTransaction, hash)
-          }
-        )
+    resultET.map { txAndHashes =>
+      txAndHashes.map { case (serializedTransaction, hash) =>
+        GenerateTransactionsResponse.GeneratedTransaction(serializedTransaction, hash)
       }
-    )
+    }
+  }
+
+  override def generateAndSignTransactions(
+      request: GenerateAndSignTransactionsRequest
+  ): Future[GenerateAndSignTransactionsResponse] = {
+    implicit val traceContext: TraceContext = TraceContextGrpc.fromGrpcContext
+
+    val proposalsE =
+      ProtoValidation
+        .validateLength(
+          request.proposals,
+          "proposals",
+          ProtocolVersionValidation.AlwaysValidation,
+          ProtoValidation.MaxCollectionSize,
+        )
+        .leftMap(ProtoDeserializationFailure.Wrap(_): RpcError)
+        .map(_.map { proposal =>
+          GenerateTransactionsRequest.Proposal(
+            operation = proposal.operation,
+            serial = proposal.serial,
+            mapping = proposal.mapping match {
+              case GenerateAndSignTransactionsRequest.Proposal.Mapping.Empty =>
+                GenerateTransactionsRequest.Proposal.Mapping.Empty
+              case GenerateAndSignTransactionsRequest.Proposal.Mapping.V30(topologyMapping) =>
+                GenerateTransactionsRequest.Proposal.Mapping.V30(topologyMapping)
+              case GenerateAndSignTransactionsRequest.Proposal.Mapping.V31(topologyMapping) =>
+                GenerateTransactionsRequest.Proposal.Mapping.V31(topologyMapping)
+            },
+            store = request.store,
+          )
+        })
+
+    val resultET = for {
+      proposals <- EitherT.fromEither[FutureUnlessShutdown](proposalsE)
+      targetStoreId <- EitherT.fromEither[FutureUnlessShutdown](
+        parseTopologyStoreId(request.store)
+      )
+      managerInstance <- lookupTopologyManagerWithOfflineFallback(targetStoreId)
+      generatedTransactions <- runWithTopologyManagerInstance(managerInstance) { topologyManager =>
+        doGenerateTransaction(proposals, topologyManager.some)
+          .flatMap { generatedTransactions =>
+            val transactionBytes = generatedTransactions.map(_.serializedTransaction)
+
+            doSignTransactions(
+              v30.SignTransactionsRequest(
+                transactions = Seq.empty[protocolV30.SignedTopologyTransaction],
+                signedBy = request.signedBy,
+                store = request.store,
+                forceFlags = request.forceFlags,
+                unsignedTransactions = transactionBytes,
+              ),
+              topologyManager,
+            )
+          }
+          .map(txs => v30.GenerateAndSignTransactionsResponse(txs))
+      }
+    } yield generatedTransactions
+
+    CantonGrpcUtil.mapErrNewEUS(resultET)
   }
 
   override def createTemporaryTopologyStore(
@@ -645,5 +863,38 @@ class GrpcTopologyManagerWriteService(
     } yield DropTemporaryTopologyStoreResponse.defaultInstance
 
     CantonGrpcUtil.mapErrNew(EitherT.fromEither[Future](res))
+  }
+}
+
+object GrpcTopologyManagerWriteService {
+  private final case class TopologyManagerInstance(
+      topologyManager: TopologyManager[TopologyStoreId, BaseCrypto],
+      isOfflineInstance: Boolean,
+  )
+
+  sealed trait TopologyManagementStoreError extends Product with Serializable with CantonBaseError
+
+  object TopologyManagementStoreError extends TopologyManagerErrorGroup {
+    @Explanation(
+      "Topology stores specified for proposals are not consistent with the store specified for the entire request."
+    )
+    @Resolution(
+      "Either set all proposal stores to the same value as the per-request store, or leave the per-request store empty."
+    )
+    object InconsistentStores
+        extends ErrorCode(
+          id = "TOPOLOGY_INCONSISTENT_STORES",
+          ErrorCategory.InvalidIndependentOfSystemState,
+        ) {
+      final case class Error(
+          inconsistentProposalStores: Seq[AdminTopologyStoreId],
+          requiredStore: AdminTopologyStoreId,
+      )(implicit val loggingContext: ErrorLoggingContext)
+          extends CantonError.Impl(
+            cause =
+              s"Proposal stores $inconsistentProposalStores are not consistent with the required store $requiredStore"
+          )
+          with TopologyManagementStoreError
+    }
   }
 }

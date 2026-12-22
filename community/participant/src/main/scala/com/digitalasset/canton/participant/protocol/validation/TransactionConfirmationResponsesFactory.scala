@@ -11,6 +11,7 @@ import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.participant.protocol.ProcessingSteps
 import com.digitalasset.canton.participant.protocol.ProtocolProcessor.MalformedPayload
+import com.digitalasset.canton.participant.protocol.validation.AuthenticationError.MissingLegacyKeyPackage
 import com.digitalasset.canton.protocol.*
 import com.digitalasset.canton.protocol.messages.*
 import com.digitalasset.canton.topology.client.TopologySnapshot
@@ -182,15 +183,22 @@ class TransactionConfirmationResponsesFactory(
                 )
 
               // Rejections due to a failed authentication check
-              val authenticationRejections =
+              val authenticationRejections: Option[LocalVerdict] =
                 transactionValidationResult.authenticationResult
                   .get(viewPosition)
-                  .map(err =>
-                    logged(
-                      requestId,
-                      LocalRejectError.MalformedRejects.MalformedRequest.Reject(err.message),
-                    ).toLocalReject(protocolVersion)
-                  )
+                  .map {
+                    case err: MissingLegacyKeyPackage =>
+                      logged(
+                        requestId,
+                        LocalAbstainError.CannotPerformAllValidations.Abstain(err.message),
+                      ).toLocalAbstain(protocolVersion)
+                    case err =>
+                      logged(
+                        requestId,
+                        LocalRejectError.MalformedRejects.MalformedRequest.Reject(err.message),
+                      ).toLocalReject(protocolVersion)
+
+                  }
 
               // Rejections due to a transaction detected as a replay
               val replayRejections =

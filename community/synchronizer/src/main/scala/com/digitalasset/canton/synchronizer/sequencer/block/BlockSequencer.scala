@@ -58,6 +58,7 @@ import com.digitalasset.canton.sequencing.traffic.{
   EventCostCalculator,
   TrafficConsumed,
   TrafficControlErrors,
+  TrafficPurchased,
   TrafficPurchasedSubmissionHandler,
 }
 import com.digitalasset.canton.sequencing.{GroupAddressResolver, GrpcSequencerConnection}
@@ -101,6 +102,7 @@ import com.digitalasset.canton.synchronizer.sequencing.traffic.TrafficPurchasedM
 import com.digitalasset.canton.synchronizer.sequencing.traffic.store.TrafficPurchasedStore
 import com.digitalasset.canton.time.{Clock, SynchronizerTimeTracker}
 import com.digitalasset.canton.topology.*
+import com.digitalasset.canton.topology.client.TopologySnapshot
 import com.digitalasset.canton.topology.processing.EffectiveTime
 import com.digitalasset.canton.topology.transaction.{
   LsuSequencerConnectionSuccessor,
@@ -187,6 +189,8 @@ class BlockSequencer(
     with DatabaseSequencerIntegration
     with NamedLogging
     with FlagCloseableAsync {
+
+  import BlockSequencer.MemberTraffic
 
   private val protocolVersion = cryptoApi.protocolVersion
 
@@ -995,14 +999,18 @@ class BlockSequencer(
             .executeUS(
               for {
                 eventsMsg <- store.prune(requestedTimestamp)
-                trafficMsg <- blockRateLimitManager.prune(requestedTimestamp)
-                msgEither <-
-                  super[DatabaseSequencer]
+                dbsMsgEither <- super[DatabaseSequencer].prune(requestedTimestamp).value
+                // The sequencer store saves its lower bound before it deletes anything, so it goes
+                // first: if pruning the traffic then fails or is interrupted, reads at or below the
+                // bound are rejected. The other way round, rows could be deleted without the
+                // bound recording it.
+                msgEither <- dbsMsgEither.traverse { dbsMsg =>
+                  blockRateLimitManager
                     .prune(requestedTimestamp)
-                    .map(dbsMsg =>
+                    .map(trafficMsg =>
                       s"${eventsMsg.replace("0 events and ", "")}\n$dbsMsg\n$trafficMsg"
                     )
-                    .value
+                }
               } yield msgEither,
               s"pruning sequencer at $requestedTimestamp",
             )
@@ -1180,7 +1188,6 @@ class BlockSequencer(
       )
     } yield ()
 
-  @nowarn("cat=deprecation")
   override def trafficStatus(
       requestedMembers: Seq[Member],
       selector: TimestampSelector,
@@ -1193,13 +1200,29 @@ class BlockSequencer(
         lsuTrafficInitialized.futureUS.isCompleted,
         TrafficControlErrors.LsuTrafficNotInitialized.Error(),
       )
-      topologySnapshot <- EitherT.right(cryptoApi.currentSnapshotApproximation)
-      requested = requestedMembers.toSet
-      known <- EitherT.right(topologySnapshot.ipsSnapshot.knownMembers())
+      trafficState <- selector match {
+        case ExactTimestamp(timestamp) =>
+          trafficStatesExactlyAt(timestamp, requestedMembers.toSet, includeOnboardingMembers)
+        case _ =>
+          latestTrafficStates(requestedMembers.toSet, selector, includeOnboardingMembers)
+      }
+    } yield SequencerTrafficStatus(trafficState)
+
+  @nowarn("cat=deprecation")
+  private def latestTrafficStates(
+      requested: Set[Member],
+      selector: TimestampSelector,
+      includeOnboardingMembers: Boolean,
+  )(implicit
+      traceContext: TraceContext
+  ): EitherT[FutureUnlessShutdown, TrafficControlError, Map[Member, Either[String, TrafficState]]] =
+    for {
+      topologySnapshot <- EitherT.right[TrafficControlError](cryptoApi.currentSnapshotApproximation)
+      known <- EitherT.right[TrafficControlError](topologySnapshot.ipsSnapshot.knownMembers())
       // Members that traffic was purchased for ahead of their registration are not known in
       // topology yet. They are only looked up on request, and not when all requested members are
       // known, so that polling the state of known members does not query the database.
-      onboarding <- EitherT.right(
+      onboarding <- EitherT.right[TrafficControlError](
         if (includeOnboardingMembers && !(requested.nonEmpty && requested.subsetOf(known)))
           dbSequencerStore.onboardingMembersAt(topologySnapshot.ipsSnapshot.timestamp)
         else FutureUnlessShutdown.pure(Set.empty[Member])
@@ -1207,8 +1230,196 @@ class BlockSequencer(
       eligible = known ++ onboarding
       // If requestedMembers is not set get the traffic states of all eligible members
       members = if (requested.isEmpty) eligible else requested.intersect(eligible)
-      trafficState <- EitherT.right(trafficStatesForMembers(members, selector))
-    } yield SequencerTrafficStatus(trafficState)
+      states <- EitherT.right[TrafficControlError](trafficStatesForMembers(members, selector))
+    } yield states
+
+  /** The traffic state of the members at exactly the given timestamp, read from the stores rather
+    * than from the latest in-memory state. Members are those registered (or onboarding) at the
+    * timestamp, including disabled ones. A member that is no longer in the topology at the
+    * timestamp, e.g. because its synchronizer trust certificate was revoked, is reported as it
+    * stood when it last consumed traffic, without extrapolating its base traffic. A member that
+    * never consumed is shown with its full base traffic. Sequencers are never returned as they are
+    * not subject to traffic.
+    *
+    * A consumption at `timestamp` is included, whereas a purchase sequenced at `timestamp` only
+    * takes effect right after it, so it is not.
+    *
+    * Fails if the timestamp is beyond what the sequencer has sequenced, at or below the sequencer's
+    * pruning lower bound, or before the upgrade time on an LSU successor. A prune saves the lower
+    * bound before it deletes any traffic, so the bound is also checked after the reads: a prune
+    * that ran meanwhile, failed or was interrupted midway, on any node, keeps rejecting reads.
+    * @param requested
+    *   members to return, all of them if empty
+    */
+  private def trafficStatesExactlyAt(
+      timestamp: CantonTimestamp,
+      requested: Set[Member],
+      includeOnboardingMembers: Boolean,
+  )(implicit
+      traceContext: TraceContext
+  ): EitherT[
+    FutureUnlessShutdown,
+    TrafficControlError,
+    Map[Member, Either[String, TrafficState]],
+  ] =
+    for {
+      lastEventTimestampO <- lastSequencerEventTimestampForTrafficRead(timestamp)
+      _ <- checkTrafficNotPruned(timestamp)
+      snapshot <- awaitTrafficReadSnapshot(timestamp, lastEventTimestampO)
+      states <- readTrafficStatesAt(
+        timestamp,
+        requested,
+        includeOnboardingMembers,
+        lastEventTimestampO,
+        snapshot,
+      )
+      // Check again after reading, because a prune could have happened in the meantime.
+      _ <- checkTrafficNotPruned(timestamp)
+    } yield states.map { case (member, state) => member -> Right(state) }
+
+  private def lastSequencerEventTimestampForTrafficRead(
+      timestamp: CantonTimestamp
+  )(implicit
+      traceContext: TraceContext
+  ): EitherT[
+    FutureUnlessShutdown,
+    TrafficControlError,
+    Option[CantonTimestamp],
+  ] = {
+    val upgradeTimeO = lsuSequencingBounds.map(_.upgradeTime)
+    for {
+      // Traffic is persisted before the block completion is written, so the head block tells up to
+      // which timestamp the traffic stores are complete. The last sequencer event timestamp is taken
+      // from the same block so that both are consistent.
+      headO <- EitherT.right[TrafficControlError](store.readHeadBlockInfo())
+      // On an LSU successor the traffic is initialized at the upgrade time, even while the head
+      // block is still before it
+      sequencedUntil = (headO.map(_.lastTs).toList ++ upgradeTimeO.toList).maxOption
+      _ <- EitherTUtil.condUnitET[FutureUnlessShutdown](
+        sequencedUntil.exists(_ >= timestamp),
+        TrafficControlErrors.RequestedTimestampInTheFuture.Error(timestamp): TrafficControlError,
+      )
+    } yield headO.flatMap(_.latestSequencerEventTimestamp).orElse(upgradeTimeO)
+  }
+
+  private def checkTrafficNotPruned(timestamp: CantonTimestamp)(implicit
+      traceContext: TraceContext
+  ): EitherT[FutureUnlessShutdown, TrafficControlError, Unit] =
+    for {
+      lowerBoundO <- EitherT.right[TrafficControlError](dbSequencerStore.fetchLowerBound())
+      _ <- EitherTUtil.condUnitET[FutureUnlessShutdown](
+        lowerBoundO.forall { case (lowerBound, _) => timestamp > lowerBound } &&
+          lsuSequencingBounds.forall(timestamp >= _.upgradeTime),
+        TrafficControlErrors.RequestedTimestampPruned.Error(timestamp): TrafficControlError,
+      )
+    } yield ()
+
+  private def awaitTrafficReadSnapshot(
+      timestamp: CantonTimestamp,
+      lastEventTimestampO: Option[CantonTimestamp],
+  )(implicit
+      traceContext: TraceContext
+  ): EitherT[FutureUnlessShutdown, TrafficControlError, TopologySnapshot] =
+    EitherT.right {
+      for {
+        snapshot <-
+          SyncCryptoClient.getSnapshotForTimestamp(cryptoApi, timestamp, lastEventTimestampO)
+        _ <- lastEventTimestampO.fold(FutureUnlessShutdown.unit)(
+          blockRateLimitManager.trafficPurchasedManager.awaitUpdatesUntil
+        )
+      } yield snapshot.ipsSnapshot
+    }
+
+  private def readTrafficStatesAt(
+      timestamp: CantonTimestamp,
+      requested: Set[Member],
+      includeOnboardingMembers: Boolean,
+      lastEventTimestampO: Option[CantonTimestamp],
+      snapshot: TopologySnapshot,
+  )(implicit
+      traceContext: TraceContext
+  ): EitherT[FutureUnlessShutdown, TrafficControlError, Map[Member, TrafficState]] =
+    EitherT {
+      for {
+        trafficParametersO <- snapshot.trafficControlParameters(protocolVersion)
+        // A targeted request only looks at the members it asks for, without all acknowledgements
+        status <-
+          if (requested.isEmpty) dbSequencerStore.status(timestamp)
+          else dbSequencerStore.statusOfMembers(timestamp, requested)
+        eligible = status.registeredMembers ++
+          (if (includeOnboardingMembers) status.unregisteredMembers else Set())
+        // Sequencers are not subject to traffic
+        members = (if (requested.isEmpty) eligible else requested.intersect(eligible)).filter {
+          case SequencerId(_) => false
+          case _ => true
+        }
+        membersKnownInTopology <- snapshot.areMembersKnown(members)
+        traffic <-
+          if (requested.isEmpty)
+            readAllTrafficAt(timestamp, members).map(_.asRight[TrafficControlError])
+          else readTrafficForMembersAt(timestamp, members, lastEventTimestampO)
+      } yield traffic.map { records =>
+        records.map { case MemberTraffic(member, consumedO, purchasedO) =>
+          val consumed =
+            consumedO.getOrElse(TrafficConsumed.init(member, CantonTimestamp.MinValue))
+          val consumedAtTimestamp =
+            if (
+              BlockSequencer.shouldExtrapolateBaseTraffic(
+                consumedO,
+                membersKnownInTopology.contains(member),
+                timestamp,
+              )
+            )
+              trafficParametersO.fold(consumed)(consumed.updateTimestamp(timestamp, _, logger))
+            else consumed
+          member -> consumedAtTimestamp.toTrafficState(purchasedO)
+        }.toMap
+      }
+    }
+
+  private def readAllTrafficAt(
+      timestamp: CantonTimestamp,
+      members: Set[Member],
+  )(implicit traceContext: TraceContext): FutureUnlessShutdown[Seq[MemberTraffic]] =
+    if (members.isEmpty) FutureUnlessShutdown.pure(Seq.empty)
+    else
+      for {
+        consumed <- blockRateLimitManager.trafficConsumedStore
+          .lookupLatestBeforeInclusive(timestamp)
+          .map(_.map(tc => tc.member -> tc).toMap)
+        // Purchases take effect strictly after their sequencing timestamp. The caller's final
+        // pruning check rejects purchases that were pruned while reading.
+        purchased <- blockRateLimitManager.trafficPurchasedManager.store
+          .lookupLatestBeforeInclusive(timestamp.immediatePredecessor)
+          .map(_.map(tp => tp.member -> tp).toMap)
+      } yield members.toList.map(member =>
+        MemberTraffic(member, consumed.get(member), purchased.get(member))
+      )
+
+  private def readTrafficForMembersAt(
+      timestamp: CantonTimestamp,
+      members: Set[Member],
+      lastEventTimestampO: Option[CantonTimestamp],
+  )(implicit
+      traceContext: TraceContext
+  ): FutureUnlessShutdown[Either[TrafficControlError, Seq[MemberTraffic]]] =
+    MonadUtil
+      .parTraverseWithLimit(parameters.batchingConfig.parallelism)(members.toList) { member =>
+        for {
+          consumedO <- EitherT.right[TrafficControlError](
+            blockRateLimitManager.trafficConsumedStore
+              .lookupLatestBeforeInclusiveForMember(member, timestamp)
+          )
+          purchasedO <- blockRateLimitManager.trafficPurchasedManager
+            .getTrafficPurchasedAt(member, timestamp, lastEventTimestampO)
+            .leftMap { case TrafficPurchasedManager.TrafficPurchasedAlreadyPruned(_, _) =>
+              TrafficControlErrors.RequestedTimestampPruned.Error(
+                timestamp
+              ): TrafficControlError
+            }
+        } yield MemberTraffic(member, consumedO, purchasedO)
+      }
+      .value
 
   override def getTrafficStateAt(member: Member, timestamp: CantonTimestamp)(implicit
       traceContext: TraceContext
@@ -1733,4 +1944,25 @@ class BlockSequencer(
       _ <- sendAsyncSignedInternal(signedSubmissionRequest, skipLsuChecks = true)
     } yield ()
   }
+}
+
+object BlockSequencer {
+  private final case class MemberTraffic(
+      member: Member,
+      consumedO: Option[TrafficConsumed],
+      purchasedO: Option[TrafficPurchased],
+  )
+
+  private[block] def shouldExtrapolateBaseTraffic(
+      consumedO: Option[TrafficConsumed],
+      memberKnownInTopology: Boolean,
+      timestamp: CantonTimestamp,
+  ): Boolean =
+    consumedO match {
+      // A member without consumption gets its full base traffic, even if not yet in topology.
+      case None => timestamp > CantonTimestamp.MinValue
+      case Some(consumed) if memberKnownInTopology => timestamp > consumed.sequencingTimestamp
+      // Once a member leaves topology, its existing base traffic no longer accumulates.
+      case Some(_) => false
+    }
 }

@@ -180,7 +180,7 @@ class EventReaderQueries(stringInterning: StringInterning) {
       contractId = remove.contractId,
       templateId = remove.templateId,
       filteredStakeholderParties = remove.filteredStakeholderParties,
-      ledgerEffectiveTime = remove.participantEventProperties.commonUpdateProperties.recordTime,
+      ledgerEffectiveTime = remove.participantEventProperties.commonEventProperties.recordTime,
       deactivatedEventSeqId = remove.deactivatedEventSeqId,
     )
 }

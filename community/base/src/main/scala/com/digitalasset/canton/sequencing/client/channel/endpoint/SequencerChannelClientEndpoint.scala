@@ -5,6 +5,7 @@ package com.digitalasset.canton.sequencing.client.channel.endpoint
 
 import cats.data.EitherT
 import com.digitalasset.canton.config.ProcessingTimeout
+import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
 import com.digitalasset.canton.crypto.*
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.lifecycle.{FutureUnlessShutdown, HasRunOnClosing}
@@ -14,6 +15,7 @@ import com.digitalasset.canton.sequencing.channel.ConnectToSequencerChannelReque
 import com.digitalasset.canton.sequencing.channel.ConnectToSequencerChannelRequest.Payload
 import com.digitalasset.canton.sequencing.client.SubscriptionCloseReason
 import com.digitalasset.canton.sequencing.client.channel.SequencerChannelProtocolProcessor
+import com.digitalasset.canton.sequencing.client.channel.SequencerChannelProtocolProcessor.SendPayloadError
 import com.digitalasset.canton.sequencing.client.channel.endpoint.SequencerChannelClientEndpoint.{
   OnSentMessageForTesting,
   versionedResponseTraceContext,
@@ -241,40 +243,67 @@ private[channel] final class SequencerChannelClientEndpoint(
         EitherTUtil.unitUS[String]
     }
 
+  private def securelyConnectedStage: Option[ChannelStageSecurelyConnected] =
+    stage.get() match {
+      case securelyConnected: ChannelStageSecurelyConnected => Some(securelyConnected)
+      case _ => None
+    }
+
+  /** Largest payload that the channel accepts whatever its content, or None before the members have
+    * been securely connected.
+    */
+  private[channel] def maxPayloadSize: Option[NonNegativeInt] =
+    securelyConnectedStage.map(connected =>
+      SequencerChannelClientEndpoint.maxPayloadSize(
+        connected.sequencerMaxRequestSize,
+        maxBytesToDecompress,
+      )
+    )
+
   /** Sends payloads to channel.
     *
     * This method is intended to be used by the sequencer channel client user through the processor.
+    * Rejects a payload that the receiving member would not decompress, or whose request the
+    * sequencer would not accept.
     */
   private[channel] def sendPayload(operation: String, payload: ByteString)(implicit
       traceContext: TraceContext
-  ): EitherT[FutureUnlessShutdown, String, Unit] = {
-    val isSecurelyConnected = stage.get() match {
-      case _: ChannelStageSecurelyConnected => true
-      case _ => false
-    }
+  ): EitherT[FutureUnlessShutdown, SendPayloadError, Unit] =
     for {
-      _ <- EitherT.cond[FutureUnlessShutdown](
-        isSecurelyConnected,
-        (), {
+      securelyConnected <- EitherT.fromOption[FutureUnlessShutdown](
+        securelyConnectedStage, {
           val err =
             s"Attempt to send payload with $operation before members have been securely connected"
           logger.warn(err)
-          err
+          SendPayloadError.Failed(err): SendPayloadError
         },
+      )
+      _ <- EitherT.cond[FutureUnlessShutdown](
+        payload.size <= maxBytesToDecompress.limit.unwrap,
+        (),
+        SendPayloadError.PayloadTooLarge(
+          s"Payload with $operation has ${payload.size} bytes, above the limit of " +
+            s"${maxBytesToDecompress.limit} bytes that the receiving member decompresses"
+        ): SendPayloadError,
       )
       message = new HasToByteString {
         override def toByteString: ByteString = ByteStringUtil.compressZstd(payload)
       }
-      encrypted <- security.encrypt(message).leftMap(_.toString)
-      _ <- sendMessage(
-        operation,
-        ConnectToSequencerChannelRequest.payload(
-          encrypted.ciphertext,
-          protocolVersion,
-        ),
+      encrypted <- security
+        .encrypt(message)
+        .leftMap(error => SendPayloadError.Failed(error.toString): SendPayloadError)
+      request = ConnectToSequencerChannelRequest.payload(encrypted.ciphertext, protocolVersion)
+      requestSize = request.toProtoV30.serializedSize
+      _ <- EitherT.cond[FutureUnlessShutdown](
+        requestSize <= securelyConnected.sequencerMaxRequestSize.unwrap,
+        (),
+        SendPayloadError.PayloadTooLarge(
+          s"Payload with $operation needs a request of $requestSize bytes, above the " +
+            s"sequencer's message size limit of ${securelyConnected.sequencerMaxRequestSize} bytes"
+        ): SendPayloadError,
       )
+      _ <- sendMessage(operation, request).leftMap(SendPayloadError.Failed(_): SendPayloadError)
     } yield ()
-  }
 
   /** Sends channel completion */
   private[channel] def sendCompleted(status: String)(implicit
@@ -319,4 +348,21 @@ private[channel] object SequencerChannelClientEndpoint {
     (value: v30.ConnectToSequencerChannelResponse) => value.traceContext
 
   type OnSentMessageForTesting = ConnectToSequencerChannelRequest => Unit
+
+  /** Upper bound on what encryption and the request add to a compressed payload. */
+  private val RequestOverheadBytes: Long = 1024L
+
+  /** Largest payload whose request stays within the sequencer's limit even if compression does not
+    * shrink it: zstd adds at most 1/256 of the payload plus a constant that the overhead covers.
+    */
+  private[endpoint] def maxPayloadSize(
+      sequencerMaxRequestSize: NonNegativeInt,
+      maxBytesToDecompress: MaxBytesToDecompress,
+  ): NonNegativeInt = {
+    val withinSequencerLimit =
+      (sequencerMaxRequestSize.unwrap.toLong - RequestOverheadBytes).max(0L) * 256L / 257L
+    NonNegativeInt.tryCreate(
+      withinSequencerLimit.min(maxBytesToDecompress.limit.unwrap.toLong).toInt
+    )
+  }
 }

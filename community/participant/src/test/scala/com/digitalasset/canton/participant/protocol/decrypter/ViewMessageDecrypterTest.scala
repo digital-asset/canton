@@ -126,8 +126,10 @@ trait ViewMessageDecrypterTest extends BaseTestWordSpec with HasExecutionContext
     )
 
     val snapshot: SynchronizerSnapshotSyncCryptoApi = {
+      val psid = new ExampleTransactionFactory()().psid
       val identityFactory: TestingIdentityFactory = new TestingIdentityFactory(
         TestingTopology(participants = Map(participantId -> ParticipantAttributes(Submission)))
+          .withSynchronizers(psid)
           .withReversedTopology(topologyMap),
         jceCrypto,
         loggerFactory,
@@ -144,7 +146,7 @@ trait ViewMessageDecrypterTest extends BaseTestWordSpec with HasExecutionContext
       )
 
       identityFactory
-        .forOwnerAndSynchronizer(participantId)
+        .forOwnerAndSynchronizer(participantId, psid)
         .currentSnapshotApproximation
         .futureValueUS
     }

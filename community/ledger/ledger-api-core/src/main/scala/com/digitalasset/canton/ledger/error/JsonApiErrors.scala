@@ -18,6 +18,25 @@ import com.digitalasset.canton.logging.ErrorLoggingContext
 )
 object JsonApiErrors extends JsonApiErrorGroup {
   @Explanation(
+    "The request body is larger than the node accepts. The HTTP status of this error is 413."
+  )
+  @Resolution(
+    """Send a smaller request or increase the limit by changing the node configuration
+      |'max-inbound-message-size' of the HTTP Ledger API."""
+  )
+  object RequestBodyTooLarge
+      extends ErrorCode(
+        id = "JSON_API_REQUEST_BODY_TOO_LARGE",
+        ErrorCategory.InvalidIndependentOfSystemState,
+      ) {
+    final case class Reject(limit: Long)(implicit
+        errorLogger: ErrorLoggingContext
+    ) extends DamlErrorWithDefiniteAnswer(
+          cause = s"The request body exceeded the size limit of $limit bytes."
+        )
+  }
+
+  @Explanation(
     "This error occurs when the Ledger JSON API server fails to find a suitable set of package-ids for decoding a given set of commands in a request."
   )
   @Resolution(

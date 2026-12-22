@@ -47,6 +47,7 @@ object KmsDriverTestUtils extends FutureHelpers {
     SigningAlgoSpec.Ed25519 -> SigningKeySpec.EcCurve25519,
     SigningAlgoSpec.EcDsaSha256 -> SigningKeySpec.EcP256,
     SigningAlgoSpec.EcDsaSha384 -> SigningKeySpec.EcP384,
+    SigningAlgoSpec.MlDsa65 -> SigningKeySpec.MlDsa65,
   )
 
   val supportedEncryptionKeySpecsByAlgoSpec: Map[EncryptionAlgoSpec, EncryptionKeySpec] = Map(

@@ -7,7 +7,7 @@ import cats.syntax.either.*
 import com.digitalasset.canton.data.ViewPosition.MerklePathElement
 import com.digitalasset.canton.protocol.{RootHash, UpdateId, ViewHash}
 import com.digitalasset.canton.sequencing.protocol.MediatorGroupRecipient
-import com.digitalasset.canton.topology.PhysicalSynchronizerId
+import com.digitalasset.canton.topology.OpaquePhysicalSynchronizerId
 import com.digitalasset.canton.{LfPartyId, WorkflowId}
 
 import java.util.UUID
@@ -67,7 +67,7 @@ trait TransactionViewTree extends ViewTree {
 
   lazy val transactionUuid: UUID = commonMetadata.uuid
 
-  override def psid: PhysicalSynchronizerId = commonMetadata.synchronizerId
+  override def psid: OpaquePhysicalSynchronizerId = commonMetadata.synchronizerId.opaque
 
   override def mediator: MediatorGroupRecipient = commonMetadata.mediator
 

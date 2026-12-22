@@ -138,7 +138,7 @@ class TransactionProcessingSteps(
     metrics: TransactionProcessingMetrics,
     clock: Clock,
     transactionEnricher: TransactionEnricher,
-    createNodeEnricher: ContractEnricher,
+    contractEnricher: ContractEnricher,
     authorizationValidator: AuthorizationValidator,
     internalConsistencyChecker: InternalConsistencyChecker,
     externalCallCheck: ExternalCallCheck,
@@ -465,6 +465,12 @@ class TransactionProcessingSteps(
           .recordEnvelopeSizes(request.rootHash, batchSize, numRecipients, numEnvelopes)
 
         metrics.protocolMessages.confirmationRequestSize.update(batchSize)(MetricsContext.Empty)
+        val decompressedSizes =
+          request.viewEnvelopes.map(_.protocolMessage.encryptedViews.decompressedSize)
+        if (decompressedSizes.forall(_.isDefined))
+          metrics.protocolMessages.confirmationRequestDecompressedSize.update(
+            decompressedSizes.flatten.sum.toLong
+          )(MetricsContext.Empty)
 
         new PreparedTransactionBatch(
           batch,
@@ -862,7 +868,7 @@ class TransactionProcessingSteps(
           reInterpretedTopLevelViews,
           psid,
           transactionEnricher,
-          createNodeEnricher,
+          contractEnricher,
           logger,
           participantNodeParameters.loggingConfig.api.messagePayloads,
         )

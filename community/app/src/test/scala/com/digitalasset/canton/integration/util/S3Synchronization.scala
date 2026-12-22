@@ -1,27 +1,33 @@
 // Copyright (c) 2026 Digital Asset (Switzerland) GmbH and/or its affiliates. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package com.digitalasset.canton.integration.tests.manual
+package com.digitalasset.canton.integration.util
 
 import better.files.File
+import cats.syntax.either.*
+import cats.syntax.foldable.*
 import com.digitalasset.canton.console.SplitBufferedProcessLogger
+import com.digitalasset.canton.integration.tests.manual.DataContinuityTest
 import com.digitalasset.canton.integration.tests.manual.DataContinuityTest.baseDbDumpPath
-import com.digitalasset.canton.integration.tests.manual.S3Synchronization.{
+import com.digitalasset.canton.integration.util.S3Synchronization.{
   ContinuityDumpLocalRef,
   ContinuityDumpRef,
   ContinuityDumpS3Ref,
+  DumpData,
+  checkVersionsList,
 }
 import com.digitalasset.canton.util.Mutex
 import com.digitalasset.canton.version.{ProtocolVersion, ReleaseVersion}
-import com.digitalasset.canton.{BaseTest, FutureHelpers, TestEssentials}
+import com.digitalasset.canton.{BaseTest, ContinuityTestsVersionCap, FutureHelpers, TestEssentials}
 import com.typesafe.scalalogging.Logger
 import org.scalatest.Assertions.fail
 
 import java.nio.file.Files
 import scala.concurrent.duration.DurationInt
 import scala.jdk.CollectionConverters.*
-import scala.math.Ordering.Implicits.*
+import scala.math.Ordered.orderingToOrdered
 import scala.sys.process.*
+import scala.util.chaining.*
 
 trait S3Synchronization extends FutureHelpers with TestEssentials {
 
@@ -47,70 +53,70 @@ trait S3Synchronization extends FutureHelpers with TestEssentials {
     /** List the dumps on S3.
       *
       * @param latestFromMajorMinor
-      *   If defined, restricts the returned dumps to only the single most recent release (patch or
-      *   snapshot) from the specified (major, minor) version line.
+      *   If defined, restricts the returned dumps to only the single most recent stable release
+      *   from the specified (major, minor) version line.
       * @param perProtocolVersion
       *   - If true, returns the reference to the sub-directory corresponding to the pv
       *   - If false, returns the reference to the top-level directory corresponding to the release
       *     version
+      * @param applyVersionCap
+      *   Whether the version cap is taken into account. Should be false only for data continuity
+      *   tests (because they should always pass)
       */
     private def releaseDumpDirectories(
         latestFromMajorMinor: Option[(Int, Int)],
         perProtocolVersion: Boolean,
+        applyVersionCap: Boolean,
     ): List[(ContinuityDumpRef, ReleaseVersion)] = {
-      val onlyLatestDump = latestFromMajorMinor.isDefined
-      val baseListing = if (perProtocolVersion) listPvDirectories() else listVersionDirectories()
+      // val onlyLatestDump = latestFromMajorMinor.isDefined
 
-      val listing = baseListing
-        .filter(path =>
-          !path.matches(s".*-ad-hoc.*") || path.contains("3.4.10-ad-hoc.20251211.17454.0.v04f84c64")
-        )
-        // Can be dropped when we have the new non-ad-hoc dumps
-        .filterNot(_.contains("3.4.10-snapshot.20251209.17450.0.vfc6a5830"))
+      def getReleaseVersion(directory: String): DumpData =
+        DumpData(directory, ReleaseVersion.tryCreate(directory.split("/").head))
 
-      def getReleaseVersion(directory: String): ReleaseVersion =
-        ReleaseVersion.tryCreate(directory.split("/").head)
-
-      // Use maxOption instead of max to avoid UnsupportedOperationException on empty lists
-      val latestDumpReleaseVersionOpt = listing
-        .map(getReleaseVersion)
-        .filter(v => latestFromMajorMinor.forall(_ == v.majorMinor))
-        .maxOption
-
-      latestDumpReleaseVersionOpt match {
-        case None =>
-          // No dumps are found for the requested version line
-          latestFromMajorMinor.foreach { case (major, minor) =>
-            logger.info(
-              s"Skipping data continuity setup for version $major.$minor: No S3 dumps found. " +
-                s"This is expected behavior if $major.$minor is a newly created release branch."
-            )
-          }
-          Nil
-
-        case Some(latestDumpReleaseVersion) =>
-          listing
-            .map(directory =>
-              (
-                getReleaseVersion(directory),
-                mkContinuityDumpRef(directory, noTracingLogger),
-              )
-            )
-            // Data continuity started with 3.4
-            .filter { case (version, _) => version.majorMinor >= (3, 4) }
-            // Additional filtering
-            .filter { case (version, _) => !onlyLatestDump || version == latestDumpReleaseVersion }
-            /*
-            We want to keep:
-            - all stable releases
-            - at most one snapshot: the one that is higher than the latest release. It allows to detect breaking changes early.
-             */
-            .sortBy { case (version, _) => version }(implicitly[Ordering[ReleaseVersion]].reverse)
-            .zipWithIndex
-            .collect {
-              case ((version, ref), idx) if version.isStable || idx == 0 => (ref, version)
+      // (major, minor) -> relevant data continuity dumps
+      val allVersions: Map[(Int, Int), List[DumpData]] =
+        (if (perProtocolVersion) listPvDirectories() else listVersionDirectories())
+          .map(getReleaseVersion)
+          // Only stable versions are considered for data continuity tests
+          .filter(_.isStable)
+          // Don't consider dumps of more recent versions
+          .filter(_.version.majorMinor <= ReleaseVersion.current.majorMinor)
+          .pipe { versions =>
+            // If `latestFromMajorMinor` is defined, filter out other versions
+            latestFromMajorMinor match {
+              case Some(majorMinor) if applyVersionCap =>
+                versions.filter(_.majorMinor == majorMinor)
+              case _ => versions
             }
-      }
+          }
+          .groupBy(_.majorMinor)
+
+      checkVersionsList(allVersions).valueOrFail("Checks on the version list")
+
+      allVersions
+        // Cap versions using ContinuityTestsVersionCap
+        .map { case (majorMinor, versions) =>
+          ContinuityTestsVersionCap.majorMinorCap.get(majorMinor) match {
+            case None => majorMinor -> versions
+            case Some(cap) => majorMinor -> versions.filter(_.version <= cap)
+          }
+        }
+        // Restrict to latestFromMajorMinor if defined
+        .pipe { versions =>
+          latestFromMajorMinor match {
+            case Some(majorMinor) =>
+              // Keep only latest dump
+              versions.updatedWith(majorMinor)(_.map(_.maxByOption(_.version).toList))
+
+            case None => versions
+          }
+        }
+        // Final transformation
+        .values
+        .flatMap(
+          _.map(data => (mkContinuityDumpRef(data.directory, noTracingLogger), data.version))
+        )
+        .toList
     }
 
     /** Returns the list of dumps, one for each release version (discarding protocol versions).
@@ -120,9 +126,14 @@ trait S3Synchronization extends FutureHelpers with TestEssentials {
       *   snapshot) from the specified (major, minor) version line.
       */
     def getDumpBaseDirectoriesForVersion(
-        latestFromMajorMinor: Option[(Int, Int)] = None
+        latestFromMajorMinor: Option[(Int, Int)],
+        applyVersionCap: Boolean,
     ): List[(ContinuityDumpRef, ReleaseVersion)] =
-      releaseDumpDirectories(latestFromMajorMinor, perProtocolVersion = false)
+      releaseDumpDirectories(
+        latestFromMajorMinor,
+        perProtocolVersion = false,
+        applyVersionCap = applyVersionCap,
+      )
 
     /** Returns the list of dumps and protocol versions to be tested.
       *
@@ -131,10 +142,15 @@ trait S3Synchronization extends FutureHelpers with TestEssentials {
       *   snapshot) from the specified (major, minor) version line.
       */
     def getDumpDirectories(
-        latestFromMajorMinor: Option[(Int, Int)] = None
+        latestFromMajorMinor: Option[(Int, Int)],
+        applyVersionCap: Boolean,
     ): List[(ContinuityDumpRef, ProtocolVersion)] = {
       val testedReleaseDirectories =
-        releaseDumpDirectories(latestFromMajorMinor, perProtocolVersion = true)
+        releaseDumpDirectories(
+          latestFromMajorMinor,
+          perProtocolVersion = true,
+          applyVersionCap = applyVersionCap,
+        )
 
       val dumps: List[(ContinuityDumpRef, ProtocolVersion)] = testedReleaseDirectories.flatMap {
         case (pvDirectory, _) =>
@@ -246,4 +262,46 @@ object S3Synchronization {
     lazy val localDownloadPath: File =
       (baseDbDumpPath / path).directory
   }
+
+  private[util] final case class DumpData(directory: String, version: ReleaseVersion) {
+    def isStable: Boolean = version.isStable
+    def majorMinor: (Int, Int) = version.majorMinor
+  }
+
+  private[util] def checkVersionsList(
+      versions: Map[(Int, Int), List[DumpData]]
+  ): Either[String, Unit] =
+    versions.toList.traverse_ { case ((major, minor), versions) =>
+      val latestVersionForMajorMinor = versions.maxBy(_.version).version
+      val latestPatchForMajorMinor = latestVersionForMajorMinor.patch
+
+      // Check that ContinuityTestsVersionCap is up to date
+      ContinuityTestsVersionCap.majorMinorCap.get((major, minor)) match {
+        case Some(cap) =>
+          /*
+          If the patch version of the cap is lagging behind by at least 2, it means that we have an issue in the release process somewhere -> fail.
+           */
+          if (latestPatchForMajorMinor - cap.patch >= 2)
+            Left(
+              s"""Entry for $major.$minor in ContinuityTestsVersionCap table is $cap.
+                 |It is lagging behind the latest release ($latestVersionForMajorMinor) by at least 2 patch releases which can indicate a problem.
+                 |Check release process and propose.sh script and fix the table.
+                 |""".stripMargin
+            )
+          else ().asRight
+
+        case None =>
+          /*
+          If there is no entry for the (major, minor) in the ContinuityTestsVersionCap table and if the latest
+          patch is at least 2, it means that we have an issue in the release process somewhere -> fail.
+           */
+          if (latestPatchForMajorMinor >= 2)
+            Left(
+              s"""No entry found for $major.$minor in ContinuityTestsVersionCap table despite latest version being $latestVersionForMajorMinor.
+                 |Check release process and propose.sh script and fix the table.
+                 |""".stripMargin
+            )
+          else ().asRight
+      }
+    }
 }

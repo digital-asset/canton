@@ -963,6 +963,14 @@ trait SequencerStore
       traceContext: TraceContext
   ): FutureUnlessShutdown[SequencerPruningStatus]
 
+  /** Like [[status]], but only for the given members that are registered or onboarding at `now`,
+    * and without the acknowledgements, so that it does not scale with the number of members. The
+    * lower bound is not read either, and is reported as the epoch.
+    */
+  def statusOfMembers(now: CantonTimestamp, members: Set[Member])(implicit
+      traceContext: TraceContext
+  ): FutureUnlessShutdown[SequencerPruningStatus]
+
   /** Status at `now` of a member that is either registered or onboarding at `now` */
   protected def memberStatusAt(
       member: Member,

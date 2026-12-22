@@ -4,7 +4,6 @@
 package com.digitalasset.canton.data
 
 import cats.syntax.either.*
-import cats.syntax.functor.*
 import com.digitalasset.canton.ProtoDeserializationError.{InvariantViolation, OtherError}
 import com.digitalasset.canton.crypto.{CryptoPureApi, HashOps, HashPurpose, Salt, Signature}
 import com.digitalasset.canton.data.MerkleTree.RevealSubtree
@@ -15,7 +14,11 @@ import com.digitalasset.canton.protocol.{RootHash, Stakeholders, ViewHash, v30, 
 import com.digitalasset.canton.sequencing.protocol.MediatorGroupRecipient
 import com.digitalasset.canton.serialization.ProtoConverter
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
-import com.digitalasset.canton.topology.{ParticipantId, PhysicalSynchronizerId}
+import com.digitalasset.canton.topology.{
+  OpaquePhysicalSynchronizerId,
+  ParticipantId,
+  PhysicalSynchronizerId,
+}
 import com.digitalasset.canton.util.ReassignmentTag.{Source, Target}
 import com.digitalasset.canton.validation.ProtoUnvalidated.syntax.*
 import com.digitalasset.canton.validation.{
@@ -419,14 +422,15 @@ object UnassignmentCommonData
   * @param contracts
   *   The contracts being reassigned
   * @param targetSynchronizerId
-  *   The synchronizer to which the contract is reassigned.
+  *   The synchronizer to which the contract is reassigned. Its protocol version is not validated,
+  *   as participants that are not connected to it may not support it.
   * @param targetTimestamp
   *   The timestamp of the topology on the target synchronizer to use for validations.
   */
 final case class UnassignmentView private (
     override val salt: Salt,
     contracts: ContractsReassignmentBatch,
-    targetSynchronizerId: Target[PhysicalSynchronizerId],
+    targetSynchronizerId: Target[OpaquePhysicalSynchronizerId],
     targetTimestamp: Target[CantonTimestamp],
 )(
     hashOps: HashOps,
@@ -494,7 +498,7 @@ object UnassignmentView
   def create(hashOps: HashOps)(
       salt: Salt,
       contracts: ContractsReassignmentBatch,
-      targetSynchronizer: Target[PhysicalSynchronizerId],
+      targetSynchronizer: Target[OpaquePhysicalSynchronizerId],
       targetTimestamp: Target[CantonTimestamp],
       sourceProtocolVersion: Source[ProtocolVersion],
   ): UnassignmentView =
@@ -521,9 +525,9 @@ object UnassignmentView
       salt <- ProtoConverter.parseRequired(Salt.fromProtoV30, "salt", saltP)
       targetSynchronizerId <- ProtoValidation.validateThen(
         targetSynchronizerIdP,
-        "targetPhysicalSynchronizerId",
+        "target_physical_synchronizer_id",
         pvv,
-      )(PhysicalSynchronizerId.fromProtoPrimitive)
+      )(OpaquePhysicalSynchronizerId.fromProtoPrimitive)
       targetTimestamp <- CantonTimestamp.fromProtoPrimitive(targetTimestampP)
       contracts <- ProtoValidation
         .validateLengthThen(contractsP, "contracts", pvv, ProtoValidation.MaxCollectionSize) {
@@ -599,11 +603,10 @@ final case class FullUnassignmentTree(tree: UnassignmentViewTree)
   override def reassignmentRef: ContractIdRef = ContractIdRef(contracts.contractIds.toSet)
 
   // Synchronizers
-  override def psid: PhysicalSynchronizerId = commonData.sourceSynchronizerId.unwrap
-  override def sourceSynchronizer: Source[PhysicalSynchronizerId] = commonData.sourceSynchronizerId
-  override def targetSynchronizer: Target[PhysicalSynchronizerId] = view.targetSynchronizerId
+  override def psid: OpaquePhysicalSynchronizerId = commonData.sourceSynchronizerId.unwrap.opaque
+  def sourceSynchronizer: Source[PhysicalSynchronizerId] = commonData.sourceSynchronizerId
+  def targetSynchronizer: Target[OpaquePhysicalSynchronizerId] = view.targetSynchronizerId
   def targetTimestamp: Target[CantonTimestamp] = view.targetTimestamp
-  def targetProtocolVersion: Target[ProtocolVersion] = targetSynchronizer.map(_.protocolVersion)
 
   def mediatorMessage(
       submittingParticipantSignature: Signature,

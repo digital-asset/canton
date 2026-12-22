@@ -768,11 +768,6 @@ class TransactionTreeFactoryImpl(
      * the shipped views.
      */
 
-    ErrorUtil.requireArgument(
-      transaction.unwrap.roots.length == 1,
-      s"Sub-action must have a single root node, but has ${transaction.unwrap.roots.iterator.mkString(", ")}",
-    )
-
     val metadata = transaction.metadata
     val state = stateForValidation(
       mediator,
@@ -781,27 +776,30 @@ class TransactionTreeFactoryImpl(
       viewSalts,
     )
 
-    val decompositionsF =
-      transactionViewDecompositionFactory.fromTransaction(
-        topologySnapshot,
-        transaction,
-        rbContext,
-        submittingParticipantO.map(_.adminParty.toLf),
-        None, // Transaction view limits are not applied on validation paths
-        metrics,
-      )
-
+    val numberOfRootNodes = transaction.unwrap.roots.length
     val rolledBackEffect = rbContext.inRollback && transactionEffectful(transaction.unwrap)
 
     for {
+      _ <- EitherT.cond[FutureUnlessShutdown](
+        numberOfRootNodes == 1,
+        (),
+        NotExactlyOneRootNode(numberOfRootNodes),
+      )
       _ <- EitherT.cond[FutureUnlessShutdown](
         !rolledBackEffect,
         (),
         RolledBackEffect(rootPosition),
       )
-      decompositions <- decompositionsF.leftMap[TransactionViewLimitError](
-        _.transformInto[TransactionViewLimitError]
-      )
+      decompositions <- transactionViewDecompositionFactory
+        .fromTransaction(
+          topologySnapshot,
+          transaction,
+          rbContext,
+          submittingParticipantO.map(_.adminParty.toLf),
+          None, // Transaction view limits are not applied on validation paths
+          metrics,
+        )
+        .leftMap[TransactionViewLimitError](_.transformInto[TransactionViewLimitError])
       decomposition = checked(decompositions.head)
       view <- createTransactionView(
         decomposition,

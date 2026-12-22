@@ -81,29 +81,42 @@ abstract class TraceContextIntegrationTest extends CommunityIntegrationTest with
 
     participant1.stop()
 
-    loggerFactory.assertLogsSeq(CaptureAdminServicesStartupTraceIds)(
-      {
-        participant1.start()
-        eventually() {
-          participant1.is_running shouldBe true
-        }
-      },
-      { logs =>
-        logs should haveTheSameTraceIdFor(
-          "Loading admin workflows DAR",
-          "PackageService/GetPackageStatus",
-        )
+    clue("Start P1 and observe admin workflow package logging")(
+      loggerFactory.assertLogsSeq(CaptureAdminServicesStartupTraceIds)(
+        {
+          participant1.start()
+          eventually() {
+            participant1.is_running shouldBe true
 
-        val adminWorkflowServiceCreationTraceIds = logs
-          .filter(_.message.contains("Creating admin workflow service"))
-          .flatMap(_.mdc.get("trace-id"))
-          .toSet
+            // Wait until all admin workflow packages have been loaded so that we
+            // don't stop collecting logs until all the DAR creations have been logged.
+            participant1.packages
+              .list("canton-builtin-admin-workflow")
+              .map(_.name)
+              .toSet shouldBe Set(
+              AdminWorkflowServices.PingDarResourceName,
+              AdminWorkflowServices.AcsReplicationDarResourceName,
+            )
+          }
+        },
+        logs =>
+          clue("Inspect logs") {
+            logs should haveTheSameTraceIdFor(
+              "Loading admin workflows DAR",
+              "PackageService/GetPackageStatus",
+            )
 
-        logs should containExactlyTraceIdsFor(
-          adminWorkflowServiceCreationTraceIds,
-          "StateService/GetLedgerEnd",
-        )
-      },
+            val adminWorkflowServiceCreationTraceIds = logs
+              .filter(_.message.contains("Creating admin workflow service"))
+              .flatMap(_.mdc.get("trace-id"))
+              .toSet
+
+            logs should containExactlyTraceIdsFor(
+              adminWorkflowServiceCreationTraceIds,
+              "StateService/GetLedgerEnd",
+            )
+          },
+      )
     )
   }
 

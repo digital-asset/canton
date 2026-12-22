@@ -6,6 +6,8 @@ on:
   # release/supported-release-lines.txt.
   # schedule:
   #   - cron: '0 22 * * 1-5'
+  #   # Weekly CILR topology snapshot test, too large for the nightly.
+  #   - cron: '0 22 * * 6'
   workflow_dispatch: {}
 
 # TODO(#34877): Re-enable this scheduler after the CircleCI migration is
@@ -32,11 +34,32 @@ jobs:
       #     REPOSITORY: ${{ github.repository }}
       #   run: python3 release/dispatch_nightly.py --repo "$REPOSITORY"
 
+  dispatch_weekly_cilr_topology:
+    name: Dispatch weekly CILR topology test
+    if: ${{ startsWith(github.ref, 'refs/heads/gha-migration/') }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Weekly CILR topology scheduler is disabled during migration"
+      # TODO(#34877): Re-enable these steps together with the nightly dispatch, on the
+      # Saturday cron above only (if: github.event.schedule == '0 22 * * 6'), and exclude that cron
+      # from dispatch_nightly (if: github.event.schedule != '0 22 * * 6'). Drop --skip-release-lines once
+      # the release lines carry the job.
+      # - uses: actions/checkout@v5
+      #   with:
+      #     sparse-checkout: release
+      # - name: Dispatch the CILR topology snapshot test for main and supported release lines
+      #   env:
+      #     GH_TOKEN: ${{ github.token }}
+      #     REPOSITORY: ${{ github.repository }}
+      #   run: >-
+      #     python3 release/dispatch_nightly.py --repo "$REPOSITORY"
+      #     --skip-release-lines --jobs nightly_cn_topology_cilr_snapshot_test_only
+
   # A failed or cancelled scheduled run pings the CI rota in #team-canton-internal, so a nightly
   # that never got dispatched is not silent. Inert until TODO(#34877) re-enables the schedule.
   notify:
     name: Notify on Failure
-    needs: [dispatch_nightly]
+    needs: [dispatch_nightly, dispatch_weekly_cilr_topology]
     if: >-
       always() &&
       github.event_name == 'schedule' &&

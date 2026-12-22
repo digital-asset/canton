@@ -144,14 +144,15 @@ final class ExportContractsIntegrationTest
                 ledgerOffset = ledgerEndP2,
               )
 
-            val forAlice = repair.acs
-              .read_from_file(dumpForAlice.canonicalPath)
-              .map(_.getCreatedEvent.contractId)
+            val exportedForAlice = repair.acs.read_from_file(dumpForAlice.canonicalPath)
+            val forAlice = exportedForAlice.map(_.getCreatedEvent.contractId)
             val forBob =
               repair.acs.read_from_file(dumpForBob.canonicalPath).map(_.getCreatedEvent.contractId)
 
             forAlice should have length 2
             forAlice should contain theSameElementsAs forBob
+            // The released export format keeps the contract arguments (AcsSnapshotFormat.Expanded)
+            all(exportedForAlice.map(_.getCreatedEvent.createArguments)) shouldBe defined
           }
       }
     }

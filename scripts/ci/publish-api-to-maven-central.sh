@@ -92,8 +92,17 @@ central_curl() {
 }
 
 already_published() {
-  local url="https://repo1.maven.org/maven2/${group_path}/${artifact_id}/${current_version}/${artifact_id}-${current_version}.pom"
-  curl -sfI "$url" >/dev/null 2>&1
+  local base="https://repo1.maven.org/maven2/${group_path}/${artifact_id}/${current_version}/${artifact_id}-${current_version}"
+  local ext code try
+  for ext in pom zip; do
+    for try in 1 2 3; do
+      code=$(curl -sI --max-time 30 -o /dev/null -w '%{http_code}' "${base}.${ext}" || true)
+      info "Maven Central check for ${base}.${ext}: HTTP ${code}"
+      [[ "$code" == "000" || "$code" == 5* ]] || break
+      sleep 5
+    done
+    [[ "$code" == "200" ]] || return 1
+  done
 }
 
 # Prepare a single artifact file with its checksums and GPG signature,
@@ -152,7 +161,8 @@ upload_bundle() {
 
 wait_for_deployment() {
   local deployment_id="$1"
-  local max_attempts=240
+  local is_nested="${2:-false}"
+  local max_attempts="${3:-240}"
   local attempt=0
 
   while (( attempt < max_attempts )); do
@@ -165,6 +175,18 @@ wait_for_deployment() {
       info "Deployment ${deployment_id} has been published successfully"
       return 0
     elif [[ "$state" == "FAILED" ]]; then
+      # An earlier attempt may still be publishing the same coordinates. Wait for that deployment instead.
+      local other_id
+      other_id=$(echo "$response" | grep -oP 'currently being published in another deployment \(\K[0-9a-f-]+' || true)
+      if [[ -n "$other_id" && "$is_nested" == "false" ]]; then
+        info "Deployment ${deployment_id} was rejected because ${other_id} is still publishing, waiting for ${other_id}"
+        wait_for_deployment "${other_id}" true $(( max_attempts - attempt ))
+        return 0
+      fi
+      if already_published; then
+        info "Deployment ${deployment_id} failed but ${current_version} is already on Maven Central, continuing"
+        return 0
+      fi
       err "Deployment ${deployment_id} failed. Response: ${response}"
       exit 1
     fi
@@ -173,6 +195,12 @@ wait_for_deployment() {
     info "Waiting for deployment to complete (attempt ${attempt}/${max_attempts}, current state: ${state})"
     sleep 10
   done
+
+  # The Portal status can lag behind Maven Central. Trust the public repository if the artifact is there.
+  if already_published; then
+    info "Deployment ${deployment_id} still reports ${state:-unknown} but ${current_version} is on Maven Central, continuing"
+    return 0
+  fi
 
   err "Timed out waiting for deployment ${deployment_id} to be published"
   exit 1

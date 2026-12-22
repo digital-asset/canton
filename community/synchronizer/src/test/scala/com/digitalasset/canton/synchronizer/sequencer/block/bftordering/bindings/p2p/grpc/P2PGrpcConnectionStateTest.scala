@@ -38,8 +38,8 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
       state.connections should contain only Some(APeerP2PEndpoint.id) -> Some(APeerBftNodeId)
       state.isDefined(APeerP2PEndpoint.id) shouldBe true
       state.isOutgoing(APeerP2PEndpoint.id) shouldBe false
-      state.isConnected(Left(APeerP2PEndpoint.id)) shouldBe false
-      state.isConnected(Right(APeerBftNodeId)) shouldBe false
+      state.hasSender(Left(APeerP2PEndpoint.id)) shouldBe false
+      state.hasSender(Right(APeerBftNodeId)) shouldBe false
 
       state.associateP2PEndpointIdToBftNodeId(AnotherPeerP2PEndpoint.id, APeerBftNodeId)
 
@@ -51,8 +51,8 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
       state.isOutgoing(APeerP2PEndpoint.id) shouldBe false
       state.isDefined(AnotherPeerP2PEndpoint.id) shouldBe true
       state.isOutgoing(AnotherPeerP2PEndpoint.id) shouldBe false
-      state.isConnected(Left(AnotherPeerP2PEndpoint.id)) shouldBe false
-      state.isConnected(Right(APeerBftNodeId)) shouldBe false
+      state.hasSender(Left(AnotherPeerP2PEndpoint.id)) shouldBe false
+      state.hasSender(Right(APeerBftNodeId)) shouldBe false
     }
 
     "reject associating a P2P endpoint ID to the self BFT node ID" in {
@@ -72,7 +72,7 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
       state.connections shouldBe empty
       state.isDefined(APeerP2PEndpoint.id) shouldBe false
       state.isOutgoing(APeerP2PEndpoint.id) shouldBe false
-      state.isConnected(Left(APeerP2PEndpoint.id)) shouldBe false
+      state.hasSender(Left(APeerP2PEndpoint.id)) shouldBe false
     }
 
     "reject associating a P2P endpoint ID to the self BFT node ID " +
@@ -97,7 +97,7 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
         //  state consistently by node ID.
         state.getBftNodeId(APeerP2PEndpoint.id) shouldBe Some(APeerBftNodeId)
         state.connections should contain only Some(APeerP2PEndpoint.id) -> Some(APeerBftNodeId)
-        state.isConnected(Left(APeerP2PEndpoint.id)) shouldBe false
+        state.hasSender(Left(APeerP2PEndpoint.id)) shouldBe false
       }
 
     "associate a gRPC streaming sender with a BFT node ID only if missing" in {
@@ -105,19 +105,19 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
 
       state.getSender(APeerP2PNodeAddressId) shouldBe None
 
-      state.isConnected(APeerP2PNodeAddressId) shouldBe false
+      state.hasSender(APeerP2PNodeAddressId) shouldBe false
 
       state.addSenderIfMissing(APeerBftNodeId, ASender) shouldBe true
 
       state.getSender(APeerP2PNodeAddressId) shouldBe Some(ASender)
 
-      state.isConnected(APeerP2PNodeAddressId) shouldBe true
+      state.hasSender(APeerP2PNodeAddressId) shouldBe true
 
       state.addSenderIfMissing(APeerBftNodeId, AnotherSender) shouldBe false
 
       state.getSender(APeerP2PNodeAddressId) shouldBe Some(ASender)
 
-      state.isConnected(APeerP2PNodeAddressId) shouldBe true
+      state.hasSender(APeerP2PNodeAddressId) shouldBe true
     }
 
     "report the winning sender's direction independently of the network ref" in {
@@ -224,7 +224,7 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
         alreadyPresent shouldBe false
         maybeRef1 should not be None
         checkP2PAddressState(isEndpointPresent = true, maybeRef1)
-        state.isConnected(addressId) shouldBe false
+        state.hasSender(addressId) shouldBe false
 
         state.addNetworkRefIfMissing(addressId) { () =>
           raiseAlreadyPresent()
@@ -237,7 +237,7 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
         alreadyPresent shouldBe true
         maybeRef2 shouldBe None
         checkP2PAddressState(isEndpointPresent = true, maybeRef1)
-        state.isConnected(addressId) shouldBe false
+        state.hasSender(addressId) shouldBe false
       }
     }
 
@@ -272,15 +272,15 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
         state.isDefined(APeerP2PEndpoint.id) shouldBe true
         // Without a registered sender, ref presence is reported as an outgoing attempt.
         state.isOutgoing(APeerP2PEndpoint.id) shouldBe true
-        state.isConnected(Left(APeerP2PEndpoint.id)) shouldBe false
-        state.isConnected(Right(APeerBftNodeId)) shouldBe false
+        state.hasSender(Left(APeerP2PEndpoint.id)) shouldBe false
+        state.hasSender(Right(APeerBftNodeId)) shouldBe false
 
         // Unrelated connection is unaffected
         state.getNetworkRef(AnotherPeerBftNodeId) shouldBe None
         state.isDefined(AnotherPeerP2PEndpoint.id) shouldBe true
         state.isOutgoing(AnotherPeerP2PEndpoint.id) shouldBe true
-        state.isConnected(Left(APeerP2PEndpoint.id)) shouldBe false
-        state.isConnected(Right(APeerBftNodeId)) shouldBe false
+        state.hasSender(Left(APeerP2PEndpoint.id)) shouldBe false
+        state.hasSender(Right(APeerBftNodeId)) shouldBe false
       }
 
       "only an outgoing connection exists" in {
@@ -311,15 +311,15 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
         state.getNetworkRef(APeerBftNodeId) shouldBe Some(ref1)
         state.isDefined(APeerP2PEndpoint.id) shouldBe true
         state.isOutgoing(APeerP2PEndpoint.id) shouldBe true
-        state.isConnected(Left(APeerP2PEndpoint.id)) shouldBe false
-        state.isConnected(Right(APeerBftNodeId)) shouldBe false
+        state.hasSender(Left(APeerP2PEndpoint.id)) shouldBe false
+        state.hasSender(Right(APeerBftNodeId)) shouldBe false
 
         // Unrelated connection is unaffected
         state.getNetworkRef(AnotherPeerBftNodeId) shouldBe None
         state.isDefined(AnotherPeerP2PEndpoint.id) shouldBe true
         state.isOutgoing(AnotherPeerP2PEndpoint.id) shouldBe true
-        state.isConnected(Left(AnotherPeerP2PEndpoint.id)) shouldBe false
-        state.isConnected(Right(AnotherPeerBftNodeId)) shouldBe false
+        state.hasSender(Left(AnotherPeerP2PEndpoint.id)) shouldBe false
+        state.hasSender(Right(AnotherPeerBftNodeId)) shouldBe false
       }
 
       "an incoming connection exists first" in {
@@ -356,15 +356,15 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
         state.isDefined(APeerP2PEndpoint.id) shouldBe true
         // Without a registered sender, ref presence is reported as an outgoing attempt.
         state.isOutgoing(APeerP2PEndpoint.id) shouldBe true
-        state.isConnected(Left(APeerP2PEndpoint.id)) shouldBe false
-        state.isConnected(Right(APeerBftNodeId)) shouldBe false
+        state.hasSender(Left(APeerP2PEndpoint.id)) shouldBe false
+        state.hasSender(Right(APeerBftNodeId)) shouldBe false
 
         // Unrelated connection is unaffected
         state.getNetworkRef(AnotherPeerBftNodeId) shouldBe None
         state.isDefined(AnotherPeerP2PEndpoint.id) shouldBe true
         state.isOutgoing(AnotherPeerP2PEndpoint.id) shouldBe true
-        state.isConnected(Left(AnotherPeerP2PEndpoint.id)) shouldBe false
-        state.isConnected(Right(AnotherPeerBftNodeId)) shouldBe false
+        state.hasSender(Left(AnotherPeerP2PEndpoint.id)) shouldBe false
+        state.hasSender(Right(AnotherPeerBftNodeId)) shouldBe false
       }
 
       "an outgoing connection exists first" in {
@@ -401,15 +401,15 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
         state.isDefined(APeerP2PEndpoint.id) shouldBe true
         // Without a registered sender, ref presence is reported as an outgoing attempt.
         state.isOutgoing(APeerP2PEndpoint.id) shouldBe true
-        state.isConnected(Left(APeerP2PEndpoint.id)) shouldBe false
-        state.isConnected(Right(APeerBftNodeId)) shouldBe false
+        state.hasSender(Left(APeerP2PEndpoint.id)) shouldBe false
+        state.hasSender(Right(APeerBftNodeId)) shouldBe false
 
         // Unrelated connection is unaffected
         state.getNetworkRef(AnotherPeerBftNodeId) shouldBe None
         state.isDefined(AnotherPeerP2PEndpoint.id) shouldBe true
         state.isOutgoing(AnotherPeerP2PEndpoint.id) shouldBe true
-        state.isConnected(Left(AnotherPeerP2PEndpoint.id)) shouldBe false
-        state.isConnected(Right(AnotherPeerBftNodeId)) shouldBe false
+        state.hasSender(Left(AnotherPeerP2PEndpoint.id)) shouldBe false
+        state.hasSender(Right(AnotherPeerBftNodeId)) shouldBe false
       }
     }
 
@@ -483,7 +483,7 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
               )
 
             state.getSender(addressId) shouldBe None
-            state.isConnected(addressId) shouldBe false
+            state.hasSender(addressId) shouldBe false
 
             addressId match {
               case Right(nodeId) =>
@@ -634,14 +634,14 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
         state.addSenderIfMissing(APeerBftNodeId, ASender).discard
         state.associateP2PEndpointIdToBftNodeId(APeerP2PEndpoint.id, APeerBftNodeId)
 
-        state.isConnected(APeerP2PNodeAddressId) shouldBe true
+        state.hasSender(APeerP2PNodeAddressId) shouldBe true
         state.getNetworkRef(APeerBftNodeId) shouldBe Some(ref)
 
         state.shutdownAndCleanupActiveConnectionAndReturnEndpointIds(ASender)
 
         // The sender is removed and the connection is no longer active
         state.getSender(APeerP2PNodeAddressId) shouldBe None
-        state.isConnected(APeerP2PNodeAddressId) shouldBe false
+        state.hasSender(APeerP2PNodeAddressId) shouldBe false
 
         // The network ref is closed and association is cleared
         verify(ref, times(1)).close()
@@ -770,7 +770,7 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
         // Sender is registered for the incoming connection.
         state.addSenderIfMissing(APeerBftNodeId, ASender) shouldBe true
         state.isOutgoing(APeerP2PEndpoint.id) shouldBe false
-        state.isConnected(APeerP2PNodeAddressId) shouldBe true
+        state.hasSender(APeerP2PNodeAddressId) shouldBe true
 
         // The operator of node1 removes the endpoint of node2.
         // The connection is still active (incoming), but its outgoing endpoint entry is dropped.
@@ -783,7 +783,7 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
 
         // The incoming connection (by node ID) is also gone.
         state.getNetworkRef(APeerBftNodeId) shouldBe None
-        state.isConnected(APeerP2PNodeAddressId) shouldBe false
+        state.hasSender(APeerP2PNodeAddressId) shouldBe false
         // Since associations were cleared on shutdown, the endpoint-to-node mapping is gone too,
         //  so the endpoint is no longer known (consistently with removing the endpoint).
         state.isDefined(APeerP2PEndpoint.id) shouldBe false
@@ -800,13 +800,13 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
         // Sender is registered for the incoming connection.
         state.addSenderIfMissing(APeerBftNodeId, ASender) shouldBe true
         state.isOutgoing(APeerP2PEndpoint.id) shouldBe false
-        state.isConnected(APeerP2PNodeAddressId) shouldBe true
+        state.hasSender(APeerP2PNodeAddressId) shouldBe true
 
         // node2 is then shut down, which causes sender-driven cleanup on node1.
         state.shutdownAndCleanupActiveConnectionAndReturnEndpointIds(ASender)
         verify(incomingRefFromNode2b, times(1)).close()
         state.getSender(APeerP2PNodeAddressId) shouldBe None
-        state.isConnected(APeerP2PNodeAddressId) shouldBe false
+        state.hasSender(APeerP2PNodeAddressId) shouldBe false
         state.getNetworkRef(APeerBftNodeId) shouldBe None
         // No lingering peer senders nor network refs for node2, and no endpoint entry.
         state.connections shouldBe empty
@@ -825,13 +825,13 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
         // node1 and node3 are connected.
         state.getNetworkRef(AnotherPeerBftNodeId) shouldBe Some(incomingRefFromNode3)
         state.getSender(AnotherPeerP2PNodeAddressId) shouldBe Some(AnotherSender)
-        state.isConnected(AnotherPeerP2PNodeAddressId) shouldBe true
+        state.hasSender(AnotherPeerP2PNodeAddressId) shouldBe true
         state.getBftNodeId(APeerP2PEndpoint.id) shouldBe Some(AnotherPeerBftNodeId)
 
         // node1 has no peer senders nor network refs to node2 anymore.
         state.getNetworkRef(APeerBftNodeId) shouldBe None
         state.getSender(APeerP2PNodeAddressId) shouldBe None
-        state.isConnected(APeerP2PNodeAddressId) shouldBe false
+        state.hasSender(APeerP2PNodeAddressId) shouldBe false
         // The only remaining connection entry maps the (previously node2's) endpoint to node3.
         state.connections should contain only Some(APeerP2PEndpoint.id) -> Some(
           AnotherPeerBftNodeId
@@ -889,17 +889,17 @@ class P2PGrpcConnectionStateTest extends AnyWordSpec with BftSequencerBaseTest {
         state.associateP2PEndpointIdToBftNodeId(AnotherPeerP2PEndpoint.id, APeerBftNodeId)
 
         state.addSenderIfMissing(APeerBftNodeId, ASender) shouldBe true
-        state.isConnected(APeerP2PNodeAddressId) shouldBe true
-        state.isConnected(Left(APeerP2PEndpoint.id)) shouldBe true
-        state.isConnected(Left(AnotherPeerP2PEndpoint.id)) shouldBe true
+        state.hasSender(APeerP2PNodeAddressId) shouldBe true
+        state.hasSender(Left(APeerP2PEndpoint.id)) shouldBe true
+        state.hasSender(Left(AnotherPeerP2PEndpoint.id)) shouldBe true
 
         state.unassociateSenderAndReturnEndpointIds(ASender) should contain theSameElementsAs Seq(
           APeerP2PEndpoint.id,
           AnotherPeerP2PEndpoint.id,
         )
-        state.isConnected(APeerP2PNodeAddressId) shouldBe false
-        state.isConnected(Left(APeerP2PEndpoint.id)) shouldBe false
-        state.isConnected(Left(AnotherPeerP2PEndpoint.id)) shouldBe false
+        state.hasSender(APeerP2PNodeAddressId) shouldBe false
+        state.hasSender(Left(APeerP2PEndpoint.id)) shouldBe false
+        state.hasSender(Left(AnotherPeerP2PEndpoint.id)) shouldBe false
       }
 
       "return empty for an unknown sender" in {

@@ -57,8 +57,8 @@ import scala.jdk.CollectionConverters.*
   * commitments among all participants match; and that P4 can then archive and create contracts for
   * the parties.
   *
-  * The repair service stands in for the remote ACS read, which runs only on the dev protocol
-  * version so far, and for the import; P4 moves itself from Freezing to Onboarding.
+  * The repair service stands in for the remote ACS read, which needs protocol version 38 or later,
+  * and for the import; P4 moves itself from Freezing to Onboarding.
   */
 final class PartyFreezeMultiPartyReplicationIntegrationTest
     extends CommunityIntegrationTest

@@ -1,0 +1,66 @@
+# Runs the test suite, and separately the tests that require an external KMS, with ML-DSA-65 as
+# the default signing scheme (CANTON_ML_DSA_DEFAULT_SIGNING, read by ConfigTransforms).
+#
+# How to trigger:
+#   gh workflow run manual_test_ml_dsa_default_signing.yml -R DACH-NY/canton --ref <branch>
+#
+# NOTE: GitHub only lists a dispatchable workflow once the file exists on the default branch.
+name: Manual Test With ML-DSA Default Signing
+on:
+  workflow_dispatch:
+    inputs:
+      protocol_version:
+        description: Protocol version to test
+        type: string
+        default: '38'
+
+permissions:
+  actions: write
+  contents: read
+  id-token: write
+  issues: write
+
+jobs:
+  pick_runner:
+    name: Pick runner
+    runs-on: ubuntu-latest
+    outputs:
+      runner: ${{ steps.pick_runner.outputs.runner }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github
+      - id: pick_runner
+        uses: ./.github/actions/utils/pick_runner
+
+  compile:
+    name: Compile
+    needs: pick_runner
+    uses: ./.github/workflows/_compile.yml
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+
+  test_with_ml_dsa_default_signing:
+    name: Test With ML-DSA Default Signing
+    needs: [pick_runner, compile]
+    uses: ./.github/workflows/_test.yml
+    secrets: inherit
+    with:
+      protocol_version: ${{ inputs.protocol_version }}
+      job_name: manual_test_with_ml_dsa_default_signing
+      ml_dsa_default_signing: true
+      runner: ${{ needs.pick_runner.outputs.runner }}
+
+  test_requires_external_kms_with_ml_dsa_default_signing:
+    name: Test With ML-DSA Default Signing (RequiresExternalKms)
+    needs: [pick_runner, compile]
+    uses: ./.github/workflows/_test.yml
+    secrets: inherit
+    with:
+      include_only_requires_external_kms_tests: true
+      protocol_version: ${{ inputs.protocol_version }}
+      job_name: manual_test_requires_external_kms_with_ml_dsa_default_signing
+      ml_dsa_default_signing: true
+      runner: ${{ needs.pick_runner.outputs.runner }}

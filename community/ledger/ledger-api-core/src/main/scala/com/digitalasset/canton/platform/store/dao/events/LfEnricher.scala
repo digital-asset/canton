@@ -19,7 +19,7 @@ import scala.concurrent.{ExecutionContext, Future}
   */
 trait LfEnricher {
 
-  def enrichContractValue(tyCon: Identifier, value: Value)(implicit
+  def enrichContractValue(toIdentifier: Identifier, value: Value)(implicit
       ec: ExecutionContext,
       loggingContext: LoggingContextWithTrace,
   ): Future[Value]
@@ -89,11 +89,11 @@ object LfEnricher {
       ) => Future[Option[com.digitalasset.daml.lf.archive.DamlLf.Archive]],
   ) extends LfEnricher {
 
-    override def enrichContractValue(tyCon: Identifier, value: Value)(implicit
+    override def enrichContractValue(toIdentifier: Identifier, value: Value)(implicit
         ec: ExecutionContext,
         loggingContext: LoggingContextWithTrace,
     ): Future[Value] =
-      consume(delegate.enrichContract(tyCon, value))
+      consume(delegate.enrichContract(toIdentifier, value))
 
     override def enrichChoiceArgument(
         toIdentifier: Identifier,

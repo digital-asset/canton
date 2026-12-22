@@ -86,6 +86,15 @@ class BatchingAcsDigestStore(
   )(implicit traceContext: TraceContext): FutureUnlessShutdown[Option[AcsDigestStore.Checkpoint]] =
     underlying.latestCheckpointUpTo(toInclusive, checkpointTypes)
 
+  override def checkpointsBetween(
+      fromExclusiveO: Option[Offset],
+      toInclusive: Offset,
+      checkpointTypes: Option[NonEmpty[Set[AcsDigestStore.CheckpointType]]],
+  )(implicit
+      traceContext: TraceContext
+  ): FutureUnlessShutdown[Seq[AcsDigestStore.Checkpoint]] =
+    underlying.checkpointsBetween(fromExclusiveO, toInclusive, checkpointTypes)
+
   override def firstCheckpointAfter(
       fromExclusive: Offset,
       checkpointTypes: Option[NonEmpty[Set[AcsDigestStore.CheckpointType]]],

@@ -19,7 +19,7 @@ import com.daml.ledger.api.v2.update_service.GetUpdateResponse
 import com.digitalasset.base.error.ErrorCode.LoggedApiException
 import com.digitalasset.base.error.RpcError
 import com.digitalasset.canton.LfTimestamp
-import com.digitalasset.canton.config.NonNegativeFiniteDuration
+import com.digitalasset.canton.config.{NonNegativeFiniteDuration, PositiveFiniteDuration}
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.interactive.InteractiveSubmissionEnricher
 import com.digitalasset.canton.ledger.api.services.InteractiveSubmissionService
@@ -103,6 +103,7 @@ private[apiserver] object InteractiveSubmissionServiceImpl {
       packagePreferenceBackend: PackagePreferenceBackend,
       transactionSubmissionTracker: SubmissionTracker,
       defaultTrackingTimeout: NonNegativeFiniteDuration,
+      maxTrackingTimeout: PositiveFiniteDuration,
       trafficEnforcementBackendO: Option[TrafficEnforcementBackend],
       loggerFactory: NamedLoggerFactory,
   )(implicit
@@ -119,9 +120,10 @@ private[apiserver] object InteractiveSubmissionServiceImpl {
     contractStore,
     packagePreferenceBackend,
     transactionSubmissionTracker,
-    defaultTrackingTimeout,
-    trafficEnforcementBackendO,
-    loggerFactory,
+    defaultTrackingTimeout = defaultTrackingTimeout,
+    maxTrackingTimeout = maxTrackingTimeout,
+    trafficEnforcementBackendO = trafficEnforcementBackendO,
+    loggerFactory = loggerFactory,
   )
 
 }
@@ -138,6 +140,7 @@ private[apiserver] final class InteractiveSubmissionServiceImpl private[services
     packagePreferenceService: PackagePreferenceBackend,
     transactionSubmissionTracker: SubmissionTracker,
     defaultTrackingTimeout: NonNegativeFiniteDuration,
+    maxTrackingTimeout: PositiveFiniteDuration,
     trafficEnforcementBackendO: Option[TrafficEnforcementBackend],
     val loggerFactory: NamedLoggerFactory,
 )(implicit executionContext: ExecutionContext, tracer: Tracer)
@@ -488,7 +491,8 @@ private[apiserver] final class InteractiveSubmissionServiceImpl private[services
                 deadlineO,
                 commandId,
                 submissionId,
-                defaultTrackingTimeout,
+                defaultTrackingTimeout = defaultTrackingTimeout,
+                maxTrackingTimeout = maxTrackingTimeout,
               )(errorLoggingContext)
             )
           )

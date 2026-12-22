@@ -118,7 +118,7 @@ private[reassignment] class AssignmentProcessingSteps(
       reassignmentId: ReassignmentId,
       submissionInfo: ReassignmentSubmissionInfo,
       contractsBatch: ContractsReassignmentBatch,
-      sourceSynchronizer: Source[PhysicalSynchronizerId],
+      sourceSynchronizer: Source[OpaquePhysicalSynchronizerId],
       mediator: MediatorGroupRecipient,
       reassigningParticipants: Set[ParticipantId],
       unassignmentTs: CantonTimestamp,
@@ -438,7 +438,7 @@ private[reassignment] class AssignmentProcessingSteps(
   )(implicit
       traceContext: TraceContext
   ): Either[ReassignmentProcessorError, ActivenessSet] =
-    if (Target(parsedRequest.fullViewTree.psid) == psid) {
+    if (Target(parsedRequest.fullViewTree.psid) == psid.map(_.opaque)) {
       val contractIds = parsedRequest.fullViewTree.contracts.contractIds.toSet
       val contractCheck = ActivenessCheck.tryCreate(
         checkFresh = Set.empty,
@@ -494,7 +494,10 @@ private[reassignment] class AssignmentProcessingSteps(
     for {
       reassignmentDataE <- EitherT.right[ReassignmentProcessorError](
         reassignmentCoordination
-          .waitForStartedUnassignmentToCompletePhase7(reassignmentId, sourceSynchronizer)
+          .waitForStartedUnassignmentToCompletePhase7(
+            reassignmentId,
+            sourceSynchronizer.map(_.logical),
+          )
           .flatMap(_ => reassignmentLookup.lookup(reassignmentId).value)
       )
 
@@ -811,7 +814,7 @@ object AssignmentProcessingSteps {
       reassignmentId: ReassignmentId,
       submitterMetadata: ReassignmentSubmitterMetadata,
       contracts: ContractsReassignmentBatch,
-      sourceSynchronizer: Source[PhysicalSynchronizerId],
+      sourceSynchronizer: Source[OpaquePhysicalSynchronizerId],
       targetSynchronizer: Target[PhysicalSynchronizerId],
       targetMediator: MediatorGroupRecipient,
       assignmentUuid: UUID,

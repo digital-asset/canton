@@ -536,6 +536,9 @@ object BuildCommon {
     Compile / compile / javacOptions += "-proc:full",
     // Make sure that shared dependencies with the Daml repo force their version
     dependencyOverrides ++= SharedDependencies.allModuleIds,
+    dependencyOverrides ++= nettyOverrides,
+    // KMS 2.106.0 still depends on commons-codec 1.18.0, affected by CVE-2026-119078.
+    dependencyOverrides += "commons-codec" % "commons-codec" % "1.23.0",
     publish / skip := true,
   )
 
@@ -840,6 +843,7 @@ object BuildCommon {
         `community-common` % "compile->compile;test->test",
         `community-synchronizer` % "compile->compile;test->test",
         `community-integration-testing` % Test,
+        DamlProjects.`daml-jwt` % "test->test",
         `mock-kms-driver` % Test,
         `performance-driver` % Test,
         `ledger-common-dars` % Test,
@@ -2050,7 +2054,7 @@ object BuildCommon {
     lazy val `ledger-api-core` = project
       .in(file("community/ledger/ledger-api-core"))
       .dependsOn(
-        DamlProjects.`daml-jwt`,
+        DamlProjects.`daml-jwt` % "compile->compile;test->test",
         DamlProjects.`daml-lf-parser`,
         DamlProjects.`daml-lf-encoder`,
         DamlProjects.`ledger-resources`,
@@ -2284,7 +2288,7 @@ object BuildCommon {
       .dependsOn(
         `community-testing`,
         `ledger-api-core`,
-        DamlProjects.`daml-jwt`,
+        DamlProjects.`daml-jwt` % "compile->compile;compile->test",
       )
       .settings(
         sharedCantonCommunitySettings,
@@ -2308,6 +2312,7 @@ object BuildCommon {
         `ledger-api-core`,
         `community-base`,
         `community-app` % "test->test",
+        DamlProjects.`daml-jwt` % "compile->compile;compile->test",
         `daml-adjustable-clock`,
       )
       .enablePlugins(DamlPlugin)

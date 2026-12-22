@@ -227,7 +227,14 @@ jobs:
   run_propose_script:
     name: Update main after release
     # Release candidates (v3.8.0-rc1) have no release notes to copy to main.
-    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    # always() is needed because tag_new_releases is skipped on tags, and a plain if would skip this job too.
+    if: >-
+      always() &&
+      !cancelled() &&
+      needs.publish_libraries.result == 'success' &&
+      needs.publish_release.result == 'success' &&
+      startsWith(github.ref, 'refs/tags/v') &&
+      !contains(github.ref_name, '-')
     needs:
       - pick_runner
       - publish_libraries

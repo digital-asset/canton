@@ -21,6 +21,7 @@ import com.digitalasset.canton.ledger.api.messages.state.{
   AcsRangeInfo,
 }
 import com.digitalasset.canton.ledger.api.util.PageTokenUtils.Checksum
+import com.digitalasset.canton.ledger.api.util.TimestampConversion
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.logging.LoggingContextWithTrace.implicitExtractTraceContext
@@ -736,6 +737,7 @@ class ACSReader(
                   synchronizerId = rawActiveContract.commonEventProperties.synchronizerId,
                   reassignmentCounter =
                     rawActiveContract.fatCreatedEventProperties.thinCreatedEventProperties.reassignmentCounter,
+                  recordTime = Some(TimestampConversion.fromLf(rawActiveContract.recordTime)),
                 )
               ),
               streamContinuationToken = AcsContinuationToken.activeContracts(
@@ -774,7 +776,11 @@ class ACSReader(
                 .getOrElse(""),
               contractEntry = GetActiveContractsResponse.ContractEntry.IncompleteAssigned(
                 IncompleteAssigned(
-                  Some(UpdateReader.toAssignedEvent(rawFatAssign, createdEvent))
+                  assignedEvent = Some(
+                    UpdateReader.toAssignedEvent(rawFatAssign, createdEvent)
+                  ),
+                  synchronizerId = rawFatAssign.synchronizerId,
+                  recordTime = Some(TimestampConversion.fromLf(rawFatAssign.recordTime)),
                 )
               ),
               streamContinuationToken = AcsContinuationToken.incompleteReassignments(
@@ -818,6 +824,8 @@ class ACSReader(
                 unassignedEvent = Some(
                   UpdateReader.toUnassignedEvent(rawUnassignEvent)
                 ),
+                synchronizerId = rawUnassignEvent.synchronizerId,
+                recordTime = Some(TimestampConversion.fromLf(rawUnassignEvent.recordTime)),
               )
             ),
             streamContinuationToken = AcsContinuationToken.incompleteReassignments(

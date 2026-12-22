@@ -62,6 +62,7 @@ import com.digitalasset.canton.participant.admin.ResourceLimits
 import com.digitalasset.canton.participant.admin.data.LsuForceFlag
 import com.digitalasset.canton.participant.admin.inspection.SyncStateInspection
 import com.digitalasset.canton.participant.commitment.DigestConsistencyCheckProcessor
+import com.digitalasset.canton.participant.protocol.messages.{AcsCommitmentState, ComputedAcsDigest}
 import com.digitalasset.canton.participant.pruning.AcsCommitmentProcessor.{
   ReceivedCmtState,
   SentCmtState,
@@ -1055,6 +1056,69 @@ class CommitmentsAdministrationGroup(
   }
 
   @Help.Summary(
+    "List participant's digest hashes computed for a given counterparticipant and a given validity"
+  )
+  @Help.Description(
+    """Retrieves the digest hashes computed by the participant for the specified:
+      | - synchronizer
+      | - validity (time range)
+      | - counterparticipant
+      |
+      |Returns an error if there are no offsets within the specified validity.
+      |
+      |Optional filtering through the parameters:
+      |- includeIntermediateDigests: when true, the results include also digests for non-tick
+      |  checkpoints (example: PartyHostingChange). Otherwise (default), the results only
+      |  contain digests for tick checkpoints (reconciliation and affirmation)
+      """
+  )
+  def lookup_computed_acs_digests(
+      synchronizerId: SynchronizerId,
+      validity: TimeRange,
+      counterparticipantId: ParticipantId,
+      includeIntermediateDigests: Boolean = false,
+  ): Seq[ComputedAcsDigest] =
+    consoleEnvironment.run(
+      runner.adminCommand(
+        LookupComputedAcsDigests(
+          synchronizerId,
+          validity,
+          counterparticipantId,
+          includeIntermediateDigests,
+        )
+      )
+    )
+
+  @Help.Summary(
+    "List the participant's commitment states for a given counterparticipant and a given time range"
+  )
+  @Help.Description(
+    """Retrieves the participant's commitment states for the specified:
+      | - synchronizer
+      | - validity
+      | - counterparticipant
+      |
+      | The size of the response can be limited by the limit parameter.
+      """
+  )
+  def lookup_acs_commitment_states(
+      synchronizerId: SynchronizerId,
+      timeRange: TimeRange,
+      counterparticipantId: ParticipantId,
+      limit: PositiveInt = PositiveInt.tryCreate(1000),
+  ): Seq[AcsCommitmentState] =
+    consoleEnvironment.run(
+      runner.adminCommand(
+        LookupAcsCommitmentStates(
+          synchronizerId,
+          timeRange,
+          counterparticipantId,
+          limit,
+        )
+      )
+    )
+
+  @Help.Summary(
     "List participant's counter-participants, their ACS commitments, and the commitment state"
   )
   @Help.Description(
@@ -1769,8 +1833,14 @@ trait ParticipantAdministration extends FeatureFlagFilter {
       FeatureFlag.Preview,
     )
     @Help.Description(
-      """Can be used to remove a DAR from the participant, if the following conditions are
-        |satisfied:
+      """WARNING: DAR removal is experimental and not supported in production.
+        |         Removing a DAR containing packages still in use can block
+        |         transaction processing or disrupt Ledger API event rendering.
+        |         Removal can also leave in-memory caches out of sync with the
+        |         package store. Only remove a DAR if you are certain its packages
+        |         are no longer needed and restart the participant afterward.
+        |
+        |Remove a DAR from the participant if the following conditions are satisfied:
         |1. The main package of the DAR must be unused -- there should be no active contract from
         |   this package
         |
@@ -2081,7 +2151,14 @@ trait ParticipantAdministration extends FeatureFlagFilter {
       FeatureFlag.Preview,
     )
     @Help.Description(
-      """The standard operation of this command checks that a package is unused and unvetted,
+      """WARNING: Package removal is experimental and not supported in production.
+        |         Removing a package still in use can block transaction processing
+        |         or disrupt Ledger API event rendering.
+        |         Removal can also leave in-memory caches out of sync with the
+        |         package store. Only remove a package if you are certain
+        |         it is no longer needed and restart the participant afterward.
+        |
+        |The standard operation of this command checks that a package is unused and unvetted,
         |and if so removes the package. The force flag can be used to disable the checks, but
         |do not use the force flag unless you are certain you know what you are doing.
         """

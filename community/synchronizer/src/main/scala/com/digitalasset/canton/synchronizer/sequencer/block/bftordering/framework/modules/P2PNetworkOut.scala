@@ -16,6 +16,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.{
   Env,
   Module,
+  P2PConnectionSetupId,
   P2PNetworkManager,
 }
 import com.digitalasset.canton.synchronizer.sequencing.sequencer.bftordering.v30
@@ -34,8 +35,18 @@ object P2PNetworkOut {
 
   sealed trait Network extends Message
   object Network {
-    final case class Connected(maybeP2pEndpointId: Option[P2PEndpoint.Id]) extends Network
-    final case class Disconnected(p2pEndpointId: P2PEndpoint.Id) extends Network
+    final case class SelfConnection(
+        p2pEndpointId: P2PEndpoint.Id,
+        generation: Option[java.util.UUID],
+    ) extends Network
+    final case class Connected(
+        setupId: P2PConnectionSetupId,
+        maybeP2pEndpointId: Option[P2PEndpoint.Id],
+    ) extends Network
+    final case class Disconnected(
+        setupId: P2PConnectionSetupId,
+        p2pEndpointId: P2PEndpoint.Id,
+    ) extends Network
     final case class Authenticated(bftNodeId: BftNodeId, maybeP2PEndpoint: Option[P2PEndpoint])
         extends Network
     final case class TopologyUpdate(membership: Membership) extends Network

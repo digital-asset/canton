@@ -215,7 +215,8 @@ trait Enricher {
   ): Result[Value]
 
   def enrichContract(
-      contract: FatContractInstance
+      contract: FatContractInstance,
+      targetPackageId: PackageId,
   )(implicit traceContext: TraceContext): Result[FatContractInstance]
 
   /** Verifies that [contract] hashes to the same value according to all packages in [packageIds]
@@ -232,6 +233,7 @@ trait Enricher {
   def enrichContractWithPackages(
       contract: FatContractInstance,
       packageIds: NonEmptySet[PackageId],
+      enrichKeyWithCreatingPackage: Boolean,
   )(implicit traceContext: TraceContext): Result[Either[String, FatContractInstance]]
 
   def enrichContractKey(tyCon: Identifier, value: Value)(implicit

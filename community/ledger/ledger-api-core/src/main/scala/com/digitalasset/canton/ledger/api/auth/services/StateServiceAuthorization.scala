@@ -12,8 +12,6 @@ import com.digitalasset.canton.ledger.api.auth.services.StateServiceAuthorizatio
   getActiveContractsClaims,
   getActiveContractsPageClaims,
   getConnectedSynchronizersClaims,
-  getHostedPartiesClaims,
-  getHostedPartiesPageClaims,
 }
 import com.digitalasset.canton.ledger.api.grpc.GrpcApiService
 import io.grpc.ServerServiceDefinition
@@ -81,49 +79,18 @@ final class StateServiceAuthorization(
       responseObserver: StreamObserver[GetHostedPartiesResponse],
   ): Unit =
     authorizer.stream(service.getHostedParties)(
-      getHostedPartiesClaims(request)*
+      RequiredClaim.ApiArea(ClaimApiArea.ledgerRead.area)
     )(request, responseObserver)
 
   override def getHostedPartiesPage(
       request: GetHostedPartiesPageRequest
   ): Future[GetHostedPartiesPageResponse] =
     authorizer.rpc(service.getHostedPartiesPage)(
-      getHostedPartiesPageClaims(request)*
+      RequiredClaim.ApiArea(ClaimApiArea.ledgerRead.area)
     )(request)
 }
 
 object StateServiceAuthorization {
-
-  private val partyFilterL: Lens[HostedPartiesFilter, Set[String]] =
-    Lens[HostedPartiesFilter, Set[String]](_.partyFilter.toSet)((filter, parties) =>
-      filter.copy(partyFilter = parties.toSeq.sorted)
-    )
-
-  val partiesForGetHostedPartiesL: Lens[GetHostedPartiesRequest, Set[String]] =
-    Lens.unit[GetHostedPartiesRequest].filter.compose(partyFilterL)
-
-  val partiesForGetHostedPartiesPageL: Lens[GetHostedPartiesPageRequest, Set[String]] =
-    Lens.unit[GetHostedPartiesPageRequest].filter.compose(partyFilterL)
-
-  // TODO(#38113): Do not fail with PERMISSION_DENIED for callers without readable parties
-  def getHostedPartiesClaims(
-      request: GetHostedPartiesRequest
-  ): List[RequiredClaim[GetHostedPartiesRequest]] =
-    RequiredClaim.ApiArea[GetHostedPartiesRequest](ClaimApiArea.ledgerRead.area) ::
-      Option
-        .when(request.filter.isEmpty)(RequiredClaim.MatchReadAsParties(partiesForGetHostedPartiesL))
-        .toList
-
-  // TODO(#38113): Do not fail with PERMISSION_DENIED for callers without readable parties
-  def getHostedPartiesPageClaims(
-      request: GetHostedPartiesPageRequest
-  ): List[RequiredClaim[GetHostedPartiesPageRequest]] =
-    RequiredClaim.ApiArea[GetHostedPartiesPageRequest](ClaimApiArea.ledgerRead.area) ::
-      Option
-        .when(request.filter.isEmpty)(
-          RequiredClaim.MatchReadAsParties(partiesForGetHostedPartiesPageL)
-        )
-        .toList
 
   def getActiveContractsClaims(
       request: GetActiveContractsRequest

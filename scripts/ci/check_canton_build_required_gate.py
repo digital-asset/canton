@@ -105,31 +105,36 @@ def _check(name, job, job_names):
     return problems
 
 
-def _classification_problems(job_names, test_jobs, infra_jobs):
+def _classification_problems(job_names, test_jobs, critical_test_jobs, infra_jobs):
     """Return classification drift problems (empty when in sync).
 
-    `test_jobs` and `infra_jobs` must partition the aggregators' coverage (all
-    jobs minus EXCLUDED): every such job in one list and none in both.
+    `test_jobs`, `critical_test_jobs` and `infra_jobs` must partition the aggregators'
+    coverage (all jobs minus EXCLUDED): every such job in one list and none in two.
     """
-    classified = test_jobs | infra_jobs
+    classified = test_jobs | critical_test_jobs | infra_jobs
     expected = job_names - EXCLUDED
 
     unclassified = sorted(expected - classified)
     stale = sorted(classified - job_names)
-    overlap = sorted(test_jobs & infra_jobs)
+    overlap = sorted(
+        (test_jobs & critical_test_jobs)
+        | (test_jobs & infra_jobs)
+        | (critical_test_jobs & infra_jobs)
+    )
     excluded_listed = sorted(EXCLUDED & classified)
 
     problems = []
     if unclassified:
         problems.append(
-            f"  jobs not classified (add to `test_jobs` or `infra_jobs` in {CLASSIFICATION_PATH}):"
+            "  jobs not classified (add to `test_jobs`, `critical_test_jobs` or "
+            f"`infra_jobs` in {CLASSIFICATION_PATH}):"
         )
         problems += [f"    - {job}" for job in unclassified]
     if stale:
         problems.append("  classified names with no matching job (remove or rename):")
         problems += [f"    - {job}" for job in stale]
     if overlap:
-        problems.append("  jobs listed as both test and infra (keep only one):")
+        problems.append("  jobs listed in more than one classification list (keep only one):")
         problems += [f"    - {job}" for job in overlap]
     if excluded_listed:
         problems.append("  excluded jobs that must not be classified (remove them):")
@@ -139,8 +144,8 @@ def _classification_problems(job_names, test_jobs, infra_jobs):
 
 def _check_classification(job_names):
     """Load notify_job_classification.yml and return its drift problems."""
-    test_jobs, infra_jobs = notify_job_classification.load_classification()
-    return _classification_problems(job_names, test_jobs, infra_jobs)
+    test_jobs, critical_test_jobs, infra_jobs = notify_job_classification.load_classification()
+    return _classification_problems(job_names, test_jobs, critical_test_jobs, infra_jobs)
 
 
 def main():
@@ -187,24 +192,36 @@ def main():
 
 def test_classification_accepts_a_full_partition():
     job_names = {"compile", "test", NOTIFY, GATE}
-    assert _classification_problems(job_names, {"test"}, {"compile"}) == []
+    assert _classification_problems(job_names, {"test"}, set(), {"compile"}) == []
+
+
+def test_classification_accepts_a_critical_test_job():
+    job_names = {"compile", "test", "continuity"}
+    assert _classification_problems(job_names, {"test"}, {"continuity"}, {"compile"}) == []
 
 
 def test_classification_flags_unclassified_job():
-    problems = _classification_problems({"compile", "test", "brand_new"}, {"test"}, {"compile"})
+    problems = _classification_problems(
+        {"compile", "test", "brand_new"}, {"test"}, set(), {"compile"}
+    )
     assert any("brand_new" in line for line in problems)
 
 
 def test_classification_flags_overlap_and_stale():
     problems = _classification_problems(
-        {"compile", "test"}, {"test", "compile"}, {"compile", "gone"}
+        {"compile", "test"}, {"test", "compile"}, set(), {"compile", "gone"}
     )
     assert any("compile" in line for line in problems)  # overlap
     assert any("gone" in line for line in problems)  # stale
 
 
+def test_classification_flags_critical_job_also_listed_as_test():
+    problems = _classification_problems({"test"}, {"test"}, {"test"}, set())
+    assert any("test" in line for line in problems)
+
+
 def test_classification_flags_excluded_job_listed():
-    problems = _classification_problems({"test", NOTIFY}, {"test", NOTIFY}, set())
+    problems = _classification_problems({"test", NOTIFY}, {"test", NOTIFY}, set(), set())
     assert any(NOTIFY in line for line in problems)
 
 

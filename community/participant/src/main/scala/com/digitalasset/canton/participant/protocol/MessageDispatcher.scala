@@ -773,7 +773,7 @@ trait MessageDispatcher { this: NamedLogging =>
             case RootHashMessage(rootHash, _, _, _, _) => s"root-hash=$rootHash"
             case evm: EncryptedViewMessage[?] =>
               s"enc-view=${evm.viewHashes},rcp=${env.recipients.allRecipients.size}, sz=${evm.encryptedSizeHint}" + evm.submittingParticipantSignature
-                .map(_ => ", with sig")
+                .fold("")(_ => ", with sig")
             case TopologyTransactionsBroadcast(_, transactions) =>
               s"topo-bcast with ntx=${transactions.transactions.size}"
             case AcsCommitmentProtocolMessage(acsCommitment, signature) =>

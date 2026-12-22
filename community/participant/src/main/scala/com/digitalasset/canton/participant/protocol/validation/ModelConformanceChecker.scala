@@ -13,6 +13,8 @@ import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.crypto.{Hash, HashOps, HmacOps, InteractiveSubmission}
 import com.digitalasset.canton.data.*
 import com.digitalasset.canton.data.ViewParticipantData.RootAction
+import com.digitalasset.canton.interactive.InteractiveSubmissionEnricher
+import com.digitalasset.canton.interactive.InteractiveSubmissionEnricher.GeneralEnrichmentError
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.logging.pretty.{
@@ -344,6 +346,7 @@ class ModelConformanceChecker(
           failed,
           getEngineAbortStatus,
           () => view.tryExternalCallReplayData,
+          ProtocolVersion.enrichKeyUsingCreatingPackage(protocolVersion),
         )(traceContext)
         .leftMap(DAMLeError(_, view.viewHash))
         .leftWiden[Error]
@@ -605,28 +608,44 @@ object ModelConformanceChecker {
     )(implicit
         traceContext: TraceContext,
         ec: ExecutionContext,
-    ): EitherT[FutureUnlessShutdown, String, Hash] =
+    ): EitherT[FutureUnlessShutdown, InteractiveSubmissionEnricher.EnrichmentError, Hash] =
       for {
         // Enrich the transaction...
         enrichedTransaction <- transactionEnricher(reInterpretationResult.transaction)(traceContext)
-          .leftMap(_.toString)
+          .leftMap(err => InteractiveSubmissionEnricher.GeneralEnrichmentError(err.toString))
 
         // ... and the input contracts so that labels and template identifiers are set and can be included in the hash
         inputContracts <- EitherT.fromEither[FutureUnlessShutdown](
           InputContractPackages
             .forTransactionWithContracts(enrichedTransaction.transaction, viewInputContracts)
             .leftMap(mismatch =>
-              s"The following input contract IDs were not found in both the transaction and the provided contracts: $mismatch"
+              GeneralEnrichmentError(
+                s"The following input contract IDs were not found in both the transaction and the provided contracts: $mismatch"
+              )
             )
         )
 
         enrichedInputContracts <- inputContracts.toList
           // TODO(#24573): add and use a parallelism limit
           .parTraverse { case (cid, (inst, targetPackageIds)) =>
-            contractEnricher((inst, targetPackageIds))(traceContext).map(cid -> _)
+            contractEnricher(
+              (
+                inst,
+                targetPackageIds,
+                ProtocolVersion.enrichKeyUsingCreatingPackage(
+                  physicalSynchronizerId.protocolVersion
+                ),
+              )
+            )(traceContext)
+              .map(cid -> _)
           }
           .map(_.toMap)
-          .leftMap(_.toString)
+          .leftMap[InteractiveSubmissionEnricher.EnrichmentError] {
+            case UnableToHashLegacyContractKey(packageId) =>
+              InteractiveSubmissionEnricher.MissingLegacyKeyPackageError(packageId)
+            case err => InteractiveSubmissionEnricher.GeneralEnrichmentError(err.toString)
+          }
+
         hash <- EitherT.fromEither[FutureUnlessShutdown](
           InteractiveSubmission
             .computeVersionedHash(
@@ -647,7 +666,9 @@ object ModelConformanceChecker {
               physicalSynchronizerId.protocolVersion,
               hashTracer = hashTracer,
             )
-            .leftMap(_.message)
+            .leftMap[InteractiveSubmissionEnricher.EnrichmentError](err =>
+              InteractiveSubmissionEnricher.GeneralEnrichmentError(err.toString)
+            )
         )
       } yield hash
   }

@@ -4,6 +4,7 @@
 package com.digitalasset.canton.data
 
 import cats.syntax.either.*
+import cats.syntax.eq.*
 import cats.syntax.traverse.*
 import com.digitalasset.canton.*
 import com.digitalasset.canton.crypto.*
@@ -291,7 +292,7 @@ object LightTransactionViewTree
 
   /** Converts a sequence of light transaction view trees to the corresponding full view trees. A
     * light transaction view tree can be converted to its corresponding full view tree if and only
-    * if all descendants can be converted.
+    * if all descendants can be converted at their referenced positions.
     *
     * To make the method more generic, light view trees are represented as `A` and full view trees
     * as `B` and the `lens` parameter is used to convert between these types, as needed.
@@ -317,15 +318,21 @@ object LightTransactionViewTree
       lightViewTrees: Seq[(A, Option[ByCiphertextId])],
   ): ToFullViewTreesResult[A, B] = {
 
+    final case class Converted(
+        fullView: TransactionView,
+        cs: RoseTree[C],
+        position: ViewPosition,
+    )
+
     val lightViewTreesBoxedInPostOrder = lightViewTrees.sortBy { case (a, _) =>
       lens.get(a)._1.viewPosition
     }(ViewPosition.orderViewPosition.toOrdering).reverse
 
     // All reconstructed full views
-    val fullViewByReference = mutable.Map.empty[ViewReference, (TransactionView, RoseTree[C])]
+    val fullViewByReference = mutable.Map.empty[ViewReference, Converted]
     // All reconstructed full view trees, boxed, paired with their view reference.
     val allFullViewTreesInPreorderB = mutable.ListBuffer.empty[(ViewReference, B)]
-    // All light view trees, boxed, that could not be reconstructed to full view trees, due to missing descendants
+    // All light view trees, boxed, that could not be reconstructed due to missing or misplaced descendants
     val invalidLightViewTreesB = Seq.newBuilder[A]
     // All duplicate light view trees, boxed.
     val duplicateLightViewTreesB = Seq.newBuilder[A]
@@ -334,39 +341,52 @@ object LightTransactionViewTree
 
     for ((lightViewTreeBoxed, ciphertextIdO) <- lightViewTreesBoxedInPostOrder) {
       val (lightViewTree, c) = lens.get(lightViewTreeBoxed)
-      val subviewReferences = lightViewTree.subviewReferences.toSet
-      val missingSubviews = subviewReferences -- fullViewByReference.keys
+      val subviewReferences = lightViewTree.subviewReferences.toList
+      // A subview must sit at the position that its reference has in the parent. Otherwise, a
+      // view could be used several times, by one parent or by several, and the reconstructed
+      // views would no longer be bounded by the number of light view trees.
+      val fullSubviewsO =
+        subviewReferences.zip(TransactionSubviews.indices(subviewReferences.size)).traverse {
+          case (subview, index) =>
+            fullViewByReference
+              .get(subview)
+              .filter(_.position === index +: lightViewTree.viewPosition)
+        }
 
-      if (missingSubviews.isEmpty) {
-        val (fullSubviewsSeq, subviewCs) =
-          lightViewTree.subviewReferences.map(fullViewByReference).unzip
-        val fullSubviews = TransactionSubviews(fullSubviewsSeq)(protocolVersion, hashOps)
-        val fullView =
-          lightViewTree.view.tryCopy(validateKeys = true, subviews = fullSubviews)
-        val fullViewTree = FullTransactionViewTree.tryCreate(
-          lightViewTree.tree.mapUnblindedRootViews(
-            _.replace(fullView.viewHash, fullView, validateKeys = true)
+      fullSubviewsO match {
+        case Some(fullSubviewsConverted) =>
+          val fullSubviews =
+            TransactionSubviews(fullSubviewsConverted.map(_.fullView))(protocolVersion, hashOps)
+          val fullView =
+            lightViewTree.view.tryCopy(validateKeys = true, subviews = fullSubviews)
+          val fullViewTree = FullTransactionViewTree.tryCreate(
+            lightViewTree.tree.mapUnblindedRootViews(
+              _.replace(fullView.viewHash, fullView, validateKeys = true)
+            )
           )
-        )
-        val cs = RoseTree(c, subviewCs*)
-        val fullViewTreeBoxed = lens.replace(fullViewTree -> cs)(lightViewTreeBoxed)
+          val cs = RoseTree(c, fullSubviewsConverted.map(_.cs)*)
+          val fullViewTreeBoxed = lens.replace(fullViewTree -> cs)(lightViewTreeBoxed)
 
-        subviewReferencesB ++= subviewReferences
+          subviewReferencesB ++= subviewReferences
 
-        val fullViewReference: ViewReference = ciphertextIdO match {
-          case Some(ciphertextId) => ciphertextId
-          case None => ByViewHash(fullView.viewHash)
-        }
+          val fullViewReference: ViewReference = ciphertextIdO match {
+            case Some(ciphertextId) => ciphertextId
+            case None => ByViewHash(fullView.viewHash)
+          }
 
-        if (fullViewByReference.contains(fullViewReference)) {
-          // Deduplicate views
-          duplicateLightViewTreesB += lightViewTreeBoxed
-        } else {
-          (fullViewReference -> fullViewTreeBoxed) +=: allFullViewTreesInPreorderB
-          fullViewByReference += fullViewReference -> (fullView -> cs)
-        }
-      } else {
-        invalidLightViewTreesB += lightViewTreeBoxed
+          if (fullViewByReference.contains(fullViewReference)) {
+            // Deduplicate views
+            duplicateLightViewTreesB += lightViewTreeBoxed
+          } else {
+            (fullViewReference -> fullViewTreeBoxed) +=: allFullViewTreesInPreorderB
+            fullViewByReference += fullViewReference -> Converted(
+              fullView,
+              cs,
+              lightViewTree.viewPosition,
+            )
+          }
+        case None =>
+          invalidLightViewTreesB += lightViewTreeBoxed
       }
     }
 
@@ -396,7 +416,7 @@ object LightTransactionViewTree
     * @param convertedFullViews
     *   the full view trees that could be converted
     * @param lightViewsWithMissingDescendants
-    *   the light view trees that could not be converted due to missing descendants
+    *   the light view trees that could not be converted due to missing or misplaced descendants
     * @param duplicateLightViews
     *   duplicate light view trees in the input.
     */

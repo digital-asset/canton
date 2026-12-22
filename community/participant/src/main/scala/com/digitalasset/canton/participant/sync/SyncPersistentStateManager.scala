@@ -39,7 +39,7 @@ import com.digitalasset.canton.time.Clock
 import com.digitalasset.canton.topology.store.TopologyStoreId
 import com.digitalasset.canton.topology.{ParticipantId, PhysicalSynchronizerId, SynchronizerId}
 import com.digitalasset.canton.tracing.TraceContext
-import com.digitalasset.canton.util.{MonadUtil, StampedLockWithHandle}
+import com.digitalasset.canton.util.{MonadUtil, ResourceUtil, StampedLockWithHandle}
 import com.digitalasset.canton.version.ProtocolVersion
 import com.digitalasset.nonempty.NonEmpty
 import com.digitalasset.nonempty.NonEmptyReturningOps.*
@@ -166,12 +166,7 @@ class SyncPersistentStateManager(
     ): EitherT[FutureUnlessShutdown, String, StaticSynchronizerParameters] =
       EitherT
         .fromOptionF(
-          SynchronizerConnectivityStatusStore(
-            storage,
-            psid,
-            parameters.processingTimeouts,
-            loggerFactory,
-          ).lastParameters,
+          lastStoredParameters(psid),
           "No synchronizer parameters in store",
         )
 
@@ -422,6 +417,36 @@ class SyncPersistentStateManager(
       psid: PhysicalSynchronizerId
   ): Option[StoredSynchronizerConnectionConfig] =
     synchronizerConnectionConfigStore.get(psid).toOption
+
+  /** Whether physical state exists for `psid`, loaded or only in the database, without a connection
+    * config.
+    */
+  def hasStateWithoutConnectionConfig(psid: PhysicalSynchronizerId)(implicit
+      traceContext: TraceContext
+  ): FutureUnlessShutdown[Boolean] =
+    if (connectionConfig(psid).isDefined) FutureUnlessShutdown.pure(false)
+    else if (lock.withReadLock[Boolean](physicalPersistentStates.contains(psid)))
+      FutureUnlessShutdown.pure(true)
+    else {
+      /*
+      The above check would not be true after a restart because a persistent state without
+      a synchronizer config would not be loaded. Hence, we check instead whether static
+      synchronizer parameters were persisted.
+       */
+      lastStoredParameters(psid).map(_.isDefined)
+    }
+
+  private def lastStoredParameters(psid: PhysicalSynchronizerId)(implicit
+      traceContext: TraceContext
+  ): FutureUnlessShutdown[Option[StaticSynchronizerParameters]] =
+    ResourceUtil.withResourceM[FutureUnlessShutdown](
+      SynchronizerConnectivityStatusStore(
+        storage,
+        psid,
+        parameters.processingTimeouts,
+        loggerFactory,
+      )
+    )(_.lastParameters)
 
   override def getAll: Map[PhysicalSynchronizerId, SyncPersistentState] =
     lock.withReadLock[Map[PhysicalSynchronizerId, SyncPersistentState]] {

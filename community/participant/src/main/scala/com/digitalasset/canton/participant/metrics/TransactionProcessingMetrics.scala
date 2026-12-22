@@ -41,6 +41,15 @@ class TransactionProcessingHistograms(val prefix: MetricName)(implicit
       qualification = MetricQualification.Debug,
     )
 
+  private[metrics] val confirmationRequestDecompressedSize: Item =
+    Item(
+      protocolPrefix :+ "confirmation-request-decompressed-size",
+      summary = "Decompressed size of the view messages of a confirmation request",
+      description =
+        """Records the histogram of the sums of the sizes of the serialized view trees of the (transaction) confirmation requests that the participant submits.""",
+      qualification = MetricQualification.Traffic,
+    )
+
   private[metrics] val transactionViewHistograms = new TransactionViewHistograms(protocolPrefix)
 }
 
@@ -59,6 +68,9 @@ class TransactionProcessingMetrics private[metrics] (
 
     val confirmationRequestSize: Histogram =
       factory.histogram(histograms.confirmationRequestSize.info)
+
+    val confirmationRequestDecompressedSize: Histogram =
+      factory.histogram(histograms.confirmationRequestDecompressedSize.info)
   }
 
   val protocolMessages = new ProtocolMessagesMetrics

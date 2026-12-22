@@ -5,17 +5,23 @@ inputs:
   release_suffix:
     required: true
     description: Release suffix (version string)
+  gar_maven_repo:
+    required: true
+    description: Target GAR Maven repository, without scheme (e.g. europe-maven.pkg.dev/da-images/public-maven)
 
 runs:
   using: composite
   steps:
     - name: Setup GCP credentials for GAR
       uses: ./.github/actions/publish/setup_gcp_gar
+      with:
+        service_account_key: ${{ env.GCLOUD_SERVICE_KEY }}
 
     - name: Publish libraries to Google Artifact Registry
       uses: ./.github/actions/nix/nix_run
       env:
         FAIL_ON_ERROR_IN_OUTPUT: "false"
+        GOOGLE_ARTIFACT_REGISTRY: ${{ inputs.gar_maven_repo }}
         RELEASE_SUFFIX: ${{ inputs.release_suffix }}
       with:
         command: ./scripts/ci/sbt-ci-wrapper.sh publish

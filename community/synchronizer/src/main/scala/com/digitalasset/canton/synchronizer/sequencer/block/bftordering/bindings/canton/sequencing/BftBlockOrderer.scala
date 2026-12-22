@@ -61,6 +61,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.bindings
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.bindings.standalone.topology.StandaloneOrderingTopologyProvider
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.BftBlockOrdererConfig.{
   DefaultAuthenticationTokenManagerConfig,
+  DefaultP2PAuthenticationCallbackConfig,
   P2PConnectionManagementConfig,
   P2PTransportMetricsConfig,
 }
@@ -273,6 +274,15 @@ final class BftBlockOrderer(
         authenticationServices.syncCryptoForAuthentication.crypto,
         Seq(protocolVersion),
         authenticationTokenManagerConfig,
+        config.initialNetwork
+          .map(_.endpointAuthentication.callback)
+          .getOrElse(DefaultP2PAuthenticationCallbackConfig),
+        requireTls = config.initialNetwork.exists(network =>
+          network.serverEndpoint.tls.nonEmpty ||
+            network.serverEndpoint.externalTlsConfig.exists(_.enabled)
+        ),
+        getEndpointConfigurationGeneration = endpointId =>
+          p2pNetworkManager.connectionManager.getEndpointConfigurationGeneration(endpointId),
         timeouts,
         loggerFactory,
       )

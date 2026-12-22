@@ -138,6 +138,7 @@ final class DAMLeExternalCallTest
         expectFailure = false,
         getEngineAbortStatus = () => EngineAbortStatus.notAborted,
         externalCallReplayData = () => replayData,
+        enrichKeyUsingCreatingPackage = false,
       )
       .value
 

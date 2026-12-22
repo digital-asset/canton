@@ -1,13 +1,22 @@
 name: Pick runner
 description: >
   Selects the appropriate GitHub Actions runner label based on the repository.
-  Returns "dach-ny-canton" for DACH-NY/canton, "digital-asset-canton" for
+  Returns the 8 CPU, 30 GB runs-on class of the da-ci cluster for the repository.
+  Returns "0.56usd-08cpu-030gb" for DACH-NY/canton, "0.54usd-08cpu-030gb" for
   digital-asset/canton, and "ubuntu-latest" for any other repository.
+  The outputs runner_mid (4 CPU, 15 GB) and runner_small (2 CPU, 7 GB) are for jobs
+  with a lower peak memory.
 
 outputs:
   runner:
     description: The runner label to use for subsequent jobs
     value: ${{ steps.pick.outputs.runner }}
+  runner_mid:
+    description: The 4 CPU, 15 GB runner label for jobs with a peak memory below 8 GB
+    value: ${{ steps.pick.outputs.runner_mid }}
+  runner_small:
+    description: The 2 CPU, 7 GB runner label for jobs with a peak memory below 4 GB
+    value: ${{ steps.pick.outputs.runner_small }}
 
 runs:
   using: composite
@@ -20,11 +29,17 @@ runs:
         # Keep this repo-to-runner mapping aligned with workflow jobs that
         # resolve the runner independently from this action output.
         if [[ "$REPOSITORY" == "DACH-NY/canton" ]]; then
-          echo "runner=dach-ny-canton" >> "$GITHUB_OUTPUT"
+          echo "runner=0.56usd-08cpu-030gb" >> "$GITHUB_OUTPUT"
+          echo "runner_mid=0.28usd-04cpu-015gb" >> "$GITHUB_OUTPUT"
+          echo "runner_small=0.14usd-02cpu-007gb" >> "$GITHUB_OUTPUT"
         elif [[ "$REPOSITORY" == "digital-asset/canton" ]]; then
-          echo "runner=digital-asset-canton" >> "$GITHUB_OUTPUT"
+          echo "runner=0.54usd-08cpu-030gb" >> "$GITHUB_OUTPUT"
+          echo "runner_mid=0.27usd-04cpu-015gb" >> "$GITHUB_OUTPUT"
+          echo "runner_small=0.14usd-02cpu-007gb" >> "$GITHUB_OUTPUT"
         else
           echo "runner=ubuntu-latest" >> "$GITHUB_OUTPUT"
+          echo "runner_mid=ubuntu-latest" >> "$GITHUB_OUTPUT"
+          echo "runner_small=ubuntu-latest" >> "$GITHUB_OUTPUT"
         fi
 
     - name: Print selected runner

@@ -83,18 +83,18 @@ class ReassignmentCoordination(
 
   def completeUnassignment(
       reassignmentId: ReassignmentId,
-      sourcePsid: Source[PhysicalSynchronizerId],
+      sourceSynchronizer: Source[SynchronizerId],
   ): Unit =
-    pendingUnassignments(sourcePsid.map(_.logical))
+    pendingUnassignments(sourceSynchronizer)
       .foreach(_.completePhase7(reassignmentId))
 
   // Todo(i25029): Add the ability to interrupt the wait for unassignment completion in specific cases
   def waitForStartedUnassignmentToCompletePhase7(
       reassignmentId: ReassignmentId,
-      sourcePsid: Source[PhysicalSynchronizerId],
+      sourceSynchronizer: Source[SynchronizerId],
   ): FutureUnlessShutdown[Unit] =
     FutureUnlessShutdown.outcomeF(
-      pendingUnassignments(sourcePsid.map(_.logical))
+      pendingUnassignments(sourceSynchronizer)
         .flatMap(_.find(reassignmentId))
         .getOrElse(Future.successful(()))
     )

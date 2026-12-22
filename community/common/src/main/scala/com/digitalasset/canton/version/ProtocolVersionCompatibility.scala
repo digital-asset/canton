@@ -164,6 +164,15 @@ final case class UnstableProtocolRequiresMatchingBinaries(
 
 }
 
+final case class InvalidReleaseVersion(clientBinary: String, err: String) extends HandshakeError {
+
+  override def description: String =
+    s"The client binary version $clientBinary is unsupported and cannot be parsed: $err"
+
+  override def asStatus: Status = Status.INVALID_ARGUMENT.withDescription(description)
+
+}
+
 // Generally, we don't check by binary version,
 // but by protocol version compatibility. This error is used to signal a special
 // case when we explicitly need to ban a version from connecting.

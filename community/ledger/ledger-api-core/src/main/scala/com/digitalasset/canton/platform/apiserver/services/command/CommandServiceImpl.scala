@@ -57,6 +57,7 @@ private[apiserver] final class CommandServiceImpl private[services] (
       SubmitReassignmentResponse
     ],
     defaultTrackingTimeout: config.NonNegativeFiniteDuration,
+    maxTrackingTimeout: config.PositiveFiniteDuration,
     val loggerFactory: NamedLoggerFactory,
 )(implicit
     executionContext: ExecutionContext
@@ -183,7 +184,8 @@ private[apiserver] final class CommandServiceImpl private[services] (
           deadlineO,
           commands.commandId,
           commands.submissionId,
-          defaultTrackingTimeout,
+          defaultTrackingTimeout = defaultTrackingTimeout,
+          maxTrackingTimeout = maxTrackingTimeout,
         )(
           errorLogger
         )
@@ -231,7 +233,8 @@ private[apiserver] final class CommandServiceImpl private[services] (
           deadlineO,
           commands.commandId,
           commands.submissionId,
-          defaultTrackingTimeout,
+          defaultTrackingTimeout = defaultTrackingTimeout,
+          maxTrackingTimeout = maxTrackingTimeout,
         )(
           errorLogger
         )
@@ -297,6 +300,7 @@ private[apiserver] object CommandServiceImpl {
         SubmitReassignmentResponse
       ],
       defaultTrackingTimeout: config.NonNegativeFiniteDuration,
+      maxTrackingTimeout: config.PositiveFiniteDuration,
       updateServices: UpdateServices,
       timeProvider: TimeProvider,
       maxDeduplicationDuration: config.NonNegativeFiniteDuration,
@@ -312,8 +316,9 @@ private[apiserver] object CommandServiceImpl {
         reassignmentSubmissionTracker,
         submit,
         submitReassignment,
-        defaultTrackingTimeout,
-        loggerFactory,
+        defaultTrackingTimeout = defaultTrackingTimeout,
+        maxTrackingTimeout = maxTrackingTimeout,
+        loggerFactory = loggerFactory,
       ),
       commandsValidator = commandsValidator,
       currentLedgerTime = () => timeProvider.getCurrentTime,
@@ -332,12 +337,18 @@ private[apiserver] object CommandServiceImpl {
       commandId: String,
       submissionId: String,
       defaultTrackingTimeout: config.NonNegativeFiniteDuration,
+      maxTrackingTimeout: config.PositiveFiniteDuration,
   )(implicit errorLogger: ErrorLoggingContext): Try[config.NonNegativeFiniteDuration] =
     grpcRequestDeadline.map(_.timeRemaining(TimeUnit.NANOSECONDS)) match {
       case None => Success(defaultTrackingTimeout)
       case Some(remainingDeadlineNanos) if remainingDeadlineNanos >= 0 =>
         Success(
-          config.NonNegativeFiniteDuration(Duration(remainingDeadlineNanos, TimeUnit.NANOSECONDS))
+          config.NonNegativeFiniteDuration(
+            Duration(
+              remainingDeadlineNanos.min(maxTrackingTimeout.duration.toNanos),
+              TimeUnit.NANOSECONDS,
+            )
+          )
         )
       case Some(remainingDeadlineNanos) =>
         Failure(

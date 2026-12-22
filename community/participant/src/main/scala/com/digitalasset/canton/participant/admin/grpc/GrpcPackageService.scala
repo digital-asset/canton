@@ -134,6 +134,7 @@ class GrpcPackageService(
     )
   }
 
+  // TODO(#17635): This operation is not safe as it can remove packages still in use by the Ledger API
   override def removePackage(
       request: v30.RemovePackageRequest
   ): Future[v30.RemovePackageResponse] = {
@@ -244,6 +245,7 @@ class GrpcPackageService(
     EitherTUtil.toFuture(ret)
   }
 
+  // TODO(#17635): This operation is not safe as it can remove packages still in use by the Ledger API
   override def removeDar(request: v30.RemoveDarRequest): Future[v30.RemoveDarResponse] = {
     implicit val traceContext: TraceContext = TraceContextGrpc.fromGrpcContext
     val hashE = extractMainPackageId(request.mainPackageId)

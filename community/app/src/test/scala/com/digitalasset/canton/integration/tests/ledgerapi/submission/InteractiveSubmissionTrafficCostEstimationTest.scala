@@ -3,7 +3,7 @@
 
 package com.digitalasset.canton.integration.tests.ledgerapi.submission
 
-import com.daml.ledger.api.v2.crypto.SigningAlgorithmSpec.SIGNING_ALGORITHM_SPEC_ED25519
+import com.daml.ledger.api.v2.crypto as lapicrypto
 import com.daml.ledger.api.v2.interactive.interactive_submission_service.{
   CostEstimationHints,
   PrepareSubmissionResponse,
@@ -33,6 +33,7 @@ import com.digitalasset.canton.integration.{
 import com.digitalasset.canton.participant.ledger.api.client.JavaDecodeUtil
 import com.digitalasset.canton.synchronizer.sequencer.HasProgrammableSequencer
 import com.digitalasset.canton.topology.{ExternalParty, Member, Party}
+import io.scalaland.chimney.dsl.*
 
 import java.util.UUID
 import scala.jdk.CollectionConverters.*
@@ -284,10 +285,14 @@ final class InteractiveSubmissionTrafficCostEstimationTest
     }
 
     "estimate traffic cost accurately with hints" in { implicit env =>
+      // The external parties sign with the default signing algorithm of the global crypto
+      val signingAlgorithmSpec =
+        env.tryGlobalCrypto.privateCrypto.signingSchemes.algorithmSpecs.default.toProtoEnum
+          .transformInto[lapicrypto.SigningAlgorithmSpec]
       estimateTrafficCost(
         Some(
           CostEstimationHints.defaultInstance.withExpectedSignatures(
-            danE.signingFingerprints.map(_ => SIGNING_ALGORITHM_SPEC_ED25519).forgetNE
+            danE.signingFingerprints.map(_ => signingAlgorithmSpec).forgetNE
           )
         ),
         0.1d,

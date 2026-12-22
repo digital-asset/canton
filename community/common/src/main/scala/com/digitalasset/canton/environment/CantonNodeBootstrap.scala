@@ -361,6 +361,16 @@ abstract class CantonNodeBootstrapImpl[
   protected def sequencedTopologyManagers
       : Seq[TopologyStoreInitializationStatus[SynchronizerStore, TopologyManager.Aux]]
 
+  /** Creates an offline topology manager for a synchronizer the node (in practice only participant)
+    * is not connected to.
+    *
+    * The instance is created on demand, it's the responsibility of the caller to close the instance
+    * when it's no longer used.
+    */
+  protected def createOfflineTopologyManager(
+      psid: PhysicalSynchronizerId
+  ): Option[TopologyManager[TopologyStoreId, BaseCrypto]] = None
+
   protected val bootstrapStageCallback: BootstrapStage.Callback = new BootstrapStage.Callback {
     override def loggerFactory: NamedLoggerFactory = CantonNodeBootstrapImpl.this.loggerFactory
     override def timeouts: ProcessingTimeout = CantonNodeBootstrapImpl.this.timeouts
@@ -1149,6 +1159,7 @@ abstract class CantonNodeBootstrapImpl[
                     sequencedTopologyManagers ++
                       (temporaryStoreRegistry.managers() :+ topologyManager)
                         .map(Initialized[TopologyStoreId, TopologyManager.Aux](_)),
+                    createOfflineTopologyManager,
                     lookupActivePsid,
                     temporaryStoreRegistry,
                     bootstrapStageCallback.loggerFactory,

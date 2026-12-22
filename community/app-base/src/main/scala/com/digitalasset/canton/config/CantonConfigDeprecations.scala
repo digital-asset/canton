@@ -171,6 +171,14 @@ trait CantonSynchronizerNodeDeprecations {
   implicit val sequencerNodeParametersConfigReaderDeprecations
       : DeprecatedFieldsFor[SequencerNodeParameterConfig] =
     new DeprecatedFieldsFor[SequencerNodeParameterConfig] {
+      override def movedFields: List[DeprecatedConfigUtils.MovedConfigPath] = List(
+        DeprecatedConfigUtils.MovedConfigPath(
+          "alpha-sequencer-channel-support",
+          since = "3.8.2",
+          to = Seq("sequencer-channel-support"),
+        )
+      )
+
       override def deprecatePath: List[DeprecatedConfigPath] = List(
         // removed as the feature is now always enabled and the flag is no longer needed (https://github.com/DACH-NY/canton/issues/30769)
         DeprecatedConfigPath("produce-post-ordering-topology-ticks", since = "3.8.0"),
@@ -202,6 +210,18 @@ trait CantonParticipantNodeDeprecations {
             "index-service.prepare-package-metadata-time-out-warning",
             since = "3.5.0",
           )
+        )
+    }
+
+  implicit val ledgerApiServerParametersConfigDeprecatedFields
+      : DeprecatedFieldsFor[LedgerApiServerParametersConfig] =
+    new DeprecatedFieldsFor[LedgerApiServerParametersConfig] {
+      override def deprecatePath: List[DeprecatedConfigPath] =
+        List(
+          DeprecatedConfigPath("contract-id-seeding", since = "3.6.0"),
+          DeprecatedConfigPath("indexer.use-weighted-batching", since = "3.8.0"),
+          DeprecatedConfigPath("indexer.batching-parallelism", since = "3.8.0"),
+          DeprecatedConfigPath("indexer.submission-batch-insertion-size", since = "3.8.0"),
         )
     }
 
@@ -271,6 +291,11 @@ trait CantonParticipantNodeDeprecations {
           "alpha-multi-synchronizer-support",
           since = "3.5.4",
           to = Seq("enable-all-ledger-api-reassignments"),
+        ),
+        DeprecatedConfigUtils.MovedConfigPath(
+          "alpha-acs-replication-support",
+          since = "3.8.2",
+          to = Seq("acs-replication-support"),
         ),
       )
 

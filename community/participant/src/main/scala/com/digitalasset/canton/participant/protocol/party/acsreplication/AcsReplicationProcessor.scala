@@ -66,19 +66,41 @@ trait AcsReplicationProcessor extends SequencerChannelProtocolProcessor {
       sendError(s"aborted: $reason")
     } else EitherTUtil.unitUS
 
+  /** Whether the channel is disconnected, or has been disconnected since the specified disconnect
+    * count was observed. Operations racing with a disconnect are expected to fail, for example
+    * because the disconnect has reset the processor store or the channel endpoint, and ACS
+    * replication resumes upon reconnect.
+    */
+  private def hasBeenDisconnectedSince(disconnectCountAtStart: Long): Boolean =
+    hasChannelBeenDisconnected || channelDisconnectCount != disconnectCountAtStart
+
+  /** Reports an error of the specified operation to the PartyReplicator and the counter
+    * participant, unless the error is due to a channel disconnect during the operation, in which
+    * case the disconnect has already been reported and ACS replication resumes upon reconnect.
+    */
   protected def notifyCounterParticipantAndAcsReplicatorOnError(
       code: => EitherT[FutureUnlessShutdown, String, Unit]
-  )(implicit traceContext: TraceContext): EitherT[FutureUnlessShutdown, String, Unit] =
+  )(implicit traceContext: TraceContext): EitherT[FutureUnlessShutdown, String, Unit] = {
+    val disconnectCountAtStart = channelDisconnectCount
     code.leftSemiflatMap { error =>
-      // Let the PartyReplicator know there has been an error.
-      onError(error)
-      // Let the counter participant know there has been an error.
-      sendError(error).value.map(_ => error)
+      if (hasBeenDisconnectedSince(disconnectCountAtStart)) {
+        logger.info(
+          s"Not reporting error \"$error\" as the channel has been disconnected, and ACS replication resumes upon reconnect"
+        )
+        FutureUnlessShutdown.pure(error)
+      } else {
+        // Let the PartyReplicator know there has been an error.
+        onError(error)
+        // Let the counter participant know there has been an error.
+        sendError(error).value.map(_ => error)
+      }
     }
+  }
 
   final protected def executeAsync(operation: String)(
       code: => EitherT[FutureUnlessShutdown, String, Unit]
   )(implicit traceContext: TraceContext): Unit = {
+    val disconnectCountAtStart = channelDisconnectCount
     def logError(
         eitherT: EitherT[
           FutureUnlessShutdown,
@@ -86,7 +108,13 @@ trait AcsReplicationProcessor extends SequencerChannelProtocolProcessor {
           Unit,
         ]
     ): FutureUnlessShutdown[Unit] =
-      eitherT.valueOr(err => logger.warn(s"\"$operation\" failed with \"$err\""))
+      eitherT.valueOr { err =>
+        val msg = s"\"$operation\" failed with \"$err\""
+        // An operation racing with a channel disconnect is expected to fail and is retried upon reconnect.
+        if (hasBeenDisconnectedSince(disconnectCountAtStart))
+          logger.info(s"$msg after the channel has been disconnected")
+        else logger.warn(msg)
+      }
 
     logger.debug(s"About to $operation")
     FutureUnlessShutdownUtil.doNotAwaitUnlessShutdown(
@@ -114,14 +142,15 @@ trait AcsReplicationProcessor extends SequencerChannelProtocolProcessor {
     */
   override def onDisconnected(status: Either[String, Unit])(implicit
       traceContext: TraceContext
-  ): Boolean = {
-    // Clear the initial contract ordinal so the TP remembers to reinitialize the SP
-    // in case we reconnect.
-    processorStore.resetConnection()
-
+  ): Boolean =
     super
       .onDisconnected(status)
-      .tap(hasLostChannelEndpoint =>
+      .tap { hasLostChannelEndpoint =>
+        // Clear the initial contract ordinal so the TP remembers to reinitialize the SP
+        // in case we reconnect. Only do so after the channel has been marked disconnected,
+        // so that concurrently running tasks skip communication rather than reinitializing.
+        processorStore.resetConnection()
+
         if (
           hasLostChannelEndpoint && (!hasEndOfACSBeenReached || notifyOnDisconnectAfterEndOfAcs(
             status
@@ -133,8 +162,7 @@ trait AcsReplicationProcessor extends SequencerChannelProtocolProcessor {
             traceContext,
           )
         }
-      )
-  }
+      }
 
   override def onClosed(): Unit = LifeCycle.close(executionQueue)(logger)
 }

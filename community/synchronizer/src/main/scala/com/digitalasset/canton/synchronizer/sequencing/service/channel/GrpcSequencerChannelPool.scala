@@ -6,7 +6,7 @@ package com.digitalasset.canton.synchronizer.sequencing.service.channel
 import cats.syntax.either.*
 import com.daml.nameof.NameOf.functionFullName
 import com.digitalasset.canton.config.ProcessingTimeout
-import com.digitalasset.canton.config.RequireTypes.PositiveInt
+import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, PositiveInt}
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.lifecycle.{FlagCloseable, HasCloseContext, UnlessShutdown}
@@ -16,16 +16,25 @@ import com.digitalasset.canton.sequencing.protocol.channel.{
   SequencerChannelId,
   SequencerChannelMetadata,
 }
+import com.digitalasset.canton.synchronizer.metrics.SequencerChannelMetrics
+import com.digitalasset.canton.synchronizer.metrics.SequencerChannelMetrics.{
+  CallSlotState,
+  ClosedReason,
+  RejectionReason,
+}
 import com.digitalasset.canton.synchronizer.sequencing.authentication.{
   MemberAuthenticationStore,
   StoredAuthenticationToken,
 }
 import com.digitalasset.canton.synchronizer.sequencing.service.channel.SequencerChannelInternalError.{
+  Internal,
   InvalidRequest,
+  MemberChannelsExhausted,
   PendingConnectionClosed,
   PermissionDenied,
   PoolCapacityExhausted,
   PoolClosed,
+  Unavailable,
 }
 import com.digitalasset.canton.time.Clock.ClockHandle
 import com.digitalasset.canton.time.{Clock, PositiveFiniteDuration}
@@ -34,13 +43,10 @@ import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.tracing.TraceContext.withNewTraceContext
 import com.digitalasset.canton.util.Mutex
 import com.digitalasset.canton.version.ProtocolVersion
-import io.grpc.stub.{ServerCallStreamObserver, StreamObserver}
+import io.grpc.stub.StreamObserver
 
-import java.util.concurrent.atomic.{AtomicLong, AtomicReference}
-import scala.annotation.tailrec
-import scala.collection.mutable
-import scala.concurrent.ExecutionContext
-import scala.util.chaining.scalaUtilChainingOps
+import java.util.concurrent.atomic.AtomicReference
+import scala.concurrent.{ExecutionContext, Future}
 import scala.util.control.NonFatal
 
 /** GrpcSequencerChannelPool tracks active sequencer channels.
@@ -54,8 +60,15 @@ import scala.util.control.NonFatal
   * As channels are initialized in a delayed fashion, the pool tracks initialized and uninitialized
   * channels separately.
   *
-  * The pool has a configurable size limit, and each sequencer channel has a TTL measured from when
-  * the first member connects.
+  * The pool holds at most maxActiveChannels channels, waiting or active, and 2 * maxActiveChannels
+  * calls, each holding a slot until gRPC has ended it. So every channel can get its second member.
+  *
+  * Each sequencer channel has a TTL measured from when the first member connects.
+  *
+  * @param maxActiveChannelsPerMember
+  *   How many channels one authenticated member may open, counted by its calls that have not joined
+  *   a channel another member opened to it. All its calls are limited to twice this number (see
+  *   [[CallSlots]]).
   */
 @SuppressWarnings(Array("com.digitalasset.canton.RequireBlocking"))
 private[channel] final class GrpcSequencerChannelPool(
@@ -63,69 +76,77 @@ private[channel] final class GrpcSequencerChannelPool(
     memberAuthenticationStore: MemberAuthenticationStore,
     protocolVersion: ProtocolVersion, // technically the channel protocol is separate from the canton protocol, but use for now at least
     override protected val timeouts: ProcessingTimeout,
-    maxPoolSize: PositiveInt,
+    maxActiveChannels: PositiveInt,
+    maxActiveChannelsPerMember: PositiveInt,
     channelTtl: PositiveFiniteDuration,
     maxMetadataWaitingTime: PositiveFiniteDuration,
+    metrics: SequencerChannelMetrics,
     protected val loggerFactory: NamedLoggerFactory,
 )(implicit executionContext: ExecutionContext)
     extends FlagCloseable
     with HasCloseContext
     with NamedLogging {
 
-  // As sequencer channels are mutable, any access or modifications to channels are expected to be synchronized.
   // Initialized channels merely mean that the pool has identified the members that are intending to connect to the channel,
   // but not necessarily that both members have already connected. To be more precise, at least one member has connected
   // to an initialized channel.
-  private val initializedChannels = mutable.HashMap[SequencerChannelId, GrpcSequencerChannel]()
-  private val uninitializedChannels = mutable.Buffer[UninitializedGrpcSequencerChannel]()
+  // Changed only under the lock, like `uninitializedChannels`. Immutable, so that it can be read
+  // without the lock: readers then use only a channel's members and `isFullyConnected`, which are
+  // thread-safe.
+  private val initializedChannels =
+    new AtomicReference(Map.empty[SequencerChannelId, GrpcSequencerChannel])
+  // The pending connections, compared by reference. Changed only under the lock, like
+  // `initializedChannels`, and immutable for the same reason: the gauge reads its size without the
+  // lock.
+  private val uninitializedChannels =
+    new AtomicReference(Vector.empty[UninitializedGrpcSequencerChannel])
   private val lock = new Mutex()
 
-  // Free connection slots (2 per channel), limiting concurrent connections to 2 * maxPoolSize.
-  // Acquired per incoming connection; moved to the channel on successful initialization; released when a
-  // pending connection completes or a channel is removed (1 if waiting, 2 if fully connected).
-  // The number of channels is capped separately at maxPoolSize.
-  private val availableSlots: AtomicLong = new AtomicLong(maxPoolSize.value.toLong * 2)
+  // A call's slot is released only once gRPC has ended the call (see GrpcSequencerChannelCallEnd),
+  // not when the pool closes the call.
+  private val callSlots = new CallSlots(maxActiveChannels, maxActiveChannelsPerMember)
 
-  private def withAcquiredSlot[T](
-      f: => Either[SequencerChannelInternalError, T]
-  )(implicit traceContext: TraceContext): Either[SequencerChannelInternalError, T] = {
-    @tailrec
-    def tryAcquireSlot(): Boolean = {
-      val curr = availableSlots.get()
-      if (curr > 0) {
-        if (availableSlots.compareAndSet(curr, curr - 1)) true
-        else tryAcquireSlot()
-      } else false
-    }
+  // Exposed for tests and metrics.
+  private[channel] def size: Int = initializedChannels.get().size
+  private[channel] def numOfActiveChannels: Int =
+    initializedChannels.get().count(_._2.isFullyConnected)
+  private[channel] def numOfWaitingChannels: Int =
+    initializedChannels.get().count(!_._2.isFullyConnected)
+  private[channel] def numOfPendingConnections: Int = uninitializedChannels.get().size
+  private[channel] def numOfAvailableSlots: Long = callSlots.numOfAvailable
+  // The calls that still hold a slot, but that the pool no longer tracks: mostly calls that the
+  // sequencer has closed, but gRPC has not ended yet. An active channel holds two slots, a waiting
+  // channel and a pending connection one each. Read without a common snapshot, hence the clamp.
+  private[channel] def numOfEndingCalls: Long = {
+    val channels = initializedChannels.get().values
+    val active = channels.count(_.isFullyConnected)
+    val tracked = 2L * active + (channels.size - active) + numOfPendingConnections
+    (2L * maxActiveChannels.value - numOfAvailableSlots - tracked).max(0L)
+  }
+  private[channel] def callHolders: Seq[(Option[Member], Long)] = callSlots.holders
 
-    if (tryAcquireSlot()) {
-      try
-        f.leftMap { error =>
-          availableSlots.incrementAndGet().discard
-          error
-        }
-      catch {
-        case NonFatal(t) =>
-          // Release the slot if f throws before handing it over.
-          availableSlots.incrementAndGet().discard
-          throw t
-      }
-    } else {
-      logger.info(
-        s"Rejecting new connection: ${PoolCapacityExhausted.message}"
-      )
-      Left(PoolCapacityExhausted)
-    }
+  // Read only when the metrics are collected. Registration reads every state once, so this must
+  // come after the state of the pool that the gauge reads.
+  private val callSlotsGauge: AutoCloseable = metrics.registerCallSlotsGauge {
+    case CallSlotState.Free => numOfAvailableSlots
+    case CallSlotState.Pending => numOfPendingConnections.toLong
+    case CallSlotState.Waiting => numOfWaitingChannels.toLong
+    case CallSlotState.Active => 2L * numOfActiveChannels
+    case CallSlotState.Ending => numOfEndingCalls
   }
 
-  // Exposed for tests (and future metrics, TODO(#21339)).
-  private[channel] def size: Int = lock.exclusive(initializedChannels.size)
-  private[channel] def numOfActiveChannels: Int =
-    lock.exclusive(initializedChannels.count(_._2.isFullyConnected))
-  private[channel] def numOfWaitingChannels: Int =
-    lock.exclusive(initializedChannels.count(!_._2.isFullyConnected))
-  private[channel] def numOfPendingConnections: Int = lock.exclusive(uninitializedChannels.size)
-  private[channel] def numOfAvailableSlots: Long = availableSlots.get()
+  /** Whether a call of `memberO` would get a slot now, without taking one. */
+  def checkFreeSlotForPing(memberO: Option[Member]): Either[SequencerChannelInternalError, Unit] =
+    callSlots.checkFreeForPing(memberO, memberO.fold(0)(channelsOpenedTo))
+
+  /** The waiting channels that other members opened to `member`. Read without the lock, so that a
+    * ping never waits for it. The count is a snapshot either way, as callers use it after the lock
+    * would have been released.
+    */
+  private def channelsOpenedTo(member: Member): Int =
+    initializedChannels.get().values.count { channel =>
+      !channel.isFullyConnected && channel.secondMember == member && channel.firstMember != member
+    }
 
   private def checkAuthenticationToken(
       tokenO: Option[StoredAuthenticationToken]
@@ -142,8 +163,11 @@ private[channel] final class GrpcSequencerChannelPool(
       case None => Right(())
     }
 
-  /** @param responseObserver
-    *   GRPC response observer for messages to the client
+  /** @param flowControl
+    *   Manual inbound flow control of this member's call; also owns the response observer used to
+    *   send to this member's client.
+    * @param callEnd
+    *   Completes once gRPC has ended this member's call; only then is the call's slot released
     * @param authenticatedMemberO
     *   The authenticated owner of the stream, before channel metadata is available
     * @param authenticationTokenO
@@ -151,37 +175,49 @@ private[channel] final class GrpcSequencerChannelPool(
     *   schedule expiry
     * @param authenticationCheck
     *   Checks the initiating member's identity upon channel initialization
+    * @param maxRequestSize
+    *   Largest serialized request that the sequencer accepts, reported to the members on connect
     * @return
     *   GRPC request observer needed by GrpcSequencerChannelService
     */
   def createUninitializedChannel(
-      responseObserver: ServerCallStreamObserver[v30.ConnectToSequencerChannelResponse],
+      flowControl: GrpcSequencerChannelFlowControl[v30.ConnectToSequencerChannelResponse],
+      callEnd: Future[Unit],
       authenticatedMemberO: Option[Member],
       authenticationTokenO: Option[StoredAuthenticationToken],
       authenticationCheck: Member => Either[String, Unit],
+      maxRequestSize: NonNegativeInt,
       timeouts: ProcessingTimeout,
       loggerFactory: NamedLoggerFactory,
   )(implicit
       traceContext: TraceContext
-  ): Either[SequencerChannelInternalError, StreamObserver[v30.ConnectToSequencerChannelRequest]] =
-    synchronizeWithClosingSync(functionFullName) {
-      // Acquired outside the lock, so that rejections are fast and don't contend.
-      withAcquiredSlot {
+  ): Either[SequencerChannelInternalError, StreamObserver[v30.ConnectToSequencerChannelRequest]] = {
+    val result = synchronizeWithClosingSync(functionFullName) {
+      callSlots.withSlot(
+        authenticatedMemberO,
+        authenticatedMemberO.fold(0)(channelsOpenedTo),
+        callEnd,
+      ) { slot =>
         // The member could be revoked after the token check but before this stream is added.
         // The lock makes disconnection wait, so it can find and close this stream too.
         lock.exclusive(checkAuthenticationToken(authenticationTokenO).map { _ =>
           val authTokenExpiresAtO = authenticationTokenO.map(_.expireAt)
-          val (pendingConnectionExpiresAt, channelExpiresAt) = {
+          val (pendingConnectionExpiresAt, pendingExpiryReason, channelExpiresAt) = {
             val now = clock.now
             val metadataExpiresAt = now.add(maxMetadataWaitingTime.duration)
-            val pendingExpiresAt =
-              authTokenExpiresAtO.fold(metadataExpiresAt)(metadataExpiresAt.min)
+            // The pending connection is closed at whichever comes first: the end of the metadata
+            // wait or the expiry of the member's token.
+            val (pendingExpiresAt, pendingExpiryReason) = authTokenExpiresAtO match {
+              case Some(tokenExpiresAt) if tokenExpiresAt < metadataExpiresAt =>
+                (tokenExpiresAt, RejectionReason.PermissionDenied)
+              case _ => (metadataExpiresAt, RejectionReason.MetadataTimeout)
+            }
 
-            (pendingExpiresAt, now.add(channelTtl.duration))
+            (pendingExpiresAt, pendingExpiryReason, now.add(channelTtl.duration))
           }
           val pendingTtlHandle = new AtomicReference[ClockHandle[Unit]](ClockHandle.Dummy)
           val channel = new UninitializedGrpcSequencerChannel(
-            responseObserver,
+            flowControl,
             authenticatedMemberO,
             authTokenExpiresAtO,
             authenticationCheck,
@@ -190,15 +226,21 @@ private[channel] final class GrpcSequencerChannelPool(
               pendingTtlHandle.get.cancel(UnlessShutdown.unit)
               onUninitializedChannelCompleted(channel)
             },
+            (channel, err) =>
+              GrpcSequencerChannelPool
+                .rejectionReason(err)
+                .foreach(reason => detachPendingConnection(channel, Some(reason)).discard),
             protocolVersion,
+            maxRequestSize,
             timeouts,
             loggerFactory,
           ) {
 
             /** Transitions an uninitialized channel to a newly initialized channel or an existing
-              * channel already created by the "opposite" side/member, guarding the maximum pool
-              * size cap. Returns Left(PoolCapacityExhausted) if the pool already holds maxPoolSize
-              * channels.
+              * channel already created by the "opposite" side/member, guarding the limits on
+              * channels: returns Left(PoolCapacityExhausted) if the pool already holds
+              * maxActiveChannels channels, and Left(MemberChannelsExhausted) if the member may not
+              * open another channel.
               *
               * Also schedules closing of the channel upon member token or channel TTL expiration.
               *
@@ -225,30 +267,38 @@ private[channel] final class GrpcSequencerChannelPool(
               implicit val traceContext: TraceContext = tc
               synchronizeWithClosingSync(functionFullName) {
                 lock.exclusive {
-                  if (!uninitializedChannels.contains(uninitializedChannel))
+                  if (!uninitializedChannels.get().contains(uninitializedChannel))
                     Left(PendingConnectionClosed)
                   else
                     for {
                       _ <- checkAuthenticationToken(authenticationTokenO)
-                      channelInfo <- initializedChannels.get(metadata.channelId) match {
-                        case None if initializedChannels.sizeIs < maxPoolSize.value =>
-                          logger.debug(
-                            s"Creating new channel in response to connect request by first member ${metadata.initiatingMember}"
-                          )
-                          val newChannel = createChannel(metadata)
-                          initializedChannels.put(metadata.channelId, newChannel).discard
-                          newChannel.onClosed(() => removeChannel(newChannel))
-                          val handle = scheduleOwnedJob(
-                            "closing channel at TTL expiry",
-                            channelExpiresAt,
-                          ) { _ =>
-                            logger.info(
-                              s"Closing channel ${metadata.channelId} because the channel TTL expired at $channelExpiresAt"
+                      channelInfo <- initializedChannels.get().get(metadata.channelId) match {
+                        case None if initializedChannels.get().sizeIs < maxActiveChannels.value =>
+                          callSlots.checkOpen(slot).map { _ =>
+                            logger.debug(
+                              s"Creating new channel in response to connect request by first member ${metadata.initiatingMember}"
                             )
-                            closeChannel(newChannel)
+                            val newChannel = createChannel(metadata)
+                            initializedChannels
+                              .updateAndGet(_.updated(metadata.channelId, newChannel))
+                              .discard
+                            newChannel
+                              .onClosed(() => removeChannel(newChannel, ClosedReason.MembersLeft))
+                            // The removal on close runs later, so remove a waiting channel as soon
+                            // as its first member leaves: a member joining it would wait in vain.
+                            newChannel.onMemberLeaving(() => removeWaitingChannel(newChannel))
+                            val handle = scheduleOwnedJob(
+                              "closing channel at TTL expiry",
+                              channelExpiresAt,
+                            ) { _ =>
+                              logger.info(
+                                s"Closing channel ${metadata.channelId} because the channel TTL expired at $channelExpiresAt"
+                              )
+                              closeChannel(newChannel, ClosedReason.ChannelTtlExpired)
+                            }
+                            newChannel.onClosed(() => handle.cancel(UnlessShutdown.unit))
+                            (newChannel, newChannel.firstMemberHandler)
                           }
-                          newChannel.onClosed(() => handle.cancel(UnlessShutdown.unit))
-                          Right((newChannel, newChannel.firstMemberHandler))
                         case None =>
                           logger.debug(
                             s"Cannot create channel ${metadata.channelId} initiated by ${metadata.initiatingMember}: ${PoolCapacityExhausted.message}"
@@ -283,15 +333,20 @@ private[channel] final class GrpcSequencerChannelPool(
                                 s"Sequencer channel ${metadata.channelId} connect-to member mismatch: Expected ${existingChannel.firstMember}, but request contains ${metadata.receivingMember}."
                               ),
                             )
+                            // Joining its own channel still counts toward what the member may open
+                            _ <-
+                              if (existingChannel.firstMember == metadata.initiatingMember)
+                                callSlots.checkOpen(slot)
+                              else Either.unit
                             handler <- existingChannel.addSecondMemberToConnectHandler(
-                              uninitializedChannel.responseObserver
+                              uninitializedChannel.flowControl
                             )
+                            _ = callSlots.joined(slot, existingChannel.firstMember)
                           } yield (existingChannel, handler)
                       }
-                      // On success the pending connection's slot is handed over to the initialized channel.
-                      // On failure the caller completes the uninitialized channel, which releases its slot
-                      // via onUninitializedChannelCompleted.
-                      _ = uninitializedChannels -= uninitializedChannel
+                      _ = uninitializedChannels
+                        .updateAndGet(_.filterNot(_ eq uninitializedChannel))
+                        .discard
                       // Cancel the pending connection's TTL job.
                       _ = pendingTtlHandle.get.cancel(UnlessShutdown.unit)
                       (channel, handler) = channelInfo
@@ -305,7 +360,7 @@ private[channel] final class GrpcSequencerChannelPool(
                           logger.info(
                             s"Closing channel ${metadata.channelId} because the token of ${metadata.initiatingMember} expired at $ts"
                           )
-                          closeChannel(channel)
+                          closeChannel(channel, ClosedReason.TokenExpired)
                         }
                         channel.onClosed(() => handle.cancel(UnlessShutdown.unit))
                       }
@@ -314,13 +369,13 @@ private[channel] final class GrpcSequencerChannelPool(
               } onShutdown Left(PoolClosed)
             }
           }
-          uninitializedChannels += channel
+          uninitializedChannels.updateAndGet(_ :+ channel).discard
 
           val handle = scheduleOwnedJob(
             "closing pending channel connection at TTL expiry",
             pendingConnectionExpiresAt,
           ) { _ =>
-            closeIfStillPending(channel, "TTL expired")
+            closeIfStillPending(channel, pendingExpiryReason)
           }
           pendingTtlHandle.set(handle)
 
@@ -328,6 +383,14 @@ private[channel] final class GrpcSequencerChannelPool(
         })
       }
     } onShutdown Left(PoolClosed)
+    result match {
+      case Left(error) =>
+        GrpcSequencerChannelPool.rejectionReason(error).foreach(metrics.markRejected)
+      // Counted by its pending connection if that is rejected later
+      case Right(_) => ()
+    }
+    result
+  }
 
   /** Schedules `action` at `ts`. The job is cancelled when the pool closes and through the returned
     * handle (normal path). The action does nothing if the pool is already closing.
@@ -345,35 +408,40 @@ private[channel] final class GrpcSequencerChannelPool(
       )
       ._2
 
-  /** Removes `channel` from the pending connections and releases its slot. Returns false if someone
-    * else already removed it (initialized, completed or closed). Acquires pool `lock`.
+  /** Removes `channel` from the pending connections. Returns false if someone else already removed
+    * it (initialized, completed or closed). Acquires pool `lock`.
+    *
+    * @param rejectedFor
+    *   Why the call is rejected, if it is: counted only if this call detaches the channel, so that
+    *   each call is counted at most once
     */
-  private def detachPendingConnection(channel: UninitializedGrpcSequencerChannel): Boolean =
+  private def detachPendingConnection(
+      channel: UninitializedGrpcSequencerChannel,
+      rejectedFor: Option[RejectionReason] = None,
+  ): Boolean =
     lock.exclusive {
-      val idx = uninitializedChannels.indexOf(channel)
-      (idx >= 0).tap { found =>
-        if (found) {
-          uninitializedChannels.remove(idx).discard
-          availableSlots.incrementAndGet().discard
-        }
-      }
+      val detached =
+        uninitializedChannels.getAndUpdate(_.filterNot(_ eq channel)).exists(_ eq channel)
+      if (detached) rejectedFor.foreach(metrics.markRejected)
+      detached
     }
 
-  /** Removes `channel` from the pool, if it is still the channel registered under its id, and
-    * releases its slots. Does not close it.
+  /** Removes `channel` from the pool, if it is still the channel registered under its id. Does not
+    * close it.
     *
     * @param channel
     *   The channel to be removed
+    * @param reason
+    *   Why the channel is removed; counted only if this call removes it
     */
-  private def removeChannel(channel: GrpcSequencerChannel)(implicit
+  private def removeChannel(channel: GrpcSequencerChannel, reason: ClosedReason)(implicit
       traceContext: TraceContext
   ): Unit =
     lock.exclusive {
-      initializedChannels.get(channel.channelId) match {
+      initializedChannels.get().get(channel.channelId) match {
         case Some(ch) if ch eq channel =>
-          initializedChannels.remove(channel.channelId).discard
-          if (channel.isFullyConnected) availableSlots.addAndGet(2).discard
-          else availableSlots.incrementAndGet().discard
+          initializedChannels.updateAndGet(_ - channel.channelId).discard
+          metrics.markClosed(reason)
           logger.debug(s"Removed channel ${channel.channelId}")
         case _ =>
           // No-op - channel already removed or replaced by a newer channel with the same id
@@ -381,11 +449,19 @@ private[channel] final class GrpcSequencerChannelPool(
       }
     }
 
+  private def removeWaitingChannel(channel: GrpcSequencerChannel)(implicit
+      traceContext: TraceContext
+  ): Unit =
+    lock.exclusive(
+      if (!channel.isFullyConnected) removeChannel(channel, ClosedReason.MembersLeft)
+    )
+
   private def closeChannel(
       channel: GrpcSequencerChannel,
+      reason: ClosedReason,
       waitForClosed: Boolean = false,
   )(implicit traceContext: TraceContext): Unit = {
-    removeChannel(channel)
+    removeChannel(channel, reason)
     try {
       logger.debug(s"Closing channel ${channel.channelId}")
       channel.close()
@@ -404,15 +480,20 @@ private[channel] final class GrpcSequencerChannelPool(
   )(implicit
       traceContext: TraceContext
   ): Unit = {
+    // Channels and pending connections are closed with the pool, or because their member was
+    // disconnected.
+    val (channelReason, pendingReason) =
+      if (isClosing) (ClosedReason.PoolClosed, RejectionReason.PoolClosed)
+      else (ClosedReason.MemberDisconnected, RejectionReason.PendingConnectionClosed)
     val (channels, pending) = lock.exclusive {
-      val channels = initializedChannels.toList.filter { case (_, ch) =>
+      val channels = initializedChannels.get().toList.filter { case (_, ch) =>
         memberO.forall(m => m == ch.firstMember || m == ch.secondMember)
       }
-      channels.foreach { case (_, ch) => removeChannel(ch) } // remove + release slots
-      val pending = uninitializedChannels.toList.filter { ch =>
+      channels.foreach { case (_, ch) => removeChannel(ch, channelReason) }
+      val pending = uninitializedChannels.get().filter { ch =>
         memberO.forall(ch.authenticatedMemberO.contains)
       }
-      pending.foreach(ch => detachPendingConnection(ch).discard)
+      pending.foreach(ch => detachPendingConnection(ch, Some(pendingReason)).discard)
       (channels, pending)
     }
     pending.foreach { ch =>
@@ -422,7 +503,7 @@ private[channel] final class GrpcSequencerChannelPool(
         case NonFatal(e) => logger.warn("Failed to close pending connection", e)
       }
     }
-    channels.foreach { case (_, ch) => closeChannel(ch, waitForClosed) }
+    channels.foreach { case (_, ch) => closeChannel(ch, channelReason, waitForClosed) }
   }
 
   private def onUninitializedChannelCompleted(
@@ -430,11 +511,12 @@ private[channel] final class GrpcSequencerChannelPool(
   )(implicit traceContext: TraceContext): Unit =
     if (!detachPendingConnection(channel)) logger.debug("Pending connection already detached")
 
-  private def closeIfStillPending(channel: UninitializedGrpcSequencerChannel, reason: String)(
-      implicit traceContext: TraceContext
-  ): Unit =
-    if (detachPendingConnection(channel)) {
-      logger.info(s"Closing pending sequencer channel connection: $reason")
+  private def closeIfStillPending(
+      channel: UninitializedGrpcSequencerChannel,
+      reason: RejectionReason,
+  )(implicit traceContext: TraceContext): Unit =
+    if (detachPendingConnection(channel, Some(reason))) {
+      logger.info(s"Closing pending sequencer channel connection at its deadline: ${reason.label}")
       channel.close()
     }
 
@@ -443,6 +525,25 @@ private[channel] final class GrpcSequencerChannelPool(
       logger.debug("Closing all channels in pool")
       // Wait for the channels to actually close in case they are already in the process of closing
       // in which case FlagClosable doesn't wait.
-      closeChannels(waitForClosed = true)
+      try closeChannels(waitForClosed = true)
+      finally callSlotsGauge.close()
+    }
+}
+
+private[channel] object GrpcSequencerChannelPool {
+
+  /** The reason under which a call rejected with `err` is counted, if it is counted at all.
+    * [[SequencerChannelInternalError.Unavailable]] and [[SequencerChannelInternalError.Internal]]
+    * are faults of the sequencer, not rejections by the pool.
+    */
+  def rejectionReason(err: SequencerChannelInternalError): Option[RejectionReason] =
+    err match {
+      case PoolCapacityExhausted => Some(RejectionReason.PoolCapacityExhausted)
+      case _: MemberChannelsExhausted => Some(RejectionReason.MemberChannelsExhausted)
+      case _: PermissionDenied => Some(RejectionReason.PermissionDenied)
+      case _: InvalidRequest => Some(RejectionReason.InvalidRequest)
+      case PendingConnectionClosed => Some(RejectionReason.PendingConnectionClosed)
+      case PoolClosed => Some(RejectionReason.PoolClosed)
+      case _: Unavailable | _: Internal => None
     }
 }

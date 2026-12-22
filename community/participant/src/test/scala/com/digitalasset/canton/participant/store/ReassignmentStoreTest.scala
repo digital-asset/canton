@@ -195,7 +195,7 @@ trait ReassignmentStoreTest extends AsyncWordSpec with FailOnShutdown with BaseT
           lookup <- store
             .findAfter(
               requestAfter = Some(
-                reassignment2.unassignmentTs -> reassignment2.sourcePsid
+                reassignment2.unassignmentTs -> reassignment2.sourcePsid.map(_.logical)
               ),
               10,
             )
@@ -249,7 +249,7 @@ trait ReassignmentStoreTest extends AsyncWordSpec with FailOnShutdown with BaseT
       val data = unassignmentData
       val assignmentData = AssignmentData(
         data.reassignmentId,
-        data.sourcePsid,
+        data.sourcePsid.map(_.logical),
         data.contractsBatch,
       )
 
@@ -310,7 +310,7 @@ trait ReassignmentStoreTest extends AsyncWordSpec with FailOnShutdown with BaseT
           modifiedUnassignmentData = ReassignmentStoreTest.mkUnassignmentDataForSynchronizer(
             sourceMediator = mediator1,
             data.submitterMetadata.submitter,
-            data.sourcePsid,
+            sourceSynchronizer1,
             targetSynchronizer,
             contract,
           )
@@ -327,7 +327,7 @@ trait ReassignmentStoreTest extends AsyncWordSpec with FailOnShutdown with BaseT
         val dataWithTs = mkUnassignmentData(sourceSynchronizer1, unassignmentTs, mediator1)
         val assignmentDataWithTs = AssignmentData(
           dataWithTs.reassignmentId,
-          dataWithTs.sourcePsid,
+          dataWithTs.sourcePsid.map(_.logical),
           dataWithTs.contractsBatch,
         )
         for {
@@ -405,7 +405,7 @@ trait ReassignmentStoreTest extends AsyncWordSpec with FailOnShutdown with BaseT
 
         val data = (1L until 13).flatMap { i =>
           val reassignmentData =
-            unassignmentDataFor(unassignmentData.sourcePsid, ofEpochSecond(i), contract)
+            unassignmentDataFor(sourceSynchronizer1, ofEpochSecond(i), contract)
 
           val mod = 4
 
@@ -847,7 +847,7 @@ trait ReassignmentStoreTest extends AsyncWordSpec with FailOnShutdown with BaseT
         val unassignmentOffset = 20L
         val assignmentData = AssignmentData(
           unassignmentData.reassignmentId,
-          unassignmentData.sourcePsid,
+          unassignmentData.sourcePsid.map(_.logical),
           unassignmentData.contractsBatch,
         )
 

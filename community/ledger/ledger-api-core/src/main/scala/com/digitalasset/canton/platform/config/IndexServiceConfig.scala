@@ -220,13 +220,17 @@ final case class ActiveContractsServiceStreamsConfigOverrides(
   * @param maxParallelIdDeactivateQueries
   *   Number of parallel queries that fetch ids of consuming events. Per single stream.
   * @param maxParallelIdTopologyEventsQueries
-  *   Number of parallel queries that fetch payloads of topology events. Per single stream.
+  *   Number of parallel queries that fetch ids of topology events. Per single stream.
+  * @param maxParallelIdAcsCommitmentsQueries
+  *   Number of parallel queries that fetch ids of ACS commitments. Per single stream.
   * @param maxParallelPayloadActivateQueries
   *   Number of parallel queries that fetch payloads of create events. Per single stream.
   * @param maxParallelPayloadDeactivateQueries
   *   Number of parallel queries that fetch payloads of consuming events. Per single stream.
   * @param maxParallelPayloadTopologyEventsQueries
-  *   Number of parallel queries that fetch ids of topology events. Per single stream.
+  *   Number of parallel queries that fetch payloads of topology events. Per single stream.
+  * @param maxParallelPayloadAcsCommitmentsQueries
+  *   Number of parallel queries that fetch payloads of ACS commitments. Per single stream.
   * @param maxParallelPayloadQueries
   *   Upper bound on the number of parallel queries that fetch payloads. Per single stream.
   * @param transactionsProcessingParallelism
@@ -242,10 +246,12 @@ final case class UpdatesStreamsConfig(
     maxParallelIdDeactivateQueries: Int = 4,
     maxParallelIdVariousWitnessedQueries: Int = 4,
     maxParallelIdTopologyEventsQueries: Int = 4,
+    maxParallelIdAcsCommitmentsQueries: Int = 4,
     maxParallelPayloadActivateQueries: Int = 2,
     maxParallelPayloadDeactivateQueries: Int = 2,
     maxParallelPayloadVariousWitnessedQueries: Int = 2,
     maxParallelPayloadTopologyEventsQueries: Int = 2,
+    maxParallelPayloadAcsCommitmentsQueries: Int = 2,
     maxParallelPayloadQueries: Int = 2,
     transactionsProcessingParallelism: Int = 8,
     idFilterQueryParallelism: Int = 2,

@@ -10,10 +10,11 @@ import cats.syntax.functor.*
 import cats.syntax.functorFilter.*
 import com.digitalasset.canton.config.CantonRequireTypes.InstanceName
 import com.digitalasset.canton.config.RequireTypes.{Port, PositiveInt}
+import com.digitalasset.canton.crypto.SigningKeySpec
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.networking.grpc.ClientChannelParams
 import com.digitalasset.canton.participant.config.{
-  AlphaAcsReplicationConfig,
+  AcsReplicationConfig,
   ExtensionServiceConfig,
   ParticipantNodeConfig,
 }
@@ -86,12 +87,14 @@ object ConfigValidations extends NamedLogging {
       adminTokenSafetyCheckParticipants,
       adminTokenConfigsMatchOnParticipants,
       topologyAwarePackageSelectionCheckParticipants,
+      warnIfDefaultTrackingTimeoutExceedsMax,
       eitherUserListsOrPrivilegedTokensOnParticipants,
       engineExtensionApiVersionPathSegmentsParticipants,
       engineExtensionTargetPortsParticipants,
       engineExtensionRetryDelaysParticipants,
       validateSelectedSchemes,
       sessionSigningKeysOnlyWithKmsAndSchemesAreSupported,
+      mlDsaDefaultSigningKeyNotWithEncryptedPrivateStore,
       sessionSigningKeysParamsValidation,
       distinctScopesAndAudiencesOnAuthServices,
       scopeOnlyJwtRequiresDeprecatedFeatureFlag,
@@ -109,7 +112,7 @@ object ConfigValidations extends NamedLogging {
       serverConfigOnlyOneGrpcControlFlowMode,
       jwksCacheMinRefreshInterval,
       clientChannelParamsOnlyOneGrpcControlFlowMode,
-      sequencerChannelsRequireNonStandardConfig,
+      enforceSequencerChannelConstraints,
       enforceAcsReplicationSupportConstraints,
       onlinePartyReplicationRequiresNonStandardConfig,
     ) ++ (if (ensurePortsSet) List(portsArtSet) else Nil)
@@ -411,6 +414,27 @@ object ConfigValidations extends NamedLogging {
     toValidated(errors)
   }
 
+  private def warnIfDefaultTrackingTimeoutExceedsMax(
+      config: CantonConfig
+  ): Validated[NonEmpty[Seq[String]], Unit] = {
+    defaultTrackingTimeoutExceedsMaxWarnings(config).foreach(logger.warn(_))
+    Validated.Valid(())
+  }
+
+  // Only a warning on 3.8 patch release to avoid breaking existing configs
+  private[config] def defaultTrackingTimeoutExceedsMaxWarnings(
+      config: CantonConfig
+  ): Seq[String] =
+    config.participants.toSeq.mapFilter { case (name, participantConfig) =>
+      val commandService = participantConfig.ledgerApi.commandService
+      Option.when(
+        commandService.defaultTrackingTimeout.duration > commandService.maxTrackingTimeout.duration
+      )(
+        s"For participant ${name.unwrap}, ledger-api.command-service.default-tracking-timeout (${commandService.defaultTrackingTimeout}) exceeds max-tracking-timeout (${commandService.maxTrackingTimeout}). " +
+          "This will be rejected in a future release. Set max-tracking-timeout to at least default-tracking-timeout."
+      )
+    }
+
   private def engineExperimentalExecutionConductorParticipants(
       config: CantonConfig
   ): Validated[NonEmpty[Seq[String]], Unit] = {
@@ -595,6 +619,24 @@ object ConfigValidations extends NamedLogging {
           encryptionAlgoCheck ++ encryptionKeyCheck ++ encryptionKeySpecRelationCheck ++ encryptionAlgoSpecRelationCheck
 
       prefixErrors(allChecksForNode)
+    }
+    toValidated(errors)
+  }
+
+  private def mlDsaDefaultSigningKeyNotWithEncryptedPrivateStore(
+      config: CantonConfig
+  ): Validated[NonEmpty[Seq[String]], Unit] = {
+    val errors: Seq[String] = config.allLocalNodes.toSeq.flatMap { case (nodeName, nodeConfig) =>
+      val cryptoConfig = nodeConfig.crypto
+      Option.when(
+        cryptoConfig.privateKeyStore.encryption.exists(!_.reverted) &&
+          cryptoConfig.signing.keys.default.contains(SigningKeySpec.MlDsa65)
+      )(
+        s"${nodeConfig.nodeTypeName} $nodeName: The default signing key specification " +
+          s"${SigningKeySpec.MlDsa65} is not supported with an encrypted private key store: its private " +
+          "keys exceed the 4096 bytes that the KMS can encrypt. To use ML-DSA-65 with a KMS, store the keys " +
+          "in the KMS (`crypto.provider = kms`) instead."
+      )
     }
     toValidated(errors)
   }
@@ -1168,31 +1210,18 @@ object ConfigValidations extends NamedLogging {
       errors.result()
     }
 
-  def sequencerChannelsRequireNonStandardConfig(
+  def enforceSequencerChannelConstraints(
       config: CantonConfig
-  ): Validated[NonEmpty[Seq[String]], Unit] = if (config.parameters.nonStandardConfig)
-    Validated.Valid(())
-  else
-    toValidated {
-      val errors = Seq.newBuilder[String]
-
-      config.sequencers.foreach { case (name, config) =>
-        if (config.parameters.alphaSequencerChannelSupport.nonEmpty) {
-          errors.addOne(
-            s"Sequencer node $name can only enable sequencer channels in non-standard config"
-          )
-        }
+  ): Validated[NonEmpty[Seq[String]], Unit] = toValidated {
+    config.sequencers.toSeq.flatMap { case (name, config) =>
+      config.parameters.sequencerChannelSupport.toList.collect {
+        case channels
+            if channels.maxActiveSequencerChannelsPerMember.value >=
+              channels.maxActiveSequencerChannels.value =>
+          s"Sequencer node $name sequencer channels: max-active-sequencer-channels-per-member must be below max-active-sequencer-channels, so that one member always leaves room for a channel between two others"
       }
-
-      config.participants.foreach { case (name, config) =>
-        if (config.parameters.alphaAcsReplicationSupport.nonEmpty) {
-          errors.addOne(
-            s"Participant node $name can only enable ACS replication in non-standard config"
-          )
-        }
-      }
-      errors.result()
     }
+  }
 
   def enforceAcsReplicationSupportConstraints(
       config: CantonConfig
@@ -1201,16 +1230,16 @@ object ConfigValidations extends NamedLogging {
 
     config.participants.foreach { case (name, config) =>
       if (
-        config.parameters.alphaOnlinePartyReplicationSupport.nonEmpty && config.parameters.alphaAcsReplicationSupport.isEmpty
+        config.parameters.alphaOnlinePartyReplicationSupport.nonEmpty && config.parameters.acsReplicationSupport.isEmpty
       ) {
         errors.addOne(
           s"Participant node $name can only enable online party replication along with ACS replication"
         )
       }
 
-      config.parameters.alphaAcsReplicationSupport match {
+      config.parameters.acsReplicationSupport match {
         case None =>
-        case Some(AlphaAcsReplicationConfig(source, _, _)) =>
+        case Some(AcsReplicationConfig(source, _, _)) =>
           if (source.acsBatchSize > source.acsReaderMaxQueueSize) {
             errors.addOne(
               s"Participant node $name ACS replication source ACS reader max queue size must be at least the ACS batch size"

@@ -34,8 +34,7 @@ import org.apache.pekko.stream.scaladsl.{Sink, Source}
 
 import scala.concurrent.ExecutionContext
 
-/** Verifies correct topology for ACS replication. Specifically that the party is hosted on target
-  * and source participant.
+/** Verifies that the source can host the party and the target is no longer nominated.
   */
 class AcsReplicationTopologyWorkflow(
     override val timeouts: ProcessingTimeout,
@@ -79,64 +78,63 @@ class AcsReplicationTopologyWorkflow(
     val topologyContext =
       PartyReplicationTopologyWorkflow.SynchronizerTopologyContext(connectedSynchronizer)
     for {
-      partyToParticipantTopologyTransactionO <- EitherT(
-        partyToParticipantTopologyAsOfO(
+      transaction <- partyToParticipantTopologyAsOf(
+        params.partyId,
+        params.timestamp,
+        topologyContext.topologyStore,
+      )
+      _ <- EitherT.fromEither[FutureUnlessShutdown](
+        verifyPtpTopologyTransaction(
           params.partyId,
-          params.timestamp,
-          topologyContext.topologyStore,
-        ).map(txO =>
-          Either.cond(
-            txO.exists(
-              _.mapping.participants.exists(_.participantId == params.sourceParticipantId)
-            ),
-            txO,
-            s"Party ${params.partyId} is not hosted by source participant ${params.sourceParticipantId}",
-          )
+          params.sourceParticipantId,
+          params.targetParticipantId,
+          transaction,
         )
       )
-      _ <- partyToParticipantTopologyTransactionO.fold(
-        EitherT.rightT[FutureUnlessShutdown, String](())
-      )(tx => EitherT.fromEither[FutureUnlessShutdown](verifyPtpTopologyTransaction(params, tx)))
-    } yield partyToParticipantTopologyTransactionO.map { partyToParticipantTopologyPartyAdded =>
+    } yield Some(
       TopologyTransactionInfo(
-        partyToParticipantTopologyPartyAdded.validFrom,
-        partyToParticipantTopologyPartyAdded.transaction.mapping.participants
+        transaction.validFrom,
+        transaction.mapping.participants
           .find(_.participantId == params.targetParticipantId)
           .map(_.state),
       )
-    }
+    )
   }
 
-  /** Verifies that the party-to-participant topology mapping contains both target and source
-    * participant.
+  /** Verifies source hosting and that the target is no longer nominated. Used both when admitting a
+    * request and when advancing or replaying an agreement.
     */
-  private def verifyPtpTopologyTransaction(
-      params: AcsReplicationStatus.AcsReplicationParameters,
+  private[party] def verifyPtpTopologyTransaction(
+      partyId: PartyId,
+      sourceParticipantId: ParticipantId,
+      targetParticipantId: ParticipantId,
       partyToParticipantTopologyTransaction: StoredTopologyTransaction[
         TopologyChangeOp.Replace,
         PartyToParticipant,
       ],
   ): Either[String, Unit] = {
-    val tpHostingO = partyToParticipantTopologyTransaction.mapping.participants.collectFirst {
-      case tp @ HostingParticipant(params.targetParticipantId, _, _) => tp
-    }
+    val participants = partyToParticipantTopologyTransaction.mapping.participants
     for {
-      // Check that the SP and TP are authorized to host the party.
+      _ <- Either.cond(
+        sourceParticipantId != targetParticipantId,
+        (),
+        s"Source and target participants $targetParticipantId cannot match",
+      )
+      _ <- Either.cond(
+        participants.exists(hp => hp.participantId == sourceParticipantId && hp.state.canHost),
+        (),
+        s"Party $partyId is not hosted by source participant $sourceParticipantId as of ${partyToParticipantTopologyTransaction.validFrom.value}",
+      )
       tpHosting <-
-        tpHostingO.toRight(
-          s"Target participant ${params.targetParticipantId} not authorized to host party ${params.partyId} during processing of ACS replication request ${params.requestId}."
-        )
+        participants
+          .find(_.participantId == targetParticipantId)
+          .toRight(
+            s"Target participant $targetParticipantId not authorized to host party $partyId."
+          )
       _ <- Either.cond(
         tpHosting.state != HostingState.Nominated,
         (),
-        s"Party ${params.partyId} is still nominated on target participant ${params.targetParticipantId} as of ${partyToParticipantTopologyTransaction.validFrom.value} as part of ACS replication request ${params.requestId}",
-      )
-      _ <- Either.cond(
-        partyToParticipantTopologyTransaction.mapping.participants.exists(
-          _.participantId == params.sourceParticipantId
-        ),
-        (),
-        s"Source participant ${params.sourceParticipantId} authorization to host party ${params.partyId} has been removed, but is necessary for ACS replication request ${params.requestId}.",
+        s"Party $partyId is still nominated on target participant $targetParticipantId as of ${partyToParticipantTopologyTransaction.validFrom.value}",
       )
     } yield ()
   }

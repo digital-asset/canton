@@ -4,6 +4,7 @@
 package com.digitalasset.canton.participant.protocol.reassignment
 
 import cats.data.EitherT
+import cats.syntax.functor.*
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.base.error.RpcError
 import com.digitalasset.canton.ReassignmentCounter
@@ -213,7 +214,7 @@ class AssignmentProcessor private (
         reassignmentId,
         submissionInfo,
         batch,
-        sourceSynchronizer,
+        sourceSynchronizer.map(_.opaque),
         mediator,
         reassigningParticipants,
         unassignmentTs,

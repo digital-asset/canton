@@ -14,6 +14,7 @@ import com.digitalasset.canton.platform.store.backend.EventStorageBackend.Sequen
 import com.digitalasset.canton.platform.store.backend.{EventStorageBackend, LedgerEnd}
 import com.digitalasset.canton.platform.store.cache.MutableLedgerEndCache
 import com.digitalasset.canton.platform.store.dao.DbDispatcher
+import com.digitalasset.canton.platform.store.dao.PaginatingAsyncStream.IdPage
 import com.digitalasset.canton.platform.store.dao.events.AcsCommitmentsStreamReader.AcsCommitmentsStreamQueryParams
 import com.digitalasset.canton.platform.store.utils.{
   ConcurrencyLimiter,
@@ -45,6 +46,8 @@ class AcsCommitmentsStreamReaderSpec
   private implicit val loggingContext: LoggingContextWithTrace =
     LoggingContextWithTrace(loggerFactory)(TraceContext.empty)
 
+  private def limiter = new QueueBasedConcurrencyLimiter(1, executorService)
+
   it should "fail with a beyond-ledger-end error when the requested range exceeds the ledger end" in {
     // ledger end is at offset 5, but the requested range ends at offset 10
     val ledgerEndCache = MutableLedgerEndCache()
@@ -54,9 +57,15 @@ class AcsCommitmentsStreamReaderSpec
     when(pruningOffsetService.pruningOffset(any[TraceContext]))
       .thenReturn(Future.successful(None))
 
-    // the storage backend should not be hit, as the range check fails before the query runs
+    // the id query finds a commitment, its payload query should not run, as the range check fails
+    // before the query runs
     val eventStorageBackend = mock[EventStorageBackend]
     val dbDispatcher = mock[DbDispatcher]
+    when(
+      dbDispatcher.executeSql(any[DatabaseMetrics])(any[Connection => IdPage])(
+        any[LoggingContextWithTrace]
+      )
+    ).thenReturn(Future.successful(IdPage(ids = Vector(6L), lastPage = true)))
 
     val reader = newReader(ledgerEndCache, pruningOffsetService, dbDispatcher, eventStorageBackend)
 
@@ -79,6 +88,11 @@ class AcsCommitmentsStreamReaderSpec
               ),
               synchronizerId = synchronizerId,
               descendingOrder = false,
+              payloadQueriesLimiter = limiter,
+              idPageSizing = IdPageSizing(minPageSize = 1, maxPageSize = 1),
+              maxParallelIdQueries = 1,
+              maxPagesPerIdPagesBuffer = 1,
+              maxPayloadsPerPayloadsPage = 1,
               maxParallelPayloadQueries = 1,
             )
           )
@@ -99,14 +113,18 @@ class AcsCommitmentsStreamReaderSpec
     when(pruningOffsetService.pruningOffset(any[TraceContext]))
       .thenReturn(Future.successful(Some(offset(6L))))
 
-    // the query itself succeeds (returns no commitments), the pruning check runs afterwards
+    // the id query finds a commitment, its payload query itself succeeds (returns no commitments),
+    // the pruning check runs afterwards
     val eventStorageBackend = mock[EventStorageBackend]
     val dbDispatcher = mock[DbDispatcher]
     when(
-      dbDispatcher.executeSql(any[DatabaseMetrics])(any[Connection => Vector[RawAcsCommitment]])(
+      dbDispatcher.executeSql(any[DatabaseMetrics])(any[Connection => Any])(
         any[LoggingContextWithTrace]
       )
-    ).thenReturn(Future.successful(Vector.empty[RawAcsCommitment]))
+    ).thenReturn(
+      Future.successful(IdPage(ids = Vector(7L), lastPage = true)),
+      Future.successful(Vector.empty[RawAcsCommitment]),
+    )
 
     val reader = newReader(ledgerEndCache, pruningOffsetService, dbDispatcher, eventStorageBackend)
 
@@ -129,6 +147,11 @@ class AcsCommitmentsStreamReaderSpec
               ),
               synchronizerId = synchronizerId,
               descendingOrder = false,
+              payloadQueriesLimiter = limiter,
+              idPageSizing = IdPageSizing(minPageSize = 1, maxPageSize = 1),
+              maxParallelIdQueries = 1,
+              maxPagesPerIdPagesBuffer = 1,
+              maxPayloadsPerPayloadsPage = 1,
               maxParallelPayloadQueries = 1,
             )
           )
@@ -149,6 +172,7 @@ class AcsCommitmentsStreamReaderSpec
     val noOpLimiter: ConcurrencyLimiter =
       new QueueBasedConcurrencyLimiter(parallelism = 1, executionContext = parallelExecutionContext)
     new AcsCommitmentsStreamReader(
+      globalIdQueriesLimiter = noOpLimiter,
       globalPayloadQueriesLimiter = noOpLimiter,
       dbDispatcher = dbDispatcher,
       queryValidRange = QueryValidRangeImpl(

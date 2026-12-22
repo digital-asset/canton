@@ -30,6 +30,7 @@ import com.digitalasset.canton.platform.store.dao.events.{
   DecomposedTemplatePartyFilter,
 }
 import com.digitalasset.canton.platform.store.interning.StringInterning
+import com.digitalasset.canton.topology.SynchronizerId
 
 import java.sql.Connection
 
@@ -208,6 +209,27 @@ object UpdateStreamingQueries {
       )
     ).getOrElse(new EmptyIdPageQuery)
 
+  /** Fetches the event ids of the ACS commitments of a synchronizer.
+    *
+    * @param synchronizerId
+    *   the synchronizer of the ACS commitments. If it was never interned, no ids are fetched.
+    * @param stringInterning
+    *   the string interning instance to use for internalizing the synchronizer id
+    */
+  def fetchAcsCommitmentIds(
+      synchronizerId: SynchronizerId,
+      stringInterning: StringInterning,
+  ): IdPageQuery =
+    stringInterning.synchronizerId
+      .tryInternalize(synchronizerId)
+      .map(internedSynchronizerId =>
+        new IdPageQueryImpl(
+          tableName = "lapi_events_acs_commitments",
+          filterTableClauses = FilterTableClauses.synchronizerId(internedSynchronizerId),
+        )
+      )
+      .getOrElse(new EmptyIdPageQuery)
+
   /** @param decomposedFilter
     *   the filter to create the filter table clauses for
     * @param stringInterning
@@ -322,6 +344,19 @@ object UpdateStreamingQueries {
         // use ordering by internal_contract_id even though we are restricting the query to a single
         // internal_contract_id to ensure that the correct db index is used
         orderingClauses = Seq(cSQL"filters.internal_contract_id"),
+      )
+
+    /** Clauses for filtering by synchronizer id.
+      *
+      * @param internedSynchronizerId
+      *   the interned synchronizer id for which all the event ids should be fetched
+      */
+    def synchronizerId(internedSynchronizerId: Int): FilterTableClauses =
+      fromSeqs(
+        filterClauses = Seq(cSQL"filters.synchronizer_id = $internedSynchronizerId"),
+        // use ordering by synchronizer_id even though we are restricting the query to a single
+        // synchronizer_id to ensure that the correct db index is used
+        orderingClauses = Seq(cSQL"filters.synchronizer_id"),
       )
   }
 

@@ -34,6 +34,13 @@ object SequencerNode {
         s"Mempool received client request but the queue is full ($maxQueueSize), rejecting"
     }
 
+    final case class QueueBytesFull(queuedBytes: Long, requestBytes: Int, maxQueueBytes: Int)
+        extends Reason {
+      override def rejectionMessage =
+        s"Mempool received client request of size $requestBytes but the queue is full " +
+          s"($queuedBytes bytes queued, maximum $maxQueueBytes bytes), rejecting"
+    }
+
     final case class InvalidTag(tag: String) extends Reason {
       override def rejectionMessage =
         s"Mempool received a client request with an invalid tag '$tag', " +

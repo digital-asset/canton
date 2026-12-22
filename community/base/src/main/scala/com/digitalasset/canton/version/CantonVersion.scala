@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.version
 
+import cats.Eq
 import cats.syntax.either.*
 import com.digitalasset.canton.ProtoDeserializationError.ValueDeserializationError
 import com.digitalasset.canton.buildinfo.BuildInfo
@@ -120,6 +121,8 @@ object ReleaseVersion {
 
   implicit val releaseVersionEncoder: Encoder[ReleaseVersion] =
     Encoder.encodeString.contramap[ReleaseVersion](_.fullVersion)
+  implicit val eqReleaseVersion: Eq[ReleaseVersion] =
+    Eq.by(v => (v.major, v.minor, v.patch, v.optSuffix))
 
   def fromProtoPrimitive(proto: String, fieldName: String): ParsingResult[ReleaseVersion] =
     create(proto).leftMap(ValueDeserializationError(_, fieldName))

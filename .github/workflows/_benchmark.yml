@@ -1,13 +1,9 @@
-name: Sequential Test
-
+name: Benchmark
 on:
   workflow_call:
     inputs:
       runner:
         description: GitHub Actions runner label
-        required: true
-        type: string
-      protocol_version:
         required: true
         type: string
     secrets:
@@ -18,7 +14,7 @@ on:
       GCLOUD_SHEETS_SA_KEY:
         required: false
       GCLOUD_SERVICE_KEY:
-        required: true
+        required: false
       AWS_ACCESS_KEY_ID:
         required: true
       AWS_SECRET_ACCESS_KEY:
@@ -59,22 +55,18 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/utils/resolve_previous_artifact_run
         with:
-          artifact-name: sequential_test-timings-latest
+          artifact-name: benchmark-timings-latest
 
-  sequential_test:
-    name: Sequential Test (Shard ${{ matrix.shard }})
+  benchmark:
+    name: Benchmark
     needs: resolve_timings
     runs-on: ${{ inputs.runner }}
+    timeout-minutes: 40
     strategy:
       fail-fast: false
-      max-parallel: 16
+      max-parallel: 2
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
-    # Safety net, not the primary limit, mirroring the ordinary test job. A hung sbt run is caught
-    # first and gracefully by the 40m GNU-timeout cap in run_ordinary_tests, which this job shares.
-    # Sequential shards finish in about 15 minutes, so this job-level cap only matters for hangs
-    # outside sbt, and 60 stops a wedged shard from running for three hours.
-    timeout-minutes: 60
+        shard: [0, 1]
     env:
       DATADOG_API_KEY: ${{ secrets.DATADOG_API_KEY }}
       # Slack creds for the flaky consecutive-failure alert (alert_slack.py), set at job level so they reach the nix child process.
@@ -94,7 +86,16 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
-        with: {fetch-depth: 0}
+        with:
+          fetch-depth: 0
+
+      - name: Set Canton log level to WARN
+        shell: bash
+        run: |
+          echo "LOG_LEVEL_CANTON=WARN" >> "$GITHUB_ENV"
+
+      - name: Allow automatic protocol version selection
+        uses: ./.github/actions/test/set_automatic_protocol_version
 
       - name: Start Postgres container
         id: postgres
@@ -111,17 +112,22 @@ jobs:
           previous-timings-run-id: ${{ needs.resolve_timings.outputs.run-id }}
           previous-timings-resolved: "true"
 
-      - name: Run tests (Shard ${{ matrix.shard }})
-        uses: ./.github/actions/test/run_ordinary_tests
+      - name: Run benchmark
+        uses: ./.github/actions/test/run_tests
         with:
-          exclude_unstable_tests: true
-          num_parallel_tasks: "4"
+          command: dumpClassPath "$RUN_SPLITTED_TESTS_CMD -- -l UnstableTest -l com.digitalasset.canton.annotations.UnstableTest" checkErrors
+          execution_context_size: "8"
+          include_patterns: 'com\.digitalasset\.canton\.integration\.tests\.benchmarks'
+          num_parallel_tasks: '1'
+          num_test_buckets: "2"
           shard_index: ${{ matrix.shard }}
-          num_test_buckets: "16"
-          execution_context_size: "1"
           test_file: test-full-class-names.log
+          timeout: '25m'
           timings_file: ${{ github.job }}/.timings/timings.json
-          protocol_version: ${{ inputs.protocol_version }}
+
+      - name: Post benchmark metrics to Datadog
+        if: always()
+        uses: ./.github/actions/cache/post_benchmark_metrics
 
       - name: Stop Postgres container
         if: always()
@@ -131,11 +137,10 @@ jobs:
 
   aggregate_shard_outputs:
     name: Aggregate Shard Outputs
-    needs: sequential_test
+    needs: benchmark
     if: always()
     uses: ./.github/workflows/_aggregate_test_shard_outputs.yml
     with:
-      caller_job: sequential_test
-      shard_job_result: ${{ needs.sequential_test.result }}
-      runner: ${{ inputs.runner }}
-      protocol_version: ${{ inputs.protocol_version }}
+      caller_job: benchmark
+      protocol_version: ""
+      shard_job_result: ${{ needs.benchmark.result }}

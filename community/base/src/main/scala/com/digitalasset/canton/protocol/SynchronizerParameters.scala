@@ -8,8 +8,7 @@ import cats.syntax.either.*
 import cats.syntax.traverse.*
 import com.digitalasset.canton.ProtoDeserializationError.{InvariantViolation, OtherError}
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, PositiveInt}
-import com.digitalasset.canton.crypto.*
-import com.digitalasset.canton.crypto.v30 as cryptoV30
+import com.digitalasset.canton.crypto.{v30 as cryptoV30, *}
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.logging.pretty.{
@@ -20,7 +19,6 @@ import com.digitalasset.canton.logging.pretty.{
 import com.digitalasset.canton.protocol.DynamicSynchronizerParameters.InvalidDynamicSynchronizerParameters
 import com.digitalasset.canton.protocol.StaticSynchronizerParameters.InvalidStaticSynchronizerParameters
 import com.digitalasset.canton.protocol.SynchronizerParameters.MaxRequestSize
-import com.digitalasset.canton.protocol.{v30, v31}
 import com.digitalasset.canton.sequencing.TrafficControlParameters
 import com.digitalasset.canton.serialization.ProtoConverter
 import com.digitalasset.canton.serialization.ProtoConverter.{ParsingResult, parseRequired}
@@ -874,14 +872,7 @@ final case class DynamicSynchronizerParameters private (
   @inline def confirmationRequestsMaxRate: NonNegativeInt =
     participantSynchronizerLimits.confirmationRequestsMaxRate
 
-  // https://docs.google.com/document/d/1tpPbzv2s6bjbekVGBn6X5VZuw0oOTHek5c30CBo4UkI/edit#bookmark=id.jtqcu52qpf82
-  if (
-    preparationTimeRecordTimeTolerance * NonNegativeInt.tryCreate(2) > mediatorDeduplicationTimeout
-  )
-    throw new InvalidDynamicSynchronizerParameters(
-      s"The preparationTimeRecordTimeTolerance ($preparationTimeRecordTimeTolerance) must be at most half of the " +
-        s"mediatorDeduplicationTimeout ($mediatorDeduplicationTimeout)."
-    )
+  validateInstance().valueOr(err => throw new InvalidDynamicSynchronizerParameters(err))
 
   /** In some situations, the sequencer processes submission requests with a slightly outdated
     * topology snapshot. This is to allow recipients to verify sequencer signatures when the
@@ -1022,6 +1013,32 @@ object DynamicSynchronizerParameters
       _.toProtoV30,
     )
   )
+
+  // https://docs.google.com/document/d/1tpPbzv2s6bjbekVGBn6X5VZuw0oOTHek5c30CBo4UkI/edit#bookmark=id.jtqcu52qpf82
+  private val preparationTimeRecordTimeToleranceAtMostHalfMediatorDeduplicationTimeout
+      : Invariant[DynamicSynchronizerParameters, DynamicSynchronizerParameters.type] =
+    (
+        v: DynamicSynchronizerParameters,
+        _: RepresentativeProtocolVersion[DynamicSynchronizerParameters.type],
+    ) =>
+      Either.cond(
+        try {
+          v.preparationTimeRecordTimeTolerance * NonNegativeInt.tryCreate(
+            2
+          ) <= v.mediatorDeduplicationTimeout
+        } catch {
+          case _: ArithmeticException => false
+        },
+        (),
+        s"The preparationTimeRecordTimeTolerance (${v.preparationTimeRecordTimeTolerance}) must be at most half of the " +
+          s"mediatorDeduplicationTimeout (${v.mediatorDeduplicationTimeout}).",
+      )
+
+  override val invariants
+      : Seq[Invariant[DynamicSynchronizerParameters, DynamicSynchronizerParameters.this.type]] =
+    Seq(
+      preparationTimeRecordTimeToleranceAtMostHalfMediatorDeduplicationTimeout
+    )
 
   override def name: String = "dynamic synchronizer parameters"
 

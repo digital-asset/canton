@@ -35,6 +35,12 @@ final case class PostgresQueryStrategy(disableMergeAndHashJoins: Boolean) extend
     cSQL"= ANY($longArray::bigint[])"
   }
 
+  override def anyOfInts(ints: Iterable[Int]): CompositeSql = {
+    val intArray: Array[java.lang.Integer] =
+      ints.view.map(Int.box).toArray
+    cSQL"= ANY($intArray::integer[])"
+  }
+
   override def anyOfSmallInts(ints: Iterable[Int]): CompositeSql = {
     val intArray: Array[java.lang.Integer] =
       ints.view.map(Int.box).toArray

@@ -793,6 +793,7 @@ class SequencerNodeBootstrap(
             parameters.batchingConfig,
             synchronizerLoggerFactory,
             topologyProcessor,
+            authConfig = config.publicApi.auth,
           )
 
           // Session signing keys are used only if they are configured in Canton's configuration file.
@@ -853,9 +854,10 @@ class SequencerNodeBootstrap(
             loggerFactory,
           )
 
-          sequencerChannelServiceO = parameters.alphaSequencerChannelSupport.flatMap(
-            channelsConfig =>
-              Option.when(psid.protocolVersion >= ProtocolVersion.sequencerChannel)(
+          sequencerChannelServiceO = for {
+            channelsConfig <- parameters.sequencerChannelSupport
+            sequencerChannelService <-
+              Option.when(psid.protocolVersion >= ProtocolVersion.v38)(
                 GrpcSequencerChannelService(
                   authenticationConfig.check,
                   memberAuthenticationStore,
@@ -863,10 +865,11 @@ class SequencerNodeBootstrap(
                   staticSynchronizerParameters.protocolVersion,
                   parameters.processingTimeouts,
                   channelsConfig,
+                  arguments.metrics.sequencerChannels,
                   loggerFactory,
                 )
               )
-          )
+          } yield sequencerChannelService
 
           sequencerServiceCell = new SingleUseCell[GrpcSequencerService]
 
@@ -895,6 +898,7 @@ class SequencerNodeBootstrap(
                 staticSynchronizerParameters.protocolVersion,
                 disableReleaseVersionHandshakeCheck =
                   parameters.disableReleaseVersionHandshakeCheck,
+                minimumClientBinaryVersion = parameters.minimumClientBinaryVersion,
                 sequencerLimits = config.sequencerLimits,
                 loggerFactory,
               )
@@ -1030,7 +1034,7 @@ class SequencerNodeBootstrap(
             parameters.batchingConfig.topologyCacheAggregator,
             topologyConfig = config.topology,
             store = synchronizerTopologyStore,
-            outboxQueue = new SynchronizerOutboxQueue(timeouts, synchronizerLoggerFactory),
+            outboxQueue = new SynchronizerOutboxQueueImpl(timeouts, synchronizerLoggerFactory),
             dispatchQueueBackpressureLimit =
               parameters.topologyConfig.dispatchQueueBackpressureLimit,
             disableOptionalTopologyChecks = config.topology.disableOptionalTopologyChecks,

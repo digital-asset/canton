@@ -1,0 +1,107 @@
+// Copyright (c) 2026 Digital Asset (Switzerland) GmbH and/or its affiliates. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+//
+// Export the root namespace key of a node, to keep it offline, as an encrypted PKCS#8 file.
+//
+// The local parties of a node are in the namespace of its root key, which is the authority over their hosting:
+// once the key is offline, it signs the topology transactions that change their hosting.
+// The console command keys.secret.download_signing_private_key_pkcs8_encrypted fetches the key from the node
+// and returns it encrypted with the passphrase as standard PKCS#8 (PBKDF2 + AES-256-CBC), so that offline
+// tools can use it with plain `openssl`. The key is never on disk, on the wire or in this script in clear text.
+//
+// Runs on:   the console of the node that holds the root key (the old node)
+// Changes:   writes ROOT_KEY_FILE. The key stays in the node.
+// Refuses:   to run without a passphrase, to overwrite an existing file, to export a KMS key, and to
+//            write a file that doesn't give back the node's public key.
+// Needs:     canton.parameters.enable-key-download = true on the node, and openssl in the PATH.
+//
+// Parameters (environment variables):
+//   ROOT_KEY_PASSWORD   the passphrase of the file. Read it with `read -rs`, and store it apart from the file.
+//   NODE_NAME           console name of the node
+//   ROOT_KEY_FILE       where to write the encrypted key; must not exist
+//
+// Usage (remote console config of the node):
+//
+//   read -rs ROOT_KEY_PASSWORD && export ROOT_KEY_PASSWORD
+//   export NODE_NAME=participant1
+//   export ROOT_KEY_FILE=/secure/root-key.pem.enc
+//   ./bin/canton run export-root-key.canton -c remote-<node>.conf --log-level-stdout=INFO
+
+import better.files.File
+import cats.syntax.either._
+import com.digitalasset.canton.crypto.SigningPublicKey
+import com.google.protobuf.ByteString
+
+def env(name: String): String =
+  sys.env
+    .get(name)
+    .filter(_.nonEmpty)
+    .getOrElse(sys.error(s"Environment variable $name is not set"))
+
+val nodeName = env("NODE_NAME")
+val password = env("ROOT_KEY_PASSWORD")
+val keyFile = File(env("ROOT_KEY_FILE"))
+
+if (keyFile.exists) sys.error(s"$keyFile already exists. Move it away or choose another file.")
+
+val node = nodes.all
+  .find(_.name == nodeName)
+  .getOrElse(sys.error(s"No node named $nodeName. Known: ${nodes.all.map(_.name).mkString(", ")}"))
+
+val rootKeyFp = node.namespace.fingerprint
+val rootKey = node.keys.secret.list(filterFingerprint = rootKeyFp.unwrap) match {
+  case Seq(k) => k
+  case Seq() =>
+    sys.error(s"Root key $rootKeyFp is not in the vault of $nodeName (already offline?)")
+  case other => sys.error(s"Unexpected keys for $rootKeyFp: $other")
+}
+if (rootKey.kmsKeyId.isDefined)
+  sys.error(s"Root key $rootKeyFp is a KMS key (${rootKey.kmsKeyId.get}). It can't be exported.")
+
+logger.info(s"==> [$nodeName] Exporting root key $rootKeyFp of namespace ${node.namespace}")
+
+val encryptedPem = node.keys.secret
+  .download_signing_private_key_pkcs8_encrypted(rootKeyFp, password)
+  .getBytes("US-ASCII")
+
+// Runs openssl on the encrypted file, with the password in the environment, so that it doesn't show in the process list
+def openssl(args: Seq[String], input: Array[Byte]): Array[Byte] = {
+  val errors = java.nio.file.Files.createTempFile("openssl-errors", ".txt")
+  try {
+    val builder = new ProcessBuilder((Seq("openssl") ++ args): _*)
+    builder.environment().put("KEY_PASSWORD", password)
+    builder.redirectError(errors.toFile)
+    val process = builder.start()
+    process.getOutputStream.write(input)
+    process.getOutputStream.close()
+    val output = process.getInputStream.readAllBytes()
+    val code = process.waitFor()
+    if (code != 0)
+      sys.error(
+        s"openssl ${args.take(2).mkString(" ")} failed: ${new String(java.nio.file.Files.readAllBytes(errors), "UTF-8")}"
+      )
+    output
+  } finally java.nio.file.Files.deleteIfExists(errors)
+}
+
+// Check that the file gives back the node's key before keeping it: openssl reads it with the passphrase
+val derivedPublicKey = openssl(
+  Seq("pkey", "-inform", "PEM", "-passin", "env:KEY_PASSWORD", "-pubout", "-outform", "DER"),
+  encryptedPem,
+)
+val nodePublicKey = rootKey.publicKey match {
+  case k: SigningPublicKey =>
+    k.toProtoV30.valueOr(err => sys.error(s"Can't serialize the public key: $err")).publicKey
+  case other => sys.error(s"Not a signing key: $other")
+}
+if (ByteString.copyFrom(derivedPublicKey) != nodePublicKey)
+  sys.error("The exported key doesn't match the root key of the node. Nothing was written.")
+
+// Only now that the key is read and checked, so that a failure leaves nothing behind
+keyFile.parent.createDirectories()
+val tmp = keyFile.sibling(s"${keyFile.name}.tmp")
+tmp.writeByteArray(encryptedPem)
+java.nio.file.Files.move(tmp.path, keyFile.path, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+logger.info(
+  s"==> [$nodeName] Root key $rootKeyFp written to $keyFile (encrypted PKCS#8). It is still in the node."
+)

@@ -1,0 +1,91 @@
+name: Run Topology Chaos Tests
+description: Run topology chaos test suites with CircleCI-compatible all-ops filtering.
+
+inputs:
+  run_all_ops_test:
+    description: Run only the all-ops topology chaos suite.
+    required: false
+    default: "false"
+  execution_context_size:
+    description: Scala concurrent context size
+    required: false
+    default: "8"
+  num_test_buckets:
+    description: Number of test shards
+    required: false
+    default: "1"
+  shard_index:
+    description: Index of test shard
+    required: false
+    default: "0"
+  selection_shard_index:
+    description: Logical test bucket index, defaults to shard_index
+    required: false
+    default: ""
+  summary_total_shards:
+    description: Number of physical jobs to report in shard summaries
+    required: false
+    default: ""
+  job_name:
+    description: Name of the calling topology chaos job
+    required: false
+    default: ""
+  setup_gcp_kms:
+    description: Whether to run setup_gcp_kms in the underlying test action
+    required: false
+    default: "true"
+  test_file:
+    description: Input test file for sharding
+    required: false
+    default: "test-full-class-names.log"
+  timings_file:
+    description: Historical timings JSON file
+    required: false
+    default: ""
+  timeout:
+    description: SBT timeout for topology chaos tests
+    required: false
+    default: "45m"
+
+runs:
+  using: composite
+  steps:
+    - name: Set the topology chaos test include filter
+      id: filter
+      shell: bash
+      env:
+        RUN_ALL_OPS_TEST: ${{ inputs.run_all_ops_test }}
+      run: |
+        if [[ "$RUN_ALL_OPS_TEST" == "true" ]]; then
+          pattern='^com\.digitalasset\.canton\.integration\.tests\.manual\.topology\.ChangingTopologyPerformanceIntegrationAllOpsTest(?:\.|$)'
+        else
+          pattern='^com\.digitalasset\.canton\.integration\.tests\.manual\.topology(?!\.ChangingTopologyPerformanceIntegrationAllOpsTest(?:\.|$))(?:\.|$)'
+        fi
+
+        {
+          echo "include_patterns<<EOF"
+          echo "$pattern"
+          echo "EOF"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Print the test include filter
+      shell: bash
+      run: |
+        echo "manual_topology_chaos_test workflow will run the tests with include filter \"${{ steps.filter.outputs.include_patterns }}\""
+
+    - name: Run topology chaos tests
+      uses: ./.github/actions/test/run_tests
+      with:
+        command: dumpClassPath "$RUN_SPLITTED_TESTS_CMD" checkErrors
+        execution_context_size: ${{ inputs.execution_context_size }}
+        include_patterns: ${{ steps.filter.outputs.include_patterns }}
+        num_parallel_tasks: "1"
+        num_test_buckets: ${{ inputs.num_test_buckets }}
+        shard_index: ${{ inputs.shard_index }}
+        selection_shard_index: ${{ inputs.selection_shard_index }}
+        summary_total_shards: ${{ inputs.summary_total_shards }}
+        job_name: ${{ inputs.job_name }}
+        setup_gcp_kms: ${{ inputs.setup_gcp_kms }}
+        test_file: ${{ inputs.test_file }}
+        timeout: ${{ inputs.timeout }}
+        timings_file: ${{ inputs.timings_file }}

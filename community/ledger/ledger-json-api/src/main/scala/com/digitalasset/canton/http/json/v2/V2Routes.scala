@@ -4,7 +4,7 @@
 package com.digitalasset.canton.http.json.v2
 
 import com.daml.grpc.adapter.ExecutionSequencerFactory
-import com.digitalasset.canton.auth.AuthInterceptor
+import com.digitalasset.canton.auth.{AuthInterceptor, Authorizer}
 import com.digitalasset.canton.config.ApiLoggingConfig
 import com.digitalasset.canton.http.json.JsHealthService
 import com.digitalasset.canton.http.json.v2.damldefinitionsservice.DamlDefinitionsView
@@ -103,6 +103,7 @@ object V2Routes {
       esf: ExecutionSequencerFactory,
       materializer: Materializer,
       authInterceptor: AuthInterceptor,
+      authorizer: Authorizer,
   ): V2Routes = {
     implicit val ec: ExecutionContext = executionContext
     val requestLogger = new ApiRequestLogger(apiLoggingConfig, loggerFactory)

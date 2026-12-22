@@ -10,9 +10,6 @@ import grpc
 from interactive_topology_util import *
 import os
 import json
-from cryptography.hazmat.primitives.asymmetric.ec import EllipticCurvePrivateKey
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.hazmat.primitives import serialization
 from grpc import Channel
 
 from com.digitalasset.canton.crypto.v30 import crypto_pb2
@@ -49,18 +46,16 @@ def run_demo(
     synchronizer_id: str,
     *,
     protocol_version: str = DEFAULT_PROTOCOL_VERSION,
-) -> (EllipticCurvePrivateKey, str):
+    signing_spec: SigningSpec = DEFAULT_SIGNING_SPEC,
+) -> None:
     # [start generate keys]
-    private_key = ec.generate_private_key(curve=ec.SECP256R1())
-    public_key = private_key.public_key()
+    # The signing spec defines the type of key to generate and the algorithm to sign with, see SIGNING_SPECS
+    private_key = signing_spec.generate_key()
     # [end generate keys]
 
     # [start compute fingerprint]
-    public_key_bytes: bytes = public_key.public_bytes(
-        encoding=serialization.Encoding.DER,
-        format=serialization.PublicFormat.SubjectPublicKeyInfo,
-    )
-    public_key_fingerprint = compute_fingerprint(public_key_bytes)
+    public_key_bytes: bytes = public_key_to_der(private_key)
+    public_key_fingerprint = compute_public_key_fingerprint(public_key_bytes, signing_spec)
     # [end compute fingerprint]
 
     # [start build mapping]
@@ -68,7 +63,7 @@ def run_demo(
         public_key_fingerprint,
         public_key_bytes,
         crypto_pb2.CryptoKeyFormat.CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO,
-        crypto_pb2.SigningKeyScheme.SIGNING_KEY_SCHEME_EC_DSA_P256,
+        signing_spec.key_spec,
         protocol_version=protocol_version,
     )
     # [end build mapping]
@@ -81,14 +76,14 @@ def run_demo(
     )
     # [end compute transaction hash]
     # [start sign hash]
-    signature = sign_hash(private_key, transaction_hash)
+    signature = sign_hash(private_key, transaction_hash, signing_spec)
     # [end sign hash]
     # [start submit request]
     canton_signature = build_canton_signature(
         signature,
         public_key_fingerprint,
-        crypto_pb2.SignatureFormat.SIGNATURE_FORMAT_DER,
-        crypto_pb2.SigningAlgorithmSpec.SIGNING_ALGORITHM_SPEC_EC_DSA_SHA_256,
+        signing_spec.signature_format,
+        signing_spec.algorithm_spec,
     )
     signed_transaction = build_signed_transaction(
         serialized_versioned_topology_transaction,
@@ -134,6 +129,12 @@ if __name__ == "__main__":
         help=PROTOCOL_VERSION_HELP,
         default=DEFAULT_PROTOCOL_VERSION,
     )
+    parser.add_argument(
+        "--key-spec",
+        choices=SIGNING_SPECS.keys(),
+        help="Key spec of the key to generate and sign the topology transaction with",
+        default=DEFAULT_SIGNING_SPEC.name,
+    )
 
     subparsers = parser.add_subparsers(required=True, dest="subcommand")
     parser_run_demo = subparsers.add_parser(
@@ -144,6 +145,11 @@ if __name__ == "__main__":
     check_protocol_version_argument(parser, args.protocol_version)
 
     if args.subcommand == "run-demo":
-        run_demo(admin_channel, args.synchronizer_id, protocol_version=args.protocol_version)
+        run_demo(
+            admin_channel,
+            args.synchronizer_id,
+            protocol_version=args.protocol_version,
+            signing_spec=SIGNING_SPECS[args.key_spec],
+        )
     else:
         parser.print_help()

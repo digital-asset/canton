@@ -344,6 +344,7 @@ object LedgerApiServer {
 
     def startHttpApiIfEnabled(
         authInterceptor: AuthInterceptor,
+        authorizer: Authorizer,
         packagePreferenceBackend: PackagePreferenceBackend,
         apiLoggingConfig: ApiLoggingConfig,
     ): ResourceOwner[Unit] =
@@ -371,6 +372,7 @@ object LedgerApiServer {
             ),
             httpsConfiguration = serverConfig.tls,
             channel = channel,
+            authorizer = authorizer,
             packageSyncService = timedSyncService,
             loggerFactory = loggerFactory,
             authInterceptor = authInterceptor,
@@ -387,7 +389,7 @@ object LedgerApiServer {
 
     (for {
       _ <- createAdditionalAdminUserIfNeeded
-      (_, authInterceptor) <- ApiServiceOwner(
+      (_, authInterceptor, authorizer) <- ApiServiceOwner(
         indexService = ledgerApiIndexService.indexService,
         transactionSubmissionTracker = inMemoryState.transactionSubmissionTracker,
         reassignmentSubmissionTracker = inMemoryState.reassignmentSubmissionTracker,
@@ -450,6 +452,7 @@ object LedgerApiServer {
       )
       _ <- startHttpApiIfEnabled(
         authInterceptor,
+        authorizer,
         ledgerApiIndexService.packagePreferenceBackend,
         parameters.loggingConfig.api,
       )

@@ -5,7 +5,7 @@ package com.digitalasset.canton.integration.tests.manual
 
 import cats.data.NonEmptyList
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
-import com.digitalasset.canton.integration.tests.manual.S3Synchronization.ContinuityDumpRef
+import com.digitalasset.canton.integration.util.S3Synchronization.ContinuityDumpRef
 import com.digitalasset.canton.util.ReleaseUtils
 import com.digitalasset.canton.version.{ProtocolVersion, ReleaseVersion}
 
@@ -16,7 +16,7 @@ final class BasicDataContinuityTestPostgresShard1
     with DataContinuityTestFixturePostgres {
   registerPlugin(pgPlugin)
   override def dumpDirectories(): List[(ContinuityDumpRef, ProtocolVersion)] =
-    SplitReleaseVersion.currentRun(S3Dump.getDumpDirectories(_)).first
+    SplitReleaseVersion.currentRun(S3Dump.getDumpDirectories(_, applyVersionCap = false)).first
 }
 
 final class BasicDataContinuityTestPostgresShard2
@@ -25,7 +25,7 @@ final class BasicDataContinuityTestPostgresShard2
   registerPlugin(pgPlugin)
 
   override def dumpDirectories(): List[(ContinuityDumpRef, ProtocolVersion)] =
-    SplitReleaseVersion.currentRun(S3Dump.getDumpDirectories(_)).second
+    SplitReleaseVersion.currentRun(S3Dump.getDumpDirectories(_, applyVersionCap = false)).second
 }
 
 final class BasicDataContinuityTestPostgresShard3
@@ -34,7 +34,7 @@ final class BasicDataContinuityTestPostgresShard3
   registerPlugin(pgPlugin)
 
   override def dumpDirectories(): List[(ContinuityDumpRef, ProtocolVersion)] =
-    SplitReleaseVersion.currentRun(S3Dump.getDumpDirectories(_)).third
+    SplitReleaseVersion.currentRun(S3Dump.getDumpDirectories(_, applyVersionCap = false)).third
 }
 
 final class BasicDataContinuityTestPostgresShard4
@@ -43,7 +43,7 @@ final class BasicDataContinuityTestPostgresShard4
   registerPlugin(pgPlugin)
 
   override def dumpDirectories(): List[(ContinuityDumpRef, ProtocolVersion)] =
-    SplitReleaseVersion.currentRun(S3Dump.getDumpDirectories(_)).fourth
+    SplitReleaseVersion.currentRun(S3Dump.getDumpDirectories(_, applyVersionCap = false)).fourth
 }
 
 final class SynchronizerChangeDataContinuityTestPostgresShard1
@@ -51,7 +51,7 @@ final class SynchronizerChangeDataContinuityTestPostgresShard1
     with DataContinuityTestFixturePostgres {
   registerPlugin(pgPlugin)
   override def dumpDirectories(): List[(ContinuityDumpRef, ProtocolVersion)] =
-    SplitReleaseVersion.currentRun(S3Dump.getDumpDirectories(_)).first
+    SplitReleaseVersion.currentRun(S3Dump.getDumpDirectories(_, applyVersionCap = false)).first
 }
 
 final class SynchronizerChangeDataContinuityTestPostgresShard2
@@ -59,7 +59,7 @@ final class SynchronizerChangeDataContinuityTestPostgresShard2
     with DataContinuityTestFixturePostgres {
   registerPlugin(pgPlugin)
   override def dumpDirectories(): List[(ContinuityDumpRef, ProtocolVersion)] =
-    SplitReleaseVersion.currentRun(S3Dump.getDumpDirectories(_)).second
+    SplitReleaseVersion.currentRun(S3Dump.getDumpDirectories(_, applyVersionCap = false)).second
 }
 
 final class SynchronizerChangeDataContinuityTestPostgresShard3
@@ -68,7 +68,7 @@ final class SynchronizerChangeDataContinuityTestPostgresShard3
   registerPlugin(pgPlugin)
 
   override def dumpDirectories(): List[(ContinuityDumpRef, ProtocolVersion)] =
-    SplitReleaseVersion.currentRun(S3Dump.getDumpDirectories(_)).third
+    SplitReleaseVersion.currentRun(S3Dump.getDumpDirectories(_, applyVersionCap = false)).third
 }
 
 final class SynchronizerChangeDataContinuityTestPostgresShard4
@@ -76,7 +76,7 @@ final class SynchronizerChangeDataContinuityTestPostgresShard4
     with DataContinuityTestFixturePostgres {
   registerPlugin(pgPlugin)
   override def dumpDirectories(): List[(ContinuityDumpRef, ProtocolVersion)] =
-    SplitReleaseVersion.currentRun(S3Dump.getDumpDirectories(_)).fourth
+    SplitReleaseVersion.currentRun(S3Dump.getDumpDirectories(_, applyVersionCap = false)).fourth
 }
 
 /*

@@ -3,15 +3,20 @@
 
 package com.digitalasset.canton.integration.tests.topology
 
+import cats.syntax.option.*
 import com.daml.test.evidence.scalatest.AccessTestScenario
 import com.daml.test.evidence.scalatest.ScalaTestSupport.Implicits.*
 import com.daml.test.evidence.tag.Security.SecurityTest.Property.*
 import com.daml.test.evidence.tag.Security.{Attack, SecurityTest, SecurityTestSuite}
-import com.digitalasset.canton.admin.api.client.commands.TopologyAdminCommands.Write.GenerateTransactions
+import com.digitalasset.canton.admin.api.client.commands.TopologyAdminCommands.Write.{
+  GenerateAndSignTransactions,
+  GenerateTransactions,
+}
 import com.digitalasset.canton.config
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, PositiveInt}
 import com.digitalasset.canton.console.{
   CommandFailure,
+  LocalInstanceReference,
   LocalParticipantReference,
   ParticipantReference,
 }
@@ -54,6 +59,7 @@ import com.digitalasset.canton.version.v1.UntypedVersionedMessage
 import com.digitalasset.canton.version.{ProtoVersion, ProtocolVersion}
 import com.digitalasset.nonempty.NonEmpty
 import com.google.protobuf.ByteString
+import org.scalatest.Assertion
 import org.slf4j.event.Level.DEBUG
 
 import scala.annotation.nowarn
@@ -77,7 +83,7 @@ final class TopologyManagementIntegrationTest
   // TODO(#16283): disable participant / roll keys while the affected nodes are busy
 
   override lazy val environmentDefinition: EnvironmentDefinition =
-    EnvironmentDefinition.P3_S1M1
+    EnvironmentDefinition.P3_S1M1_S1M1
       .addConfigTransform(ConfigTransforms.enableKeyDownload)
       .withSetup { implicit env =>
         import env.*
@@ -122,7 +128,6 @@ final class TopologyManagementIntegrationTest
   }
 
   "A Canton operator" can {
-
     // This test is a reproducer for https://github.com/DACH-NY/canton/issues/34248
     // See the issue for details
     "gracefully handle submissions with serial == Int.max" onlyRunLessThan ProtocolVersion.v36 in {
@@ -346,12 +351,14 @@ final class TopologyManagementIntegrationTest
       // propose a decentralized namespace with many owners, so that we have multiple
       // transactions with the same hash. This should not trip up the idempotent import.
 
-      val dns = nodes.all
+      val allNodes = participants.all :+ sequencer1 :+ mediator1
+
+      val dns = allNodes
         .map { node =>
           node.topology.decentralized_namespaces
             .propose_new(
-              nodes.all.map(_.namespace).toSet,
-              PositiveInt.tryCreate(nodes.all.size),
+              allNodes.map(_.namespace).toSet,
+              PositiveInt.tryCreate(allNodes.size),
               daId,
               synchronize = None,
             )
@@ -361,7 +368,7 @@ final class TopologyManagementIntegrationTest
         .value
       // now make a change so that we have multiple transactions for the same hash for both an older
       // serial and the latest serial
-      nodes.all.foreach { node =>
+      allNodes.foreach { node =>
         eventually() {
           node.topology.decentralized_namespaces
             .list(daId, filterNamespace = dns.namespace.filterString) should not be empty
@@ -1977,94 +1984,444 @@ final class TopologyManagementIntegrationTest
         assertSignaturesOnPartyToParticipant(participant2, expectedSignatures)
       }
     }
-  }
 
-  "correctly absorb additional signatures" in { implicit env =>
-    import env.*
-    // Regression coverage originating from https://github.com/DACH-NY/canton-network-internal/issues/2116.
-    //  After participant1 observes the authorized mapping, broadcast a one-signature proposal for
-    //  the same transaction and verify that both authorized history entries retain both signatures.
-    //  This exercises duplicate delivery after authorization, not concurrent authorization processing.
-    val storeId = daId
-    val party = PartyId.tryCreate("AdditionalSiggy", participant1.id.namespace)
+    /** @param partyNamespace
+      *   if not set, a new namespace key is generated on participant2, which is also used as key
+      *   for a self-signed PTP. If set, the party is created in this namespace.
+      */
+    def partyTopologyMappings(partyNamespace: Option[Fingerprint] = None)(implicit
+        env: FixtureParam
+    ): (PartyToParticipant, PartyToParticipant) = {
+      import env.*
 
-    participant1.topology.party_to_participant_mappings.propose(
-      party,
-      newParticipants = Seq(
-        (participant1.id, ParticipantPermission.Submission),
-        (participant2.id, ParticipantPermission.Confirmation),
-      ),
-      store = storeId,
-    )
+      val (fingerprint, signingKeyO) = partyNamespace
+        .map { fingerprint =>
+          (fingerprint, None)
+        }
+        .getOrElse {
+          // Generating the signing key on p2 on purpose, it should be a different node than p1
+          val signingKey = participant2.crypto.privateCrypto
+            .generateSigningKey(usage = SigningKeyUsage.NamespaceOnly)
+            .valueOrFailShutdown("generate signing key")
+            .futureValue
 
-    val proposal = eventually() {
-      participant2.topology.party_to_participant_mappings
-        .list_hosting_proposals(sequencer1.synchronizer_id, participant2.id)
-        .filter(_.party == party)
-        .loneElement
+          (signingKey.fingerprint, Some(signingKey))
+        }
+
+      val john = PartyId.tryCreate("John", Namespace(fingerprint))
+      val max = PartyId.tryCreate("Max", Namespace(fingerprint))
+
+      def createPartyHostingMapping(partyId: PartyId) = PartyToParticipant
+        .create(
+          partyId = partyId,
+          threshold = PositiveInt.one,
+          participants = Seq(
+            HostingParticipant(
+              env.participant1.id,
+              ParticipantPermission.Confirmation,
+            )
+          ),
+          partySigningKeysWithThreshold = signingKeyO.map { signingKey =>
+            SigningKeysWithThreshold(NonEmpty.mk(Set, signingKey), PositiveInt.one)
+          },
+        )
+        .value
+
+      (createPartyHostingMapping(john), createPartyHostingMapping(max))
     }
-    val tx =
-      participant2.topology.transactions.authorize(sequencer1.synchronizer_id, proposal.txHash)
 
-    eventually() {
-      participant1.ledger_api.parties.list().map(_.party) should contain(party)
-    }
+    "generate and sign transactions in a single command with a participant and offline synchronizer" in {
+      implicit env =>
+        import env.*
 
-    // now send the same tx but as a proposal with only one signature
-    val tx2 = tx.copy(isProposal = true, signatures = NonEmpty.from(tx.signatures.drop(1)).value)
-    logger.debug("Load transaction again bypassing topology manager and outbox deduplication")
-    MaliciousParticipantNode(
-      participant2,
-      daId,
-      testedProtocolVersion,
-      testedTransactionLimits,
-      timeouts,
-      loggerFactory,
-    ).submitTopologyTransactionRequest(
-      tx2,
-      recipients = Recipients.cc(TopologyBroadcastAddress.recipient),
-    ).futureValueUS
-      .value
+        val (partyHostingMappingForJohn, partyHostingMappingForMax) =
+          partyTopologyMappings()
 
-    eventually() {
-      val actualTx = participant2.topology.party_to_participant_mappings
-        .list(
-          TopologyStoreId.Synchronizer(sequencer1.synchronizer_id),
-          timeQuery = TimeQuery.Range(None, None),
-          filterParty = party.filterString,
+        participant1.synchronizers.disconnect(daName)
+        participant1.stop()
+        participant1.start()
+
+        participant1.synchronizers.list_connected() shouldBe Seq.empty
+
+        val signedTransactions = participant1.topology.transactions
+          .generate_and_sign(
+            Seq(
+              GenerateAndSignTransactions.Proposal(partyHostingMappingForJohn),
+              GenerateAndSignTransactions.Proposal(partyHostingMappingForMax),
+            ),
+            store = daId,
+            signedBy = Seq(participant1.fingerprint),
+          )
+
+        val transactions = signedTransactions.map(_.transaction)
+
+        transactions should contain theSameElementsAs List(
+          TopologyTransaction.tryCreate(
+            TopologyChangeOp.Replace,
+            PositiveInt.one,
+            partyHostingMappingForJohn,
+            testedProtocolVersion,
+          ),
+          TopologyTransaction.tryCreate(
+            TopologyChangeOp.Replace,
+            PositiveInt.one,
+            partyHostingMappingForMax,
+            testedProtocolVersion,
+          ),
         )
 
-      val proposal = participant2.topology.party_to_participant_mappings
-        .list(
-          TopologyStoreId.Synchronizer(sequencer1.synchronizer_id),
-          proposals = true,
-          timeQuery = TimeQuery.Range(None, None),
-          filterParty = party.filterString,
+        signedTransactions.length shouldBe 2
+        signedTransactions.foreach { signedTransaction =>
+          signedTransaction.signatures.forgetNE.loneElement.authorizingLongTermKey shouldBe participant1.fingerprint
+        }
+
+        participant1.synchronizers.connect(sequencer1, daName)
+    }
+
+    "generate and sign transactions in two separate commands with a participant and offline synchronizer" in {
+      implicit env =>
+        import env.*
+
+        val (partyHostingMappingForJohn, partyHostingMappingForMax) =
+          partyTopologyMappings()
+
+        participant1.synchronizers.disconnect(daName)
+        participant1.stop()
+        participant1.start()
+
+        participant1.synchronizers.list_connected() shouldBe Seq.empty
+
+        val transactions = participant1.topology.transactions
+          .generate(
+            Seq(
+              GenerateTransactions.Proposal(partyHostingMappingForJohn, daId),
+              GenerateTransactions.Proposal(partyHostingMappingForMax, daId),
+            ),
+            store = Some(daId),
+          )
+
+        val signedTransactions =
+          participant1.topology.transactions.sign(
+            transactions = Seq.empty,
+            unsignedTransactions = transactions,
+            store = daId,
+            signedBy = Seq(participant1.fingerprint),
+          )
+
+        signedTransactions.map(_.transaction) should contain theSameElementsAs List(
+          TopologyTransaction.tryCreate(
+            TopologyChangeOp.Replace,
+            PositiveInt.one,
+            partyHostingMappingForJohn,
+            testedProtocolVersion,
+          ),
+          TopologyTransaction.tryCreate(
+            TopologyChangeOp.Replace,
+            PositiveInt.one,
+            partyHostingMappingForMax,
+            testedProtocolVersion,
+          ),
         )
-      logger.debug(
-        "Stored authorized\n  " + actualTx
-          .map { c =>
-            s"serial=${c.context.serial}, from=${c.context.validFrom}, until=${c.context.validUntil}, signedBy=${c.context.signedBy}, "
-          }
-          .mkString("\n  ")
+
+        signedTransactions.length shouldBe 2
+        signedTransactions.foreach { signedTransaction =>
+          signedTransaction.signatures.forgetNE.loneElement.authorizingLongTermKey shouldBe participant1.fingerprint
+        }
+
+        participant1.synchronizers.connect(sequencer1, daName)
+    }
+
+    "generate transactions for two online synchronizers in the same request with a participant" in {
+      implicit env =>
+        import env.*
+
+        val (partyHostingMappingForJohn, partyHostingMappingForMax) =
+          partyTopologyMappings()
+
+        // Connect to synchronizer2 just for this test case
+        participant1.synchronizers.connect_local(sequencer2, alias = acmeName)
+
+        participant1.synchronizers
+          .list_connected()
+          .map(_.synchronizerId) should contain theSameElementsAs Seq(daId.logical, acmeId.logical)
+
+        val transactions = participant1.topology.transactions
+          .generate(
+            Seq(
+              GenerateTransactions.Proposal(partyHostingMappingForJohn, daId),
+              GenerateTransactions.Proposal(partyHostingMappingForMax, acmeId),
+            )
+          )
+
+        transactions shouldBe Seq(
+          TopologyTransaction
+            .tryCreate(
+              TopologyChangeOp.Replace,
+              PositiveInt.one,
+              partyHostingMappingForJohn,
+              testedProtocolVersion,
+            ),
+          TopologyTransaction
+            .tryCreate(
+              TopologyChangeOp.Replace,
+              PositiveInt.one,
+              partyHostingMappingForMax,
+              testedProtocolVersion,
+            ),
+        )
+
+        // Disconnect from synchronizer2, since it's no longer needed
+        participant1.synchronizers.disconnect(acmeName)
+    }
+
+    "fail to generate transactions for two stores if the store is also set at the request level" in {
+      implicit env =>
+        import env.*
+
+        val (partyHostingMappingForJohn, partyHostingMappingForMax) =
+          partyTopologyMappings()
+
+        loggerFactory.assertThrowsAndLogs[CommandFailure](
+          participant1.topology.transactions
+            .generate(
+              Seq(
+                GenerateTransactions
+                  .Proposal(partyHostingMappingForJohn, acmeId),
+                GenerateTransactions.Proposal(partyHostingMappingForMax, daId),
+              ),
+              store = Some(daId),
+            ),
+          _.errorMessage should include("TOPOLOGY_INCONSISTENT_STORES"),
+        )
+    }
+
+    def testSignUnsignedWithMediatorOrSequencer(
+        mediatorOrSequencer: LocalInstanceReference
+    )(implicit env: FixtureParam): Assertion = {
+      import env.*
+
+      val (partyHostingMappingForJohn, partyHostingMappingForMax) =
+        partyTopologyMappings(partyNamespace = mediatorOrSequencer.fingerprint.some)
+
+      val topologyTransactions =
+        Seq(
+          TopologyTransaction.tryCreate(
+            TopologyChangeOp.Replace,
+            PositiveInt.one,
+            partyHostingMappingForJohn,
+            testedProtocolVersion,
+          ),
+          TopologyTransaction.tryCreate(
+            TopologyChangeOp.Replace,
+            PositiveInt.one,
+            partyHostingMappingForMax,
+            testedProtocolVersion,
+          ),
+        )
+
+      val signedTransactions = mediatorOrSequencer.topology.transactions.sign(
+        transactions = Seq.empty,
+        unsignedTransactions = topologyTransactions,
+        store = daId,
+        signedBy = Seq(mediatorOrSequencer.fingerprint),
       )
 
-      logger.debug(
-        "Stored proposal\n  " + proposal
-          .map { c =>
-            s"serial=${c.context.serial}, from=${c.context.validFrom}, until=${c.context.validUntil}, signedBy=${c.context.signedBy}, "
-          }
-          .mkString("\n  ")
-      )
-
-      actualTx should have length 2
-      forAll(actualTx.map(_.context.signedBy.forgetNE)) { sigs =>
-        sigs should have length 2
+      signedTransactions.length shouldBe 2
+      signedTransactions.foreach { signedTransaction =>
+        signedTransaction.signatures.forgetNE.loneElement.authorizingLongTermKey shouldBe mediatorOrSequencer.fingerprint
       }
-      proposal.loneElement.context.signedBy.forgetNE should have length 1
-
+      signedTransactions.map(_.transaction) shouldBe topologyTransactions
     }
 
-  }
+    "sign topology transactions with a mediator" in { implicit env =>
+      testSignUnsignedWithMediatorOrSequencer(env.mediator1)
+    }
 
+    "sign topology transactions with a sequencer" in { implicit env =>
+      testSignUnsignedWithMediatorOrSequencer(env.sequencer1)
+    }
+
+    def testGeneratingAndSigningInASingleCommandWithMediatorOrSequencer(
+        mediatorOrSequencer: LocalInstanceReference
+    )(implicit env: FixtureParam): Assertion = {
+      import env.*
+
+      val (partyHostingMappingForJohn, partyHostingMappingForMax) =
+        partyTopologyMappings(partyNamespace = mediatorOrSequencer.fingerprint.some)
+      val mappings = Seq(partyHostingMappingForJohn, partyHostingMappingForMax)
+      val proposals = mappings.map { mapping =>
+        GenerateAndSignTransactions.Proposal(mapping)
+      }
+
+      val signedTransactions = mediatorOrSequencer.topology.transactions
+        .generate_and_sign(
+          proposals,
+          store = daId,
+          signedBy = Seq(mediatorOrSequencer.fingerprint),
+        )
+
+      signedTransactions.length shouldBe 2
+      signedTransactions.foreach { signedTransaction =>
+        signedTransaction.signatures.forgetNE.loneElement.authorizingLongTermKey shouldBe mediatorOrSequencer.fingerprint
+      }
+      signedTransactions.map(_.transaction) shouldBe mappings.map { mapping =>
+        TopologyTransaction.tryCreate(
+          TopologyChangeOp.Replace,
+          PositiveInt.one,
+          mapping,
+          testedProtocolVersion,
+        )
+      }
+    }
+
+    "generate and sign topology transactions in a single command with a mediator" in {
+      implicit env =>
+        testGeneratingAndSigningInASingleCommandWithMediatorOrSequencer(env.mediator1)
+    }
+
+    "generate and sign topology transactions in a single command with a sequencer" in {
+      implicit env =>
+        testGeneratingAndSigningInASingleCommandWithMediatorOrSequencer(env.sequencer1)
+    }
+
+    def testGeneratingAndSigningInTwoCommandsWithMediatorOrSequencer(
+        mediatorOrSequencer: LocalInstanceReference
+    )(implicit env: FixtureParam): Assertion = {
+      import env.*
+
+      val (partyHostingMappingForJohn, partyHostingMappingForMax) =
+        partyTopologyMappings(partyNamespace = mediatorOrSequencer.fingerprint.some)
+      val mappings = Seq(partyHostingMappingForJohn, partyHostingMappingForMax)
+      val proposals = mappings.map { mapping =>
+        GenerateTransactions.Proposal(
+          mapping,
+          daId,
+        )
+      }
+
+      val transactions = mediatorOrSequencer.topology.transactions
+        .generate(
+          proposals,
+          store = Some(daId),
+        )
+
+      val signedTransactions =
+        mediatorOrSequencer.topology.transactions.sign(
+          transactions = Seq.empty,
+          unsignedTransactions = transactions,
+          store = daId,
+          signedBy = Seq(mediatorOrSequencer.fingerprint),
+        )
+
+      signedTransactions.length shouldBe 2
+      signedTransactions.foreach { signedTransaction =>
+        signedTransaction.signatures.forgetNE.loneElement.authorizingLongTermKey shouldBe mediatorOrSequencer.fingerprint
+      }
+      signedTransactions.map(_.transaction) shouldBe mappings.map { mapping =>
+        TopologyTransaction.tryCreate(
+          TopologyChangeOp.Replace,
+          PositiveInt.one,
+          mapping,
+          testedProtocolVersion,
+        )
+      }
+    }
+
+    "generate and sign topology transactions in two separate commands with a mediator" in {
+      implicit env =>
+        testGeneratingAndSigningInTwoCommandsWithMediatorOrSequencer(env.mediator1)
+    }
+
+    "generate and sign topology transactions in two separate commands with a sequencer" in {
+      implicit env =>
+        testGeneratingAndSigningInTwoCommandsWithMediatorOrSequencer(env.sequencer1)
+    }
+
+    "correctly absorb additional signatures" in { implicit env =>
+      import env.*
+      // Regression coverage originating from https://github.com/DACH-NY/canton-network-internal/issues/2116.
+      //  After participant1 observes the authorized mapping, broadcast a one-signature proposal for
+      //  the same transaction and verify that both authorized history entries retain both signatures.
+      //  This exercises duplicate delivery after authorization, not concurrent authorization processing.
+      val storeId = daId
+      val party = PartyId.tryCreate("AdditionalSiggy", participant1.id.namespace)
+
+      participant1.topology.party_to_participant_mappings.propose(
+        party,
+        newParticipants = Seq(
+          (participant1.id, ParticipantPermission.Submission),
+          (participant2.id, ParticipantPermission.Confirmation),
+        ),
+        store = storeId,
+      )
+
+      val proposal = eventually() {
+        participant2.topology.party_to_participant_mappings
+          .list_hosting_proposals(sequencer1.synchronizer_id, participant2.id)
+          .filter(_.party == party)
+          .loneElement
+      }
+      val tx =
+        participant2.topology.transactions.authorize(sequencer1.synchronizer_id, proposal.txHash)
+
+      eventually() {
+        participant1.ledger_api.parties.list().map(_.party) should contain(party)
+      }
+
+      // now send the same tx but as a proposal with only one signature
+      val tx2 = tx.copy(isProposal = true, signatures = NonEmpty.from(tx.signatures.drop(1)).value)
+      logger.debug("Load transaction again bypassing topology manager and outbox deduplication")
+      MaliciousParticipantNode(
+        participant2,
+        daId,
+        testedProtocolVersion,
+        testedTransactionLimits,
+        timeouts,
+        loggerFactory,
+      ).submitTopologyTransactionRequest(
+        tx2,
+        recipients = Recipients.cc(TopologyBroadcastAddress.recipient),
+      ).futureValueUS
+        .value
+
+      eventually() {
+        val actualTx = participant2.topology.party_to_participant_mappings
+          .list(
+            TopologyStoreId.Synchronizer(sequencer1.synchronizer_id),
+            timeQuery = TimeQuery.Range(None, None),
+            filterParty = party.filterString,
+          )
+
+        val proposal = participant2.topology.party_to_participant_mappings
+          .list(
+            TopologyStoreId.Synchronizer(sequencer1.synchronizer_id),
+            proposals = true,
+            timeQuery = TimeQuery.Range(None, None),
+            filterParty = party.filterString,
+          )
+        logger.debug(
+          "Stored authorized\n  " + actualTx
+            .map { c =>
+              s"serial=${c.context.serial}, from=${c.context.validFrom}, until=${c.context.validUntil}, signedBy=${c.context.signedBy}, "
+            }
+            .mkString("\n  ")
+        )
+
+        logger.debug(
+          "Stored proposal\n  " + proposal
+            .map { c =>
+              s"serial=${c.context.serial}, from=${c.context.validFrom}, until=${c.context.validUntil}, signedBy=${c.context.signedBy}, "
+            }
+            .mkString("\n  ")
+        )
+
+        actualTx should have length 2
+        forAll(actualTx.map(_.context.signedBy.forgetNE)) { sigs =>
+          sigs should have length 2
+        }
+        proposal.loneElement.context.signedBy.forgetNE should have length 1
+
+      }
+    }
+  }
 }

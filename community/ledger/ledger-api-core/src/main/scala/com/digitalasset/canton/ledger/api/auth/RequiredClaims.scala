@@ -75,4 +75,9 @@ object RequiredClaims {
     RequiredClaim.ApiArea[Req](ClaimApiArea.usersRead.area),
     RequiredClaim.MatchIdentityProviderId(identityProviderIdL),
   )
+
+  def uploadDarFile[Req](): List[RequiredClaim[Req]] =
+    List(RequiredClaim.ApiArea(ClaimApiArea.packagesWrite.area))
+  def validateDarFile[Req](): List[RequiredClaim[Req]] =
+    List(RequiredClaim.ApiArea(ClaimApiArea.packagesWrite.area))
 }

@@ -1,0 +1,43 @@
+[
+  {
+    "name": "ed25519",
+    "key_type": "ED25519",
+    "key_spec": "SIGNING_KEY_SPEC_EC_CURVE25519",
+    "algorithm_spec": "SIGNING_ALGORITHM_SPEC_ED25519",
+    "signature_format": "SIGNATURE_FORMAT_CONCAT"
+  },
+  {
+    "name": "p256",
+    "key_type": "EC",
+    "curve": "P-256",
+    "key_spec": "SIGNING_KEY_SPEC_EC_P256",
+    "algorithm_spec": "SIGNING_ALGORITHM_SPEC_EC_DSA_SHA_256",
+    "signature_format": "SIGNATURE_FORMAT_DER",
+    "digest": "sha256"
+  },
+  {
+    "name": "p384",
+    "key_type": "EC",
+    "curve": "P-384",
+    "key_spec": "SIGNING_KEY_SPEC_EC_P384",
+    "algorithm_spec": "SIGNING_ALGORITHM_SPEC_EC_DSA_SHA_384",
+    "signature_format": "SIGNATURE_FORMAT_DER",
+    "digest": "sha384"
+  },
+  {
+    "name": "secp256k1",
+    "key_type": "EC",
+    "curve": "secp256k1",
+    "key_spec": "SIGNING_KEY_SPEC_EC_SECP256K1",
+    "algorithm_spec": "SIGNING_ALGORITHM_SPEC_EC_DSA_SHA_256",
+    "signature_format": "SIGNATURE_FORMAT_DER",
+    "digest": "sha256"
+  },
+  {
+    "name": "ml-dsa-65",
+    "key_type": "ML-DSA-65",
+    "key_spec": "SIGNING_KEY_SPEC_ML_DSA_65",
+    "algorithm_spec": "SIGNING_ALGORITHM_SPEC_ML_DSA_65",
+    "signature_format": "SIGNATURE_FORMAT_CONCAT"
+  }
+]

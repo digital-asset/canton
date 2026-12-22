@@ -23,9 +23,13 @@ FAILED_RESULTS = frozenset({"failure", "cancelled"})
 
 
 def load_classification(path=CLASSIFICATION):
-    """Return ``(test_jobs, infra_jobs)`` as sets read from the YAML file."""
+    """Return ``(test_jobs, critical_test_jobs, infra_jobs)`` as sets read from the YAML file."""
     data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
-    return set(data.get("test_jobs") or []), set(data.get("infra_jobs") or [])
+    return (
+        set(data.get("test_jobs") or []),
+        set(data.get("critical_test_jobs") or []),
+        set(data.get("infra_jobs") or []),
+    )
 
 
 def alerting_failures(needs, test_jobs):
@@ -43,7 +47,7 @@ def alerting_failures(needs, test_jobs):
 
 def main():
     needs = json.loads(os.environ["NEEDS_JSON"])
-    test_jobs, _infra_jobs = load_classification()
+    test_jobs, _critical_test_jobs, _infra_jobs = load_classification()
 
     all_failed = [n for n, d in needs.items() if (d or {}).get("result") in FAILED_RESULTS]
     suppressed = [n for n in all_failed if n in test_jobs]
@@ -89,10 +93,21 @@ def test_alerting_failures_empty_when_only_tests_fail():
 
 
 def test_load_classification_reads_the_real_file():
-    test_jobs, infra_jobs = load_classification()
-    assert "test_36" in test_jobs
+    test_jobs, critical_test_jobs, infra_jobs = load_classification()
+    assert "test_37" in test_jobs
     assert "compile" in infra_jobs
     assert test_jobs.isdisjoint(infra_jobs)
+    assert test_jobs.isdisjoint(critical_test_jobs)
+    assert critical_test_jobs.isdisjoint(infra_jobs)
+
+
+def test_critical_test_jobs_alert_when_they_fail():
+    # A skipped flaky pipeline on a release line must not hide these failures.
+    test_jobs, critical_test_jobs, _infra_jobs = load_classification()
+    assert {"test_data_continuity_dumps", "protocol_continuity_test_latest"} <= critical_test_jobs
+    needs = {name: {"result": "failure"} for name in critical_test_jobs}
+    needs["test_37"] = {"result": "failure"}
+    assert set(alerting_failures(needs, test_jobs)) == critical_test_jobs
 
 
 if __name__ == "__main__":

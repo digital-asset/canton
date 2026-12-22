@@ -4,6 +4,7 @@
 package com.digitalasset.canton.integration.tests.commitments
 
 import com.digitalasset.canton.TestPredicateFiltersFixtureAnyWordSpec
+import com.digitalasset.canton.admin.api.client.commands.ParticipantAdminCommands.Inspection.TimeRange
 import com.digitalasset.canton.admin.api.client.commands.ParticipantAdminCommands.ReinitCommitments.{
   DigestCommitmentReinitializationInfo,
   DigestCommitmentReinitializationStatusInfo,
@@ -12,7 +13,7 @@ import com.digitalasset.canton.admin.api.client.data.DynamicSynchronizerParamete
 import com.digitalasset.canton.config.PositiveFiniteDuration
 import com.digitalasset.canton.console.{LocalParticipantReference, ParticipantReference}
 import com.digitalasset.canton.crypto.LtHash16Blake3
-import com.digitalasset.canton.data.Offset
+import com.digitalasset.canton.data.{CantonTimestamp, Offset}
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.integration.plugins.{UseBftSequencer, UseH2, UsePostgres}
 import com.digitalasset.canton.integration.tests.examples.IouSyntax
@@ -31,14 +32,17 @@ import com.digitalasset.canton.participant.commitment.{
   ReinitializingDigestProcessor,
   RunningDigestProcessor,
 }
+import com.digitalasset.canton.participant.pruning.AcsCommitmentProcessor.Errors.MismatchError.CommitmentsMismatch
 import com.digitalasset.canton.participant.store.AcsDigestStore
 import com.digitalasset.canton.participant.store.AcsDigestStore.{
   CheckpointType,
   InternedParticipantId,
   allCheckpointsFilter,
 }
+import com.digitalasset.canton.protocol.LfContractId
 import com.digitalasset.canton.time.NonNegativeSeconds
 import com.digitalasset.canton.topology.{ParticipantId, PartyId}
+import com.digitalasset.canton.util.CommitmentInspectionUtils
 import monocle.syntax.all.*
 import org.slf4j.event.Level
 
@@ -49,7 +53,8 @@ sealed trait AcsCommitmentsEndToEndIntegrationTest
     extends CommunityIntegrationTest
     with SharedEnvironment
     with TestPredicateFiltersFixtureAnyWordSpec
-    with HasCycleUtils {
+    with HasCycleUtils
+    with CommitmentInspectionUtils {
 
   override def environmentDefinition: EnvironmentDefinition =
     EnvironmentDefinition.P3_S1M1
@@ -64,6 +69,9 @@ sealed trait AcsCommitmentsEndToEndIntegrationTest
 
   "the digest processor creates digests for counterparticipants" in { implicit env =>
     import env.*
+
+    // TODO(#38898) Replace it with `da`'s record time at the ledger end when we have a console command for it
+    val startTimestamp = CantonTimestamp.now()
 
     participant1.synchronizers.connect_local(sequencer1, daName)
     participant2.synchronizers.connect_local(sequencer1, daName)
@@ -131,6 +139,143 @@ sealed trait AcsCommitmentsEndToEndIntegrationTest
       val acsPruningStatus = p1acsStore.pruningStatus.futureValueUS
       acsPruningStatus.value.lastSuccess.value should be >= pruningBound
     }
+
+    // TODO(#38898) Replace it with `da`'s record time at the ledger end when we have a console command for it
+    val timeRange = TimeRange(startTimestamp, CantonTimestamp.now())
+
+    eventually() {
+      val computedAcsDigestsByP1 = participant1.commitments.lookup_computed_acs_digests(
+        synchronizerId = synchronizer1Id,
+        validity = timeRange,
+        counterparticipantId = participant2,
+      )
+      val computedAcsDigestsByP2 = participant2.commitments.lookup_computed_acs_digests(
+        synchronizerId = synchronizer1Id,
+        validity = timeRange,
+        counterparticipantId = participant1,
+      )
+
+      assertComputedAcsDigestsMatch(computedAcsDigestsByP1, computedAcsDigestsByP2)
+    }
+
+    eventually() {
+      val acsCommitmentStatesFromP1 =
+        participant1.commitments.lookup_acs_commitment_states(
+          synchronizerId = synchronizer1Id,
+          timeRange = timeRange,
+          counterparticipantId = participant2,
+        )
+
+      val acsCommitmentStatesFromP2 =
+        participant2.commitments.lookup_acs_commitment_states(
+          synchronizerId = synchronizer1Id,
+          timeRange = timeRange,
+          counterparticipantId = participant1,
+        )
+
+      acsCommitmentStatesFromP1.foreach { state =>
+        state.counterparticipantId shouldBe participant2.id
+      }
+
+      acsCommitmentStatesFromP2.foreach { state =>
+        state.counterparticipantId shouldBe participant1.id
+      }
+
+      assertAcsDigestStatesMatch(acsCommitmentStatesFromP1, acsCommitmentStatesFromP2)
+    }
+  }
+
+  "the digest processor creates triggers a mismatch" in { implicit env =>
+    import env.*
+
+    val alice = participant1.parties.enable("alice-mismatch")
+    val bob = participant2.parties.enable("bob-mismatch")
+
+    // Create two contracts, the second one will be purged
+    val _ = IouSyntax.createIou(participant1)(alice, alice, observers = List(bob))
+    val iou2 = IouSyntax.createIou(participant1)(alice, alice, observers = List(bob))
+
+    eventually() {
+      validateDigestAtOffsetOfSharedContract(participant1, participant2, iou2.id.contractId)
+    }
+
+    // TODO(#38898) Replace it with `da`'s record time at the ledger end when we have a console command for it
+    val beforeP2PurgeTime = CantonTimestamp.now()
+
+    // Purge iou2 from P2 first, a mismatch is expected soon after
+    participant2.synchronizers.disconnect(daName)
+    participant2.repair.purge(daName, Seq(LfContractId.assertFromString(iou2.id.contractId)))
+
+    loggerFactory.assertLoggedWarningsAndErrorsSeq(
+      {
+        participant2.synchronizers.connect(sequencer1, daName)
+
+        eventually(timeUntilSuccess = 90.seconds) {
+          participant1.health.ping(participant2)
+          participant2.health.ping(participant1)
+
+          // TODO(#38898) Replace it with `da`'s record time at the ledger end when we have a console command for it
+          val timeRange = TimeRange(beforeP2PurgeTime, CantonTimestamp.now())
+
+          val acsCommitmentStatesFromP1 =
+            participant1.commitments.lookup_acs_commitment_states(
+              synchronizerId = synchronizer1Id,
+              timeRange = timeRange,
+              counterparticipantId = participant2,
+            )
+
+          val acsCommitmentStatesFromP2 =
+            participant2.commitments.lookup_acs_commitment_states(
+              synchronizerId = synchronizer1Id,
+              timeRange = timeRange,
+              counterparticipantId = participant1,
+            )
+
+          assertAcsDigestStatesContainMismatch(acsCommitmentStatesFromP1)
+          assertAcsDigestStatesContainMismatch(acsCommitmentStatesFromP2)
+        }
+
+        // TODO(#38898) Replace it with `da`'s record time at the ledger end when we have a console command for it
+        val beforeP1PurgeTime = CantonTimestamp.now()
+
+        // Purge iou2 from P2 now, a match is expected soon afte
+        participant1.synchronizers.disconnect(daName)
+        participant1.repair.purge(daName, Seq(LfContractId.assertFromString(iou2.id.contractId)))
+        participant1.synchronizers.connect(sequencer1, daName)
+
+        eventually(timeUntilSuccess = 90.seconds) {
+          participant1.health.ping(participant2)
+          participant2.health.ping(participant1)
+
+          // TODO(#38898) Replace it with `da`'s record time at the ledger end when we have a console command for it
+          val timeRange = TimeRange(beforeP1PurgeTime, CantonTimestamp.now())
+
+          val acsCommitmentStatesFromP1 =
+            participant1.commitments.lookup_acs_commitment_states(
+              synchronizerId = synchronizer1Id,
+              timeRange = timeRange,
+              counterparticipantId = participant2,
+            )
+
+          val acsCommitmentStatesFromP2 =
+            participant2.commitments.lookup_acs_commitment_states(
+              synchronizerId = synchronizer1Id,
+              timeRange = timeRange,
+              counterparticipantId = participant1,
+            )
+
+          assertAcsDigestStatesMatch(acsCommitmentStatesFromP1, acsCommitmentStatesFromP2)
+        }
+      },
+      LogEntry.assertLogSeq(
+        mustContainWithClue = Seq(
+          (
+            _.warningMessage should include(CommitmentsMismatch.id),
+            "mismatch warning",
+          )
+        )
+      ),
+    )
   }
 
   // the following test case should only run when the synchronizer actually runs with `ProtocolVersion.v36`,
@@ -331,15 +476,7 @@ sealed trait AcsCommitmentsEndToEndIntegrationTestStorage {
 
 }
 
-class AcsCommitmentsEndToEndIntegrationTestInMemory extends AcsCommitmentsEndToEndIntegrationTest {
-  override def environmentDefinition: EnvironmentDefinition =
-    super.environmentDefinition
-      .addConfigTransform(ConfigTransforms.allInMemory)
-      .addConfigTransform(_.focus(_.monitoring.logging.api.messagePayloads).replace(false))
-
-  registerPlugin(new UseBftSequencer(loggerFactory))
-}
-
+// InMemory doesn't work with `repair`, so we have DB-only tests
 class AcsCommitmentsBftOrderingEndToEndIntegrationTestH2
     extends AcsCommitmentsEndToEndIntegrationTest
     with AcsCommitmentsEndToEndIntegrationTestStorage {

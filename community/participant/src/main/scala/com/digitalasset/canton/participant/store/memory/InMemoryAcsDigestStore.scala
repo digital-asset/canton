@@ -75,6 +75,29 @@ class InMemoryAcsDigestStore @VisibleForTesting private[store] (
         .toScala
     }
 
+  override def checkpointsBetween(
+      fromExclusiveO: Option[Offset],
+      toInclusive: Offset,
+      checkpointTypes: Option[NonEmpty[Set[CheckpointType]]],
+  )(implicit traceContext: TraceContext): FutureUnlessShutdown[Seq[Checkpoint]] =
+    FutureUnlessShutdown.pure {
+      import scala.jdk.CollectionConverters.*
+
+      val base = fromExclusiveO match {
+        case Some(fromExclusive) => checkpointJournal.tailMap(fromExclusive, false)
+        case None => checkpointJournal
+      }
+
+      base
+        .headMap(toInclusive, true)
+        .values()
+        .stream
+        .filter(checkpoint => checkpointTypes.forall(_.contains(checkpoint.checkpointType)))
+        .toList
+        .asScala
+        .toSeq
+    }
+
   override def firstCheckpointAfter(
       fromExclusive: Offset,
       checkpointTypes: Option[NonEmpty[Set[CheckpointType]]],

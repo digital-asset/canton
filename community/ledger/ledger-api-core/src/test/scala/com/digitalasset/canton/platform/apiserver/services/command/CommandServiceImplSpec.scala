@@ -43,6 +43,7 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import scala.concurrent.Future
 import scala.concurrent.duration.DurationInt
+import scala.util.Success
 
 @SuppressWarnings(Array("com.digitalasset.canton.TryFailed"))
 class CommandServiceImplSpec
@@ -67,6 +68,7 @@ class CommandServiceImplSpec
           submit,
           submitReassignment,
           config.NonNegativeFiniteDuration.ofSeconds(1000L),
+          generousMaxTrackingTimeout,
           loggerFactory,
         )
       ).use { stub =>
@@ -101,6 +103,7 @@ class CommandServiceImplSpec
           submit,
           submitReassignment,
           config.NonNegativeFiniteDuration.ofSeconds(1L),
+          generousMaxTrackingTimeout,
           loggerFactory,
         ),
         deadlineTicker,
@@ -121,6 +124,58 @@ class CommandServiceImplSpec
       }
     }
 
+    "cap a provided deadline longer than the max tracking timeout" in withTestContext {
+      testContext =>
+        import testContext.*
+
+        val now = Instant.parse("2021-09-01T12:00:00Z")
+        val deadlineTicker = new Deadline.Ticker {
+          override def nanoTime(): Long =
+            now.getEpochSecond * TimeUnit.SECONDS.toNanos(1) + now.getNano
+        }
+        val maxTrackingTimeout = config.PositiveFiniteDuration.ofMinutes(5L)
+
+        openChannel(
+          new CommandServiceImpl(
+            UnimplementedTransactionServices,
+            transactionSubmissionTracker,
+            reassignmentSubmissionTracker,
+            submit,
+            submitReassignment,
+            config.NonNegativeFiniteDuration.ofSeconds(1L),
+            maxTrackingTimeout,
+            loggerFactory,
+          ),
+          deadlineTicker,
+        ).use { stub =>
+          val request = SubmitAndWaitRequest.of(Some(commands))
+          stub
+            .withDeadline(Deadline.after(3600L, TimeUnit.SECONDS, deadlineTicker))
+            .submitAndWait(request)
+            .map { response =>
+              verify(transactionSubmissionTracker).track(
+                eqTo(expectedSubmissionKey),
+                eqTo(config.NonNegativeFiniteDuration.ofMinutes(5L)),
+                any[TraceContext => FutureUnlessShutdown[Any]],
+              )(any[ErrorLoggingContext], any[TraceContext])
+              response.updateId should be("update ID")
+              succeed
+            }
+        }
+    }
+
+    "not cap the default tracking timeout" in {
+      val defaultTrackingTimeout = config.NonNegativeFiniteDuration.ofMinutes(10L)
+
+      CommandServiceImpl.validateRequestTimeout(
+        grpcRequestDeadline = None,
+        commandId = commandId,
+        submissionId = submissionId,
+        defaultTrackingTimeout = defaultTrackingTimeout,
+        maxTrackingTimeout = config.PositiveFiniteDuration.ofMinutes(5L),
+      ) shouldBe Success(defaultTrackingTimeout)
+    }
+
     "reject and do not submit on deadline exceeded" in withTestContext { testContext =>
       import testContext.*
 
@@ -131,6 +186,7 @@ class CommandServiceImplSpec
         submit,
         submitReassignment,
         config.NonNegativeFiniteDuration.ofSeconds(1L),
+        generousMaxTrackingTimeout,
         loggerFactory,
       )
 
@@ -186,6 +242,7 @@ class CommandServiceImplSpec
         submit,
         submitReassignment,
         config.NonNegativeFiniteDuration.ofSeconds(1337L),
+        generousMaxTrackingTimeout,
         loggerFactory,
       )
 
@@ -211,6 +268,7 @@ class CommandServiceImplSpec
         submit,
         submitReassignment,
         config.NonNegativeFiniteDuration.ofSeconds(1337L),
+        generousMaxTrackingTimeout,
         loggerFactory,
       )
 
@@ -294,6 +352,7 @@ object CommandServiceImplSpec {
   val userId = "userID"
   val submissionId = Ref.SubmissionId.assertFromString("submissionId")
   val maxDeduplicationDuration = java.time.Duration.ofDays(1)
+  private val generousMaxTrackingTimeout = config.PositiveFiniteDuration.ofHours(2L)
   val party = "Alice"
 
   val command = Command.of(

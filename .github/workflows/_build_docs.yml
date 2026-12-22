@@ -6,6 +6,11 @@ on:
         description: GitHub Actions runner label
         required: true
         type: string
+      heap:
+        description: EXECUTOR_JVM_HEAP_SIZE for the sbt test JVMs
+        required: false
+        default: 14000M
+        type: string
 
 permissions:
   contents: read
@@ -16,11 +21,11 @@ jobs:
     name: Build Docs
     runs-on: ${{ inputs.runner }}
     env:
-      EXECUTOR_JVM_HEAP_SIZE: 14000M
+      EXECUTOR_JVM_HEAP_SIZE: ${{ inputs.heap }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
-        with: {fetch-depth: 0}
+        with: {fetch-depth: 1}
 
       - name: Set up workspace path
         uses: ./.github/actions/utils/setup_tmp_workspace

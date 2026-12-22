@@ -14,8 +14,8 @@ import org.scalatest.wordspec.AsyncWordSpec
 import java.security.KeyPairGenerator
 import java.security.interfaces.{RSAPrivateKey, RSAPublicKey}
 import java.util.UUID
-import scala.concurrent.Future
 import scala.concurrent.duration.*
+import scala.concurrent.{Future, blocking}
 
 /** Checks that tokens carrying key ids chosen by an unauthenticated client cannot force the
   * participant to fetch the JWKS document from the configured URL for every request, while key
@@ -83,7 +83,9 @@ class JwksCacheMinRefreshSpec
           loggerFactory = loggerFactory,
         )
 
-      override def verify(token: Jwt): Future[Boolean] = Future(verifier.verify(token).isRight)
+      override def verify(token: Jwt): Future[Boolean] = Future(
+        blocking(verifier.verify(token).isRight)
+      )
 
       override def close(): Unit = ()
     }

@@ -245,6 +245,7 @@ object EventStorageBackendTemplate {
         nodeId,
         workflowId,
         synchronizerId(stringInterning).map(_.toProtoPrimitive),
+        recordTime,
       ).mapN(CommonEventProperties.apply)
 
     def commonUpdatePropertiesParser(
@@ -255,7 +256,6 @@ object EventStorageBackendTemplate {
         updateIdDef,
         commandId(stringInterning, allQueryingPartiesO),
         traceContext,
-        recordTime,
         trafficCost(stringInterning, allQueryingPartiesO),
       ).mapN(CommonUpdateProperties.apply)
 
@@ -1783,6 +1783,12 @@ abstract class EventStorageBackendTemplate(
         topologyOffset("lapi_events_party_to_participant")
           .orElse(topologyOffset("lapi_events_generic_topology_events"))
       }
+
+  override def fetchAcsCommitmentIds(synchronizerId: SynchronizerId): IdPageQuery =
+    UpdateStreamingQueries.fetchAcsCommitmentIds(
+      synchronizerId = synchronizerId,
+      stringInterning = stringInterning,
+    )
 
   override def fetchAcsCommitments(
       eventSequentialIds: SequentialIdBatch,

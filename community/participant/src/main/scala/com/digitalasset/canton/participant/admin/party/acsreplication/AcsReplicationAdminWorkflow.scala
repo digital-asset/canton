@@ -402,7 +402,7 @@ class AcsReplicationAdminWorkflow(
   ): Unit = {
     val createdEvents = acs
       .collect {
-        case ActiveContract(Some(createdEvent), synchronizerIdS, _)
+        case ActiveContract(Some(createdEvent), synchronizerIdS, _, _)
             if createdEvent.templateId.exists(isTemplateAcsReplicationRelated) =>
           createdEvent -> synchronizerIdS
       }

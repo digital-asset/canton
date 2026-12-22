@@ -14,7 +14,7 @@ import com.digitalasset.canton.ledger.api.validation.LedgerApiSizeLimitsConfig
 import com.digitalasset.canton.networking.grpc.CantonServerBuilder
 import com.digitalasset.canton.participant.admin.AdminWorkflowConfig
 import com.digitalasset.canton.participant.admin.party.AcsReplicationTestInterceptor
-import com.digitalasset.canton.participant.config.AlphaAcsReplicationConfig.{
+import com.digitalasset.canton.participant.config.AcsReplicationConfig.{
   defaultAcsBatchSizeRequestedByTarget,
   defaultAcsBatchSizeSentBySource,
 }
@@ -401,8 +401,8 @@ object TestingTimeServiceConfig {
   *   Has impact only if manual-start is false.
   * @param acsCommitments
   *   Configuration options for ACS commitments
-  * @param alphaAcsReplicationSupport
-  *   ACS replication alpha config.
+  * @param acsReplicationSupport
+  *   ACS replication config.
   */
 final case class ParticipantNodeParameterConfig(
     adminWorkflow: AdminWorkflowConfig = AdminWorkflowConfig(),
@@ -450,7 +450,7 @@ final case class ParticipantNodeParameterConfig(
     validateLegacyContractsV11: Boolean = true,
     connectToSynchronizersOnStartup: Boolean = true,
     acsCommitments: AcsCommitmentConfig = AcsCommitmentConfig(),
-    alphaAcsReplicationSupport: Option[AlphaAcsReplicationConfig] = None,
+    acsReplicationSupport: Option[AcsReplicationConfig] = Some(AcsReplicationConfig()),
 ) extends LocalNodeParametersConfig
 
 /** Config for the ACS commitment processing pipeline.
@@ -841,7 +841,7 @@ object ContractLoaderConfig {
   */
 final case class AlphaOnlinePartyReplicationConfig(
     target: AlphaOnlinePartyReplicationTargetConfig = AlphaOnlinePartyReplicationTargetConfig(),
-    testFileImportInterceptor: Option[AlphaAcsReplicationConfig.TestInterceptor] = None,
+    testFileImportInterceptor: Option[AcsReplicationConfig.TestInterceptor] = None,
 )
 
 /** Target participant specific online party replication configuration.
@@ -853,7 +853,7 @@ final case class AlphaOnlinePartyReplicationTargetConfig(
     pauseSynchronizerIndexingDuringPartyReplication: Boolean = false
 )
 
-/** Parameters of the ACS Replication alpha preview feature.
+/** Parameters of the ACS Replication feature.
   *
   * @param source
   *   source participant specific configuration.
@@ -863,13 +863,13 @@ final case class AlphaOnlinePartyReplicationTargetConfig(
   *   test-only configuration to inject ProgrammableSequencer-style behavior during ACS replication
   *   protocol processing.
   */
-final case class AlphaAcsReplicationConfig(
-    source: AlphaAcsReplicationSourceConfig = AlphaAcsReplicationSourceConfig(),
-    target: AlphaAcsReplicationTargetConfig = AlphaAcsReplicationTargetConfig(),
-    testInterceptor: Option[AlphaAcsReplicationConfig.TestInterceptor] = None,
+final case class AcsReplicationConfig(
+    source: AcsReplicationSourceConfig = AcsReplicationSourceConfig(),
+    target: AcsReplicationTargetConfig = AcsReplicationTargetConfig(),
+    testInterceptor: Option[AcsReplicationConfig.TestInterceptor] = None,
 )
 
-object AlphaAcsReplicationConfig {
+object AcsReplicationConfig {
 
   /** The AcsReplicator supports adding a test interceptor for manipulating behavior during tests.
     * This is used for delaying and/or dropping messages to verify the behavior in abnormal
@@ -878,8 +878,8 @@ object AlphaAcsReplicationConfig {
     */
   type TestInterceptor = () => AcsReplicationTestInterceptor
 
-  val defaultAcsBatchSizeSentBySource: PositiveInt = PositiveInt.tryCreate(10)
-  val defaultAcsBatchSizeRequestedByTarget: PositiveInt = PositiveInt.tryCreate(100)
+  val defaultAcsBatchSizeSentBySource: PositiveInt = PositiveInt.tryCreate(100)
+  val defaultAcsBatchSizeRequestedByTarget: PositiveInt = PositiveInt.tryCreate(1000)
 }
 
 /** Parameters of the ACS Replication source participant.
@@ -892,7 +892,7 @@ object AlphaAcsReplicationConfig {
   *   as large as acsBatchSize to prevent becoming stuck and preserve to ability to fetch at least
   *   one ACS batch.
   */
-final case class AlphaAcsReplicationSourceConfig(
+final case class AcsReplicationSourceConfig(
     acsBatchSize: PositiveInt = defaultAcsBatchSizeSentBySource,
     acsReaderMaxQueueSize: PositiveInt = defaultAcsBatchSizeRequestedByTarget,
 )
@@ -905,7 +905,7 @@ final case class AlphaAcsReplicationSourceConfig(
   *   by default the target validates the source participant signature of the ACS digest. This
   *   allows to disable signature verification.
   */
-final case class AlphaAcsReplicationTargetConfig(
+final case class AcsReplicationTargetConfig(
     acsBatchSize: PositiveInt = defaultAcsBatchSizeRequestedByTarget,
     disableAcsDigestSourceSignatureValidation: Boolean = false,
 )

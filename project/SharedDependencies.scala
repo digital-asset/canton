@@ -22,7 +22,7 @@ object SharedDependencies {
   private val scalapb_version = "0.11.14"
   private val scalapb_protoc_version = "0.9.5"
   private val logback_version = "1.6.3"
-  private val jackson_version = "2.22.4"
+  private val jackson_version = "2.23.1"
   private val protobuf_version = "4.35.1"
   private val reactivestreams_version = "1.0.4"
   private val scalameter_version = "0.21"
@@ -39,7 +39,7 @@ object SharedDependencies {
   lazy val logback_core = "ch.qos.logback" % "logback-core" % logback_version
   lazy val auth0_java = "com.auth0" % "java-jwt" % "4.2.1"
   lazy val auth0_jwks = "com.auth0" % "jwks-rsa" % "0.21.2"
-  lazy val jackson_annotations = "com.fasterxml.jackson.core" % "jackson-annotations" % "2.22"
+  lazy val jackson_annotations = "com.fasterxml.jackson.core" % "jackson-annotations" % "2.23"
   lazy val fasterjackson_core = "com.fasterxml.jackson.core" % "jackson-core" % jackson_version
   lazy val jackson_databind = "com.fasterxml.jackson.core" % "jackson-databind" % jackson_version
   lazy val google_common_protos = "com.google.api.grpc" % "proto-google-common-protos" % "2.59.2"

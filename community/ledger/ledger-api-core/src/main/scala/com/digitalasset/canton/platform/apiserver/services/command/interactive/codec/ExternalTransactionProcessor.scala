@@ -34,7 +34,7 @@ import com.digitalasset.canton.protocol.hash.HashTracer
 import com.digitalasset.canton.topology.{PhysicalSynchronizerId, SynchronizerId}
 import com.digitalasset.canton.util.collection.MapsUtil
 import com.digitalasset.canton.util.{EitherTUtil, MonadUtil}
-import com.digitalasset.canton.version.HashingSchemeVersion
+import com.digitalasset.canton.version.{HashingSchemeVersion, ProtocolVersion}
 import com.digitalasset.daml.lf.transaction.{SubmittedTransaction, Transaction}
 import com.digitalasset.daml.lf.value.Value.ContractId
 
@@ -99,6 +99,7 @@ class ExternalTransactionProcessor(
       transaction: Transaction,
       disclosedContracts: Map[ContractId, LfFatContractInst],
       contractLookupParallelism: PositiveInt,
+      enrichKeyUsingCreatingPackage: Boolean,
   )(implicit
       loggingContextWithTrace: LoggingContextWithTrace,
       executionContext: ExecutionContext,
@@ -150,7 +151,13 @@ class ExternalTransactionProcessor(
       ) { case (inputCoid, targetPackageIds) =>
         for {
           original <- EitherT.right[String](lookupContract(inputCoid))
-          enriched <- enricher.enrichContract(original, targetPackageIds)
+          enriched <- enricher
+            .enrichContract(
+              original,
+              targetPackageIds,
+              enrichKeyUsingCreatingPackage,
+            )
+            .leftMap(_.message)
         } yield {
           inputCoid -> ExternalInputContract(
             originalContract = original,
@@ -198,6 +205,9 @@ class ExternalTransactionProcessor(
         enrichedTransaction.transaction,
         disclosedContractMap,
         contractLookupParallelism,
+        ProtocolVersion.enrichKeyUsingCreatingPackage(
+          commandExecutionResult.synchronizerRank.synchronizerId.protocolVersion
+        ),
       )
         .leftMap(CommandExecutionErrors.InteractiveSubmissionPreparationError.Reject(_))
       // The participant needs to be connected to this synchronizer ID for the transaction to be submitted successfully

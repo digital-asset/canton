@@ -50,6 +50,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       runner: ${{ steps.pick_runner.outputs.runner }}
+      runner_mid: ${{ steps.pick_runner.outputs.runner_mid }}
+      runner_small: ${{ steps.pick_runner.outputs.runner_small }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -172,7 +174,7 @@ jobs:
     uses: ./.github/workflows/_static_tests.yml
     secrets: inherit
     with:
-      runner: ${{ needs.pick_runner.outputs.runner }}
+      runner: ${{ needs.pick_runner.outputs.runner_small }}
 
   compile:
     name: Compile
@@ -199,21 +201,6 @@ jobs:
       # leave this false, so on those branches only compile rebuilds cold and the
       # test shards restore the freshly repopulated cache.
       reset_classes_if_requested: true
-      runner: ${{ needs.pick_runner.outputs.runner }}
-
-  test_36:
-    name: Test protocol version 36
-    needs: [pick_runner, plan_ci, compile]
-    if: |
-      needs.plan_ci.outputs.draft-only != 'true' &&
-      github.event_name != 'merge_group'
-    uses: ./.github/workflows/_test.yml
-    secrets: inherit
-    with:
-      include_only_requires_external_kms_tests: false
-      override_java_version_for_tests: ""
-      protocol_version: '36'
-      job_name: test
       runner: ${{ needs.pick_runner.outputs.runner }}
 
   test_36_requires_external_kms:
@@ -250,7 +237,8 @@ jobs:
     uses: ./.github/workflows/_build_docs.yml
     secrets: inherit
     with:
-      runner: ${{ needs.pick_runner.outputs.runner }}
+      runner: ${{ needs.pick_runner.outputs.runner_small }}
+      heap: 3000M
 
   build_docs_snippets:
     name: Build Docs Snippets
@@ -265,7 +253,8 @@ jobs:
     uses: ./.github/workflows/_build_docs_snippets.yml
     secrets: inherit
     with:
-      runner: ${{ needs.pick_runner.outputs.runner }}
+      runner: ${{ needs.pick_runner.outputs.runner_mid }}
+      heap: 7000M
 
   build_scaladoc:
     name: Build Scaladoc
@@ -276,7 +265,7 @@ jobs:
     uses: ./.github/workflows/_build_scaladoc.yml
     secrets: inherit
     with:
-      runner: ${{ needs.pick_runner.outputs.runner }}
+      runner: ${{ needs.pick_runner.outputs.runner_mid }}
 
   crash_recovery_test_37:
     name: Crash Recovery Test 37
@@ -362,7 +351,7 @@ jobs:
     uses: ./.github/workflows/_protobuf_continuity.yml
     secrets: inherit
     with:
-      runner: ${{ needs.pick_runner.outputs.runner }}
+      runner: ${{ needs.pick_runner.outputs.runner_small }}
 
   size_config_up_to_date:
     name: Size Config Up To Date
@@ -391,7 +380,7 @@ jobs:
     uses: ./.github/workflows/_protocol_continuity_test_latest.yml
     secrets: inherit
     with:
-      runner: ${{ needs.pick_runner.outputs.runner }}
+      runner: ${{ needs.pick_runner.outputs.runner_mid }}
 
   scalafix:
     name: Scalafix
@@ -401,16 +390,6 @@ jobs:
     secrets: inherit
     with:
       runner: ${{ needs.pick_runner.outputs.runner }}
-
-  sequential_test_37:
-    name: Sequential Test
-    if: github.event_name == 'push'
-    needs: [pick_runner, compile]
-    uses: ./.github/workflows/_sequential_test.yml
-    secrets: inherit
-    with:
-      runner: ${{ needs.pick_runner.outputs.runner }}
-      protocol_version: '37'
 
   smoke_test:
     name: Smoke Test
@@ -450,7 +429,7 @@ jobs:
     uses: ./.github/workflows/_test_docker_images.yml
     secrets: inherit
     with:
-      runner: ${{ needs.pick_runner.outputs.runner }}
+      runner: ${{ needs.pick_runner.outputs.runner_small }}
 
   test_37:
     name: Test Protocol Version 37
@@ -463,6 +442,7 @@ jobs:
     with:
       protocol_version: '37'
       job_name: test_37
+      test_environment_concurrency: 4
       runner: ${{ needs.pick_runner.outputs.runner }}
 
   test_37_requires_external_kms:
@@ -480,6 +460,7 @@ jobs:
       include_only_requires_external_kms_tests: true
       protocol_version: '37'
       job_name: test_protocol_version_37_requires_external_kms
+      test_environment_concurrency: 4
       runner: ${{ needs.pick_runner.outputs.runner }}
 
   test_38:
@@ -504,6 +485,7 @@ jobs:
     with:
       protocol_version: 'DEV'
       job_name: test_dev
+      test_environment_concurrency: 4
       runner: ${{ needs.pick_runner.outputs.runner }}
 
   toxiproxy_test_fast_37:
@@ -515,7 +497,7 @@ jobs:
     uses: ./.github/workflows/_toxiproxy_test_fast.yml
     secrets: inherit
     with:
-      runner: ${{ needs.pick_runner.outputs.runner }}
+      runner: ${{ needs.pick_runner.outputs.runner_mid }}
       protocol_version: '37'
 
   toxiproxy_test_fast_37_requires_external_kms:
@@ -531,7 +513,7 @@ jobs:
     with:
       include_only_requires_external_kms_tests: true
       job_name: toxiproxy_test_fast_requires_external_kms
-      runner: ${{ needs.pick_runner.outputs.runner }}
+      runner: ${{ needs.pick_runner.outputs.runner_mid }}
       protocol_version: '37'
 
   unstable_test_37:
@@ -541,7 +523,7 @@ jobs:
     uses: ./.github/workflows/_unstable_test.yml
     secrets: inherit
     with:
-      runner: ${{ needs.pick_runner.outputs.runner }}
+      runner: ${{ needs.pick_runner.outputs.runner_mid }}
       protocol_version: '37'
 
   variations_test_37:
@@ -551,7 +533,7 @@ jobs:
     uses: ./.github/workflows/_variations_test.yml
     secrets: inherit
     with:
-      runner: ${{ needs.pick_runner.outputs.runner }}
+      runner: ${{ needs.pick_runner.outputs.runner_mid }}
       protocol_version: '37'
 
   variations_test_37_selected_users:
@@ -564,7 +546,7 @@ jobs:
     secrets: inherit
     with:
       only_for_selected_users: true
-      runner: ${{ needs.pick_runner.outputs.runner }}
+      runner: ${{ needs.pick_runner.outputs.runner_mid }}
       protocol_version: '37'
 
   publish_draft_results:
@@ -611,7 +593,6 @@ jobs:
       - setup_and_validation
       - static_tests
       - compile
-      - test_36
       - test_36_requires_external_kms
       - build_docs
       - build_docs_snippets
@@ -625,7 +606,6 @@ jobs:
       - size_config_up_to_date
       - protocol_continuity_test_latest
       - scalafix
-      - sequential_test_37
       - smoke_test
       - test_data_continuity_dumps
       - test_docker_images
@@ -667,7 +647,6 @@ jobs:
       - setup_and_validation
       - static_tests
       - compile
-      - test_36
       - test_36_requires_external_kms
       - build_docs
       - build_docs_snippets
@@ -681,7 +660,6 @@ jobs:
       - size_config_up_to_date
       - protocol_continuity_test_latest
       - scalafix
-      - sequential_test_37
       - smoke_test
       - test_data_continuity_dumps
       - test_docker_images
@@ -699,11 +677,12 @@ jobs:
     # Keep required-gate runner selection independent from pick_runner output to avoid
     # stalling merge queue if pick_runner fails before emitting outputs.
     # Keep repo-to-runner labels in sync with .github/actions/utils/pick_runner/action.yml.
+    # The gate uses nix_script_run, so it needs a runner with nix.
     runs-on: >-
       ${{
         case(
-          github.repository == 'DACH-NY/canton', 'dach-ny-canton',
-          github.repository == 'digital-asset/canton', 'digital-asset-canton',
+          github.repository == 'DACH-NY/canton', '0.14usd-02cpu-007gb',
+          github.repository == 'digital-asset/canton', '0.14usd-02cpu-007gb',
           'ubuntu-latest'
         )
       }}
@@ -754,7 +733,12 @@ jobs:
                     print(f" - {job_name}: {result}")
                 sys.exit(1)
 
-            if os.environ["IS_PR"] == "true":
+            # Docs-only PRs skip compile and every test by design, so they have no coverage to require.
+            docs_only = (
+                needs.get("setup_and_validation", {}).get("outputs", {}).get("docs-only")
+                == "true"
+            )
+            if os.environ["IS_PR"] == "true" and not docs_only:
                 plan = needs["plan_ci"]["outputs"]
                 required = {
                     "compile": True,

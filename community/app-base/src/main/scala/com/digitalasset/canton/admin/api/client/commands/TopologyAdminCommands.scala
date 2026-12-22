@@ -1265,7 +1265,8 @@ object TopologyAdminCommands {
     }
 
     final case class SignTransactions(
-        transactions: Seq[GenericSignedTopologyTransaction],
+        signedTransactions: Seq[GenericSignedTopologyTransaction],
+        unsignedTransactions: Seq[TopologyTransaction[TopologyChangeOp, TopologyMapping]],
         store: TopologyStoreId,
         signedBy: Seq[Fingerprint],
         forceFlags: ForceFlags,
@@ -1275,10 +1276,11 @@ object TopologyAdminCommands {
       override protected def createRequest(): Either[String, SignTransactionsRequest] =
         Right(
           SignTransactionsRequest(
-            transactions.map(_.toProtoV30),
+            signedTransactions.map(_.toProtoV30),
             signedBy.map(_.toProtoPrimitive.toProtoUnvalidated),
             Some(store.toProtoV30),
             forceFlags.toProtoV30,
+            unsignedTransactions.map(_.toByteStringChecked),
           )
         )
 
@@ -1307,10 +1309,89 @@ object TopologyAdminCommands {
           .leftMap(_.message)
     }
 
+    final case class GenerateAndSignTransactions(
+        baseRequest: BaseWriteRequest,
+        proposals: Seq[GenerateAndSignTransactions.Proposal],
+        serverVersion: Option[ReleaseVersion],
+        store: TopologyStoreId,
+        signedBy: Seq[Fingerprint],
+        forceFlags: ForceFlags,
+    ) extends BaseWriteCommand[
+          GenerateAndSignTransactionsRequest,
+          GenerateAndSignTransactionsResponse,
+          Seq[GenericSignedTopologyTransaction],
+        ] {
+
+      override protected def createRequest(): Either[String, GenerateAndSignTransactionsRequest] =
+        proposals
+          .traverse(_.toGenerateAndSignTransactionProposal(serverVersion))
+          .map { proposalsP =>
+            GenerateAndSignTransactionsRequest(
+              proposalsP,
+              Some(baseRequest.toProtoV30),
+              signedBy.map(_.toProtoPrimitive.toProtoUnvalidated),
+              Some(store.toProtoV30),
+              forceFlags.toProtoV30,
+            )
+          }
+
+      override protected def submitRequest(
+          service: TopologyManagerWriteServiceStub,
+          request: GenerateAndSignTransactionsRequest,
+      ): Future[GenerateAndSignTransactionsResponse] = service.generateAndSignTransactions(request)
+
+      override protected def handleResponse(
+          response: GenerateAndSignTransactionsResponse
+      ): Either[String, Seq[GenericSignedTopologyTransaction]] =
+        ProtoValidation
+          .validateLengthThen(
+            response.transactions,
+            "transactions",
+            AdminApiResponseValidation.Trusted,
+            AdminApiResponseValidation.NoLengthLimit,
+          )((tx, _) =>
+            SignedTopologyTransaction
+              .fromProtoV30(
+                AdminApiResponseValidation.Trusted,
+                TopologyTransactionDeserializationContext(TopologyLimitsView.default),
+                tx,
+              )
+          )
+          .leftMap(_.message)
+    }
+
+    object GenerateAndSignTransactions {
+      final case class Proposal(
+          mapping: TopologyMapping,
+          change: TopologyChangeOp = TopologyChangeOp.Replace,
+          serial: Option[PositiveInt] = None,
+      ) {
+        def toGenerateAndSignTransactionProposal(
+            serverVersion: Option[ReleaseVersion]
+        ): Either[String, GenerateAndSignTransactionsRequest.Proposal] =
+          serializeTopologyMapping(
+            mapping,
+            serverVersion,
+            _.toProtoV30,
+            _.toProtoV31,
+          )(
+            GenerateAndSignTransactionsRequest.Proposal.Mapping.V30(_),
+            GenerateAndSignTransactionsRequest.Proposal.Mapping.V31(_),
+          ).map(protoMapping =>
+            GenerateAndSignTransactionsRequest.Proposal(
+              change.toProto,
+              serial.map(_.value).getOrElse(0),
+              protoMapping,
+            )
+          )
+      }
+    }
+
     final case class GenerateTransactions(
         baseRequest: BaseWriteRequest,
         proposals: Seq[GenerateTransactions.Proposal],
         serverVersion: Option[ReleaseVersion],
+        store: Option[TopologyStoreId] = None,
     ) extends BaseWriteCommand[
           GenerateTransactionsRequest,
           GenerateTransactionsResponse,
@@ -1320,7 +1401,9 @@ object TopologyAdminCommands {
       override protected def createRequest(): Either[String, GenerateTransactionsRequest] =
         proposals
           .traverse(_.toGenerateTransactionProposal(serverVersion))
-          .map(GenerateTransactionsRequest(_, Some(baseRequest.toProtoV30)))
+          .map(
+            GenerateTransactionsRequest(_, Some(baseRequest.toProtoV30), store.map(_.toProtoV30))
+          )
 
       override protected def submitRequest(
           service: TopologyManagerWriteServiceStub,

@@ -4,7 +4,7 @@
 package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules
 
 import com.daml.metrics.api.MetricsContext
-import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
+import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, PositiveInt}
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.protocol.DynamicSynchronizerParameters
 import com.digitalasset.canton.synchronizer.block.BlockFormat
@@ -88,6 +88,42 @@ class MempoolModuleTest extends AnyWordSpec with BftSequencerBaseTest {
           )
         )
         succeed
+      }
+    }
+
+    "the request would exceed the queue byte budget" should {
+      "reject it, while accepting requests that fit the budget exactly" in {
+        val maxQueueBytes = PositiveInt.tryCreate(4)
+        val mempoolState = createMempoolState(maxQueueBytes = maxQueueBytes)
+        val mempool = createMempool[UnitTestEnv](
+          fakeModuleExpectingSilence,
+          mempoolState = mempoolState,
+          maxMempoolQueueBytes = maxQueueBytes,
+        )
+        def request(payload: String) =
+          OrderingRequest(
+            BlockFormat.SendTag,
+            messageId = payload,
+            ByteString.copyFromUtf8(payload),
+          )
+
+        mempool.receiveInternal(Mempool.OrderRequest(Traced(request("aaa"))))
+        mempoolState.queuedBytes shouldBe 3L
+
+        // 3 + 2 > 4
+        mempool.receiveInternal(
+          Mempool.OrderRequest(
+            Traced(request("bb")),
+            requestRejectedHandler("the queue is full"),
+          )
+        )
+        mempoolState.queuedBytes shouldBe 3L
+
+        // 3 + 1 = 4
+        mempool.receiveInternal(Mempool.OrderRequest(Traced(request("c"))))
+        mempoolState.receivedOrderRequests.map(_.orderRequest.tx.value.messageId) shouldBe
+          Seq("aaa", "c")
+        mempoolState.queuedBytes shouldBe 4L
       }
     }
 
@@ -521,6 +557,7 @@ class MempoolModuleTest extends AnyWordSpec with BftSequencerBaseTest {
       availability: ModuleRef[Availability.Message[E]],
       mempoolState: MempoolState = createMempoolState(),
       maxMempoolQueueSize: Int = BftBlockOrdererConfig.DefaultMaxMempoolQueueSize,
+      maxMempoolQueueBytes: PositiveInt = BftBlockOrdererConfig.DefaultMaxMempoolQueueBytes,
       maxRequestPayloadBytes: Int = DynamicSynchronizerParameters.defaultMaxRequestSize.value.value,
       maxRequestsInBatch: Short = SequencingParameters.DefaultMaxRequestsInBatch,
       minRequestsInBatch: Short = BftBlockOrdererConfig.DefaultMinRequestsInBatch,
@@ -529,6 +566,7 @@ class MempoolModuleTest extends AnyWordSpec with BftSequencerBaseTest {
   ): MempoolModule[E] = {
     val config = MempoolModuleConfig(
       maxMempoolQueueSize,
+      maxMempoolQueueBytes,
       minRequestsInBatch,
       maxBatchCreationInterval,
     )
@@ -552,8 +590,14 @@ class MempoolModuleTest extends AnyWordSpec with BftSequencerBaseTest {
     mempool
   }
 
-  private def createMempoolState(): MempoolState =
-    new MempoolState(weakQuorum = 1)
+  private def createMempoolState(
+      maxQueueBytes: PositiveInt = BftBlockOrdererConfig.DefaultMaxMempoolQueueBytes
+  ): MempoolState =
+    new MempoolState(
+      weakQuorum = 1,
+      maxQueueSize = BftBlockOrdererConfig.DefaultMaxMempoolQueueSize,
+      maxQueueBytes = maxQueueBytes,
+    )
 
   private def sendRequest(mempool: MempoolModule[UnitTestEnv]): Unit =
     mempool.receiveInternal(AnOrderRequest)

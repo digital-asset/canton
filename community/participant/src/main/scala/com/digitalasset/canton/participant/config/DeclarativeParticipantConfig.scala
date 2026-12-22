@@ -150,9 +150,9 @@ final case class DeclarativeUserRightsConfig(
     actAs: Set[String] = Set(),
     readAs: Set[String] = Set(),
     executeAs: Set[String] = Set(),
+    actAsAnyParty: Boolean = false,
     readAsAnyParty: Boolean = false,
     executeAsAnyParty: Boolean = false,
-    actAsAnyParty: Boolean = false,
     participantAdmin: Boolean = false,
     identityProviderAdmin: Boolean = false,
 )
@@ -214,14 +214,14 @@ final case class DeclarativeUserConfig(
       rights = rights.copy(
         actAs = rights.actAs.map(mapParty),
         readAs = rights.readAs.map(mapParty),
+        executeAs = rights.executeAs.map(mapParty),
       ),
     )(resourceVersion)
   }
 
   def referencedParties: Set[PartyId] =
-    rights.readAs.map(PartyId.tryFromProtoPrimitive) ++ rights.actAs.map(
-      PartyId.tryFromProtoPrimitive
-    ) ++ primaryParty.map(PartyId.tryFromProtoPrimitive)
+    (rights.actAs ++ rights.readAs ++ rights.executeAs ++ primaryParty)
+      .map(PartyId.tryFromProtoPrimitive)
 
   def removeParties(unknown: Set[PartyId]): DeclarativeUserConfig = {
     val unknownStrings = unknown.map(_.toProtoPrimitive)
@@ -230,6 +230,7 @@ final case class DeclarativeUserConfig(
       rights = rights.copy(
         actAs = rights.actAs.diff(unknownStrings),
         readAs = rights.readAs.diff(unknownStrings),
+        executeAs = rights.executeAs.diff(unknownStrings),
       ),
     )(resourceVersion)
   }

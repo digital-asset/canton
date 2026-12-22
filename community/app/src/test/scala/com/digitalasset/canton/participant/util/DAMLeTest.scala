@@ -105,6 +105,7 @@ class DAMLeTest
           expectFailure = false,
           getEngineAbortStatus = getEngineAbortStatus,
           externalCallReplayData = () => ExternalCallReplayData.empty,
+          enrichKeyUsingCreatingPackage = false,
         )
 
     def createCycleContract(): (LfNodeCreate, LfHash, GenContractInstance) = {

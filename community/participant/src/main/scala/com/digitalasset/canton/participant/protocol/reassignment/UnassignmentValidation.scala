@@ -4,10 +4,12 @@
 package com.digitalasset.canton.participant.protocol.reassignment
 
 import cats.data.*
+import cats.syntax.either.*
 import cats.syntax.functor.*
 import com.digitalasset.canton.data.*
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
+import com.digitalasset.canton.logging.ErrorLoggingContext
 import com.digitalasset.canton.participant.metrics.ReassignmentMetrics
 import com.digitalasset.canton.participant.protocol.ProcessingSteps
 import com.digitalasset.canton.participant.protocol.conflictdetection.ActivenessResult
@@ -20,8 +22,9 @@ import com.digitalasset.canton.participant.protocol.reassignment.UnassignmentVal
 }
 import com.digitalasset.canton.participant.protocol.reassignment.UnassignmentValidationResult.ReassigningParticipantValidationResult
 import com.digitalasset.canton.participant.protocol.validation.AuthenticationValidator
-import com.digitalasset.canton.topology.ParticipantId
+import com.digitalasset.canton.participant.sync.SyncServiceError.SyncServiceAlarm
 import com.digitalasset.canton.topology.client.TopologySnapshot
+import com.digitalasset.canton.topology.{ParticipantId, PhysicalSynchronizerId}
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.ContractValidator
 import com.digitalasset.canton.util.ReassignmentTag.{Source, Target}
@@ -34,7 +37,11 @@ private[reassignment] class UnassignmentValidation(
     contractValidator: ContractValidator,
     getTopologyAtTs: GetTopologyAtTimestamp,
     reassignmentMetrics: ReassignmentMetrics,
-)(implicit val ec: ExecutionContext, traceContext: TraceContext) {
+)(implicit
+    val ec: ExecutionContext,
+    traceContext: TraceContext,
+    errorLoggingContext: ErrorLoggingContext,
+) {
 
   def perform(
       parsedRequest: ParsedReassignmentRequest[FullUnassignmentTree],
@@ -54,7 +61,7 @@ private[reassignment] class UnassignmentValidation(
         )
       hostedConfirmingParties <- EitherT.right[ReassignmentProcessorError](
         parsedRequest.snapshot.ipsSnapshot
-          .canConfirm(participantId, parsedRequest.fullViewTree.confirmingParties)
+          .canConfirm(participantId, parsedRequest.fullViewTree.reassignmentConfirmingParties)
       )
       reassignmentValidation <-
         if (isReassigningParticipant)
@@ -198,29 +205,33 @@ private[reassignment] object UnassignmentValidation {
       val contractValidator: ContractValidator,
       val getTopologyAtTs: GetTopologyAtTimestamp,
       val reassignmentMetrics: ReassignmentMetrics,
-  )(implicit val executionContext: ExecutionContext, val traceContext: TraceContext) {
+  )(implicit
+      val executionContext: ExecutionContext,
+      val traceContext: TraceContext,
+      errorLoggingContext: ErrorLoggingContext,
+  ) {
 
     /** Returns the assignment exclusivity deadline up to protocol version 36, and None from
       * protocol version 37.
       */
     private def checkAssignmentExclusivity(
         fullTree: FullUnassignmentTree,
+        targetPsid: Target[PhysicalSynchronizerId],
         targetTopology: Target[TopologySnapshot],
     ): ValidationErrorOr[Option[Target[CantonTimestamp]]] =
-      if (
-        ReassignmentValidation.isAssignmentExclusivityEnforced(fullTree.targetSynchronizer.unwrap)
-      )
+      if (ReassignmentValidation.isAssignmentExclusivityEnforced(targetPsid.unwrap))
         ProcessingSteps
           .getAssignmentExclusivity(targetTopology, fullTree.targetTimestamp)
           .map(Option(_))
           .leftMap[ReassignmentProcessorError](
-            ReassignmentParametersError(fullTree.targetSynchronizer.unwrap, _)
+            ReassignmentParametersError(targetPsid.unwrap, _)
           )
       else EitherT.rightT(None)
 
     // check the package of the template is vetted
     private def checkTargetPackagesVetted(
         fullTree: FullUnassignmentTree,
+        targetPsid: Target[PhysicalSynchronizerId],
         targetTopology: Target[TopologySnapshot],
     ): ValidationErrorOr[Option[ReassignmentValidationError]] =
       validationErrorFromUnitEither(
@@ -229,7 +240,7 @@ private[reassignment] object UnassignmentValidation {
           contractIds = fullTree.contracts.contractIds.toSet,
           packageIds = fullTree.contracts.targetPackageIds.unwrap,
           topologySnapshot = targetTopology.unwrap,
-          synchronizerId = fullTree.targetSynchronizer.unwrap,
+          synchronizerId = targetPsid.unwrap,
         )
       )
 
@@ -254,12 +265,14 @@ private[reassignment] object UnassignmentValidation {
 
     private def computeReassigningParticipantValidationResult(
         parsedRequest: ParsedReassignmentRequest[FullUnassignmentTree],
+        targetPsid: Target[PhysicalSynchronizerId],
         targetTopology: Target[TopologySnapshot],
     ): ValidationErrorOr[ReassigningParticipantValidationResult] =
       for {
         participantsErrors <- checkReassigningParticipants(parsedRequest, targetTopology)
         packageVettingErrors <- checkTargetPackagesVetted(
           parsedRequest.fullViewTree,
+          targetPsid,
           targetTopology,
         )
         // check multi-synchronizer flag is enabled on the target synchronizer
@@ -268,14 +281,14 @@ private[reassignment] object UnassignmentValidation {
             .checkMultiSynchronizerEnabled(
               topologySnapshot = targetTopology.unwrap,
               stakeholders = parsedRequest.fullViewTree.stakeholders,
-              psid = parsedRequest.fullViewTree.targetSynchronizer.unwrap,
+              psid = targetPsid.unwrap,
             )
         )
 
         contractSerializationErrors <- validationErrorFromUnitEither(
           ReassignmentValidation.validateMaxSerializationVersion(
             parsedRequest.fullViewTree.reassignmentRef,
-            parsedRequest.fullViewTree.targetSynchronizer,
+            targetPsid,
             parsedRequest.fullViewTree.contracts,
           )
         )
@@ -314,9 +327,23 @@ private[reassignment] object UnassignmentValidation {
         parsedRequest: ParsedReassignmentRequest[FullUnassignmentTree]
     ): ValidationErrorOr[ReassigningParticipantValidation] = {
       val fullViewTree = parsedRequest.fullViewTree
+      val declaredTarget = fullViewTree.targetSynchronizer
 
-      getTopologyAtTs
-        .getTargetApproximateSnapshot(fullViewTree.targetSynchronizer)
+      (for {
+        targetPsid <- EitherT.fromEither[FutureUnlessShutdown](
+          declaredTarget.unwrap
+            .parseAsPhysical()
+            .map(Target(_))
+            .leftMap[ReassignmentValidationError] { reason =>
+              val error = UnsupportedProtocolVersion(declaredTarget.unwrap, reason)
+              SyncServiceAlarm.Warn(error.message).report()
+              error
+            }
+        )
+        targetTopology <- getTopologyAtTs
+          .getTargetApproximateSnapshot(targetPsid)
+          .leftMap[ReassignmentValidationError](identity)
+      } yield (targetPsid, targetTopology))
         .biflatMap(
           unknownTarget =>
             // Return a validation error rather than a processing error to not halt processing
@@ -329,12 +356,20 @@ private[reassignment] object UnassignmentValidation {
                 ),
               )
             ),
-          targetTopology => {
+          { case (targetPsid, targetTopology) =>
             recordLocalTargetTsLag(fullViewTree, targetTopology)
             for {
-              assignmentExclusivity <- checkAssignmentExclusivity(fullViewTree, targetTopology)
+              assignmentExclusivity <- checkAssignmentExclusivity(
+                fullViewTree,
+                targetPsid,
+                targetTopology,
+              )
               reassigningParticipantValidationResult <-
-                computeReassigningParticipantValidationResult(parsedRequest, targetTopology)
+                computeReassigningParticipantValidationResult(
+                  parsedRequest,
+                  targetPsid,
+                  targetTopology,
+                )
             } yield ReassigningParticipantValidation(
               assignmentExclusivity,
               reassigningParticipantValidationResult,

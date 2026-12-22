@@ -474,8 +474,11 @@ class PackageOpsImpl(
           synchronizerId = psid.logical,
           serial = nextSerial,
         )
+        // Do not backfill a missing package vetting with an empty one
+        existingVettingStateChanged =
+          currentVettedPackagesSet.fold(newVettedPackagesSet.nonEmpty)(_ != newVettedPackagesSet)
         newState <-
-          if (!currentVettedPackagesSet.contains(newVettedPackagesSet) && !dryRun)
+          if (existingVettingStateChanged && !dryRun)
             setVettedPackages(
               forceFlags = forceFlags,
               topologyManager = topologyManager,
@@ -494,7 +497,7 @@ class PackageOpsImpl(
                 forceFlags = forceFlags,
               )
               .map { _ =>
-                if (currentVettedPackagesSet.contains(newVettedPackagesSet)) currentState
+                if (!existingVettingStateChanged) currentState
                 else Some(nextParticipantState)
               }
           else

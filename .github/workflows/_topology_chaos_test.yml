@@ -1,0 +1,206 @@
+name: Topology Chaos Test
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: GitHub Actions runner label
+        required: true
+        type: string
+      run_all_ops_test:
+        description: Run only the all-ops topology chaos suite.
+        required: false
+        type: boolean
+        default: false
+      test_repetitions:
+        description: >-
+          Number of parallel test jobs. Defaults to 13 for the split topology suite and
+          20 repetitions for the all-ops suite, matching CircleCI.
+        required: false
+        type: number
+        default: 0
+      job_name:
+        description: Optional job name override for the topology chaos test job.
+        required: false
+        type: string
+        default: ""
+      protocol_version:
+        description: Optional Canton protocol version override.
+        required: false
+        type: string
+        default: ""
+    secrets:
+      DATADOG_API_KEY:
+        required: false
+      SLACK_BOT_QA_NOTIFICATIONS:
+        required: false
+      GCLOUD_SHEETS_SA_KEY:
+        required: false
+      GCLOUD_SERVICE_KEY:
+        required: false
+
+permissions:
+  actions: write
+  contents: read
+  id-token: write
+  issues: write
+
+jobs:
+  prepare_matrix:
+    name: Prepare Topology Chaos Test Matrix
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+      num-test-buckets: ${{ steps.matrix.outputs.num-test-buckets }}
+      repetitions: ${{ steps.matrix.outputs.repetitions }}
+    steps:
+      - name: Generate matrix
+        id: matrix
+        shell: bash
+        env:
+          RUN_ALL_OPS_TEST: ${{ inputs.run_all_ops_test }}
+          TEST_REPETITIONS: ${{ inputs.test_repetitions }}
+        run: |
+          repetitions="$TEST_REPETITIONS"
+          if [[ "$repetitions" == "0" ]]; then
+            if [[ "$RUN_ALL_OPS_TEST" == "true" ]]; then
+              repetitions=20
+            else
+              repetitions=13
+            fi
+          fi
+
+          if ! [[ "$repetitions" =~ ^[1-9][0-9]*$ ]] || (( repetitions > 256 )); then
+            echo "::error::test_repetitions must be an integer between 1 and 256, got: $TEST_REPETITIONS"
+            exit 1
+          fi
+
+          if [[ "$RUN_ALL_OPS_TEST" == "true" ]]; then
+            num_test_buckets=1
+          else
+            num_test_buckets="$repetitions"
+          fi
+
+          matrix="["
+          for ((shard = 0; shard < repetitions; shard++)); do
+            selection_shard="$shard"
+            if [[ "$RUN_ALL_OPS_TEST" == "true" ]]; then
+              selection_shard=0
+            fi
+            matrix+="{\"shard\":$shard,\"selection_shard\":$selection_shard},"
+          done
+          matrix="${matrix%,}]"
+
+          {
+            echo "matrix=$matrix"
+            echo "num-test-buckets=$num_test_buckets"
+            echo "repetitions=$repetitions"
+          } >> "$GITHUB_OUTPUT"
+
+  resolve_timings:
+    name: Resolve Timings Artifact Run
+    # One repo-wide artifact lookup for the whole matrix instead of one per shard,
+    # so the shared GITHUB_TOKEN rate-limit budget is not drained at run start.
+    runs-on: ${{ inputs.runner }}
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      run-id: ${{ steps.resolve.outputs.run-id }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github/actions/utils/resolve_previous_artifact_run
+          sparse-checkout-cone-mode: false
+
+      - name: Resolve previous timings artifact run
+        id: resolve
+        # Best-effort. If the lookup is rate limited the shards just fall back to
+        # unbalanced splitting rather than failing the run.
+        continue-on-error: true
+        uses: ./.github/actions/utils/resolve_previous_artifact_run
+        with:
+          artifact-name: ${{ inputs.job_name != '' && inputs.job_name || 'topology_chaos_test' }}-timings-latest
+
+  topology_chaos_test:
+    name: Topology Chaos Test (shard ${{ matrix.shard }})
+    needs: [prepare_matrix, resolve_timings]
+    runs-on: ${{ inputs.runner }}
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(needs.prepare_matrix.outputs.repetitions) }}
+      matrix:
+        include: ${{ fromJSON(needs.prepare_matrix.outputs.matrix) }}
+    timeout-minutes: 180
+    env:
+      DATADOG_API_KEY: ${{ secrets.DATADOG_API_KEY }}
+      SLACK_BOT_QA_NOTIFICATIONS: ${{ secrets.SLACK_BOT_QA_NOTIFICATIONS }}
+      SLACK_CHANNEL_ID_TEAM_CANTON_NOTIFICATIONS: ${{ vars.SLACK_CHANNEL_ID_TEAM_CANTON_NOTIFICATIONS }}
+      # Sheet key the alert's rota mention needs (select_rota.py), same job-level reason.
+      GCLOUD_SHEETS_SA_KEY: ${{ secrets.GCLOUD_SHEETS_SA_KEY }}
+      GCLOUD_SERVICE_KEY: ${{ secrets.GCLOUD_SERVICE_KEY }}
+      EXECUTOR_JVM_HEAP_SIZE: 14000M
+      CANTON_CI_JOB_NAME: ${{ inputs.job_name }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Start Postgres container
+        id: postgres
+        uses: ./.github/actions/utils/postgres/start_postgres_container_standard
+        with:
+          shard-index: ${{ matrix.shard }}
+
+      - name: Set Canton Protocol Version
+        uses: ./.github/actions/test/set_canton_protocol_version
+        with:
+          protocol_version: ${{ inputs.protocol_version }}
+
+      - name: Prepare test inputs and timings
+        uses: ./.github/actions/test/prepare_test_inputs_with_timings
+        with:
+          timings-artifact-name: ${{ inputs.job_name != '' && inputs.job_name || github.job }}-timings-latest
+          timings-path: ${{ inputs.job_name != '' && inputs.job_name || github.job }}/.timings
+          github-token: ${{ github.token }}
+          previous-timings-run-id: ${{ needs.resolve_timings.outputs.run-id }}
+          previous-timings-resolved: "true"
+
+      - name: Setup GCP credentials for Topology Snapshot Tests
+        uses: ./.github/actions/test/setup_gcp_topology
+        with:
+          service_account_key: ${{ env.GCLOUD_SERVICE_KEY }}
+
+      - name: Run topology chaos tests
+        uses: ./.github/actions/test/run_topology_chaos_tests
+        with:
+          run_all_ops_test: ${{ inputs.run_all_ops_test }}
+          execution_context_size: '8'
+          num_test_buckets: ${{ needs.prepare_matrix.outputs.num-test-buckets }}
+          shard_index: ${{ matrix.shard }}
+          selection_shard_index: ${{ matrix.selection_shard }}
+          summary_total_shards: ${{ needs.prepare_matrix.outputs.repetitions }}
+          job_name: ${{ inputs.job_name }}
+          setup_gcp_kms: 'false'
+          test_file: test-full-class-names.log
+          timeout: '45m'
+          timings_file: ${{ inputs.job_name != '' && inputs.job_name || github.job }}/.timings/timings.json
+
+      - name: Stop Postgres container
+        if: always()
+        uses: ./.github/actions/utils/postgres/stop_postgres_container
+        with:
+          container-name: ${{ steps.postgres.outputs.container-name }}
+
+  aggregate_shard_outputs:
+    name: Aggregate Shard Outputs
+    needs: topology_chaos_test
+    if: always()
+    uses: ./.github/workflows/_aggregate_test_shard_outputs.yml
+    with:
+      caller_job: topology_chaos_test
+      job_name: ${{ inputs.job_name }}
+      protocol_version: ${{ inputs.protocol_version }}
+      shard_job_result: ${{ needs.topology_chaos_test.result }}
+    secrets: inherit

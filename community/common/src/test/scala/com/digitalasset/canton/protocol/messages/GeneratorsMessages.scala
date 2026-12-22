@@ -324,7 +324,7 @@ final class GeneratorsMessages(
       synchronizerId <- Arbitrary.arbitrary[PhysicalSynchronizerId]
       viewEncryptionScheme <- genArbitrary[SymmetricKeyScheme].arbitrary
     } yield EncryptedViewMessage.apply(
-      encryptedViews = EncryptedMultipleViews(viewType, Encrypted.fromByteString(encryptedViews)),
+      encryptedViews = EncryptedMultipleViews(viewType, Encrypted.fromByteString(encryptedViews))(),
       viewHashes = NonEmptyUtil.fromUnsafe(viewHashes),
       viewEncryptionKeyRandomness = sessionKey,
       synchronizerId = synchronizerId,

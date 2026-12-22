@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.store
 
+import cats.Eq
 import cats.data.EitherT
 import cats.syntax.apply.*
 import cats.syntax.either.*
@@ -406,6 +407,8 @@ object SynchronizerConnectionConfigStore {
   }
 
   object Status extends PrettyPrintingCompanion[Status] {
+
+    implicit val eqStatus: Eq[Status] = Eq.fromUniversalEquals
     override protected val pretty: Pretty[Status] = prettyOfString(_.kind)
   }
 

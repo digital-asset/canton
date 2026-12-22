@@ -609,17 +609,25 @@ class SyncCryptoVerifier(
         ): SignatureCheckError,
       )
       (errs, oks) = signingKeysWithThreshold.keys.toList.partitionMap { key =>
-        verifyPublicApiWithLongTermKeys.verifySignature(
-          bytes = bytes,
-          publicKey = key,
-          signature = Signature.fromExternalSigning(
-            format = signature.format,
-            signedBy = key.fingerprint,
-            signature = signature.signature,
-            signingAlgorithmSpec = signature.signingAlgorithmSpec,
-          ),
-          usage = usage,
-        )
+        if (key.keySpec != signature.expectedKeySpec)
+          Left(
+            SignatureCheckError.UnsupportedKeySpec(
+              signingKeySpec = key.keySpec,
+              supportedKeySpecs = Set(signature.expectedKeySpec),
+            )
+          )
+        else
+          verifyPublicApiWithLongTermKeys.verifySignature(
+            bytes = bytes,
+            publicKey = key,
+            signature = Signature.fromExternalSigning(
+              format = signature.format,
+              signedBy = key.fingerprint,
+              signature = signature.signature,
+              signingAlgorithmSpec = signature.signingAlgorithmSpec,
+            ),
+            usage = usage,
+          )
       }
       _ <- EitherT.cond[FutureUnlessShutdown](
         !oks.isEmpty,

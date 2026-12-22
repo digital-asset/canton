@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.store
 
+import cats.syntax.option.*
 import com.digitalasset.canton.config.RequireTypes.PositiveLong
 import com.digitalasset.canton.data.Offset
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
@@ -773,6 +774,46 @@ trait AcsDigestStoreTest extends AcsDigestTestBase with InUS {
 
       _ <- testStore.checkReplacesInvariant()
     } yield succeed
+
+    "upsert and find the expected checkpoints with the `checkpointsBetween` method" inUS {
+      val testStore = mkStore()
+      val testJournal = mkJournal(testStore)
+
+      for {
+        _ <- upsertInsertCheckpointsInto(testStore, testJournal)
+        checkpointsOfAllTypes <- testStore.checkpointsBetween(
+          offset(2).some,
+          offset(8),
+          AcsDigestStore.allCheckpointsFilter,
+        )
+        tickOnlyCheckpoints <- testStore.checkpointsBetween(
+          offset(1).some,
+          offset(8),
+          AcsDigestStore.checkpointTickFilter,
+        )
+        checkpointsOfAllTypesWithoutMinOffset <- testStore.checkpointsBetween(
+          None,
+          offset(8),
+          AcsDigestStore.allCheckpointsFilter,
+        )
+      } yield {
+        checkpointsOfAllTypes should contain theSameElementsAs Seq(
+          cpAtT4,
+          cpAtT6,
+          cpAtT8,
+        )
+        tickOnlyCheckpoints should contain theSameElementsAs Seq(
+          cpAtT2,
+          cpAtT4,
+        )
+        checkpointsOfAllTypesWithoutMinOffset should contain theSameElementsAs Seq(
+          cpAtT2,
+          cpAtT4,
+          cpAtT6,
+          cpAtT8,
+        )
+      }
+    }
 
     "upsert -> insert checkpoints -> pointwise lookup verification" inUS {
       val testStore = mkStore()

@@ -155,23 +155,34 @@ class SegmentBlockState(
       Seq.empty
     }
 
-  def processMessagesStored(pbftMessagesStored: PbftMessagesStored): Seq[ProcessResult] =
-    if (!isComplete && pbftMessagesStored.viewNumber == currentViewNumber) {
-      val block = views(currentViewNumber)
+  def processMessagesStored(
+      pbftMessagesStored: PbftMessagesStored,
+      isCurrent: Boolean,
+  ): Seq[ProcessResult] =
+    if (!isComplete) views.get(pbftMessagesStored.viewNumber).toList.flatMap { block =>
+      // Mark the retained view's evidence as stored so later view changes can use it.
+      //  Only advance consensus if that view is still active: buffered commits could otherwise
+      //  complete the old-view block after a ViewChange omitted its prepare certificate.
+      def advanceIfCurrent(): Seq[ProcessResult] =
+        if (isCurrent) advance()
+        else Seq.empty
+
       pbftMessagesStored match {
         case _: PrePrepareStored =>
           block.confirmPrePrepareStored()
-          advance()
+          advanceIfCurrent()
         case _: PreparesStored =>
           block.confirmPreparesStored()
-          advance()
+          advanceIfCurrent()
         case _: NewViewStored
-            if newViewPrePrepareAccepted && unconfirmedStorageCommitCertificate.isEmpty =>
+            if isCurrent &&
+              newViewPrePrepareAccepted && unconfirmedStorageCommitCertificate.isEmpty =>
           block.confirmPrePrepareStored()
           advance()
         case _ => Seq.empty
       }
-    } else Seq.empty
+    }
+    else Seq.empty
 
   private def advance(): Seq[ProcessResult] = {
     val blockState = views(currentViewNumber)

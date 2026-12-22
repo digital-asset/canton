@@ -97,7 +97,6 @@ object JdbcIndexer {
         else config.ingestionParallelism.unwrap -> None
       ParallelIndexerFactory(
         inputMappingParallelism = config.inputMappingParallelism.unwrap,
-        batchingParallelism = config.batchingParallelism.unwrap,
         dbConfig = dbConfig.createDbConfig(participantDataSourceConfig),
         haConfig = highAvailability,
         metrics = metrics,

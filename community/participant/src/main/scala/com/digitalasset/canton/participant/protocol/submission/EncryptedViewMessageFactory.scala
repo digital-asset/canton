@@ -116,7 +116,7 @@ object EncryptedViewMessageFactory {
     }
 
     val (_, sessionKeyRandomnessMap) = viewKeyData
-    val psid = viewTrees.head1.psid
+    val psid = cryptoSnapshot.psid
 
     for {
       sessionKeyRandomnessMapNE <- EitherT.fromEither[FutureUnlessShutdown](

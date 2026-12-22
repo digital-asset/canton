@@ -41,6 +41,7 @@ import com.digitalasset.canton.topology.*
 import com.digitalasset.canton.topology.admin.grpc.PsidLookupAt
 import com.digitalasset.canton.topology.client.{SynchronizerTopologyClient, TopologySnapshot}
 import com.digitalasset.canton.topology.processing.{EffectiveTime, SequencedTime}
+import com.digitalasset.canton.topology.store.StoredTopologyTransactions.PositiveStoredTopologyTransactions
 import com.digitalasset.canton.topology.store.TopologyStoreId.SynchronizerStore
 import com.digitalasset.canton.topology.store.memory.InMemoryTopologyStore
 import com.digitalasset.canton.topology.store.{
@@ -235,6 +236,23 @@ class PackageOpsTest extends PackageOpsTestBase {
 
   s"$sutName.vetPackages" should {
     "add a new vetted package" when {
+      "no vetting entry exists yet" in withTestSetup { env =>
+        import env.*
+
+        arrangeNoCurrentlyVetted()
+        expectNewVettingState(List(pkgId1), PositiveInt.one)
+        packageOps
+          .vetPackages(
+            Seq(pkgId1),
+            PackageVettingSynchronization.NoSync,
+            None,
+            synchronizerId1,
+          )
+          .value
+          .unwrap
+          .map(inside(_) { case UnlessShutdown.Outcome(Right(_)) => succeed })
+      }
+
       "it was not vetted" in withTestSetup { env =>
         import env.*
 
@@ -310,6 +328,38 @@ class PackageOpsTest extends PackageOpsTestBase {
     }
 
     "not authorize a topology change" when {
+      "the resulting set is empty and no vetting entry exists" in withTestSetup { env =>
+        import env.*
+
+        arrangeNoCurrentlyVetted()
+        val str = String255.tryCreate("DAR descriptor")
+        packageOps
+          .revokeVettingForPackages(
+            List(pkgId1),
+            DarDescription(mainPackageId, str, str, str),
+            synchronizerId1,
+            ForceFlags.none,
+            None,
+          )
+          .value
+          .unwrap
+          .map(inside(_) { case UnlessShutdown.Outcome(Right(_)) =>
+            verify(topologyManagerSync1, never).proposeAndAuthorize(
+              any[TopologyChangeOp],
+              any[TopologyMapping],
+              any[Option[PositiveInt]],
+              any[Seq[Fingerprint]],
+              any[Seq[Namespace]],
+              any[ProtocolVersion],
+              anyBoolean,
+              any[ForceFlags],
+              any[Option[NonNegativeFiniteDuration]],
+            )(anyTraceContext)
+
+            succeed
+          })
+      }
+
       "the vetted package set is unchanged" in withTestSetup { env =>
         import env.*
 
@@ -450,6 +500,18 @@ class PackageOpsTest extends PackageOpsTestBase {
       }
 
     def arrangeCurrentlyVetted(currentlyVettedPackages: List[LfPackageId]): Unit =
+      arrangeVettingTransactions(
+        packagesVettedStoredTx(currentlyVettedPackages, Seq(participantId1))
+      )
+
+    def arrangeNoCurrentlyVetted(): Unit =
+      arrangeVettingTransactions(
+        StoredTopologyTransactions[TopologyChangeOp.Replace, TopologyMapping](Seq.empty)
+      )
+
+    private def arrangeVettingTransactions(
+        transactions: PositiveStoredTopologyTransactions
+    ): Unit =
       wireSynchronizers { _ =>
         val topologyStore = mock[TopologyStore[SynchronizerStore]]
         when(
@@ -462,11 +524,7 @@ class PackageOpsTest extends PackageOpsTestBase {
             eqTo(None),
             any[Option[(Option[UniqueIdentifier], Int)]],
           )(anyTraceContext)
-        ).thenReturn(
-          FutureUnlessShutdown.pure(
-            packagesVettedStoredTx(currentlyVettedPackages, Seq(participantId1))
-          )
-        )
+        ).thenReturn(FutureUnlessShutdown.pure(transactions))
         topologyStore
       }
 
@@ -528,7 +586,10 @@ class PackageOpsTest extends PackageOpsTestBase {
         )
         .valueOrFailShutdown("getVettedPackages")
 
-    def expectNewVettingState(newVettedPackagesState: List[LfPackageId]) =
+    def expectNewVettingState(
+        newVettedPackagesState: List[LfPackageId],
+        expectedSerial: PositiveInt = txSerial.tryAdd(1),
+    ) =
       when(
         topologyManagerSync1.proposeAndAuthorize(
           eqTo(TopologyChangeOp.Replace),
@@ -538,7 +599,7 @@ class PackageOpsTest extends PackageOpsTestBase {
               VettedPackage.unbounded(newVettedPackagesState),
             )
           ),
-          eqTo(Some(txSerial.tryAdd(1))),
+          eqTo(Some(expectedSerial)),
           eqTo(Seq.empty),
           eqTo(Seq.empty),
           eqTo(testedProtocolVersion),

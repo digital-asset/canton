@@ -86,12 +86,9 @@ class InMemoryTrafficPurchasedStore(override protected val loggerFactory: NamedL
                 balances.forgetNE
                   .map(_.sequencingTimestamp)
                   .maxBefore(upToExclusive.immediateSuccessor)
-              val (belowTimestamp, aboveTimestamp) =
-                balances.partition(b => maxBelowTimestamp.forall(b.sequencingTimestamp < _))
-              val keptPurchases =
-                if (aboveTimestamp.isEmpty)
-                  NonEmpty.from(SortedSet.from(belowTimestamp.lastOption.toList))
-                else NonEmpty.from(aboveTimestamp)
+              val aboveTimestamp =
+                balances.filterNot(b => maxBelowTimestamp.exists(b.sequencingTimestamp < _))
+              val keptPurchases = NonEmpty.from(aboveTimestamp)
               keptPurchases
             case None => None
           }

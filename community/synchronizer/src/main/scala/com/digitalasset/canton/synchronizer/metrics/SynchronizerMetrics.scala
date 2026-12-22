@@ -107,6 +107,9 @@ class SequencerMetrics(
 
   val block: BlockMetrics = new BlockMetrics(prefix, openTelemetryMetricsFactory)
 
+  val sequencerChannels: SequencerChannelMetrics =
+    new SequencerChannelMetrics(prefix, openTelemetryMetricsFactory)
+
   val sequencerClient: SequencerClientMetrics =
     new SequencerClientMetrics(histograms.sequencerClient, openTelemetryMetricsFactory)
 

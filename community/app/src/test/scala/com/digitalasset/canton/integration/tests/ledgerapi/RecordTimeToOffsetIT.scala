@@ -39,7 +39,7 @@ import java.time.Duration
 import scala.annotation.unused
 import scala.concurrent.duration.*
 
-class RecordTimeToOffsetIT
+final class RecordTimeToOffsetIT
     extends CommunityIntegrationTest
     with SharedEnvironment
     with EntitySyntax
@@ -107,7 +107,6 @@ class RecordTimeToOffsetIT
     s"return a record offset for an imported contract" in { implicit env =>
       import env.*
       val clock = environment.simClock.value
-      @unused
       val contractsDa = (1 to 5).map { _ =>
         clock.advance(Duration.ofSeconds(1))
         IouSyntax.createIouComplete(participant1, synchronizerId = Some(daId))(alice, bob)
@@ -122,7 +121,6 @@ class RecordTimeToOffsetIT
       }
 
       // Sequence a contract create before the import
-      @unused
       val beforeImport =
         IouSyntax.createIouComplete(participant2, synchronizerId = Some(daId))(charlie, bob)
 
@@ -254,7 +252,7 @@ class RecordTimeToOffsetIT
 
       // Convert the first imported contract's record time to offset.
       // Should yield offset of the contract sequenced directly before the import. (First at given rt)
-      val rto1 = participant2.ledger_api.state.offsetForRecordTime(
+      val rto1 = participant2.ledger_api.state.offset_for_record_time(
         daId,
         repairTransaction1.transaction.recordTime.value,
       )
@@ -263,7 +261,7 @@ class RecordTimeToOffsetIT
       // Test "last before rt". Get record time of the contract after the import reduced by a ms.
       val rt6 = transactionAfterRepair.transaction.recordTime.value
       val offsetBeforeRt5 =
-        participant2.ledger_api.state.offsetForRecordTime(daId, rt6.immediatePredecessor)
+        participant2.ledger_api.state.offset_for_record_time(daId, rt6.immediatePredecessor)
 
       val lastOfImportBatchOffset =
         repairTransaction5.asInstanceOf[TransactionWrapper].transaction.offset
@@ -279,8 +277,8 @@ class RecordTimeToOffsetIT
       // Sequence a create before topology changes
       val iou1 =
         IouSyntax.createIouComplete(participant1, synchronizerId = Some(daId))(alice, alice)
-      @unused
-      val joe = participant1.parties.enable("joe", synchronizer = Some(daName))
+
+      participant1.parties.enable("joe", synchronizer = Some(daName))
       val updates = participant1.ledger_api.updates.topology_transactions(
         completeAfter = PositiveInt.one,
         beginOffsetExclusive = iou1._2.offset,
@@ -294,23 +292,23 @@ class RecordTimeToOffsetIT
 
       // Check exact query
       participant1.ledger_api.state
-        .offsetForRecordTime(daId, topologyTransaction.topologyTransaction.recordTime.value)
+        .offset_for_record_time(daId, topologyTransaction.topologyTransaction.recordTime.value)
         .unwrap shouldBe topologyTransaction.topologyTransaction.offset
 
       // Check timestamp after
       participant1.ledger_api.state
-        .offsetForRecordTime(daId, iou2._2.recordTime.value.addMicros(-100))
+        .offset_for_record_time(daId, iou2._2.recordTime.value.addMicros(-100))
         .unwrap shouldBe topologyTransaction.topologyTransaction.offset
 
       // Make sure that for regular transactions record times we return proper offsets
       participant1.ledger_api.state
-        .offsetForRecordTime(
+        .offset_for_record_time(
           daId,
           topologyTransaction.topologyTransaction.recordTime.value.addMicros(-1),
         )
         .unwrap shouldBe iou1._2.offset
       participant1.ledger_api.state
-        .offsetForRecordTime(daId, iou2._2.recordTime.value)
+        .offset_for_record_time(daId, iou2._2.recordTime.value)
         .unwrap shouldBe iou2._2.offset
 
     }

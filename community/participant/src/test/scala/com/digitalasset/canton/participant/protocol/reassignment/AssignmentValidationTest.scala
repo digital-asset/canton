@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.participant.protocol.reassignment
 
+import cats.syntax.functor.*
 import com.digitalasset.canton.*
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, NonNegativeLong}
 import com.digitalasset.canton.crypto.*
@@ -747,7 +748,7 @@ final class AssignmentValidationTest
           Target(targetValidationPackageId.getOrElse(contract.templateId.packageId)),
           reassignmentCounter,
         ),
-        sourceSynchronizer,
+        sourceSynchronizer.map(_.opaque),
         targetSynchronizer,
         targetMediator,
         uuid,

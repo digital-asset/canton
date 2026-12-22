@@ -107,7 +107,7 @@ private[reassignment] class AssignmentValidation(
       hostedConfirmingParties <- EitherT.right(
         targetSnapshot.unwrap.canConfirm(
           participantId,
-          parsedRequest.fullViewTree.confirmingParties,
+          parsedRequest.fullViewTree.reassignmentConfirmingParties,
         )
       )
 
@@ -182,7 +182,7 @@ private[reassignment] class AssignmentValidation(
       contractSerializationResult <- ReassignmentValidation
         .validateMaxSerializationVersion(
           parsedRequest.fullViewTree.reassignmentRef,
-          parsedRequest.fullViewTree.targetSynchronizer,
+          targetPsid,
           parsedRequest.fullViewTree.contracts,
         )
         .value
@@ -200,7 +200,7 @@ private[reassignment] class AssignmentValidation(
       replayCheckResult = ReassignmentValidation.checkReplayedReassignment(
         participantId,
         assignmentRequest.submitterMetadata,
-        assignmentRequest.targetSynchronizer.unwrap.protocolVersion,
+        targetPsid.unwrap.protocolVersion,
         isFreshOwnTimelyRequest = parsedRequest.isFreshOwnTimelyRequest,
       ),
     )
@@ -212,14 +212,14 @@ private[reassignment] class AssignmentValidation(
   )(implicit
       traceContext: TraceContext
   ): FutureUnlessShutdown[Option[ReassignmentValidationError]] =
-    if (fullTree.targetSynchronizer.unwrap.protocolVersion > ProtocolVersion.v36)
+    if (targetPsid.unwrap.protocolVersion > ProtocolVersion.v36)
       ReassignmentValidation
         .checkPackagesVetted(
           stakeholders = fullTree.contracts.stakeholders,
           contractIds = fullTree.contracts.contractIds.toSet,
           packageIds = fullTree.contracts.targetPackageIds.unwrap,
           topologySnapshot = targetTopology,
-          synchronizerId = fullTree.targetSynchronizer.unwrap,
+          synchronizerId = targetPsid.unwrap,
         )
         .value
         .map(_.swap.toOption)
@@ -417,7 +417,7 @@ object AssignmentValidation {
 
   final case class UnexpectedSynchronizer(
       reassignmentId: ReassignmentId,
-      targetSynchronizerId: PhysicalSynchronizerId,
+      targetSynchronizerId: OpaquePhysicalSynchronizerId,
       receivedOn: PhysicalSynchronizerId,
   ) extends AssignmentProcessorError {
     override def message: String =

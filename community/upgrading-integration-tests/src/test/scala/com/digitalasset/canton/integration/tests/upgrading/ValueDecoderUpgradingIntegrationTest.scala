@@ -70,7 +70,7 @@ class ValueDecoderUpgradingIntegrationTest
           val contracts = response.valueOrFail("response should be present")
           val contract =
             inside(contracts.loneElement.contractEntry) {
-              case JsActiveContract(createdEvent, _, _) =>
+              case JsActiveContract(createdEvent, _, _, _) =>
                 createdEvent.createArgument.valueOrFail("should be able to get create argument")
             }
           val contractJson = contract.noSpaces

@@ -288,17 +288,18 @@ manual_start_release_process:
               - main
               - /release-line-.*/
 
-manual_open_source_code_drop:
-  when:
-    equal: [ open-source-code-drop, << pipeline.parameters.manual_job >> ]
-  jobs:
-    - publish_canton_open_source_code_drop:
-        enforce_date: false
-        context:
-          - datadog
-          - azure-self-cache
-          - maven-mirror
-          - da-images
+# TODO(i39085): Re-enable the code drop after the security fix is deployed on mainnet.
+#manual_open_source_code_drop:
+#  when:
+#    equal: [ open-source-code-drop, << pipeline.parameters.manual_job >> ]
+#  jobs:
+#    - publish_canton_open_source_code_drop:
+#        enforce_date: false
+#        context:
+#          - datadog
+#          - azure-self-cache
+#          - maven-mirror
+#          - da-images
 
 manual_topology_chaos_test:
   when:

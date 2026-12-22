@@ -504,7 +504,7 @@ private[reassignment] class UnassignmentProcessingSteps(
   )(implicit
       traceContext: TraceContext
   ): Either[ReassignmentProcessorError, ActivenessSet] =
-    if (parsedRequest.fullViewTree.psid == psid.unwrap) {
+    if (parsedRequest.fullViewTree.psid == psid.unwrap.opaque) {
       val contractIdS = parsedRequest.fullViewTree.contracts.contractIds.toSet
       // Either check contracts for activeness and lock them normally or lock them knowing the
       // contracts may not be known to the participant (e.g. due to party onboarding).
@@ -679,7 +679,7 @@ private[reassignment] class UnassignmentProcessingSteps(
         )
         _ = reassignmentCoordination.completeUnassignment(
           unassignmentValidationResult.reassignmentId,
-          unassignmentValidationResult.sourceSynchronizer,
+          unassignmentValidationResult.sourceSynchronizer.map(_.logical),
         )
       } yield CommitAndStoreContractsAndPublishEvent(
         None,
@@ -747,7 +747,7 @@ private[reassignment] class UnassignmentProcessingSteps(
               else EitherT.pure[FutureUnlessShutdown, ReassignmentProcessorError](false)
             _ = reassignmentCoordination.completeUnassignment(
               unassignmentValidationResult.reassignmentId,
-              unassignmentValidationResult.sourceSynchronizer,
+              unassignmentValidationResult.sourceSynchronizer.map(_.logical),
             )
             _ = if (storedInReassignmentStore)
               reassignmentMetrics.finalized.inc()(
@@ -803,7 +803,7 @@ private[reassignment] class UnassignmentProcessingSteps(
     EitherT.rightT(
       reassignmentCoordination.completeUnassignment(
         parsedRequest.reassignmentId,
-        parsedRequest.fullViewTree.sourceSynchronizer,
+        parsedRequest.fullViewTree.sourceSynchronizer.map(_.logical),
       )
     )
 
@@ -813,10 +813,18 @@ private[reassignment] class UnassignmentProcessingSteps(
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, ReassignmentProcessorError, Unit] = {
 
-    val targetSynchronizer = pendingRequestData.unassignmentValidationResult.targetSynchronizer
+    val declaredTarget = pendingRequestData.unassignmentValidationResult.targetSynchronizer
     val t0 = pendingRequestData.unassignmentValidationResult.targetTimestamp
 
     for {
+      targetSynchronizer <- EitherT.fromEither[FutureUnlessShutdown](
+        declaredTarget.unwrap
+          .parseAsPhysical()
+          .map(Target(_))
+          .leftMap[ReassignmentProcessorError](
+            UnsupportedProtocolVersion(declaredTarget.unwrap, _)
+          )
+      )
       targetStaticSynchronizerParameters <- EitherT.fromEither[FutureUnlessShutdown](
         reassignmentCoordination
           .getStaticSynchronizerParameter(targetSynchronizer)

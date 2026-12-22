@@ -22,8 +22,8 @@ import com.digitalasset.canton.http.JsonApiConfig
 import com.digitalasset.canton.integration.ConfigTransforms
 import com.digitalasset.canton.networking.grpc.ClientChannelParams
 import com.digitalasset.canton.participant.config.{
-  AlphaAcsReplicationConfig,
-  AlphaAcsReplicationSourceConfig,
+  AcsReplicationConfig,
+  AcsReplicationSourceConfig,
   AlphaOnlinePartyReplicationConfig,
   CantonEngineConfig,
   ExtensionServiceConfig,
@@ -32,6 +32,7 @@ import com.digitalasset.canton.participant.config.{
   ParticipantNodeParameterConfig,
   RemoteParticipantConfig,
 }
+import com.digitalasset.canton.platform.config.CommandServiceConfig
 import com.digitalasset.canton.sequencing.client.SequencerClientConfig
 import com.digitalasset.canton.synchronizer.config.PublicServerConfig
 import com.digitalasset.canton.synchronizer.mediator.{
@@ -42,8 +43,8 @@ import com.digitalasset.canton.synchronizer.mediator.{
 import com.digitalasset.canton.synchronizer.sequencer.SequencerConfig
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.BftBlockOrdererConfig
 import com.digitalasset.canton.synchronizer.sequencer.config.{
-  AlphaSequencerChannelConfig,
   RemoteSequencerConfig,
+  SequencerChannelConfig,
   SequencerNodeConfig,
   SequencerNodeParameterConfig,
 }
@@ -560,6 +561,49 @@ class ConfigValidationsTest extends BaseTestWordSpec {
     }
   }
 
+  private def participantWithTrackingTimeouts(
+      defaultTrackingTimeout: NonNegativeFiniteDuration,
+      maxTrackingTimeout: PositiveFiniteDuration,
+  ): CantonConfig =
+    CantonConfig(
+      participants = Map(
+        InstanceName.tryCreate("p1") -> ParticipantNodeConfig(
+          ledgerApi = LedgerApiServerConfig(commandService =
+            CommandServiceConfig(
+              defaultTrackingTimeout = defaultTrackingTimeout,
+              maxTrackingTimeout = maxTrackingTimeout,
+            )
+          )
+        )
+      )
+    )
+
+  "command service tracking timeout checks" when {
+    "default-tracking-timeout exceeds max-tracking-timeout" should {
+      "warn but not fail" in {
+        val config = participantWithTrackingTimeouts(
+          defaultTrackingTimeout = NonNegativeFiniteDuration.ofMinutes(10),
+          maxTrackingTimeout = PositiveFiniteDuration.ofMinutes(5),
+        )
+        defaultTrackingTimeoutExceedsMaxWarnings(config) shouldBe Seq(
+          "For participant p1, ledger-api.command-service.default-tracking-timeout (10m) exceeds max-tracking-timeout (5m). " +
+            "This will be rejected in a future release. Set max-tracking-timeout to at least default-tracking-timeout."
+        )
+      }
+    }
+
+    "default-tracking-timeout equals max-tracking-timeout" should {
+      "succeed without warnings" in {
+        val config = participantWithTrackingTimeouts(
+          defaultTrackingTimeout = NonNegativeFiniteDuration.ofMinutes(5),
+          maxTrackingTimeout = PositiveFiniteDuration.ofMinutes(5),
+        )
+        defaultTrackingTimeoutExceedsMaxWarnings(config) shouldBe empty
+        assertValid(config)
+      }
+    }
+  }
+
   private def participantWithExtension(extension: ExtensionServiceConfig): CantonConfig =
     CantonConfig(
       participants = Map(
@@ -851,6 +895,48 @@ class ConfigValidationsTest extends BaseTestWordSpec {
 
     }
 
+  }
+
+  "nodes with an encrypted private key store" should {
+    def config(
+        defaultKeySpec: Option[SigningKeySpec],
+        reverted: Boolean = false,
+    ): CantonConfig =
+      CantonConfig(
+        participants = Map(
+          InstanceName.tryCreate("p1") -> ParticipantNodeConfig(
+            crypto = CryptoConfig(
+              signing = SigningSchemeConfig(
+                algorithms = CryptoSchemeConfig(
+                  default = defaultKeySpec.map(_ => SigningAlgorithmSpec.MlDsa65)
+                ),
+                keys = CryptoSchemeConfig(default = defaultKeySpec),
+              ),
+              kms = Some(KmsConfig.Aws.defaultTestConfig),
+              privateKeyStore = PrivateKeyStoreConfig(
+                encryption = Some(EncryptedPrivateStoreConfig.Kms(reverted = reverted))
+              ),
+            )
+          )
+        )
+      )
+
+    "fail config validation with ML-DSA-65 as default signing key specification" in {
+      assertErrors(config(Some(SigningKeySpec.MlDsa65)))(
+        s"participant p1: The default signing key specification ${SigningKeySpec.MlDsa65} is not " +
+          "supported with an encrypted private key store: its private keys exceed the 4096 bytes that " +
+          "the KMS can encrypt. To use ML-DSA-65 with a KMS, store the keys in the KMS " +
+          "(`crypto.provider = kms`) instead."
+      )
+    }
+
+    "pass config validation with ML-DSA-65 allowed but not the default" in {
+      assertValid(config(None))
+    }
+
+    "pass config validation with ML-DSA-65 as default when the encrypted store is reverted" in {
+      assertValid(config(Some(SigningKeySpec.MlDsa65), reverted = true))
+    }
   }
 
   "nodes using session signing keys" should {
@@ -1549,47 +1635,36 @@ class ConfigValidationsTest extends BaseTestWordSpec {
   }
 
   "sequencer channels and ACS replication" should {
-    "sequencer nodes reject sequencer channels in standard config" in {
+    "sequencer nodes reject sequencer channels that one member can block" in {
       val config = CantonConfig(
         sequencers = Map(
           InstanceName.tryCreate("s1") -> SequencerNodeConfig(
-            parameters = SequencerNodeParameterConfig(alphaSequencerChannelSupport =
-              Some(AlphaSequencerChannelConfig())
+            parameters = SequencerNodeParameterConfig(sequencerChannelSupport =
+              Some(
+                SequencerChannelConfig(
+                  maxActiveSequencerChannels = PositiveInt.tryCreate(5),
+                  // Could open all 5 channels
+                  maxActiveSequencerChannelsPerMember = PositiveInt.tryCreate(5),
+                )
+              )
             )
           )
         )
       )
 
       assertErrors(config)(
-        s"Sequencer node s1 can only enable sequencer channels in non-standard config"
-      )
-    }
-
-    "participant nodes reject ACS replication in standard config" in {
-      val config = CantonConfig(
-        participants = Map(
-          InstanceName.tryCreate("p1") -> ParticipantNodeConfig(
-            parameters = ParticipantNodeParameterConfig(alphaAcsReplicationSupport =
-              Some(AlphaAcsReplicationConfig())
-            )
-          )
-        )
-      )
-
-      assertErrors(config)(
-        s"Participant node p1 can only enable ACS replication in non-standard config"
+        "Sequencer node s1 sequencer channels: max-active-sequencer-channels-per-member must be below max-active-sequencer-channels, so that one member always leaves room for a channel between two others"
       )
     }
 
     "ACS replication source rejects max queue size below source batch size" in {
       val config = CantonConfig(
-        parameters = CantonParameters(nonStandardConfig = true),
         participants = Map(
           InstanceName.tryCreate("p1") -> ParticipantNodeConfig(
             parameters = ParticipantNodeParameterConfig(
-              alphaAcsReplicationSupport = Some(
-                AlphaAcsReplicationConfig(
-                  source = AlphaAcsReplicationSourceConfig(
+              acsReplicationSupport = Some(
+                AcsReplicationConfig(
+                  source = AcsReplicationSourceConfig(
                     acsBatchSize = PositiveInt.tryCreate(20),
                     acsReaderMaxQueueSize = PositiveInt.tryCreate(10),
                   )
@@ -1597,7 +1672,7 @@ class ConfigValidationsTest extends BaseTestWordSpec {
               )
             )
           )
-        ),
+        )
       )
 
       assertErrors(config)(
@@ -1619,8 +1694,7 @@ class ConfigValidationsTest extends BaseTestWordSpec {
       )
 
       assertErrors(config)(
-        s"Participant node p1 can only enable online party replication in non-standard config",
-        s"Participant node p1 can only enable online party replication along with ACS replication",
+        s"Participant node p1 can only enable online party replication in non-standard config"
       )
     }
 
@@ -1631,7 +1705,7 @@ class ConfigValidationsTest extends BaseTestWordSpec {
           InstanceName.tryCreate("p1") -> ParticipantNodeConfig(
             parameters = ParticipantNodeParameterConfig(
               alphaOnlinePartyReplicationSupport = Some(AlphaOnlinePartyReplicationConfig()),
-              alphaAcsReplicationSupport = None,
+              acsReplicationSupport = None,
             )
           )
         ),
