@@ -875,6 +875,7 @@ class SequencerNodeBootstrap(
                   staticSynchronizerParameters.protocolVersion,
                   parameters.processingTimeouts,
                   channelsConfig,
+                  arguments.metrics.sequencerChannels,
                   loggerFactory,
                 )
               )

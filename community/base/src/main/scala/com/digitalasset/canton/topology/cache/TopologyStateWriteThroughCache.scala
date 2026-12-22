@@ -7,7 +7,6 @@ import cats.Eq
 import cats.syntax.either.*
 import cats.syntax.eq.*
 import cats.syntax.option.*
-import cats.syntax.parallel.*
 import com.daml.metrics.CacheMetrics
 import com.daml.metrics.api.MetricsContext
 import com.daml.metrics.api.noop.NoOpMetricsFactory
@@ -237,8 +236,12 @@ trait TopologyStateLookup extends TopologyStateLookupByNamespace {
       traceContext: TraceContext,
       executionContext: ExecutionContext,
   ): FutureUnlessShutdown[Map[UniqueIdentifier, Seq[GenericStoredTopologyTransaction]]] =
-    uids.forgetNE
-      .parTraverse(uid =>
+    // Unbounded parallelism is deliberate: lookups that miss the cache are coalesced into batched
+    // store queries by the batch aggregator, which also limits the queries in flight. A limit here
+    // would only shrink those batches. This holds for the default `Batching` config; with
+    // `NoBatching`, each cache miss is its own store query.
+    MonadUtil
+      .parTraverseUnbounded(uids.forgetNE)(uid =>
         lookupForUid(asOf, asOfInclusive, uid, transactionTypes, op, warnIfUncached).map(uid -> _)
       )
       .map(_.toMap)
@@ -924,14 +927,11 @@ class TopologyStateWriteThroughCache(
   )(implicit
       traceContext: TraceContext
   ): FutureUnlessShutdown[Seq[GenericStoredTopologyTransaction]] =
-    transactionTypes.toSeq
-      .map(StateKey(_, uid))
-      // this is safe as transaction types is an enum with a few elements
-      // plus we batch within the batch aggregator
-      // TODO(#33650) – Replace with unboundedFlatTraverse; safe because transaction types is an enum with a few elements
-      .parFlatTraverse(
-        get(_, asOf.value, warnIfUncached).map(_.currentState.filterState(asOf, asOfInclusive, op))
-      )
+    // Unbounded parallelism is deliberate: one lookup per requested transaction type
+    // (a `Code`). As in `lookupForUids`, the batch aggregator coalesces cache misses.
+    MonadUtil.parFlatTraverseUnbounded(transactionTypes.toSeq.map(StateKey(_, uid)))(
+      get(_, asOf.value, warnIfUncached).map(_.currentState.filterState(asOf, asOfInclusive, op))
+    )
 
   @nowarn("cat=deprecation")
   override def lookupHistoryForUid(
@@ -959,13 +959,11 @@ class TopologyStateWriteThroughCache(
   )(implicit
       traceContext: TraceContext
   ): FutureUnlessShutdown[Seq[GenericStoredTopologyTransaction]] =
-    transactionTypes.toSeq
-      .map(StateKey(_, ns, None))
-      // TODO(#33650) – Replace with unboundedFlatTraverse; safe because transaction types is an enum with a few elements
-      .parFlatTraverse(
-        get(_, asOf.value, warnIfUncached)
-          .map(_.currentState.filterState(asOf, asOfInclusive, Some(op)))
-      )
+    // Unbounded parallelism is deliberate, for the same reason as in `lookupForUid`.
+    MonadUtil.parFlatTraverseUnbounded(transactionTypes.toSeq.map(StateKey(_, ns, None)))(
+      get(_, asOf.value, warnIfUncached)
+        .map(_.currentState.filterState(asOf, asOfInclusive, Some(op)))
+    )
 
   override def lookupForNamespaces(
       asOf: EffectiveTime,
@@ -978,8 +976,12 @@ class TopologyStateWriteThroughCache(
       traceContext: TraceContext,
       ec: ExecutionContext,
   ): FutureUnlessShutdown[Map[Namespace, Seq[GenericStoredTopologyTransaction]]] =
-    ns.forgetNE
-      .parTraverse(n =>
+    // Unbounded parallelism is deliberate, for the same reason as in `lookupForUids`: the batch
+    // aggregator coalesces cache misses and limits the store queries in flight.
+    // This holds for the default `Batching` config; with `NoBatching`,
+    // each cache miss is its own store query.
+    MonadUtil
+      .parTraverseUnbounded(ns.forgetNE)(n =>
         lookupForNamespace(asOf, asOfInclusive, n, transactionTypes, op, warnIfUncached).map(n -> _)
       )
       .map(_.toMap)

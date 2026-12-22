@@ -122,6 +122,11 @@ jobs:
         with:
           container-name: ${{ steps.start_toxiproxy.outputs.container-name }}
 
+      - name: Job resource summary
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/utils/job_resource_summary
+
   aggregate_shard_outputs:
     name: Aggregate Shard Outputs
     needs: unstable_test_slow

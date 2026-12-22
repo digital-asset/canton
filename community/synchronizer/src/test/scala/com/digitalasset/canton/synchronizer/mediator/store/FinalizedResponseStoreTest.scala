@@ -4,7 +4,6 @@
 package com.digitalasset.canton.synchronizer.mediator.store
 
 import cats.Monad
-import cats.syntax.parallel.*
 import com.daml.nameof.NameOf.functionFullName
 import com.digitalasset.canton.config.BatchAggregatorConfig
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, PositiveInt}
@@ -296,7 +295,7 @@ trait FinalizedResponseStoreTest {
           (1 to 3).map(n => currentVersion.copy(requestId = requestIdTs(n))(TraceContext.empty))
 
         for {
-          _ <- requests.toList.parTraverse(sut.store)
+          _ <- MonadUtil.parTraverseUnbounded(requests.toList)(sut.store)
           _ <- sut.prune(ts(2))
           _ <- noneOrFailUS(sut.fetch(requestIdTs(1)))("fetch(ts1)")
           _ <- noneOrFailUS(sut.fetch(requestIdTs(2)))("fetch(ts2)")

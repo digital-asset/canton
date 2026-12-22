@@ -127,10 +127,6 @@ object SimulationModuleSystem {
         )(implicit traceContext: TraceContext): Unit =
           p2pConnectionEventListener.onDisconnect(setupId, p2pEndpointId)
 
-        override def onNodeDisconnect(setupId: P2PConnectionSetupId)(implicit
-            traceContext: TraceContext
-        ): Unit = p2pConnectionEventListener.onNodeDisconnect(setupId)
-
         override def onNodeId(
             bftNodeId: BftNodeId,
             maybeP2PEndpoint: Option[P2PEndpoint],
@@ -169,11 +165,7 @@ object SimulationModuleSystem {
     }
 
     // We don't currently simulate explicit disconnections
-    override def shutdownConnection(
-        p2pEndpointId: P2PEndpoint.Id
-    )(implicit traceContext: TraceContext): Unit = ()
-
-    override def shutdownSelfConnection(
+    override def shutdownOutgoingConnection(
         p2pEndpointId: P2PEndpoint.Id
     )(implicit traceContext: TraceContext): Unit = ()
   }

@@ -13,7 +13,7 @@ import com.digitalasset.canton.integration.{
 }
 import com.digitalasset.canton.topology.transaction.ParticipantPermission.{Confirmation, Submission}
 import com.digitalasset.canton.topology.transaction.PartyToParticipant
-import com.digitalasset.canton.topology.{Party, PartyId}
+import com.digitalasset.canton.topology.{Party, PartyId, PartyKind}
 import monocle.macros.syntax.lens.*
 
 /** Raises the permission of the new node (`participant2`) from Confirmation to Submission for local
@@ -47,9 +47,16 @@ final class SecureNodeMigrationUpgradePermissionIntegrationTest
         )
 
         // Local parties of the old node: alice and bob are replicated on the new node, dave is not
-        alice = oldNode.parties.testing.enable("Alice", synchronizeParticipants = Seq(newNode))
-        bob = oldNode.parties.testing.enable("Bob", synchronizeParticipants = Seq(newNode))
-        dave = oldNode.parties.testing.enable("Dave", synchronizeParticipants = Seq(newNode))
+        // The kind is pinned: the implicit PartyKind is External in the external_parties_test
+        alice = oldNode.parties.testing.enable("Alice", synchronizeParticipants = Seq(newNode))(
+          PartyKind.Local
+        )
+        bob = oldNode.parties.testing.enable("Bob", synchronizeParticipants = Seq(newNode))(
+          PartyKind.Local
+        )
+        dave = oldNode.parties.testing.enable("Dave", synchronizeParticipants = Seq(newNode))(
+          PartyKind.Local
+        )
         createCycleContract(oldNode, alice, "asset-alice").discard
         replicateLocalParties(Seq(alice, bob)) shouldBe Right(())
         hosting(alice) shouldBe Set(oldNode.id -> Submission, newNode.id -> Confirmation)
@@ -76,7 +83,9 @@ final class SecureNodeMigrationUpgradePermissionIntegrationTest
       refused(Seq(alice, dave), s"is not hosted on ${newNode.name}")
       refused(Seq(PartyId.tryCreate("ghost", oldNode.namespace)), "No PartyToParticipant mapping")
       // the replication of eve is not finished: the new node hosts it with the onboarding flag, which nothing clears
-      val eve = oldNode.parties.testing.enable("Eve", synchronizeParticipants = Seq(newNode))
+      val eve = oldNode.parties.testing.enable("Eve", synchronizeParticipants = Seq(newNode))(
+        PartyKind.Local
+      )
       Seq(oldNode, newNode).foreach(
         _.topology.party_to_participant_mappings.propose_delta(
           eve,

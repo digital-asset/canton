@@ -3,7 +3,7 @@
 
 package com.digitalasset.canton.http.json.v2
 
-import cats.implicits.{catsSyntaxParallelTraverse1, toTraverseOps}
+import cats.implicits.toTraverseOps
 import com.daml.ledger.api.v2 as lapi
 import com.daml.ledger.api.v2.interactive.interactive_submission_service.{
   ExecuteSubmissionRequest,
@@ -964,7 +964,8 @@ class ProtocolConverters(
         traceContext: TraceContext
     ): Future[JsReassignment] =
       for {
-        events <- v.events.parTraverse(e => ReassignmentEvent.toJson(e.event))
+        // Unbounded: the work is a pure conversion, with no DB access per event.
+        events <- MonadUtil.parTraverseUnbounded(v.events)(e => ReassignmentEvent.toJson(e.event))
       } yield {
         v.into[JsReassignment]
           .withFieldConst(_.events, events)
@@ -975,7 +976,8 @@ class ProtocolConverters(
         traceContext: TraceContext
     ): Future[lapi.reassignment.Reassignment] =
       for {
-        events <- value.events.parTraverse(e => ReassignmentEvent.fromJson(e))
+        // Unbounded: the work is a pure conversion, with no DB access per event.
+        events <- MonadUtil.parTraverseUnbounded(value.events)(e => ReassignmentEvent.fromJson(e))
       } yield value
         .into[lapi.reassignment.Reassignment]
         .withFieldConst(_.events, events.map(lapi.reassignment.ReassignmentEvent(_)))
@@ -1034,29 +1036,34 @@ class ProtocolConverters(
       ] {
     override def fromJson(
         jsObj: JsGetUpdatesPageResponse
-    )(implicit traceContext: TraceContext): Future[GetUpdatesPageResponse] = jsObj.updates
-      .parTraverse(GetUpdateResponse.fromJson)
-      .map(updates =>
-        lapi.update_service.GetUpdatesPageResponse(
-          updates = updates,
-          lowestPageOffsetExclusive = jsObj.lowestPageOffsetExclusive,
-          highestPageOffsetInclusive = jsObj.highestPageOffsetInclusive,
-          nextPageToken = jsObj.nextPageToken,
+    )(implicit traceContext: TraceContext): Future[GetUpdatesPageResponse] =
+      // Unbounded: the work is a pure conversion, with no DB access per update.
+      MonadUtil
+        .parTraverseUnbounded(jsObj.updates)(GetUpdateResponse.fromJson)
+        .map(updates =>
+          lapi.update_service.GetUpdatesPageResponse(
+            updates = updates,
+            lowestPageOffsetExclusive = jsObj.lowestPageOffsetExclusive,
+            highestPageOffsetInclusive = jsObj.highestPageOffsetInclusive,
+            nextPageToken = jsObj.nextPageToken,
+          )
         )
-      )
 
     override def toJson(lapiObj: GetUpdatesPageResponse)(implicit
         traceContext: TraceContext
-    ): Future[JsGetUpdatesPageResponse] = lapiObj.updates
-      .parTraverse(GetUpdateResponse.toJson)
-      .map(updates =>
-        JsGetUpdatesPageResponse(
-          updates = updates,
-          lowestPageOffsetExclusive = lapiObj.lowestPageOffsetExclusive,
-          highestPageOffsetInclusive = lapiObj.highestPageOffsetInclusive,
-          nextPageToken = lapiObj.nextPageToken,
+    ): Future[JsGetUpdatesPageResponse] =
+      // Unbounded: the work is a pure conversion, with no DB access per update. The number of
+      // updates is capped by the maximum updates page size.
+      MonadUtil
+        .parTraverseUnbounded(lapiObj.updates)(GetUpdateResponse.toJson)
+        .map(updates =>
+          JsGetUpdatesPageResponse(
+            updates = updates,
+            lowestPageOffsetExclusive = lapiObj.lowestPageOffsetExclusive,
+            highestPageOffsetInclusive = lapiObj.highestPageOffsetInclusive,
+            nextPageToken = lapiObj.nextPageToken,
+          )
         )
-      )
   }
 
   object GetUpdateResponse

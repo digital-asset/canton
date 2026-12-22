@@ -105,3 +105,8 @@ jobs:
         uses: ./.github/actions/utils/postgres/stop_postgres_container
         with:
           container-name: ${{ steps.postgres.outputs.container-name }}
+
+      - name: Job resource summary
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/utils/job_resource_summary

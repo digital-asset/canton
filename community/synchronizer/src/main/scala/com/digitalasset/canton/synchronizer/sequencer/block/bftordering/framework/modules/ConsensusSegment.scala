@@ -195,7 +195,7 @@ object ConsensusSegment {
 
       override val versioningTable: VersioningTable = VersioningTable(
         SupportedVersions.ProtoData30 ->
-          VersionedProtoCodec(ProtocolVersion.v36)(v30.ConsensusMessage)(
+          VersionedProtoCodec(ProtocolVersion.minimum)(v30.ConsensusMessage)(
             supportedProtoVersionMemoizedPVV(_)(fromProtoConsensusMessageV30),
             serializationNotSupported(SupportedVersions.ProtoData30),
           )
@@ -403,7 +403,7 @@ object ConsensusSegment {
 
       override val versioningTable: VersioningTable = VersioningTable(
         SupportedVersions.ProtoData30 ->
-          VersionedProtoCodec(ProtocolVersion.v36)(v30.ConsensusMessage)(
+          VersionedProtoCodec(ProtocolVersion.minimum)(v30.ConsensusMessage)(
             supportedProtoVersionMemoizedPVV(_)(fromProtoConsensusMessageV30),
             _.toProtoV30,
           )
@@ -508,7 +508,7 @@ object ConsensusSegment {
 
       override val versioningTable: VersioningTable = VersioningTable(
         SupportedVersions.ProtoData30 ->
-          VersionedProtoCodec(ProtocolVersion.v36)(v30.ConsensusMessage)(
+          VersionedProtoCodec(ProtocolVersion.minimum)(v30.ConsensusMessage)(
             supportedProtoVersionMemoizedPVV(_)(Prepare.fromProtoConsensusMessageV30),
             _.toProtoV30,
           )
@@ -614,7 +614,7 @@ object ConsensusSegment {
 
       override val versioningTable: VersioningTable = VersioningTable(
         SupportedVersions.ProtoData30 ->
-          VersionedProtoCodec(ProtocolVersion.v36)(v30.ConsensusMessage)(
+          VersionedProtoCodec(ProtocolVersion.minimum)(v30.ConsensusMessage)(
             supportedProtoVersionMemoizedPVV(_)(Commit.fromProtoConsensusMessageV30),
             _.toProtoV30,
           )
@@ -744,7 +744,7 @@ object ConsensusSegment {
 
       override val versioningTable: VersioningTable = VersioningTable(
         SupportedVersions.ProtoData30 ->
-          VersionedProtoCodec(ProtocolVersion.v36)(v30.ConsensusMessage)(
+          VersionedProtoCodec(ProtocolVersion.minimum)(v30.ConsensusMessage)(
             supportedProtoVersionMemoizedPVV(_)(fromProtoConsensusMessageV30),
             _.toProtoV30,
           )
@@ -892,7 +892,7 @@ object ConsensusSegment {
 
       override val versioningTable: VersioningTable = VersioningTable(
         SupportedVersions.ProtoData30 ->
-          VersionedProtoCodec(ProtocolVersion.v36)(v30.ConsensusMessage)(
+          VersionedProtoCodec(ProtocolVersion.minimum)(v30.ConsensusMessage)(
             supportedProtoVersionMemoizedPVV(_)(fromProtoConsensusMessageV30),
             _.toProtoV30,
           )

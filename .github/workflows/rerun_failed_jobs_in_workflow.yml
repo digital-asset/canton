@@ -17,7 +17,7 @@ jobs:
     name: Pick runner
     runs-on: ubuntu-latest
     outputs:
-      runner: ${{ steps.pick_runner.outputs.runner }}
+      runner_small: ${{ steps.pick_runner.outputs.runner_small }}
     # Rerun failed jobs only on pull_request. Skip push (let flakes redden the branch) and
     # merge_group (a failed check already ejects the PR, so a green rerun never merges).
     if: |
@@ -37,7 +37,7 @@ jobs:
   rerun_failed_jobs:
     name: Rerun failed jobs once
     needs: pick_runner
-    runs-on: ${{ needs.pick_runner.outputs.runner }}
+    runs-on: ${{ needs.pick_runner.outputs.runner_small }}
     timeout-minutes: 10
     if: |
       github.event.workflow_run.conclusion == 'failure' &&

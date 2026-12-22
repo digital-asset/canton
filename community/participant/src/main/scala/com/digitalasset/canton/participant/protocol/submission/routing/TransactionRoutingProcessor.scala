@@ -311,8 +311,10 @@ class TransactionRoutingProcessor(
         .exists(targetSynchronizer => inputSynchronizers.exists(_ =!= targetSynchronizer))
     ) EitherT.rightT(true)
     else
-      inputSynchronizers.toList
-        .parTraverse(allInformeesOnSynchronizer(informees, synchronizerState)(_))
+      // The check inputSynchronizers.sizeCompare(2) >= 0 already returns for two or more synchronizers,
+      // so at most one is left.
+      inputSynchronizers.headOption
+        .traverse(allInformeesOnSynchronizer(informees, synchronizerState)(_))
         .map(!_.forall(identity))
 
   private def checkValidityOfMultiSynchronizer(

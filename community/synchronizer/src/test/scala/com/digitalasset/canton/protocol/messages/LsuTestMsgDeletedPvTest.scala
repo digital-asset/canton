@@ -61,11 +61,14 @@ final class LsuTestMsgDeletedPvTest extends BaseTestWordSpec with HasExecutionCo
     }
 
     "accept the psid string of a valid protocol version at the psid parse layer" in {
-      val pv36 =
-        PhysicalSynchronizerId.fromProtoPrimitive(psidString(36), "psid").value.protocolVersion
-      pv36.isSupported shouldBe true
-      pv36.toProtoPrimitiveS shouldBe "36"
-      pv36.isDeleted shouldBe false
+      val minimumPv =
+        PhysicalSynchronizerId
+          .fromProtoPrimitive(psidString(ProtocolVersion.minimum.v), "psid")
+          .value
+          .protocolVersion
+      minimumPv.isSupported shouldBe true
+      minimumPv.toProtoPrimitiveS shouldBe ProtocolVersion.minimum.toProtoPrimitiveS
+      minimumPv.isDeleted shouldBe false
     }
   }
 
@@ -81,7 +84,7 @@ final class LsuTestMsgDeletedPvTest extends BaseTestWordSpec with HasExecutionCo
         .value
 
       value.representativeProtocolVersion shouldBe LsuSequencingTestMessageContent
-        .protocolVersionRepresentativeFor(ProtocolVersion.v36)
+        .protocolVersionRepresentativeFor(ProtocolVersion.minimum)
     }
 
     "not throw from fromProtoV30 for a PV 2 psid" in {
@@ -95,7 +98,7 @@ final class LsuTestMsgDeletedPvTest extends BaseTestWordSpec with HasExecutionCo
         .value
 
       value.representativeProtocolVersion shouldBe LsuSequencingTestMessageContent
-        .protocolVersionRepresentativeFor(ProtocolVersion.v36)
+        .protocolVersionRepresentativeFor(ProtocolVersion.minimum)
     }
 
     "not throw from fromByteString for a PV 35 psid" in {
@@ -113,7 +116,7 @@ final class LsuTestMsgDeletedPvTest extends BaseTestWordSpec with HasExecutionCo
         .value
 
       value.representativeProtocolVersion shouldBe LsuSequencingTestMessageContent
-        .protocolVersionRepresentativeFor(ProtocolVersion.v36)
+        .protocolVersionRepresentativeFor(ProtocolVersion.minimum)
     }
   }
 
@@ -160,7 +163,7 @@ final class LsuTestMsgDeletedPvTest extends BaseTestWordSpec with HasExecutionCo
           )
         values.envelopes should not be empty
         values.envelopes.headOption.value.protocolMessage.representativeProtocolVersion shouldBe LsuSequencingTestMessageContent
-          .protocolVersionRepresentativeFor(ProtocolVersion.v36)
+          .protocolVersionRepresentativeFor(ProtocolVersion.minimum)
         errors shouldBe empty
       }
     }

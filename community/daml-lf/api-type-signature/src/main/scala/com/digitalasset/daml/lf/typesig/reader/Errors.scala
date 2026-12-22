@@ -4,143 +4,134 @@
 package com.digitalasset.daml.lf.typesig
 package reader
 
+import cats.data.Chain
+import cats.instances.either.*
+import cats.instances.string.*
+import cats.syntax.bitraverse.*
+import cats.syntax.either.*
+import cats.syntax.foldable.*
+import cats.syntax.functor.*
+import cats.syntax.monoid.*
+import cats.syntax.traverse.*
+import cats.{Applicative, Monoid, Order, Traverse}
 import com.digitalasset.daml.lf.data.Ref.{DottedName, Name}
-import scalaz.std.map.*
-import scalaz.std.string.*
-import scalaz.syntax.monoid.*
-import scalaz.syntax.traverse.*
-import scalaz.{-\/, ==>>, @@, Applicative, Cord, Monoid, Order, Semigroup, Tag, Traverse, \/, \/-}
 
-import scala.collection.immutable.Map
+import scala.collection.immutable.SortedMap
 import scala.language.implicitConversions
 
 // Free[K ==>> ?, A] with an incompatible semigroup and strict representation
-final case class Errors[K, A](run: A \/ (K ==>> Errors[K, A])) {
-  def fold[Z](pure: A => Z, roll: (K ==>> Z) => Z): Z = {
+final case class Errors[K, A](run: A Either (K SortedMap Errors[K, A])) {
+  def fold[Z](pure: A => Z, roll: (K SortedMap Z) => Z)(implicit ordering: Ordering[K]): Z = {
     def go(self: Errors[K, A]): Z =
-      self.run.fold(pure, r => roll(r map go))
+      self.run.fold(pure, r => roll(SortedMap.from(r.view.mapValues(go))))
     go(this)
   }
 
-  def collectAndPrune[B](f: A PartialFunction B)(implicit K: Order[K]): Errors[K, B] = {
+  def collectAndPrune[B](f: A PartialFunction B)(implicit ordering: Ordering[K]): Errors[K, B] = {
     def go(self: Errors[K, A]): Option[Errors[K, B]] =
       self.run.fold(
         a => f.lift(a) map Errors.point,
         { m =>
-          val m2 = m mapOption go
-          if (m2.isEmpty) None else Some(Errors(\/-(m2)))
+          val m2 = SortedMap.from(m.toSeq.flatMap { case (k, v) => go(v).map(k -> _) })
+          if (m2.isEmpty) None else Some(Errors(Right(m2)))
         },
       )
     go(this) getOrElse Errors.zeroErrors
   }
 
-  def locate(loc: K): Errors[K, A] =
-    Errors(\/-(==>>.singleton(loc, this)))
+  def locate(loc: K)(implicit ordering: Ordering[K]): Errors[K, A] =
+    Errors(Right(SortedMap(loc -> this)))
 }
 
 object Errors {
   // property of a LF structure, or name of a program element
-  type ErrorLoc = (Symbol \/ String) @@ Errors.type
+  case class ErrorLoc(loc: Symbol Either String)
 
   implicit final class `ErrorLoc syntax`(private val self: ErrorLoc) extends AnyVal {
     def fold[Z](property: Symbol => Z, field: String => Z): Z =
-      Tag.unwrap(self).fold(property, field)
+      self.loc.fold(property, field)
   }
 
   implicit val `ErrorLoc order`: Order[ErrorLoc] = {
-    implicit val symorder: Order[Symbol] = Order[String] contramap (_.name)
-    Tag.subst(Order[Symbol \/ String])
+    implicit val symorder: Order[Symbol] = Order.by[Symbol, String](_.name)
+    Order.by[ErrorLoc, Symbol Either String](_.loc)
   }
 
-  def point[K, A](a: A): Errors[K, A] = Errors(-\/(a))
+  implicit val `ErrorLoc ordering`: Ordering[ErrorLoc] = `ErrorLoc order`.toOrdering
 
-  def zeroErrors[K, A]: Errors[K, A] = Errors(\/-(==>>.empty))
+  def point[K, A](a: A): Errors[K, A] = Errors(Left(a))
+
+  def zeroErrors[K, A](implicit ordering: Ordering[K]): Errors[K, A] = Errors(
+    Right(SortedMap.empty)
+  )
 
   implicit def `Errors covariant`[K]: Traverse[({ type l[a] = Errors[K, a] })#l] =
     new Traverse[({ type l[a] = Errors[K, a] })#l] {
-      override def map[A, B](fa: Errors[K, A])(f: A => B): Errors[K, B] =
-        Errors(fa.run.bimap(f, (_ map (map(_)(f)))))
+      def foldLeft[A, B](fa: com.digitalasset.daml.lf.typesig.reader.Errors[K, A], b: B)(
+          f: (B, A) => B
+      ): B =
+        fa.run.fold(f(b, _), _.foldl(b)((b, errors) => foldLeft(errors, b)(f)))
+
+      def foldRight[A, B](
+          fa: com.digitalasset.daml.lf.typesig.reader.Errors[K, A],
+          lb: cats.Eval[B],
+      )(f: (A, cats.Eval[B]) => cats.Eval[B]): cats.Eval[B] =
+        fa.run.fold(f(_, lb), _.foldr(lb)(foldRight(_, _)(f)))
 
       // inorder fold/traversal
-      override def traverseImpl[G[_]: Applicative, A, B](fa: Errors[K, A])(
+      override def traverse[G[_], A, B](fa: Errors[K, A])(
           f: A => G[B]
-      ): G[Errors[K, B]] =
-        fa.run.bitraverse(f, (_ traverse (traverseImpl(_)(f)))).map(Errors(_))
+      )(implicit gApp: Applicative[G]): G[Errors[K, B]] =
+        fa.run.bitraverse(f, _.traverse(traverse(_)(f))).map(Errors(_))
     }
 
-  implicit def `Errors monoid`[K: Order, A: Semigroup]: Monoid[Errors[K, A]] = {
+  implicit def `Errors monoid`[K, A](implicit ordering: Ordering[K]): Monoid[Errors[K, A]] = {
     object Rec { // inst recurs on inst
-      implicit val inst: Monoid[Errors[K, A]] = Monoid.instance(
-        (l, r) => Errors(l.run |+| r.run),
+      implicit val inst: Monoid[Errors[K, A]] = Monoid.instance[Errors[K, A]](
         zeroErrors,
+        (l, r) => Errors(l.run |+| r.run),
       )
     }
     Rec.inst
   }
 
-  implicit def propertyErr(s: Symbol): ErrorLoc = Tag(-\/(s))
-  implicit def keyedErr(s: String): ErrorLoc = Tag(\/-(s))
-  implicit def indexErr(i: Int): ErrorLoc = Tag(\/-(i.toString))
-  implicit def identifierKeyedErr(s: Name): ErrorLoc = Tag(\/-(s))
-  implicit def definitionErr(s: DottedName): ErrorLoc = Tag(\/-(s.toString))
+  implicit def propertyErr(s: Symbol): ErrorLoc = ErrorLoc(Left(s))
+  implicit def keyedErr(s: String): ErrorLoc = ErrorLoc(Right(s))
+  implicit def indexErr(i: Int): ErrorLoc = ErrorLoc(Right(i.toString))
+  implicit def identifierKeyedErr(s: Name): ErrorLoc = ErrorLoc(Right(s))
+  implicit def definitionErr(s: DottedName): ErrorLoc = ErrorLoc(Right(s.toString))
 
-  def locate[K, Loc, E, A](loc: K, fa: Errors[Loc, E] \/ A)(implicit
-      kloc: K => Loc
-  ): Errors[Loc, E] \/ A =
+  def locate[K, Loc, E, A](loc: K, fa: Errors[Loc, E] Either A)(implicit
+      kloc: K => Loc,
+      ordering: Ordering[Loc],
+  ): Errors[Loc, E] Either A =
     fa leftMap (_ locate loc)
 
-  def rootErr[E, A, Loc](fa: E \/ A): Errors[Loc, E] \/ A = fa leftMap point
+  def rootErr[E, A, Loc](fa: E Either A): Errors[Loc, E] Either A = fa leftMap point
 
   def rootErrOf[Loc]: RootErrOf[Loc] = new RootErrOf()
 
   final class RootErrOf[Loc](private val ignore: Boolean = false) extends AnyVal {
-    def apply[E, A](fa: E \/ A): Errors[Loc, E] \/ A = rootErr(fa)
+    def apply[E, A](fa: E Either A): Errors[Loc, E] Either A = rootErr(fa)
   }
-
-  /** Meant for "discard and continue" style errors; errors end up in the _1, successes in the _2.
-    */
-  private[reader] def partitionIndexedErrs[K, A, Loc: Order, E: Semigroup, B](
-      map: Iterable[(K, A)]
-  )(f: A => (Errors[Loc, E] \/ B))(implicit kloc: K => Loc): (Errors[Loc, E], Map[K, B]) = {
-    import scalaz.std.iterable.*
-    val (errs, successes) = map.partitionMap { case (k, a) =>
-      locate(kloc(k), f(a)).map((k, _)).toEither
-    }
-    (errs.suml, successes.toMap)
-  }
-
-  /** Meant for "fail if any fail" style errors; failures end up indexed by `kloc` in the left if
-    * any (`kloc` is not required to be injective, but that's probably what you want).
-    */
-  private[reader] def traverseIndexedErrs[F[_]: Traverse, K, A, Loc: Order, E: Semigroup, B](
-      map: F[(K, A)]
-  )(f: A => (Errors[Loc, E] \/ B))(implicit kloc: K => Loc): Errors[Loc, E] \/ F[B] =
-    map.traverse { case (k, a) => locate(kloc(k), f(a)).validation }.disjunction
-
-  /** Like `traverseIndexedErrs` for maps specifically. If result is right, the keyset is guaranteed
-    * to be the same.
-    */
-  private[reader] def traverseIndexedErrsMap[K, A, Loc: Order, E: Semigroup, B](map: Map[K, A])(
-      f: A => (Errors[Loc, E] \/ B)
-  )(implicit kloc: K => Loc): Errors[Loc, E] \/ Map[K, B] =
-    map.transform((k, a) => locate(kloc(k), f(a)).validation).sequence.disjunction
 
   private[reader] def stringReport[Loc, E](
       errors: Errors[Loc, E]
-  )(loc: Loc => Cord, msg: E => Cord): Cord = {
-    import scalaz.std.vector.*
-    errors
-      .fold[Vector[Cord]](
-        e => Vector(msg(e)),
-        _ foldMapWithKey ((l, cs) => loc(l) +: cs.map("  " +: _)),
+  )(loc: Loc => String, msg: E => String)(implicit
+      ordering: Ordering[Loc]
+  ): String = {
+    import cats.data.Chain.catsDataInstancesForChain
+    Monoid
+      .combineAll[Chain[String]](
+        errors
+          .fold[Vector[Chain[String]]](
+            e => Vector(Chain(msg(e))),
+            e =>
+              e.flatMap { case (l, cs) =>
+                Chain(loc(l)) +: cs.map(" " +: _)
+              }.toVector,
+          )
       )
-      .suml
-  }
-
-  private[this] implicit final class `scalaz ==>> future`[A, B](private val self: A ==>> B)
-      extends AnyVal {
-    // added (more efficiently) in scalaz 7.3
-    def foldMapWithKey[C: Monoid](f: (A, B) => C): C =
-      self.foldlWithKey(mzero[C])((c, a, b) => c |+| f(a, b))
+      .fold
   }
 }

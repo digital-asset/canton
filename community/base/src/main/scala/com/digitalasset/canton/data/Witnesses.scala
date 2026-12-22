@@ -19,6 +19,7 @@ import com.digitalasset.canton.sequencing.protocol.{
   Recipients,
   RecipientsTree,
 }
+import com.digitalasset.canton.topology.ParticipantId
 import com.digitalasset.canton.topology.client.PartyTopologySnapshotClient
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.nonempty.{NonEmpty, NonEmptyUtil}
@@ -43,33 +44,45 @@ final case class Witnesses(unwrap: NonEmpty[Seq[Set[LfPartyId]]]) {
       tc: TraceContext,
   ): EitherT[FutureUnlessShutdown, InvalidWitnesses, Recipients] =
     for {
+      participantsOfParties <- EitherT
+        .right[InvalidWitnesses](topology.activeParticipantsOfParties(flatten.toSeq))
+      recipients <- EitherT.fromEither[FutureUnlessShutdown](
+        toRecipients(participantsOfParties)
+      )
+    } yield recipients
+
+  /** Like the variant with a topology snapshot, but derives the recipient tree from a lookup result
+    * that has already been loaded for (at least) all parties in [[flatten]]. Lets callers with many
+    * witnesses load the participants of all parties in a single lookup.
+    */
+  def toRecipients(
+      participantsOfParties: Map[LfPartyId, Set[ParticipantId]]
+  ): Either[InvalidWitnesses, Recipients] =
+    for {
       recipientsList <- unwrap.forgetNE.foldLeftM(Seq.empty[RecipientsTree]) {
         (children, informees) =>
-          val parties = informees.toList
-          for {
-            informeeParticipants <- EitherT
-              .right[InvalidWitnesses](topology.activeParticipantsOfParties(parties))
-            _ <- {
-              val informeesWithNoActiveParticipants =
-                informeeParticipants.collect {
-                  case (party, participants) if participants.isEmpty => party
-                }
-              EitherT.cond[FutureUnlessShutdown](
-                informeesWithNoActiveParticipants.isEmpty,
-                (),
-                InvalidWitnesses(
-                  s"Found no active participants for informees: $informeesWithNoActiveParticipants"
-                ),
-              )
+          val informeeParticipants = informees.iterator.flatMap { party =>
+            participantsOfParties.get(party).map(party -> _)
+          }.toMap
+          val informeesWithNoActiveParticipants =
+            informeeParticipants.collect {
+              case (party, participants) if participants.isEmpty => party
             }
+          for {
+            _ <- Either.cond(
+              informeesWithNoActiveParticipants.isEmpty,
+              (),
+              InvalidWitnesses(
+                s"Found no active participants for informees: $informeesWithNoActiveParticipants"
+              ),
+            )
             recipients = informeeParticipants.toList.flatMap { case (_, participants) =>
               participants.map[Recipient](MemberRecipient.apply)
             }.toSet
 
-            informeeRecipientSet <- EitherT.fromOption[FutureUnlessShutdown](
-              NonEmpty.from(recipients),
-              InvalidWitnesses(s"Empty set of witnesses given"),
-            )
+            informeeRecipientSet <- NonEmpty
+              .from(recipients)
+              .toRight(InvalidWitnesses(s"Empty set of witnesses given"))
           } yield Seq(
             RecipientsTree(informeeRecipientSet, children)
           )

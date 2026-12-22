@@ -6,7 +6,6 @@ package com.digitalasset.canton.sequencing.traffic
 import cats.Monoid
 import cats.data.EitherT
 import cats.syntax.functorFilter.*
-import cats.syntax.parallel.*
 import com.digitalasset.base.error.Alarm
 import com.digitalasset.canton.crypto.{SynchronizerCryptoClient, SynchronizerSnapshotSyncCryptoApi}
 import com.digitalasset.canton.data.CantonTimestamp
@@ -132,7 +131,11 @@ class TrafficControlProcessor(
       traceContext: TraceContext
   ): FutureUnlessShutdown[Unit] = {
     logger.debug(s"Notifying listeners that balance update $update was observed")
-    listeners.get().parTraverse_(_.trafficPurchasedUpdate(update, sequencingTimestamp))
+    // Unbounded parallelism is deliberate: the subscribers are registered by the node's own
+    // components, so there are only a few.
+    MonadUtil.parTraverseUnbounded_(listeners.get())(
+      _.trafficPurchasedUpdate(update, sequencingTimestamp)
+    )
   }
 
   def processSetTrafficPurchasedEnvelopes(

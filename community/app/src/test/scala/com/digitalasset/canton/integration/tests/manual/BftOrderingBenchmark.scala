@@ -46,6 +46,7 @@ import com.digitalasset.canton.networking.grpc.ClientChannelParams
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.BftBlockOrdererConfig.{
   DefaultAvailabilityDisseminationPatience,
   DefaultAvailabilityMinProposalCreationDelay,
+  DefaultAvailabilityOutputFetchTimeBetweenAnotherNodeCanReRequestSameBatch,
   DefaultConsensusEmptyBlockCreationTimeout,
   DefaultConsensusExtraAllowedRetransmissionRequestsPerSecond,
   DefaultConsensusWindowSizeForRetransmissionOfCommitCertificates,
@@ -60,6 +61,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.Bft
   DefaultOutputEnqueueMaxRetryDelay,
   DefaultOutputFetchHowManyRecipients,
   DefaultOutputFetchMinimumDelay,
+  DefaultOutputFetchServedRequestsCleanupEvery,
   DefaultOutputFetchTimeout,
   DefaultOutputFetchTimeoutCap,
   DefaultSendBlacklistTtl,
@@ -340,6 +342,8 @@ class BftOrderingBenchmark
         bftOrderingBenchmarkConfig.availabilityDisseminationPatience.map(_.underlying),
       availabilityMinProposalCreationDelay =
         bftOrderingBenchmarkConfig.availabilityMinProposalCreationDelay.underlying,
+      availabilityOutputFetchTimeBetweenAnotherNodeCanReRequestSameBatch =
+        bftOrderingBenchmarkConfig.availabilityOutputFetchTimeBetweenAnotherNodeCanReRequestSameBatch.underlying,
       dedicatedExecutionContextDivisor =
         bftOrderingBenchmarkConfig.dedicatedExecutionContextDivisor.map(_.value),
       sequencerCoreSubscriptionConfig = SequencerCoreSubscriptionConfig(
@@ -357,6 +361,8 @@ class BftOrderingBenchmark
       outputFetchHowManyRecipients = bftOrderingBenchmarkConfig.outputFetchHowManyRecipients,
       outputEnqueueMaxRetries = bftOrderingBenchmarkConfig.outputEnqueueMaxRetries,
       outputEnqueueMaxRetryDelay = bftOrderingBenchmarkConfig.outputEnqueueMaxRetryDelay,
+      outputFetchServedRequestsCleanupEvery =
+        bftOrderingBenchmarkConfig.outputFetchServedRequestsCleanupEvery,
       sendBlacklistTtl = bftOrderingBenchmarkConfig.sendBlacklistTtl,
       networkSendAttempts = bftOrderingBenchmarkConfig.networkSendAttempts,
       networkSendRetryMinimumDelay = bftOrderingBenchmarkConfig.networkSendRetryMinimumDelay,
@@ -661,6 +667,10 @@ private object BftOrderingBenchmark {
         PositiveFiniteDuration.tryFromDuration(DefaultAvailabilityMinProposalCreationDelay),
       availabilityDisseminationPatience: Option[PositiveFiniteDuration] =
         DefaultAvailabilityDisseminationPatience.map(PositiveFiniteDuration.tryFromDuration),
+      availabilityOutputFetchTimeBetweenAnotherNodeCanReRequestSameBatch: PositiveFiniteDuration =
+        PositiveFiniteDuration.tryFromDuration(
+          DefaultAvailabilityOutputFetchTimeBetweenAnotherNodeCanReRequestSameBatch
+        ),
       batchCacheSizeMb: Option[PositiveLong] = None,
       dedicatedExecutionContextDivisor: Option[PositiveInt] = None,
       pruningRetentionPeriodSeconds: PositiveLong = PositiveLong.tryCreate(300), // 5 minutes
@@ -681,6 +691,8 @@ private object BftOrderingBenchmark {
         NonNegativeInt.tryCreate(DefaultOutputEnqueueMaxRetries),
       outputEnqueueMaxRetryDelay: PositiveFiniteDuration =
         PositiveFiniteDuration.tryFromDuration(DefaultOutputEnqueueMaxRetryDelay),
+      outputFetchServedRequestsCleanupEvery: PositiveInt =
+        DefaultOutputFetchServedRequestsCleanupEvery,
       sendBlacklistTtl: PositiveFiniteDuration =
         PositiveFiniteDuration.tryFromDuration(DefaultSendBlacklistTtl),
       networkSendAttempts: PositiveInt = DefaultNetworkSendAttempts,

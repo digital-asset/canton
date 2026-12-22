@@ -9,7 +9,6 @@ import cats.syntax.eq.*
 import cats.syntax.foldable.*
 import cats.syntax.functor.*
 import cats.syntax.functorFilter.*
-import cats.syntax.parallel.*
 import cats.syntax.traverse.*
 import com.digitalasset.canton.ReassignmentCounter
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
@@ -112,9 +111,10 @@ class InMemoryActiveContractStore(
       contractIds: Iterable[LfContractId]
   )(implicit traceContext: TraceContext): FutureUnlessShutdown[Map[LfContractId, ContractState]] = {
     val snapshot = table.readOnlySnapshot()
-    contractIds
-      .to(LazyList)
-      .parTraverseFilter(contractId =>
+    // Unbounded parallelism is harmless: this store is only used with in-memory storage, and no
+    // lookup does I/O (the synchronizer index comes from the in-memory `IndexedStringStore`).
+    MonadUtil
+      .parTraverseFilterUnbounded(contractIds.toSeq)(contractId =>
         snapshot
           .get(contractId)
           .traverse(status => latestState(status.changes).map(_.map(contractId -> _)))

@@ -104,7 +104,7 @@ jobs:
         with:
           command: >-
             ./scripts/ci/sbt-ci-wrapper.sh dumpClassPath
-            "daml-lf-snapshot/testOnly com.digitalasset.daml.lf.testing.snapshot.ExtractSnapshotChoices"
+            "daml-lf-integration-tests/testOnly com.digitalasset.daml.lf.testing.snapshot.ExtractSnapshotChoices"
 
       - name: Run Replay benchmark
         uses: ./.github/actions/nix/nix_script_run
@@ -117,7 +117,7 @@ jobs:
             BENCHMARKING_RESULT_FILE="$SNAPSHOT_DIR/results/$GITHUB_SHA/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/benchmarking-results.json"
             echo "BENCHMARKING_RESULT_FILE=$BENCHMARKING_RESULT_FILE" >> "$GITHUB_ENV"
             CHOICE_NAMES=$(paste -sd, "${SNAPSHOT_FILE}.choices")
-            benchmark_command="daml-lf-snapshot/Jmh/run ReplayBenchmark -p entriesFile=$SNAPSHOT_FILE"
+            benchmark_command="daml-lf-integration-tests/Jmh/run ReplayBenchmark -p entriesFile=$SNAPSHOT_FILE"
             benchmark_command+=" -p choiceName=$CHOICE_NAMES -p darDir=$SNAPSHOT_DIR/dars"
             benchmark_command+=" -rff $BENCHMARKING_RESULT_FILE -rf json"
             ./scripts/ci/sbt-ci-wrapper.sh dumpClassPath "$benchmark_command"
@@ -154,3 +154,8 @@ jobs:
           webhook_url: ${{ env.SLACK_WEBHOOK_TEAM_CANTON_INTERNAL }}
           failed_job: benchmark_transaction_snapshot
           fixed_volunteer: U03K3A3UAGY
+
+      - name: Job resource summary
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/utils/job_resource_summary

@@ -193,6 +193,8 @@ class BlockSequencer(
 
   private val protocolVersion = cryptoApi.protocolVersion
 
+  override protected def batchingParallelism: PositiveInt = parameters.batchingConfig.parallelism
+
   private def lsuSequencingBounds = blockProcessingParameters.lsuSequencingBounds
 
   private[sequencer] val pruningQueue = new SimpleExecutionQueue(

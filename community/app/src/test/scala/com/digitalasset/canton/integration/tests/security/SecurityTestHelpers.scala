@@ -5,7 +5,6 @@ package com.digitalasset.canton.integration.tests.security
 
 import cats.syntax.compose.*
 import cats.syntax.functorFilter.*
-import cats.syntax.parallel.*
 import com.daml.ledger.api.v2.completion.Completion
 import com.daml.ledger.api.v2.event.ArchivedEvent
 import com.daml.ledger.api.v2.event.Event.Event.{Archived, Created, Exercised}
@@ -51,7 +50,7 @@ import com.digitalasset.canton.synchronizer.sequencer.ProgrammableSequencerPolic
 import com.digitalasset.canton.synchronizer.sequencer.{HasProgrammableSequencer, SendDecision}
 import com.digitalasset.canton.topology.{Member, ParticipantId, PartyId, PhysicalSynchronizerId}
 import com.digitalasset.canton.util.FutureInstances.*
-import com.digitalasset.canton.util.OptionUtil
+import com.digitalasset.canton.util.{MonadUtil, OptionUtil}
 import com.digitalasset.canton.{BaseTest, LfPartyId}
 import com.digitalasset.nonempty.NonEmpty
 import io.grpc.Status.Code
@@ -656,8 +655,8 @@ trait SecurityTestHelpers extends SecurityTestLensUtils {
     try {
       val result = body
 
-      participants
-        .parTraverse(participant =>
+      MonadUtil
+        .parTraverseUnbounded(participants)(participant =>
           Future(
             runCycle(
               participant.id.adminParty,

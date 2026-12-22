@@ -118,7 +118,8 @@ check_canton_version_is_not_smaller_than_daml_version() {
 # Writes the URL of the pull request to stdout
 #
 # All other progress and diagnostic output must go to stderr
-create_daml_upgrade_pull_request() {
+create_daml_upgrade_pull_request() (
+  set -eo pipefail
   DAML_VERSION_TO_UPGRADE_TO=$1
   echo "Pushing changes of daml version and in .circleci/config.yml to origin" >&2
   $_GIT --no-pager diff >&2
@@ -134,15 +135,16 @@ create_daml_upgrade_pull_request() {
   BASE_BRANCH="${BASE_BRANCH:-main}"
   MAX_NUMBER_DAML_CHANGES=200
   DAML_REPO="https://github.com/digital-asset/daml"
-  PR_DESCRIPTION_FILE="/tmp/pr_description.txt"
-  echo -e "Upstream upgrade to Daml ${DAML_VERSION_TO_UPGRADE_TO}\n" | tee $PR_DESCRIPTION_FILE >&2
+  work_dir=$(TMPDIR="${RUNNER_TEMP:-${TMPDIR:-/tmp}}" mktemp -d)
+  trap 'rm -rf "$work_dir"' EXIT
+  PR_DESCRIPTION_FILE="$work_dir/pr_description.txt"
+  echo -e "Upstream upgrade to Daml ${DAML_VERSION_TO_UPGRADE_TO}\n" | tee "$PR_DESCRIPTION_FILE" >&2
 
   # Embed daml-repo change list in PR:
-  echo -e "[${BASE_BRANCH}] Daml changes (listing up to $MAX_NUMBER_DAML_CHANGES):\n" | tee -a $PR_DESCRIPTION_FILE >&2
-  rm -rf /tmp/daml
-  $_GIT clone --depth="$MAX_NUMBER_DAML_CHANGES" --no-single-branch "${DAML_REPO}.git" /tmp/daml
+  echo -e "[${BASE_BRANCH}] Daml changes (listing up to $MAX_NUMBER_DAML_CHANGES):\n" | tee -a "$PR_DESCRIPTION_FILE" >&2
+  $_GIT clone --depth="$MAX_NUMBER_DAML_CHANGES" --no-single-branch "${DAML_REPO}.git" "$work_dir/daml"
   CANTON_DIR=$PWD
-  cd /tmp/daml
+  cd "$work_dir/daml"
 
   commit_from_daml_version() {
     local VERSION=$1
@@ -155,12 +157,6 @@ create_daml_upgrade_pull_request() {
   FIRST_COMMIT_EXCLUSIVE=$(commit_from_daml_version "$CANTON_DAML_VERSION")
   LAST_COMMIT_INCLUSIVE=$(commit_from_daml_version "$DAML_VERSION_TO_UPGRADE_TO")
 
-  cd $CANTON_DIR
-
-  echo "Pushing to origin" >&2
-  $_GIT push origin ${BRANCH_NAME}
-
-  cd /tmp/daml
   echo "Producing daml change log from $FIRST_COMMIT_EXCLUSIVE (exclusive) to $LAST_COMMIT_INCLUSIVE (inclusive)" >&2
 
   # Produce git log with commit number, author, and title
@@ -168,15 +164,22 @@ create_daml_upgrade_pull_request() {
   # 2nd sed: adds link to daml PR to suffix (#12345)
   $_GIT --no-pager log --pretty=format:"%h %an: %s" "^${FIRST_COMMIT_EXCLUSIVE}" "$LAST_COMMIT_INCLUSIVE" |
     sed -e "s|^\([a-f0-9]*\) |[\`\1\`](${DAML_REPO}/commit/\1) |" \
-      -e "s|(#\([0-9]*\))|([#\1](${DAML_REPO}/pull/\1))|g" | tee -a $PR_DESCRIPTION_FILE >&2
+      -e "s|(#\([0-9]*\))|([#\1](${DAML_REPO}/pull/\1))|g" | tee -a "$PR_DESCRIPTION_FILE" >&2
 
-  cd $CANTON_DIR
+  cd "$CANTON_DIR"
+
+  echo "Pushing to origin" >&2
+  $_GIT push origin "$BRANCH_NAME"
 
   echo "Preparing pull request (Standard-Change as .circleci config is being updated)" >&2
   URL=$("$_HUB" pull-request --base "$BASE_BRANCH" --head "$BRANCH_NAME" --file "$PR_DESCRIPTION_FILE")
+  if [[ -z "$URL" ]]; then
+    echo "Pull request creation returned no URL." >&2
+    exit 1
+  fi
   echo -n "Done sending pull request " >&2
   echo $URL
-}
+)
 
 release_or_snapshot_daml_git_ref_from_canton () {
   daml_version="$(fetch_daml_version .)"

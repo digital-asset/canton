@@ -3,9 +3,9 @@
 
 package com.digitalasset.canton.participant.store.memory
 
-import cats.syntax.parallel.*
 import com.digitalasset.canton.BaseTest
 import com.digitalasset.canton.participant.store.*
+import com.digitalasset.canton.util.MonadUtil
 import org.scalatest.wordspec.AsyncWordSpec
 
 class ContractStoreTestInMemory extends AsyncWordSpec with BaseTest with ContractStoreTest {
@@ -48,7 +48,9 @@ class ContractStoreTestInMemory extends AsyncWordSpec with BaseTest with Contrac
           .flatMap(storedContracts.get)
       )
       _ = store.lookupPersistedIfCached(contractId) shouldBe Some(None)
-      notFounds <- List(contractId, contractId2, contractId3, contractId4).parTraverse(
+      notFounds <- MonadUtil.parTraverseUnbounded(
+        List(contractId, contractId2, contractId3, contractId4)
+      )(
         store.lookupE(_).value
       )
       notDeleted <- store.lookupE(contractId5).value

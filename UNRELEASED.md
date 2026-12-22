@@ -293,6 +293,26 @@ refuses to start if it is not.
 
 ## Breaking changes
 
+### Moved from Scalaz to Cats in daml-lf-api-type-signature
+
+The `daml-lf-api-type-signature` library no longer depends on Scalaz and instead
+uses Cats - this is part of a long ongoing migration away from Scalaz. The
+changes are highly mechanical, so those depending on daml-lf-api-type-signature
+should find migrating their code comparatively simple, but it is a breaking change for those depending on this library.
+
+### `JoseService.GetJwks` changes `alg` for Ed25519 keys
+
+The `JoseService.GetJwks` endpoint, and its JSON API counterpart, now return
+`alg=Ed25519` for Ed25519 keys, as specified and recommended by
+<https://datatracker.ietf.org/doc/html/rfc9864>.
+Previously it reported `alg=EdDSA`, the polymorphic identifier from
+<https://datatracker.ietf.org/doc/html/rfc8037>, which RFC 9864 deprecates.
+
+The key itself is unchanged: `kid`, `kty`, `crv` and `x` keep their values.
+Only clients that select keys from the JWKS by `alg == "EdDSA"` must now also
+accept `"Ed25519"`. For authentication, we accept Party JWTs signed with either
+`alg` value (`EdDSA` or `Ed25519`).
+
 ## Minor Improvements
 Minimum release versions can now be specified for each protocol version.
 This allows to force binary upgrades (by)locking out older versions in case
@@ -341,6 +361,10 @@ canton.sequencers.mysequencer.parameters.minimum-client-binary-version = {
   to modify a sequencer connection with unknown sequencer alias. Previously, the command would have
   succeeded without making any modifications which is unexpected behavior. Failing explicitly
   ensures that the caller fixes the sequencer alias.
+- `SequencerConnections.modify` and `SequencerConnections.withCertificates` methods now return
+  `Either`. Also, the `modify`, `addEndpoints` and `withCertificates` methods of
+  `SequencerConnections` now return `Either.Left` if the provided sequencer alias is not found
+  among the sequencer connections.
 
 ### Participant node operators
 
@@ -359,6 +383,32 @@ canton.sequencers.mysequencer.parameters.minimum-client-binary-version = {
   balance minus the cost may then go below zero by at most `self-funded-purchases.max-overdraft` (default 100000);
   beyond that, the submission fails with `TRAFFIC_ACCOUNT_OVERDRAFT_LIMIT_EXCEEDED`. The estimated-cost checks during
   interactive preparation and before the first send of a transaction that needs reassignments apply the same rule.
+- **Traffic account synchronizer permissions (experimental)**: With traffic accounting enabled,
+  operators can restrict which synchronizers each account can use, with an `allowlist` or
+  `denylist` of logical synchronizer IDs per account:
+
+  ```
+  canton.participants.<participant>.traffic-accounting.account-synchronizer-permissions {
+    # Only the listed synchronizers.
+    "canton.network/payments" { mode = allowlist, synchronizers = ["da::1220..."] }
+    # Every synchronizer except the listed ones.
+    "canton.network/ops" { mode = denylist, synchronizers = ["acme::1220..."] }
+    # No synchronizer with traffic control enabled.
+    "canton.network/blocked" { mode = allowlist, synchronizers = [] }
+  }
+  ```
+
+  Quote account IDs, because HOCON splits unquoted keys at dots and colons. Accounts without a rule
+  can use every synchronizer. Rules match exact IDs, so a mistyped account ID or denylisted
+  synchronizer ID leaves the account unrestricted.
+  A transaction fails with `TRAFFIC_ACCOUNT_SYNCHRONIZER_PERMISSION_DENIED` if the account isn't
+  allowed to use the target synchronizer or any reassignment source that has traffic control enabled.
+  Interactive preparation and execution each check the account named in their own request.
+  Manual reassignments are checked separately: unassignments on the source synchronizer and
+assignments on the target. An unassignment can succeed even if the account isn't allowed to
+use the target synchronizer, in which case the subsequent assignment with that account can fail.
+  If the participant can't check whether traffic control is enabled, the submission fails with
+  `TRAFFIC_CONTROL_LOOKUP_FAILED`.
 
 ### Synchronizer operators
 
@@ -373,6 +423,9 @@ it, and its replacement. -->
 ### Removal of protocol versions
 
 <!-- Protocol versions no longer supported: the versions, and how to upgrade synchronizers still on them. -->
+
+Protocol version 36 is no longer supported. Upgrade synchronizers on protocol version 36 to a supported protocol version
+with a Canton 3.8 release before upgrading the nodes to this release.
 
 ## Deprecations
 
@@ -395,6 +448,9 @@ it, and its replacement. -->
   as well as post-quantum ML-DSA-65 keys (as defined in <https://datatracker.ietf.org/doc/html/rfc9964>).
   Note that ML-DSA-65-based JWTs have particularly large signatures (3309 bytes) so they may be unsuitable when
   your infrastructure uses HTTP proxies that do not support large headers.
+- Party JWTs now support the fully-specified `alg=Ed25519`
+  (as defined in <https://datatracker.ietf.org/doc/html/rfc9864>) in addition
+  to the deprecated, polymorphic `alg=EdDSA`.
 - **Consolidated `com.daml` base libraries**: the small base libraries are merged into four published artifacts.
   Package names and classes are unchanged, so only the dependency coordinates need updating:
   - `com.daml:base-util`: `scala-utils`, `nonempty`, `nameof` and `logging-entries`.
@@ -427,6 +483,11 @@ it, and its replacement. -->
   a `SequencerId` instead of a `SequencerAlias` to select the specific sequencer connection to
   modify. The command fails if no sequencer connection matches the given id, or if several sequencer
   connections have the given id. The rest of the synchronizer connection config is left unchanged.
+
+- `crypto.parallelism.signature-verification-parallelism` (default 10) now also limits topology signing: how many keys
+  sign one topology transaction at once, and how many topology transactions one sign request processes at once.
+  A higher value allows more signing operations to run at the same time, a lower one fewer; `1` signs one at a time.
+  The default is suitable unless you have a specific reason to change it.
 
 ### Participant node operators
 
@@ -546,6 +607,7 @@ fix is deployed on MainNet:
 - Fixed a race condition during DAR uploads where packages were published to the participant's in-memory package
   metadata view one by one instead of atomically, which could cause concurrent `GetPreferredPackages` requests
   or topology package dependency resolution to fail with `INTERNAL: Missing package-id ... in package metadata view`.
+- Fixed the documentation of `begin_offset_exclusive` in `GetUpdatesPageRequest` of the Ledger API. Only leaving the field unset starts from the pruning offset (or from the beginning of the ledger if the participant was not pruned yet). Setting it to zero always starts from the beginning of the ledger, and the request fails if the ledger has been pruned. The behavior is unchanged.
 
 ## Compatibility
 

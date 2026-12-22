@@ -215,13 +215,6 @@ trait P2PConnectionEventListener {
       p2pEndpointId: P2PEndpoint.Id,
   )(implicit traceContext: TraceContext): Unit
 
-  /** A connection setup ended without any endpoint known for it, e.g. a PV36/37 incoming peer whose
-    * advertised endpoint is not trusted. It only requires refreshing connectivity.
-    */
-  def onNodeDisconnect(setupId: P2PConnectionSetupId)(implicit
-      traceContext: TraceContext
-  ): Unit
-
   def onNodeId(bftNodeId: BftNodeId, maybeP2PEndpoint: Option[P2PEndpoint])(implicit
       traceContext: TraceContext
   ): Unit
@@ -252,10 +245,6 @@ object P2PConnectionEventListener {
           setupId: P2PConnectionSetupId,
           p2pEndpointId: P2PEndpoint.Id,
       )(implicit
-          traceContext: TraceContext
-      ): Unit = ()
-
-      override def onNodeDisconnect(setupId: P2PConnectionSetupId)(implicit
           traceContext: TraceContext
       ): Unit = ()
 
@@ -330,13 +319,7 @@ trait P2PNetworkManager[E <: Env[E], -P2PMessageT] extends FlagCloseable {
       p2pAddress: P2PAddress,
   )(implicit traceContext: TraceContext): P2PNetworkRef[P2PMessageT]
 
-  /** Operator removal closes the connection and clears its endpoint identity bindings. */
-  def shutdownConnection(p2pEndpointId: P2PEndpoint.Id)(implicit
-      traceContext: TraceContext
-  ): Unit
-
-  /** Stop a self-resolving endpoint without clearing existing identity bindings. */
-  def shutdownSelfConnection(p2pEndpointId: P2PEndpoint.Id)(implicit
+  def shutdownOutgoingConnection(p2pEndpointId: P2PEndpoint.Id)(implicit
       traceContext: TraceContext
   ): Unit
 }

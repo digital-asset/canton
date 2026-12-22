@@ -45,39 +45,39 @@ object FutureTraverse extends WartTraverser {
       val forbidden: Seq[ForbiddenMethod] = Seq(
         ForbiddenMethod[Traverse.Ops[?, ?]](
           "traverse",
-          "Use .parTraverse or MonadUtil.sequentialTraverse.",
+          "Use MonadUtil.parTraverseWithLimit, MonadUtil.sequentialTraverse or, if unbounded parallelism is intended, MonadUtil.parTraverseUnbounded.",
         ),
         ForbiddenMethod[Traverse[?]](
           "traverse",
-          "Use .parTraverse or MonadUtil.sequentialTraverse.",
+          "Use MonadUtil.parTraverseWithLimit, MonadUtil.sequentialTraverse or, if unbounded parallelism is intended, MonadUtil.parTraverseUnbounded.",
         ),
         ForbiddenMethod[Traverse.Ops[?, ?]]("traverseTap"),
         ForbiddenMethod[Traverse[?]]("traverseTap"),
-        ForbiddenMethod[Traverse.Ops[?, ?]]("flatTraverse", "Use .parFlatTraverse."),
-        ForbiddenMethod[Traverse[?]]("flatTraverse", "Use .parFlatTraverse."),
+        ForbiddenMethod[Traverse.Ops[?, ?]]("flatTraverse", "Use MonadUtil.parTraverseWithLimit followed by a flatten, MonadUtil.sequentialTraverse or, if unbounded parallelism is intended, MonadUtil.parFlatTraverseUnbounded."),
+        ForbiddenMethod[Traverse[?]]("flatTraverse", "Use MonadUtil.parTraverseWithLimit followed by a flatten, MonadUtil.sequentialTraverse or, if unbounded parallelism is intended, MonadUtil.parFlatTraverseUnbounded."),
         ForbiddenMethod[Foldable.Ops[?, ?]](
           "traverse_",
-          "Use .parTraverse_ or MonadUtil.sequentialTraverse_.",
+          "Use MonadUtil.parTraverseWithLimit_, MonadUtil.sequentialTraverse_ or, if unbounded parallelism is intended, MonadUtil.parTraverseUnbounded_.",
         ),
         ForbiddenMethod[Foldable[?]](
           "traverse_",
-          "Use .parTraverse_ or MonadUtil.sequentialTraverse_.",
+          "Use MonadUtil.parTraverseWithLimit_, MonadUtil.sequentialTraverse_ or, if unbounded parallelism is intended, MonadUtil.parTraverseUnbounded_.",
         ),
         ForbiddenMethod[TraverseFilter.Ops[?, ?]](
           "traverseFilter",
-          "Use .parTraverseFilter.",
+          "Use MonadUtil.parTraverseFilterWithLimit, MonadUtil.sequentialTraverseFilter or, if unbounded parallelism is intended, MonadUtil.parTraverseFilterUnbounded.",
         ),
         ForbiddenMethod[TraverseFilter[?]](
           "traverseFilter",
-          "Use .parTraverseFilter.",
+          "Use MonadUtil.parTraverseFilterWithLimit, MonadUtil.sequentialTraverseFilter or, if unbounded parallelism is intended, MonadUtil.parTraverseFilterUnbounded.",
         ),
         ForbiddenMethod[TraverseFilter.Ops[?, ?]](
           "filterA",
-          "Use .parFilterA.",
+          "Use MonadUtil.parTraverseFilterWithLimit with Option.when, MonadUtil.sequentialTraverseFilter or, if unbounded parallelism is intended, MonadUtil.parFilterAUnbounded.",
         ),
         ForbiddenMethod[TraverseFilter[?]](
           "filterA",
-          "Use .parFilterA.",
+          "Use MonadUtil.parTraverseFilterWithLimit with Option.when, MonadUtil.sequentialTraverseFilter or, if unbounded parallelism is intended, MonadUtil.parFilterAUnbounded.",
         ),
       )
 

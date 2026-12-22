@@ -6,7 +6,6 @@ package com.digitalasset.canton.participant.store
 import cats.Eq
 import cats.syntax.eq.*
 import cats.syntax.foldable.*
-import cats.syntax.parallel.*
 import com.digitalasset.canton.ReassignmentCounter
 import com.digitalasset.canton.config.CantonRequireTypes.String36
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
@@ -28,7 +27,7 @@ import com.digitalasset.canton.store.{IndexedStringStore, IndexedSynchronizer}
 import com.digitalasset.canton.topology.SynchronizerId
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.ReassignmentTag.{Source, Target}
-import com.digitalasset.canton.util.{Checked, CheckedT}
+import com.digitalasset.canton.util.{Checked, CheckedT, MonadUtil}
 import com.digitalasset.daml.lf.data.Ref.PackageId
 import slick.jdbc.{GetResult, SetParameter}
 
@@ -330,9 +329,13 @@ trait ActiveContractStore
     SynchronizerId,
     IndexedSynchronizer,
   ]] =
+    // Unbounded: one lookup per distinct synchronizer id of the reassignments, served from a cache
+    // and reaching the DB only on a miss. All callers pass a single source or target synchronizer,
+    // except the repair import, which passes the synchronizers its contracts were already
+    // reassigned to.
     CheckedT.result(
-      synchronizers
-        .parTraverse { synchronizerId =>
+      MonadUtil
+        .parTraverseUnbounded(synchronizers) { synchronizerId =>
           IndexedSynchronizer.indexed(indexedStringStore)(synchronizerId).map(synchronizerId -> _)
         }
         .map(_.toMap)

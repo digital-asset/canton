@@ -1711,30 +1711,6 @@ class RequiredTopologyMappingChecksTest
         )
       }
 
-      "apply KeyMapping.MaxKeys before ProtocolVersion.v37" in {
-        val pvBeforeValidationBound =
-          ProtocolVersion.supported.forgetNE.filter(_ < ProtocolVersion.v37).max
-        val checks = checksAt(
-          pvBeforeValidationBound,
-          Some(
-            BaseTest.defaultStaticSynchronizerParametersWith(protocolVersion =
-              pvBeforeValidationBound
-            )
-          ),
-        )
-        val keys = (0 to KeyMapping.MaxKeys.unwrap).map(i => factory.genSignKey(s"max-keys-$i"))
-
-        checkTransaction(
-          checks,
-          partyToKeyMapping(NonEmpty.from(keys.take(KeyMapping.MaxKeys.unwrap)).value),
-        ) shouldBe Either.unit
-        checkTransaction(checks, partyToKeyMapping(NonEmpty.from(keys).value)) shouldBe Left(
-          TopologyTransactionRejection.RequiredMapping.InvalidTopologyMapping(
-            s"At most ${KeyMapping.MaxKeys} key(s) can be specified, got ${keys.size}."
-          )
-        )
-      }
-
       "not apply a limit without synchronizer parameters" in {
         val checks = checksAt(ProtocolVersion.v37, None)
         checkTransaction(

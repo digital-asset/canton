@@ -4,7 +4,6 @@
 package com.digitalasset.canton.synchronizer.sequencing.traffic
 
 import cats.syntax.either.*
-import cats.syntax.parallel.*
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeLong, PositiveInt}
 import com.digitalasset.canton.crypto.{SyncCryptoClient, SynchronizerCryptoClient}
 import com.digitalasset.canton.data.CantonTimestamp
@@ -36,6 +35,7 @@ import com.digitalasset.canton.synchronizer.sequencing.traffic.store.memory.{
 import com.digitalasset.canton.time.PositiveFiniteDuration
 import com.digitalasset.canton.topology.DefaultTestIdentities.*
 import com.digitalasset.canton.topology.{DefaultTestIdentities, Member, TestingTopology}
+import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.canton.version.{HasTestCloseContext, ProtocolVersion}
 import com.digitalasset.canton.{BaseTest, HasExecutionContext}
 import com.google.protobuf.ByteString
@@ -276,7 +276,7 @@ final class SequencerRateLimitManagerImplTest
         def storeTrafficConsumed(
             trafficReceiptO: Option[TrafficReceipt]
         ): FutureUnlessShutdown[Unit] =
-          trafficReceiptO.toList.parTraverse_ { trafficReceipt =>
+          MonadUtil.parTraverseUnbounded_(trafficReceiptO.toList) { trafficReceipt =>
             f.trafficConsumedStore.store(
               Seq(trafficReceipt.toTrafficConsumed(sender, sequencingTimestamp))
             )

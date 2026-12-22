@@ -20,7 +20,7 @@ import com.digitalasset.canton.protocol.*
 import com.digitalasset.canton.protocol.messages.EncryptedViewMessage
 import com.digitalasset.canton.sequencing.protocol.{MemberRecipient, Recipients, RecipientsTree}
 import com.digitalasset.canton.topology.ParticipantId
-import com.digitalasset.canton.topology.client.PartyTopologySnapshotClient
+import com.digitalasset.canton.topology.client.{PartyTopologySnapshotClient, TopologySnapshot}
 import com.digitalasset.canton.topology.transaction.ParticipantPermission
 import com.digitalasset.canton.util.RoseTree
 import com.digitalasset.canton.version.ProtocolVersion
@@ -282,6 +282,22 @@ final class GenTransactionTreeTest
           Seq.empty,
           Seq.empty,
         )
+      }
+
+      "look up the participants of all witnessed parties with a single call" in {
+        val defaultTopology = ExampleTransactionFactory.defaultTopologySnapshot
+        val topology = mock[TopologySnapshot]
+        when(topology.activeParticipantsOfParties(any[List[LfPartyId]])(anyTraceContext))
+          .thenAnswer[Seq[LfPartyId]](parties =>
+            defaultTopology.activeParticipantsOfParties(parties)(traceContext)
+          )
+
+        example.transactionTree
+          .allTransactionViewTreesWithRecipients(topology)
+          .valueOrFail("fail set up recipients for transaction view tree")
+          .futureValueUS
+
+        verify(topology, times(1)).activeParticipantsOfParties(any[Seq[LfPartyId]])(anyTraceContext)
       }
 
       "correctly reconstruct the top-level transaction view trees from the lightweight ones for each informee" in {
@@ -1043,10 +1059,15 @@ final class GenTransactionTreeTest
         NonEmpty(Seq, Set(1, 2), Set(1, 3), Set(2, 4), Set(1, 2, 5), Set(6))
       )
 
-      witnesses
+      val recipients = witnesses
         .toRecipients(topology)
         .valueOr(err => fail(err.message))
-        .futureValueUS shouldBe Recipients(
+        .futureValueUS
+
+      // The participants of all witnessed parties are looked up with a single call
+      verify(topology, times(1)).activeParticipantsOfParties(any[Seq[LfPartyId]])(anyTraceContext)
+
+      recipients shouldBe Recipients(
         NonEmpty(
           Seq,
           RecipientsTree.ofRecipients(

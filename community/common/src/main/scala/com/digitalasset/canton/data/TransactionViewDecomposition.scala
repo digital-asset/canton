@@ -74,6 +74,8 @@ object TransactionViewDecomposition {
 
     def childViews: Seq[NewView] = tailNodes.collect { case v: NewView => v }
 
+    def sameViews: Seq[SameView] = tailNodes.collect { case v: SameView => v }
+
     override def prettyCompanion: PrettyPrintingCompanion[NewView] = NewView
   }
 

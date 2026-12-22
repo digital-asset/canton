@@ -3,7 +3,6 @@
 
 package com.digitalasset.canton.participant.protocol
 
-import cats.syntax.parallel.*
 import com.digitalasset.canton.concurrent.Threading
 import com.digitalasset.canton.crypto.TestHash
 import com.digitalasset.canton.data.{CantonTimestamp, SubmissionTrackerData}
@@ -11,8 +10,8 @@ import com.digitalasset.canton.participant.store.memory.InMemorySubmissionTracke
 import com.digitalasset.canton.protocol.{RequestId, RootHash}
 import com.digitalasset.canton.topology.{DefaultTestIdentities, ParticipantId, UniqueIdentifier}
 import com.digitalasset.canton.util.FutureInstances.*
-import com.digitalasset.canton.util.FutureUtil
 import com.digitalasset.canton.util.Thereafter.syntax.*
+import com.digitalasset.canton.util.{FutureUtil, MonadUtil}
 import com.digitalasset.canton.{BaseTest, HasExecutionContext, ProtocolVersionChecksAnyWordSpec}
 import org.scalatest.BeforeAndAfterEach
 import org.scalatest.SucceededStatus.whenCompleted
@@ -241,7 +240,7 @@ final class SubmissionTrackerTest
           val reqIds = registeredRequestIds.toSeq
 
           FutureUtil.doNotAwait(
-            reqIds.parTraverse_ { case (index, reqId) =>
+            MonadUtil.parTraverseUnbounded_(reqIds) { case (index, reqId) =>
               Future {
                 if (requestIdToValidate(index))
                   submissionTracker

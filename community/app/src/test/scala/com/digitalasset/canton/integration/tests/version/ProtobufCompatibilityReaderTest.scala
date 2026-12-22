@@ -57,8 +57,14 @@ final class ProtobufCompatibilityReaderTest
       """com/digitalasset/canton/admin/sequencer/v30/sequencer_connection.proto:Previously present field "5" with name "min_stable_duration" on message "SequencerConnectionPoolDelays" was deleted.""",
       """com/digitalasset/canton/sequencer/admin/v30/sequencer_administration_service.proto:Previously present field "5" with name "observation_period_seconds" on message "IndividualThroughputCapConfig" was deleted.""",
       """com/digitalasset/canton/sequencer/admin/v30/sequencer_administration_service.proto:Previously present field "6" with name "request_type" on message "IndividualThroughputCapConfig" was deleted.""",
+      // Removal of pv=36
+      """com/digitalasset/canton/sequencer/admin/v30/sequencer_administration_service.proto:Previously present field "1" with name "success" on message "SnapshotResponse" was deleted.""",
+      """com/digitalasset/canton/sequencer/admin/v30/sequencer_administration_service.proto:Previously present reserved range "[1]" on message "SnapshotResponse" is missing values: [1] were removed.""",
     ),
     (3, 8) -> Seq(
+      // Removal of pv=36
+      """com/digitalasset/canton/sequencer/admin/v30/sequencer_administration_service.proto:Previously present field "1" with name "success" on message "SnapshotResponse" was deleted.""",
+      """com/digitalasset/canton/sequencer/admin/v30/sequencer_administration_service.proto:Previously present reserved range "[1]" on message "SnapshotResponse" is missing values: [1] were removed.""",
     ),
   )
 

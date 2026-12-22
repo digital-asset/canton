@@ -10,12 +10,14 @@ import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.lifecycle.FlagCloseable
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.sequencer.api.v30
+import com.digitalasset.canton.synchronizer.metrics.SequencerChannelMetrics
 import com.digitalasset.canton.synchronizer.sequencer.config.SequencerChannelConfig
 import com.digitalasset.canton.synchronizer.sequencing.authentication.MemberAuthenticationStore
 import com.digitalasset.canton.synchronizer.sequencing.authentication.grpc.IdentityContextHelper
 import com.digitalasset.canton.synchronizer.sequencing.service.AuthenticationCheck
 import com.digitalasset.canton.synchronizer.sequencing.service.channel.SequencerChannelInternalError.{
   Internal,
+  PoolCapacityExhausted,
   Unavailable,
 }
 import com.digitalasset.canton.time.{Clock, PositiveFiniteDuration}
@@ -134,7 +136,20 @@ private[synchronizer] final class GrpcSequencerChannelService(
       case _ => Left(Internal("Unexpected non-server stream observer type"))
     }).valueOr { error =>
       val grpcError = SequencerChannelInternalError.toGrpcError(error)
-      val message = s"Failed to create sequencer channel: ${grpcError.getMessage}"
+      val member =
+        authenticationCheck.lookupCurrentMember().map(_.toString).getOrElse("[unauthenticated]")
+      // Who holds the calls of a full pool. Confidential, as it names other members: only for the
+      // sequencer's log, never for the gRPC error sent to the member.
+      val heldBy = error match {
+        case PoolCapacityExhausted =>
+          val holders = channelPool.callHolders.map { case (memberO, calls) =>
+            s"${memberO.fold("[unauthenticated]")(_.toString)}=$calls"
+          }
+          s" Calls held by: ${holders.mkString(", ")}"
+        case _ => ""
+      }
+      val message =
+        s"Failed to create sequencer channel for $member: ${grpcError.getMessage}$heldBy"
       error match {
         case Internal(_, Some(cause)) => LoggerUtil.logThrowableAtLevel(error.level, message, cause)
         case _ => LoggerUtil.logAtLevel(error.level, message)
@@ -160,6 +175,7 @@ object GrpcSequencerChannelService {
       protocolVersion: ProtocolVersion,
       timeouts: ProcessingTimeout,
       config: SequencerChannelConfig,
+      metrics: SequencerChannelMetrics,
       loggerFactory: NamedLoggerFactory,
   )(implicit executionContext: ExecutionContext): GrpcSequencerChannelService =
     new GrpcSequencerChannelService(
@@ -173,6 +189,7 @@ object GrpcSequencerChannelService {
         config.maxActiveSequencerChannelsPerMember,
         PositiveFiniteDuration.fromConfig(config.sequencerChannelTtl),
         PositiveFiniteDuration.fromConfig(config.maxMetadataWaitingTime),
+        metrics,
         loggerFactory,
       ),
       timeouts,

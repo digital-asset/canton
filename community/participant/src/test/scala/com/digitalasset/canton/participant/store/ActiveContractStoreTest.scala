@@ -4,7 +4,6 @@
 package com.digitalasset.canton.participant.store
 
 import cats.data.Chain
-import cats.syntax.parallel.*
 import com.digitalasset.canton.config.CantonRequireTypes.String300
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.data.CantonTimestamp
@@ -1323,20 +1322,26 @@ trait ActiveContractStoreTest extends PrunableByTimeTest with InUS {
       val activationsWithTC =
         activations.zip(List(reassignmentCounter1, reassignmentCounter2, reassignmentCounter3))
       for {
-        assignments <- activationsWithTC.parTraverse { case (toc, tc) =>
+        assignments <- MonadUtil.parTraverseUnbounded(activationsWithTC) { case (toc, tc) =>
           acs.assignContract(coid00, toc, sourceSynchronizer1, tc).value
         }
         _ <- acs.prune(toc4.timestamp)
-        snapshotsTakenAfterIgnoredPrune <- activations.parTraverse(toc => acs.snapshot(toc))
-        countsAfterIgnoredPrune <- activations.parTraverse(toc => acs.contractCount(toc.timestamp))
+        snapshotsTakenAfterIgnoredPrune <- MonadUtil.parTraverseUnbounded(activations)(toc =>
+          acs.snapshot(toc)
+        )
+        countsAfterIgnoredPrune <- MonadUtil.parTraverseUnbounded(activations)(toc =>
+          acs.contractCount(toc.timestamp)
+        )
         // the presence of an archival/deactivation enables pruning
         _ <- acs.archiveContract(coid00, toc4).value
         _ <- acs.prune(toc4.timestamp)
 
-        snapshotsTakenAfterActualPrune <- activations.parTraverse(toc =>
+        snapshotsTakenAfterActualPrune <- MonadUtil.parTraverseUnbounded(activations)(toc =>
           acs.snapshot(toc.timestamp)
         )
-        countsAfterActualPrune <- activations.parTraverse(toc => acs.contractCount(toc.timestamp))
+        countsAfterActualPrune <- MonadUtil.parTraverseUnbounded(activations)(toc =>
+          acs.contractCount(toc.timestamp)
+        )
       } yield {
         assignments.foreach { assignment =>
           assert(assignment.successful, s"assignment succeeds")
@@ -2250,7 +2255,7 @@ trait ActiveContractStoreTest extends PrunableByTimeTest with InUS {
           contractStore: ContractStore,
           contracts: List[(LfContractId, LfPackageId)],
       ): FutureUnlessShutdown[Unit] =
-        contracts.parTraverse_ { case (contractId, pkg) =>
+        MonadUtil.parTraverseUnbounded_(contracts) { case (contractId, pkg) =>
           contractStore.storeContract(
             ExampleContractFactory.build(
               overrideContractId = Some(contractId),

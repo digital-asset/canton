@@ -170,6 +170,34 @@ class RecipientsValidatorTest extends BaseTestWordSpec with HasExecutionContext 
       }
     }
 
+    "several views are validated" must {
+      "look up the participants of all informees with a single call" in {
+        val topology = mock[TopologySnapshot]
+        when(topology.activeParticipantsOfParties(any[List[LfPartyId]])(anyTraceContext))
+          .thenAnswer[Seq[LfPartyId]](parties =>
+            snapshot.activeParticipantsOfParties(parties)(traceContext)
+          )
+
+        val parentInput = mkInput1(Seq(party1), NonEmpty(Seq, participant1), viewDepth = 1)
+        val childInput = mkInput2(
+          Seq(party1, party2),
+          mkRecipients(Seq(NonEmpty(Set, participant1, participant2), NonEmpty(Set, participant1))),
+          viewDepth = 2,
+        )
+
+        validator
+          .retainInputsWithValidRecipients(
+            requestId,
+            Seq(parentInput, childInput),
+            topology,
+            None,
+          )
+          .futureValueUS
+
+        verify(topology, times(1)).activeParticipantsOfParties(any[Seq[LfPartyId]])(anyTraceContext)
+      }
+    }
+
     "a view has a party without an active participant" must {
       "discard the view" in {
         val input = mkInput1(Seq(inactive, party1), NonEmpty(Seq, participant1))

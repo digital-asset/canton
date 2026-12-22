@@ -22,7 +22,9 @@ import java.util.concurrent.Semaphore
 import scala.collection.immutable.ArraySeq
 import scala.concurrent.{Future, blocking}
 
-// TODO(#33650) – Intentionally want to use the unbounded Cats parTraverse and similar methods in this test; replace all of them with their unbounded* method version
+// This test deliberately calls Cats' own `parTraverse` and similar methods, because it documents their
+// behaviour (parallelism, stack safety). `UnboundedParTraverse` does not flag these calls, because the effect
+// type is abstract.
 class TraverseTest extends AnyWordSpec with BaseTest with HasExecutionContext {
 
   "traverse" when {

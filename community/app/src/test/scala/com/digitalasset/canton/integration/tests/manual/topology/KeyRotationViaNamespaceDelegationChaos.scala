@@ -3,14 +3,13 @@
 
 package com.digitalasset.canton.integration.tests.manual.topology
 
-import cats.syntax.parallel.*
 import com.digitalasset.canton.console.{InstanceReference, ParticipantReference}
 import com.digitalasset.canton.crypto.{KeyPurpose, SigningKeyUsage}
 import com.digitalasset.canton.integration.TestConsoleEnvironment
 import com.digitalasset.canton.logging.{ErrorLoggingContext, TracedLogger}
 import com.digitalasset.canton.topology.transaction.DelegationRestriction.CanSignAllButNamespaceDelegations
 import com.digitalasset.canton.util.FutureInstances.*
-import com.digitalasset.canton.util.Mutex
+import com.digitalasset.canton.util.{MonadUtil, Mutex}
 
 import scala.collection.concurrent.TrieMap
 import scala.concurrent.duration.*
@@ -30,9 +29,10 @@ private[topology] class KeyRotationViaNamespaceDelegationChaos(val logger: Trace
       globalReservations: Reservations,
   ): Future[Unit] = {
     import env.*
-    participants.local
-      .filter(canUseNode)
-      .parTraverse_(participant => Future(keyRotation(participant)))
+    MonadUtil.parTraverseUnbounded_(
+      participants.local
+        .filter(canUseNode)
+    )(participant => Future(keyRotation(participant)))
   }
 
   def keyRotation(node: ParticipantReference)(implicit

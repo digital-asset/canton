@@ -8,7 +8,6 @@ import cats.syntax.bifunctor.*
 import cats.syntax.either.*
 import cats.syntax.foldable.*
 import cats.syntax.functor.*
-import cats.syntax.parallel.*
 import cats.syntax.traverse.*
 import com.daml.nameof.NameOf.functionFullName
 import com.digitalasset.base.error.RpcError
@@ -43,7 +42,7 @@ import com.digitalasset.canton.topology.client.TopologySnapshot
 import com.digitalasset.canton.topology.transaction.*
 import com.digitalasset.canton.topology.util.SerialUtils.EnhancedPositiveInt
 import com.digitalasset.canton.tracing.TraceContext
-import com.digitalasset.canton.util.{FailureMode, SimpleExecutionQueue}
+import com.digitalasset.canton.util.{FailureMode, MonadUtil, SimpleExecutionQueue}
 import com.digitalasset.canton.{LfPackageId, config}
 import com.digitalasset.daml.lf.data.Ref.PackageId
 import com.digitalasset.nonempty.NonEmpty
@@ -144,27 +143,29 @@ class PackageOpsImpl(
   override def checkPackageUnused(packageId: PackageId)(implicit
       tc: TraceContext
   ): EitherT[FutureUnlessShutdown, PackageInUse, Unit] =
-    // Restricting to latest physical state because only (active) contract stores are used
-    stateManager.getAllLatest.toList
-      // Sort to keep tests deterministic
-      .sortBy { case (synchronizerId, _) => synchronizerId.toProtoPrimitive }
-      .parTraverse_ { case (_, state) =>
-        EitherT(
-          state.activeContractStore
-            .packageUsage(packageId, stateManager.contractStore.value)
-            .map(opt =>
-              opt.fold(Either.unit[PackageInUse])(contractId =>
-                Left(
-                  new PackageInUse(
-                    packageId,
-                    contractId,
-                    state.synchronizerIdx.synchronizerId,
-                  )
+    // Restricting to latest physical state because only (active) contract stores are used.
+    // Unbounded: one query per registered synchronizer, connected or not, and a participant has few.
+    MonadUtil.parTraverseUnbounded_(
+      stateManager.getAllLatest.toList
+        // Sort to keep tests deterministic
+        .sortBy { case (synchronizerId, _) => synchronizerId.toProtoPrimitive }
+    ) { case (_, state) =>
+      EitherT(
+        state.activeContractStore
+          .packageUsage(packageId, stateManager.contractStore.value)
+          .map(opt =>
+            opt.fold(Either.unit[PackageInUse])(contractId =>
+              Left(
+                new PackageInUse(
+                  packageId,
+                  contractId,
+                  state.synchronizerIdx.synchronizerId,
                 )
               )
             )
-        )
-      }
+          )
+      )
+    }
 
   /** Determines vetted packages together with their synchronizers.
     *
@@ -190,11 +191,12 @@ class PackageOpsImpl(
         .flatMap(_.map(_.createHeadTopologySnapshot()))
 
     EitherT.right(for {
-      vettedPackagesBySynchronizer <- snapshots
-        .parTraverse(
-          _.determinePackagesWithNoVettingEntry(participantId, packageIds)
-            .map(unvettedPackages => packageIds -- unvettedPackages)
-        )
+      // Unbounded: one lookup per registered physical synchronizer, connected or not, and a
+      // participant has few.
+      vettedPackagesBySynchronizer <- MonadUtil.parTraverseUnbounded(snapshots)(
+        _.determinePackagesWithNoVettingEntry(participantId, packageIds)
+          .map(unvettedPackages => packageIds -- unvettedPackages)
+      )
 
     } yield {
       psids

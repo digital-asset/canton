@@ -3,7 +3,6 @@
 
 package com.digitalasset.canton.integration.tests.security.kms
 
-import cats.syntax.parallel.*
 import com.daml.test.evidence.scalatest.ScalaTestSupport.Implicits.*
 import com.daml.test.evidence.tag.Security.Attack
 import com.digitalasset.canton.config.KmsConfig
@@ -14,6 +13,7 @@ import com.digitalasset.canton.integration.{
   EnvironmentDefinition,
   SharedEnvironment,
 }
+import com.digitalasset.canton.util.MonadUtil
 
 /** Defines the different environments and tests to be used by the EncryptedCryptoPrivateStore...
   * integration tests (i.e. ...WithPreDefinedKey...; ...NoPreDefinedKey...;
@@ -84,8 +84,10 @@ trait EncryptedCryptoPrivateStoreIntegrationTest
         // then this check should fail with a decryption error
         // checkAndDecryptKeys(nodeName, kms)
         val encStore = getEncryptedCryptoStore(nodeName)
-        listAllStoredKeys(encStore.store).toList
-          .parTraverse(storedKey => encStore.exportPrivateKey(storedKey.id))
+        MonadUtil
+          .parTraverseUnbounded(listAllStoredKeys(encStore.store).toList)(storedKey =>
+            encStore.exportPrivateKey(storedKey.id)
+          )
           .leftOrFailShutdown("check encryption")
           .futureValue shouldBe a[FailedToReadKey]
       }

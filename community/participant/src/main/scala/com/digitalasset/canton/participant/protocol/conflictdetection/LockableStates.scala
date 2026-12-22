@@ -5,7 +5,6 @@ package com.digitalasset.canton.participant.protocol.conflictdetection
 
 import cats.syntax.eq.*
 import cats.syntax.functor.*
-import cats.syntax.parallel.*
 import com.digitalasset.canton.RequestCounter
 import com.digitalasset.canton.concurrent.DirectExecutionContext.directExecutionContext
 import com.digitalasset.canton.config.ProcessingTimeout
@@ -21,7 +20,7 @@ import com.digitalasset.canton.participant.admin.party.PartyReplicator.AddPartyR
 import com.digitalasset.canton.participant.store.{ConflictDetectionStore, HasPrunable}
 import com.digitalasset.canton.participant.util.StateChange
 import com.digitalasset.canton.tracing.TraceContext
-import com.digitalasset.canton.util.ErrorUtil
+import com.digitalasset.canton.util.{ErrorUtil, MonadUtil}
 import com.google.common.annotations.VisibleForTesting
 
 import scala.collection.compat.immutable.ArraySeq
@@ -383,8 +382,11 @@ private[conflictdetection] class LockableStates[
       case (id, res) if res.isEmpty => id
     }
     val fetchedF = store.fetchStates(toFetch)
-    cached
-      .parTraverse {
+    // Unbounded: the missing states come from the single bulk fetch above and the cached ones are
+    // futures that already exist, so this combines futures and starts no new work. The number of
+    // ids is not capped.
+    MonadUtil
+      .parTraverseUnbounded(cached) {
         case (id, None) => fetchedF.map(fetched => (id, fetched.get(id)))
         case (id, Some(storedF)) =>
           FutureUnlessShutdown

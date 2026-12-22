@@ -9,7 +9,6 @@ import cats.syntax.bifunctor.*
 import cats.syntax.eq.*
 import cats.syntax.foldable.*
 import cats.syntax.functorFilter.*
-import cats.syntax.parallel.*
 import com.digitalasset.base.error.RpcError
 import com.digitalasset.canton.config.CantonRequireTypes.String255
 import com.digitalasset.canton.config.ProcessingTimeout
@@ -279,7 +278,11 @@ class PackageService(
     val targetStates = opts.toTargetStates
     val dryRunSnapshot = Option.when(opts.dryRun)(PackageMetadata())
     for {
-      resolvedTargetStates <- targetStates.parTraverse(resolveTargetVettingReferences(_, snapshot))
+      // Unbounded: the resolution is pure and in memory, so this only combines results that are
+      // already computed and starts no concurrent work.
+      resolvedTargetStates <- MonadUtil.parTraverseUnbounded(targetStates)(
+        resolveTargetVettingReferences(_, snapshot)
+      )
       preAndPost <- packageOps
         .updateVettedPackages(
           resolvedTargetStates.flatten,
@@ -412,8 +415,13 @@ class PackageService(
           new MainPackageInUse(err.pkg, darDescriptor, err.contract, err.synchronizerId)
         )
 
-      packageUsed <- EitherT
-        .liftF(packages.dependencies.parTraverse(p => packageOps.checkPackageUnused(p).value))
+      // Sequential: each check already queries every synchronizer in parallel, and the number of
+      // dependencies comes from the DAR and is not capped.
+      packageUsed <- EitherT.liftF(
+        MonadUtil.sequentialTraverse(packages.dependencies)(p =>
+          packageOps.checkPackageUnused(p).value
+        )
+      )
 
       usedPackages = packageUsed.mapFilter {
         case Left(packageInUse: PackageRemovalErrorCode.PackageInUse) => Some(packageInUse.pkg)
@@ -450,8 +458,11 @@ class PackageService(
       _ <- packageOps.checkNoVettedPackageEntry(packagesThatCanBeRemoved.toSet)
 
       // TODO(#26078): update documentation to reflect main package dependency removal changes
+      // Unbounded: the DB package store runs each removal through its write queue, one after the
+      // other, so this enqueues the deletes but starts no concurrent DB work. The number of
+      // packages is limited by the DAR.
       _unit <- EitherT.liftF(
-        packagesThatCanBeRemoved.parTraverse(packageDarStore.removePackage(_))
+        MonadUtil.parTraverseUnbounded(packagesThatCanBeRemoved)(packageDarStore.removePackage(_))
       )
 
       _removed <- {

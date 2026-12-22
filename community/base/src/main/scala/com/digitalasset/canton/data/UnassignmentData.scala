@@ -98,9 +98,14 @@ object UnassignmentData
     with ProtocolVersionedCompanionDbHelpers[UnassignmentData] {
 
   override def name: String = "UnassignmentData"
-  override val versioningTable: VersioningTable = VersioningTable(
+
+  // Proto v30 is the encoding of unassignments from synchronizers on pv=36. These entries must stay
+  // readable: an unassignment that is not completed yet still needs its data for the assignment,
+  // for example an unassignment started before the LSU of its source synchronizer to pv=37.
+  override val versioningTable: VersioningTable = VersioningTable.withMinimumPvOverride(
+    minimumPvOverride = ProtocolVersion.v36,
     ProtoVersion(30) -> VersionedProtoCodec
-      .storage(ReleaseProtocolVersion(ProtocolVersion.minimum), v30.UnassignmentData)(
+      .storage(ReleaseProtocolVersion(ProtocolVersion.v36), v30.UnassignmentData)(
         supportedProtoVersionPVV(_)(fromProtoV30),
         _.toProtoV30,
       ),

@@ -5,11 +5,17 @@ package com.digitalasset.canton.sequencing.protocol
 
 import cats.Eq
 import cats.data.EitherT
-import cats.syntax.parallel.*
 import cats.syntax.traverse.*
 import com.digitalasset.canton.ProtoDeserializationError
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, PositiveInt}
-import com.digitalasset.canton.crypto.{HashBuilder, Signature, SigningKeyUsage, SyncCryptoApi}
+import com.digitalasset.canton.crypto.{
+  Fingerprint,
+  HashBuilder,
+  Signature,
+  SignatureDelegation,
+  SigningKeyUsage,
+  SyncCryptoApi,
+}
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
@@ -25,8 +31,8 @@ import com.digitalasset.canton.topology.MediatorGroup.MediatorGroupIndex
 import com.digitalasset.canton.topology.Member
 import com.digitalasset.canton.topology.client.TopologySnapshot
 import com.digitalasset.canton.tracing.TraceContext
-import com.digitalasset.canton.util.ErrorUtil
 import com.digitalasset.canton.util.ShowUtil.*
+import com.digitalasset.canton.util.{ErrorUtil, MonadUtil}
 import com.digitalasset.canton.validation.ProtoUnvalidated.syntax.*
 import com.digitalasset.canton.validation.ProtoValidation
 import com.digitalasset.canton.version.{
@@ -220,9 +226,10 @@ object AggregationRuleInput extends HasLoggerName {
     *
     * @note
     *   To avoid the performance overhead of deeply nested asynchronous traversals, this
-    *   implementation uses a flatten-and-rebuild strategy: it extracts unique signatures into a
-    *   flat list, runs cryptographic verifications in a single parallel batch, and synchronously
-    *   reconstructs the nested aggregations using an O(1) Set lookup.
+    *   implementation uses a flatten-and-rebuild strategy: it flattens the signatures into a list
+    *   of distinct (member, authorizing key, signature delegation) triples, runs one key usage
+    *   check per triple in parallel (with limited parallelism), and synchronously reconstructs the
+    *   nested aggregations using an O(1) Set lookup.
     *
     * @param aggregatedSignatures
     *   The raw map of senders to their respective aggregations.
@@ -264,43 +271,54 @@ object AggregationRuleInput extends HasLoggerName {
         // Keep only senders that are still eligible (e.g., filter out offboarded mediators).
         .filter { case (member, _) => eligibleMembersSet.contains(member) }.toList
 
-      // `.distinct` omitted because Members are already unique (originating Map), and a single member's signatures
-      // are almost universally distinct since they cover different envelopes. Overhead of checking for uniqueness
-      // outweighs the cost of redundantly validating a rare duplicate signature.
-      val signaturesToVerify: List[(Member, Signature)] = eligibleAggregations.iterator.flatMap {
-        case (member, agg) => agg.signatures.flatten.map(member -> _)
-      }.toList
+      // `verifyKeyUsage` does not depend on the signature bytes, so each distinct triple is checked once
+      // even if many envelopes carry the same key.
+      val keyUsagesToVerify: List[(Member, Fingerprint, Option[SignatureDelegation])] =
+        eligibleAggregations.iterator
+          .flatMap { case (member, agg) =>
+            agg.signatures.flatten.map(signature =>
+              (member, signature.authorizingLongTermKey, signature.signatureDelegation)
+            )
+          }
+          .distinct
+          .toList
 
-      // TODO(#33650) - replace with unboundedTraverseFilter; safe to run unbounded for now as the flat list is
-      //  bounded by topology (eligible members) * payload size (envelopes) * signatures per envelope. And because the
-      //  eligible members are currently mediator/sequencer groups this is a small number
-      val validSignatureSetF = signaturesToVerify
-        .parTraverseFilter { case (member, signature) =>
-          // filter out all signatures that are no longer valid
+      // The triples are not bounded by the topology: a member can send many different signature
+      // delegations, and the number of envelopes in the payload is not capped here.
+      // The parallelism is therefore limited.
+      val validKeyUsagesF = MonadUtil
+        .parTraverseFilterWithLimit(snapshot.pureCrypto.signatureVerificationParallelism)(
+          keyUsagesToVerify
+        ) { case keyUsage @ (member, authorizingLongTermKey, signatureDelegation) =>
+          // filter out all keys that are no longer valid
           snapshot
             .verifyKeyUsage(
               member,
-              signature.authorizingLongTermKey,
-              signature.signatureDelegation,
+              authorizingLongTermKey,
+              signatureDelegation,
               usage = SigningKeyUsage.ProtocolOnly,
             )(loggingContext.traceContext)
             .value
             .map {
-              case Right(()) => Some((member, signature))
+              case Right(()) => Some(keyUsage)
               case Left(_) =>
                 loggingContext.info(
-                  s"Signature of member $member for aggregation is no longer valid at ${snapshot.ipsSnapshot.timestamp} and will not be carried forward: $signature"
+                  s"Key $authorizingLongTermKey of member $member (signature delegation: $signatureDelegation) is no longer valid for aggregation at ${snapshot.ipsSnapshot.timestamp}; its signatures will not be carried forward"
                 )
                 None
             }
         }
         .map(_.toSet)
 
-      validSignatureSetF.map { validSignatureSet =>
+      validKeyUsagesF.map { validKeyUsages =>
         val validAggregations = eligibleAggregations.flatMap { case (member, agg) =>
           val allEnvelopesWithSignaturesO =
             agg.signatures.traverse { sigs =>
-              val filtered = sigs.filter(sig => validSignatureSet.contains(member -> sig))
+              val filtered = sigs.filter(sig =>
+                validKeyUsages.contains(
+                  (member, sig.authorizingLongTermKey, sig.signatureDelegation)
+                )
+              )
               Option.when(filtered.nonEmpty)(filtered)
             }
 

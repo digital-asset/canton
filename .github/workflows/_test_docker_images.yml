@@ -57,3 +57,8 @@ jobs:
         with:
           name: docker-ping-test-logs
           path: docker/canton/tests/ping/ci-artifacts/compose-logs
+
+      - name: Job resource summary
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/utils/job_resource_summary

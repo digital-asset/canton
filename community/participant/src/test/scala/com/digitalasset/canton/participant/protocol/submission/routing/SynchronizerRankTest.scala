@@ -90,4 +90,17 @@ final class SynchronizerRankTest extends AnyWordSpec with Matchers {
       Seq(oneBatch, none).min shouldBe none
     }
   }
+
+  "SynchronizerRank.synchronizers" should {
+    "contain the target and every reassignment source" in {
+      rank(acme, priority = 0).synchronizers shouldBe Set(acme)
+      rank(
+        acme,
+        priority = 0,
+        (repair, stakeholdersA, Set(cid(1))),
+        (repair, stakeholdersB, Set(cid(2))),
+        (da, stakeholdersA, Set(cid(3))),
+      ).synchronizers shouldBe Set(acme, repair, da)
+    }
+  }
 }

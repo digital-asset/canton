@@ -113,10 +113,10 @@ object JceJwks {
       }
     }
 
-    /** Ed25519-based JWKS as defined in <https://datatracker.ietf.org/doc/html/rfc8037> */
+    /** Ed25519-based JWKS as defined in <https://datatracker.ietf.org/doc/html/rfc9864> */
     case object EcCurve25519 extends JwkFactory {
       override def kty = Jwk.Kty.OKP
-      override def alg = Jwk.Alg.EdDSA
+      override def alg = Jwk.Alg.Ed25519
       override def additionalAttributes(javaPublicKey: JavaPublicKey) = javaPublicKey match {
         case eced: EdECPublicKey => {
           // The encoding of the "x" parameter is defined in

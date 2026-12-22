@@ -1,0 +1,82 @@
+# Runs Postgres conformance tests for versions 15, 16 and 18 in parallel.
+#
+# How to trigger:
+#   gh workflow run manual_postgres_conformance_tests.yml -R <repository> --ref <branch>
+name: Manual Postgres Conformance Tests
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pick_runner:
+    name: Pick runner
+    if: ${{ contains(fromJSON('["DACH-NY/canton", "digital-asset/canton"]'), github.repository) }}
+    runs-on: ubuntu-latest
+    outputs:
+      runner: ${{ steps.pick_runner.outputs.runner }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github
+      - id: pick_runner
+        uses: ./.github/actions/utils/pick_runner
+
+  compile:
+    name: Compile
+    needs: pick_runner
+    uses: ./.github/workflows/_compile.yml
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+      reset_classes_if_requested: true
+
+  postgres_conformance_test_15:
+    name: Manual Postgres 15 Conformance Test
+    needs: [pick_runner, compile]
+    uses: ./.github/workflows/_postgres_conformance_test.yml
+    permissions:
+      actions: write
+      contents: read
+      id-token: write
+      issues: write
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+      postgres_version: '15'
+      job_name: manual_postgres_conformance_test_15
+      failed_only_rerun: false
+
+  postgres_conformance_test_16:
+    name: Manual Postgres 16 Conformance Test
+    needs: [pick_runner, compile]
+    uses: ./.github/workflows/_postgres_conformance_test.yml
+    permissions:
+      actions: write
+      contents: read
+      id-token: write
+      issues: write
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+      postgres_version: '16'
+      job_name: manual_postgres_conformance_test_16
+      failed_only_rerun: false
+
+  postgres_conformance_test_18:
+    name: Manual Postgres 18 Conformance Test
+    needs: [pick_runner, compile]
+    uses: ./.github/workflows/_postgres_conformance_test.yml
+    permissions:
+      actions: write
+      contents: read
+      id-token: write
+      issues: write
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+      postgres_version: '18'
+      job_name: manual_postgres_conformance_test_18
+      failed_only_rerun: false

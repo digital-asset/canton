@@ -14,6 +14,7 @@ import com.digitalasset.canton.synchronizer.metrics.SequencerTestMetrics
 import com.digitalasset.canton.time.SimClock
 import com.digitalasset.canton.topology.{Member, ParticipantId, UniqueIdentifier}
 import com.digitalasset.canton.util.FutureInstances.*
+import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.canton.{BaseTest, HasExecutionContext}
 import org.scalatest.Assertion
 import org.scalatest.wordspec.AnyWordSpec
@@ -273,21 +274,23 @@ class SubscriptionPoolTest extends AnyWordSpec with BaseTest with HasExecutionCo
       val times = 50
       val sleepInterval = 1000L
       val startTime = System.currentTimeMillis()
-      (1 to times).toList.parTraverse { i =>
-        val sub = new MockSubscription(s"sub-$i")
-        val member = pid(s"p$i")
-        manager.create(
-          () => {
-            FutureUnlessShutdown.outcomeF(
-              Future {
-                Threading.sleep(sleepInterval) // Simulate a slow creation
-                sub
-              }
-            )
-          },
-          member,
-        )
-      }.futureValue
+      MonadUtil
+        .parTraverseUnbounded((1 to times).toList) { i =>
+          val sub = new MockSubscription(s"sub-$i")
+          val member = pid(s"p$i")
+          manager.create(
+            () => {
+              FutureUnlessShutdown.outcomeF(
+                Future {
+                  Threading.sleep(sleepInterval) // Simulate a slow creation
+                  sub
+                }
+              )
+            },
+            member,
+          )
+        }
+        .futureValue
       val endTime = System.currentTimeMillis()
       val elapsedTime = endTime - startTime
       logger.debug(s"Elapsed time for $times subscriptions: $elapsedTime ms")

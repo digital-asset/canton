@@ -3,7 +3,6 @@
 
 package com.digitalasset.canton.synchronizer.sequencing.integrations.state
 
-import cats.syntax.parallel.*
 import com.digitalasset.canton.config.PositiveFiniteDuration
 import com.digitalasset.canton.crypto.TestHash
 import com.digitalasset.canton.crypto.provider.symbolic.SymbolicCrypto
@@ -15,6 +14,7 @@ import com.digitalasset.canton.synchronizer.sequencer.store.SequencerStore
 import com.digitalasset.canton.topology.*
 import com.digitalasset.canton.topology.MediatorGroup.MediatorGroupIndex
 import com.digitalasset.canton.tracing.TraceContext.withNewTraceContext
+import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.canton.{BaseTest, ProtocolVersionChecksAsyncWordSpec}
 import com.google.protobuf.ByteString
 import monocle.macros.syntax.lens.*
@@ -105,7 +105,7 @@ trait SequencerStateManagerStoreTest
           inFlightAggregationsQueryInterval,
         ) {
           (for {
-            _ <- allMembers.parTraverse(member =>
+            _ <- MonadUtil.parTraverseUnbounded(allMembers)(member =>
               sequencerStore.registerMember(member, CantonTimestamp.now())
             )
             lowerBoundAndInFlightAggregations <- store.readInFlightAggregations(
@@ -171,7 +171,7 @@ trait SequencerStateManagerStoreTest
           inFlightAggregationsQueryInterval,
         ) {
           (for {
-            _ <- Seq(malice, mob, marlie).parTraverse(member =>
+            _ <- MonadUtil.parTraverseUnbounded(Seq(malice, mob, marlie))(member =>
               sequencerStore.registerMember(member, CantonTimestamp.now())
             )
             _ <- store.addInFlightAggregationUpdates(
@@ -270,7 +270,7 @@ trait SequencerStateManagerStoreTest
           inFlightAggregationsQueryInterval,
         ) {
           (for {
-            _ <- Seq(malice, mob, marlie).parTraverse(member =>
+            _ <- MonadUtil.parTraverseUnbounded(Seq(malice, mob, marlie))(member =>
               sequencerStore.registerMember(member, CantonTimestamp.now())
             )
             _ <- store.addInFlightAggregationUpdates(

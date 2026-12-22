@@ -1,0 +1,113 @@
+name: Daml Upgrade PR
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: GitHub Actions runner label
+        required: true
+        type: string
+    secrets:
+      GHA_CANTON_DACH_NY:
+        required: false
+      GHA_CANTON_DA:
+        required: false
+      SLACK_WEBHOOK_TEAM_SDK_UPDATES:
+        required: false
+      SLACK_WEBHOOK_TEAM_CANTON_INTERNAL:
+        required: false
+      GCLOUD_SHEETS_SA_KEY:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  daml_upgrade_pr:
+    name: Create Daml upgrade PR
+    runs-on: ${{ inputs.runner }}
+    environment: release
+    env:
+      REPO_GITHUB_TOKEN: >-
+        ${{
+          case(
+            github.repository == 'DACH-NY/canton', secrets.GHA_CANTON_DACH_NY,
+            github.repository == 'digital-asset/canton', secrets.GHA_CANTON_DA,
+            ''
+          )
+        }}
+    steps:
+      - name: Checkout
+        id: checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate GitHub token
+        shell: bash
+        run: |
+          if [[ -z "$REPO_GITHUB_TOKEN" ]]; then
+            echo "::error::Missing GHA_CANTON_DACH_NY or GHA_CANTON_DA for this repository."
+            exit 1
+          fi
+
+      - name: Validate SDK updates webhook
+        shell: bash
+        env:
+          SDK_WEBHOOK: ${{ secrets.SLACK_WEBHOOK_TEAM_SDK_UPDATES }}
+        run: |
+          if [[ -z "$SDK_WEBHOOK" ]]; then
+            echo "::error::Missing SLACK_WEBHOOK_TEAM_SDK_UPDATES."
+            exit 1
+          fi
+
+      - name: Authorize git
+        uses: ./.github/actions/git/authorize_git
+        with:
+          github_token: ${{ env.REPO_GITHUB_TOKEN }}
+
+      - name: Create upgrade PR if needed
+        id: upgrade
+        shell: bash
+        timeout-minutes: 90
+        env:
+          GITHUB_TOKEN: ${{ env.REPO_GITHUB_TOKEN }}
+          BASE_BRANCH: ${{ github.ref_name }}
+        run: .ci/nix-exec ./scripts/ci/daml_upgrade_pr.sh
+
+      - name: Prepare SDK update notification
+        id: sdk_notification
+        if: ${{ !cancelled() && steps.upgrade.outputs.pr_url != '' }}
+        shell: bash
+        env:
+          BASE_BRANCH: ${{ github.ref_name }}
+          PR_URL: ${{ steps.upgrade.outputs.pr_url }}
+          FROM_VERSION: ${{ steps.upgrade.outputs.from_version }}
+          TO_VERSION: ${{ steps.upgrade.outputs.to_version }}
+        run: |
+          payload=$(jq -cn --arg branch "$BASE_BRANCH" --arg url "$PR_URL" \
+            --arg from "$FROM_VERSION" --arg to "$TO_VERSION" \
+            '{text: ("*[canton/" + $branch + "]* Upgrade DAML from `" + $from + "` to `" + $to + "`: <" + $url + "|PR>")}')
+          echo "payload=$payload" >> "$GITHUB_OUTPUT"
+
+      - name: Notify SDK updates
+        if: ${{ !cancelled() && steps.sdk_notification.outcome == 'success' }}
+        uses: slackapi/slack-github-action@v1.26.0
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_TEAM_SDK_UPDATES }}
+          SLACK_WEBHOOK_TYPE: INCOMING_WEBHOOK
+        with:
+          payload: ${{ steps.sdk_notification.outputs.payload }}
+
+      - name: Reset origin URL
+        if: ${{ always() && steps.checkout.outcome == 'success' }}
+        shell: bash
+        run: git remote set-url origin "${{ github.server_url }}/${{ github.repository }}.git"
+
+      - name: Notify Slack on failure
+        if: ${{ failure() && github.repository == 'DACH-NY/canton' && steps.checkout.outcome == 'success' }}
+        uses: ./.github/actions/slack/slack_notify_failure_with_volunteer
+        with:
+          webhook_url: ${{ secrets.SLACK_WEBHOOK_TEAM_CANTON_INTERNAL }}
+          failed_job: daml_upgrade_pr
+          gcloud_sheets_sa_key: ${{ secrets.GCLOUD_SHEETS_SA_KEY }}

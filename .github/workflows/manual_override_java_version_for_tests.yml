@@ -1,0 +1,107 @@
+# Compiles with the project default Java and runs ordinary tests with a selected Java version.
+#
+# How to trigger:
+#   gh workflow run manual_override_java_version_for_tests.yml -R <repository> --ref <branch> -f protocol_version=<pv> -f java_version=17
+name: Manual Override Java Version for Tests
+run-name: ${{ github.workflow }} ${{ inputs.protocol_version }}
+on:
+  workflow_dispatch:
+    inputs:
+      protocol_version:
+        description: Stable protocol version or dev
+        required: true
+        type: string
+      java_version:
+        description: Java major version to use for tests
+        required: true
+        default: "17"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  pick_runner:
+    name: Validate inputs and pick runner
+    if: ${{ contains(fromJSON('["DACH-NY/canton", "digital-asset/canton"]'), github.repository) }}
+    runs-on: ubuntu-latest
+    outputs:
+      runner: ${{ steps.pick_runner.outputs.runner }}
+    steps:
+      - name: Reject protected branches
+        shell: bash
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [[ "$REF" == refs/heads/main || "$REF" == refs/heads/release-line-* ]]; then
+            echo "::error::Run this workflow from a branch other than main or a release line."
+            exit 1
+          fi
+      - name: Validate Java version
+        shell: bash
+        env:
+          JAVA_VERSION: ${{ inputs.java_version }}
+        run: |
+          if [[ ! "$JAVA_VERSION" =~ ^[0-9]+$ ]]; then
+            echo "::error::java_version must be a numeric Java major version."
+            exit 1
+          fi
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/
+            /scripts/ci/validate_protocol_version.py
+            /community/base/src/main/scala/com/digitalasset/canton/version/ProtocolVersion.scala
+      - name: Validate protocol version
+        uses: ./.github/actions/utils/validate_protocol_version
+        with:
+          protocol_version: ${{ inputs.protocol_version }}
+      - id: pick_runner
+        uses: ./.github/actions/utils/pick_runner
+
+  compile:
+    name: Compile with project default Java
+    needs: pick_runner
+    uses: ./.github/workflows/_compile.yml
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+      reset_classes_if_requested: true
+
+  test:
+    name: Test with Java ${{ inputs.java_version }}
+    needs: [pick_runner, compile]
+    uses: ./.github/workflows/_test.yml
+    permissions:
+      actions: write
+      contents: read
+      id-token: write
+      issues: write
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+      protocol_version: ${{ inputs.protocol_version }}
+      override_java_version_for_tests: ${{ inputs.java_version }}
+      job_name: manual_test_with_java_${{ inputs.java_version }}_pv_${{ inputs.protocol_version }}
+      failed_only_rerun: false
+      include_only_requires_external_kms_tests: false
+
+  test_requires_external_kms:
+    name: Test with Java ${{ inputs.java_version }} (RequiresExternalKms)
+    needs: [pick_runner, compile]
+    uses: ./.github/workflows/_test.yml
+    permissions:
+      actions: write
+      contents: read
+      id-token: write
+      issues: write
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}
+      protocol_version: ${{ inputs.protocol_version }}
+      override_java_version_for_tests: ${{ inputs.java_version }}
+      job_name: manual_test_requires_external_kms_with_java_${{ inputs.java_version }}_pv_${{ inputs.protocol_version }}
+      failed_only_rerun: false
+      include_only_requires_external_kms_tests: true

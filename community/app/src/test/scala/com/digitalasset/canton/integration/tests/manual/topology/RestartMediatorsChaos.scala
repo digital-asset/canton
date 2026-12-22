@@ -3,11 +3,11 @@
 
 package com.digitalasset.canton.integration.tests.manual.topology
 
-import cats.syntax.parallel.*
 import com.digitalasset.canton.console.LocalMediatorReference
 import com.digitalasset.canton.integration.TestConsoleEnvironment
 import com.digitalasset.canton.logging.{ErrorLoggingContext, TracedLogger}
 import com.digitalasset.canton.util.FutureInstances.*
+import com.digitalasset.canton.util.MonadUtil
 
 import scala.concurrent.Future
 import scala.concurrent.duration.*
@@ -36,8 +36,7 @@ class RestartMediatorsChaos(val logger: TracedLogger)
   ): Future[Unit] = {
     import env.*
 
-    mediators.local
-      .parTraverse_(mediator => Future(restartMediator(mediator)))
+    MonadUtil.parTraverseUnbounded_(mediators.local)(mediator => Future(restartMediator(mediator)))
   }
 }
 

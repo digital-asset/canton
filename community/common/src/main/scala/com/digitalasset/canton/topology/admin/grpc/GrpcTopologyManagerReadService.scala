@@ -8,7 +8,6 @@ import cats.syntax.either.*
 import cats.syntax.eq.*
 import cats.syntax.foldable.*
 import cats.syntax.functorFilter.*
-import cats.syntax.parallel.*
 import cats.syntax.traverse.*
 import com.digitalasset.base.error.RpcError
 import com.digitalasset.canton.config.ProcessingTimeout
@@ -333,7 +332,9 @@ class GrpcTopologyManagerReadService(
     for {
       baseQuery <- wrapErrUS(BaseQuery.fromProto(baseQueryProto))
       stores <- collectStores(baseQuery.store)
-      results <- EitherT.right(stores.parTraverse { store =>
+      // Unbounded parallelism is deliberate: one query per selected topology store, and a node
+      // has only a few stores.
+      results <- EitherT.right(MonadUtil.parTraverseUnbounded(stores) { store =>
         fromStore(baseQuery, store)
       })
     } yield {
@@ -916,8 +917,10 @@ class GrpcTopologyManagerReadService(
     for {
       filterNamespace <- readFilter("filter_namespace", filterNamespaceP)
       stores <- collectStores(baseQuery.store)
+      // Unbounded parallelism is deliberate: one query per selected topology store, and a node
+      // has only a few stores.
       results <- EitherT.right(
-        stores.parTraverse { store =>
+        MonadUtil.parTraverseUnbounded(stores) { store =>
           store
             .inspect(
               proposals = baseQuery.proposals,

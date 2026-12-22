@@ -76,6 +76,7 @@ object TopologySigningHelper {
             tx.isProposal,
             crypto.privateCrypto,
             protocolVersion,
+            signingParallelism = crypto.pureCrypto.signatureVerificationParallelism,
           )
           .leftMap(err =>
             s"Failed to re-sign topology transaction ${tx.mapping} for protocol version " +

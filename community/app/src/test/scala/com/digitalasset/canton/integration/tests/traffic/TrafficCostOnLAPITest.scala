@@ -4,7 +4,6 @@
 package com.digitalasset.canton.integration.tests.traffic
 
 import cats.syntax.either.*
-import cats.syntax.parallel.*
 import cats.syntax.traverse.*
 import com.daml.ledger.api.v2.transaction_filter.TransactionShape.{
   TRANSACTION_SHAPE_ACS_DELTA,
@@ -59,6 +58,7 @@ import com.digitalasset.canton.sequencing.protocol.{MediatorGroupRecipient, Sequ
 import com.digitalasset.canton.synchronizer.sequencer.{HasProgrammableSequencer, SendDecision}
 import com.digitalasset.canton.topology.PartyId
 import com.digitalasset.canton.util.FutureInstances.*
+import com.digitalasset.canton.util.MonadUtil
 import org.slf4j.event.Level
 
 import java.time.Duration
@@ -140,7 +140,7 @@ final class TrafficCostOnLAPITestH2
     f("before restart")
     Await
       .result(
-        participants.local.parTraverse_ { p =>
+        MonadUtil.parTraverseUnbounded_(participants.local) { p =>
           Future {
             p.stop()
             p.start()

@@ -473,9 +473,20 @@ class PartyJWTTokenAuthIT
     }
   }
 
-  "using Ed25519" should {
+  "using Ed25519 with alg=Ed25519 (RFC 9864)" should {
     runTests(
       prefix = "Ed25519",
+      keySpec = ExternalPartyKeySpec.EcCurve25519,
+      jwtSigner = {
+        case pk: EdECPrivateKey => JwtSigner.Ed25519(pk)
+        case pk => throw new RuntimeException("expected EdECPrivateKey: " + pk)
+      },
+    )
+  }
+
+  "using Ed25519 with alg=EdDSA (RFC 8037)" should {
+    runTests(
+      prefix = "EdDSA",
       keySpec = ExternalPartyKeySpec.EcCurve25519,
       jwtSigner = {
         case pk: EdECPrivateKey => JwtSigner.EdDSA(pk)

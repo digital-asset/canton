@@ -5,7 +5,6 @@ package com.digitalasset.canton.console.commands
 
 import cats.data.EitherT
 import cats.syntax.either.*
-import cats.syntax.parallel.*
 import com.digitalasset.canton.admin.api.client.commands.{TopologyAdminCommands, VaultAdminCommands}
 import com.digitalasset.canton.admin.api.client.data.ListKeyOwnersResult
 import com.digitalasset.canton.checked
@@ -35,7 +34,7 @@ import com.digitalasset.canton.topology.transaction.{
 }
 import com.digitalasset.canton.topology.{ExternalParty, Member, MemberCode, SynchronizerId}
 import com.digitalasset.canton.tracing.TraceContext
-import com.digitalasset.canton.util.BinaryFileUtil
+import com.digitalasset.canton.util.{BinaryFileUtil, MonadUtil}
 import com.digitalasset.canton.version.{ProtocolVersion, ReleaseVersion}
 import com.digitalasset.nonempty.{NonEmpty, NonEmptyUtil}
 import com.google.protobuf.ByteString
@@ -645,9 +644,15 @@ class GlobalSecretKeyAdministration(
   def sign(hash: ByteString, party: ExternalParty, useAllKeys: Boolean = false): Seq[Signature] =
     consoleEnvironment.run(
       ConsoleCommandResult.fromEitherTUS(
-        party.signingFingerprints
-          .take(if (useAllKeys) party.signingFingerprints.size else party.signingThreshold.value)
-          .parTraverse(
+        // Unbounded: test-only (the global crypto exists only in tests). One in-memory signature
+        // per key, at most the party's signing keys; no IO.
+        MonadUtil
+          .parTraverseUnbounded(
+            party.signingFingerprints
+              .take(
+                if (useAllKeys) party.signingFingerprints.size else party.signingThreshold.value
+              )
+          )(
             consoleEnvironment.tryGlobalCrypto.privateCrypto
               .signBytes(hash, _, SigningKeyUsage.ProtocolOnly)
           )
@@ -740,8 +745,10 @@ class GlobalSecretKeyAdministration(
             consoleEnvironment.raiseError("The global crypto does not support importing keys")
           }
 
-        val cmd = keys
-          .parTraverse_(
+        // Unbounded: test-only (the global crypto exists only in tests). One in-memory map insert
+        // per key; no IO.
+        val cmd = MonadUtil
+          .parTraverseUnbounded_(keys)(
             extendedCryptoStore.storePrivateKey(_, None)
           )
           .leftMap(_.toString)

@@ -142,11 +142,6 @@ final class P2PNetworkOutModule[
       _.asyncSend(P2PNetworkOut.Network.Disconnected(setupId, p2pEndpointId))
     )
 
-  override def onNodeDisconnect(setupId: P2PConnectionSetupId)(implicit
-      traceContext: TraceContext
-  ): Unit =
-    state.maybeSelf.foreach(_.asyncSend(P2PNetworkOut.Network.NodeDisconnected(setupId)))
-
   import state.*
 
   override def receiveInternal(
@@ -175,7 +170,8 @@ final class P2PNetworkOutModule[
         //
         //  Dialing must then use the effective endpoint, else a duplicate `AddEndpoint` carrying different TLS
         //  material could create a connection based on configuration that was never persisted; this is
-        //  observable when a teardown has removed the ref before its disconnection event is processed.
+        //  observable, because the runtime state may have already been cleared, e.g. by a teardown whose
+        //  disconnection event hasn't been processed yet, so the connectivity check below can pass.
         if (!configuredP2PEndpoints.contains(p2pEndpointId))
           endpointGenerations.updateAndGet(_.updated(p2pEndpointId, UUID.randomUUID())).discard
         val effectiveP2PEndpoint =
@@ -184,6 +180,11 @@ final class P2PNetworkOutModule[
           logger.info(
             s"Not connecting to P2P endpoint $p2pEndpointId because it resolved to this node; " +
               "remove it before adding it again"
+          )
+        } else if (p2pConnectionState.isDefined(p2pEndpointId)) {
+          logger.info(
+            s"P2P endpoint $p2pEndpointId that the operator just added is already known at runtime, " +
+              "so not trying to connect to it"
           )
         } else {
           logger.info(
@@ -198,7 +199,7 @@ final class P2PNetworkOutModule[
         selfResolvingEndpoints.remove(p2pEndpointId).discard
         if (p2pConnectionState.isDefined(p2pEndpointId)) {
           logger.info(
-            s"Operator removed P2P endpoint $p2pEndpointId, disconnecting from it"
+            s"Operator removed P2P endpoint $p2pEndpointId, disconnecting from it if outgoing"
           )
           disconnect(p2pEndpointId)
         } else {
@@ -215,7 +216,7 @@ final class P2PNetworkOutModule[
             s"Pausing outgoing connections to P2P endpoint $p2pEndpointId because it resolved to this node; " +
               "remove it and add it again after correcting the configuration"
           )
-          disconnect(p2pEndpointId, selfConnection = true)
+          disconnect(p2pEndpointId)
         }
 
       case P2PNetworkOut.Network.Connected(setupId, maybeP2pEndpointId) =>
@@ -248,21 +249,15 @@ final class P2PNetworkOutModule[
           getPeerNetworkStatus(),
           notifyMempool = true,
         )
-        // Incoming transport cleanup removes the sender and ref, but retains the identity binding.
+        // A disconnection may wipe out all runtime knowledge of the endpoint; this happens in particular when an
+        //  incoming connection that won connection deduplication is torn down by the peer, because incoming
+        //  connections are not managed by this node, so their state, including the network ref, is fully cleaned up.
         //
         //  If the endpoint is still configured on this node, i.e. its operator did not remove it, this node
         //  is responsible for (re-)establishing an outgoing connection to it; else, the two nodes could remain
         //  disconnected forever even though this node is configured to connect to the peer, e.g. when the peer's
         //  operator removed this node's endpoint from the peer's configuration, so the peer will not redial.
         reconnectIfStillConfigured(p2pEndpointId)
-
-      case P2PNetworkOut.Network.NodeDisconnected(setupId) =>
-        logger.info(s"Connection setup $setupId without a known endpoint is now disconnected")
-        // No endpoint is tracked for the setup, so only the authenticated count needs refreshing.
-        emitConnectionStateMetricsAndLogEndpointsStatus(
-          getPeerNetworkStatus(),
-          notifyMempool = true,
-        )
 
       case P2PNetworkOut.Network.Authenticated(bftNodeId, maybeP2PEndpoint) =>
         val maybeP2PEndpointId = maybeP2PEndpoint.map(_.id)
@@ -731,10 +726,8 @@ final class P2PNetworkOutModule[
                     isEndpointOutgoing,
                     health = (maybeBftNodeId, isEndpointConnected, isEndpointDefined) match {
                       case (Some(nodeId), true, _)
-                          if p2pConnectionState.hasAuthenticatedSender(
-                            maybeP2PEndpointId,
-                            nodeId,
-                          ) =>
+                          if maybeP2PEndpointId
+                            .exists(id => p2pConnectionState.hasSender(Left(id))) =>
                         PeerEndpointHealth(
                           PeerEndpointHealthStatus.Authenticated(
                             SequencerNodeId
@@ -754,7 +747,7 @@ final class P2PNetworkOutModule[
                 )
               case _
                   if maybeBftNodeId
-                    .exists(nodeId => p2pConnectionState.hasAuthenticatedSender(None, nodeId)) =>
+                    .exists(nodeId => p2pConnectionState.hasSender(Right(nodeId))) =>
                 // Only reported for incoming connections without a known endpoint,
                 //  which are considered authenticated.
                 Some(
@@ -868,7 +861,8 @@ final class P2PNetworkOutModule[
         //  quorum of authenticated nodes they require.
         //
         //  This also means that the persisted association is not used to pin a peer's identity across
-        //  restarts. Within an incarnation, conflicting runtime associations are rejected by default.
+        //  restarts. Within an incarnation, `associateP2PEndpointIdToBftNodeId` currently permits a different,
+        //  authenticated node ID to replace the association.
         //
         //  The persisted node ID remains reported to the operator by `Admin.ListConfiguredEndpoints`,
         //  which is what it was introduced for.
@@ -884,11 +878,7 @@ final class P2PNetworkOutModule[
       traceContext: TraceContext,
   ): Unit =
     p2pConnectionState.associateP2PEndpointIdToBftNodeId(p2pAddress).foreach { _ =>
-      // An endpointless ref cannot dial, so it is only installed while the sender is still live.
-      p2pConnectionState.addNetworkRefIfMissing(
-        p2pAddress.id,
-        requireLiveSender = p2pAddress.maybeP2PEndpoint.isEmpty,
-      ) { () =>
+      p2pConnectionState.addNetworkRefIfMissing(p2pAddress.id) { () =>
         logger.info(
           s"Not creating new network ref for '$p2pAddress' as it already exists"
         )
@@ -933,8 +923,8 @@ final class P2PNetworkOutModule[
   //  node ID that this node hasn't (re-)verified.
   //
   //  This is idempotent and cheap when connectivity is already ensured, because `ensureSendingEnabledTo`
-  //  doesn't touch the state when a network ref already exists for the endpoint (or a live one for the
-  //  BFT node ID it is associated to); a retained identity pin alone doesn't count as connectivity.
+  //  doesn't touch the state when a network ref already exists for the endpoint (or for the BFT node ID
+  //  it is associated to).
   private def reconnectIfStillConfigured(
       p2pEndpointId: P2PEndpoint.Id
   )(implicit context: E#ActorContextT[P2PNetworkOut.Message], traceContext: TraceContext): Unit =
@@ -957,16 +947,14 @@ final class P2PNetworkOutModule[
     }
 
   private def disconnect(
-      p2pEndpointId: P2PEndpoint.Id,
-      selfConnection: Boolean = false,
+      p2pEndpointId: P2PEndpoint.Id
   )(implicit traceContext: TraceContext): Unit = {
     logger.info(
       s"Disconnecting P2P endpoint $p2pEndpointId " +
         s"('${p2pConnectionState.getBftNodeId(p2pEndpointId).getOrElse("<unknown node ID>")}')"
     )
     // Teardown emits disconnect notifications that update setup-specific status and metrics.
-    if (selfConnection) p2pNetworkManager.shutdownSelfConnection(p2pEndpointId)
-    else p2pNetworkManager.shutdownConnection(p2pEndpointId)
+    p2pNetworkManager.shutdownOutgoingConnection(p2pEndpointId)
   }
 
   private def emitConnectionStateMetricsAndLogEndpointsStatus(
