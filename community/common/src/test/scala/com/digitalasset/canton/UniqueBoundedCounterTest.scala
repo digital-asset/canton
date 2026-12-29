@@ -4,9 +4,9 @@
 package com.digitalasset.canton
 
 import better.files.File
-import cats.syntax.parallel.*
 import com.digitalasset.canton.concurrent.Threading
 import com.digitalasset.canton.util.FutureInstances.*
+import com.digitalasset.canton.util.MonadUtil
 import org.scalatest.BeforeAndAfterEach
 import org.scalatest.flatspec.AnyFlatSpec
 
@@ -126,11 +126,11 @@ class UniqueBoundedCounterTest
 
     val obtainedValues = ConcurrentHashMap.newKeySet[Int]()
 
-    // Uses parTraverse instead of MonadUtil.parTraverseWithLimit because the collection
+    // Uses parTraverseUnbounded instead of MonadUtil.parTraverseWithLimit because the collection
     // size is already naturally bounded by the configured execution context. We actively
     // want all workers to execute simultaneously to create the high contention needed to
     // properly test the file lock.
-    val futures = (1 to numThreads).toList.parTraverse { threadId =>
+    val futures = MonadUtil.parTraverseUnbounded((1 to numThreads).toList) { threadId =>
       Future {
         for (i <- 1 to incrementsPerThread) {
           withClue(s"worker-$threadId on increment $i: ") {

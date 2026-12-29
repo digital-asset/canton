@@ -45,7 +45,7 @@ object JwksTestHelper {
 
   def toAuth0(values: Map[String, Json]): Auth0Jwk =
     values.get("alg").flatMap(_.asString) match {
-      case Some("EdDSA") => new EcCurve25519Jwk(values)
+      case Some("EdDSA") | Some("Ed25519") => new EcCurve25519Jwk(values)
       case Some("ES256K") => new EcSecp256k1Jwk(values)
       case Some("ML-DSA-65") => new MlDsa65Jwk(values)
       case Some(_) =>

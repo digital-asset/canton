@@ -5,7 +5,6 @@ package com.digitalasset.canton.console
 
 import better.files.File
 import cats.data.NonEmptyList
-import cats.syntax.parallel.*
 import cats.syntax.traverse.*
 import com.digitalasset.canton.admin.api.client.data.{CantonStatus, NodeStatus}
 import com.digitalasset.canton.config.NonNegativeDuration
@@ -131,7 +130,10 @@ class CantonHealthAdministration(protected val consoleEnv: ConsoleEnvironment)
       timeout: NonNegativeDuration = consoleEnv.commandTimeouts.ledgerCommand,
       chunkSize: Option[Int] = None,
   ): String = {
-    val remoteDumps = consoleEnv.nodes.remote.toList.parTraverse { n =>
+    // Unbounded: operator-triggered diagnostic; one dump per remote node in the console
+    // configuration, each from a different node.
+    // The number of remote nodes is not capped here.
+    val remoteDumps = MonadUtil.parTraverseUnbounded(consoleEnv.nodes.remote.toList) { n =>
       Future {
         n.health.dump(
           File.newTemporaryFile(s"remote-${n.name}-").name,

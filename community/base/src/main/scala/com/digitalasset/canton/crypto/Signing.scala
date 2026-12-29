@@ -62,6 +62,9 @@ import scala.concurrent.ExecutionContext
   */
 trait SigningOps extends SigningMetricsSupport {
 
+  /** Per-operation limit on parallel signature verifications, also used for topology signing. Not a
+    * node-wide limit.
+    */
   def signatureVerificationParallelism: PositiveInt
 
   def signingAlgorithmSpecs: CryptoScheme[SigningAlgorithmSpec]

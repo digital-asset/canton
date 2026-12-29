@@ -14,6 +14,7 @@ import com.digitalasset.canton.data.ViewPosition.MerkleSeqIndex
 import com.digitalasset.canton.data.ViewPosition.MerkleSeqIndex.Direction
 import com.digitalasset.canton.data.{
   GenTransactionTree,
+  TestWellFormedTransactionBuilder,
   TransactionViewDecompositionFactory,
   ViewPosition,
 }
@@ -41,6 +42,7 @@ import com.digitalasset.daml.lf.data.Ref.{IdString, PackageId}
 import com.digitalasset.daml.lf.data.{Bytes, ImmArray}
 import com.digitalasset.daml.lf.transaction.ExternalCallResult
 import com.digitalasset.daml.lf.transaction.test.TreeTransactionBuilder
+import org.scalatest.Assertion
 import org.scalatest.wordspec.AsyncWordSpec
 
 import scala.concurrent.Future
@@ -50,7 +52,10 @@ final class TransactionTreeFactoryImplTest
     extends AsyncWordSpec
     with BaseTest
     with HasExecutionContext
-    with ProtocolVersionChecksAsyncWordSpec {
+    with ProtocolVersionChecksAsyncWordSpec
+    with TestWellFormedTransactionBuilder
+    with NeedsNewLfContractIds
+    with ComparesLfTransactions {
 
   private val rolledBackState =
     TransactionViewDecompositionFactory.RollbackState.empty.enterRollback
@@ -669,6 +674,41 @@ final class TransactionTreeFactoryImplTest
                 .failOnShutdown
             }
           }
+        }
+
+        "a deep transaction is encountered" must {
+
+          val treeFactory = createTransactionTreeFactory()
+
+          def testWithDeepTx(size: Int, singleParty: Boolean): Future[Assertion] = {
+            val (deepTx, topology) =
+              createDeepTransaction(
+                size,
+                ExampleTransactionFactory.signatory,
+                singleParty = singleParty,
+              )
+
+            val snapshot = topology.build().topologySnapshot()
+            createTransactionTree(
+              treeFactory,
+              deepTx,
+              contractInstanceOfId = cId =>
+                EitherT.rightT[FutureUnlessShutdown, ContractLookupError](
+                  ExampleContractFactory.build(overrideContractId = Some(cId))
+                ),
+              snapshot = snapshot,
+              maxTreeDepth = PositiveInt.MaxValue,
+            ).value.map(_.isRight shouldBe true)
+          }
+
+          "parse without stack overflow for a single party" in {
+            testWithDeepTx(size = 10000, singleParty = true)
+          }
+
+          "parse without stack overflow for a multi party" in {
+            testWithDeepTx(size = 2000, singleParty = false)
+          }
+
         }
       }
     }

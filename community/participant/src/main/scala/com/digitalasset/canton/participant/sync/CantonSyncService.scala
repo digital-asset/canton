@@ -12,7 +12,6 @@ import cats.syntax.eq.*
 import cats.syntax.foldable.*
 import cats.syntax.functor.*
 import cats.syntax.functorFilter.*
-import cats.syntax.parallel.*
 import cats.syntax.traverse.*
 import com.digitalasset.base.error.RpcError
 import com.digitalasset.canton.*
@@ -761,6 +760,11 @@ class CantonSyncService(
 
       val submittedFF = for {
         wfTransaction <- validatedTransaction.leftMap(rejected)
+        _ <- checkAccountSynchronizerPermissions(
+          accounting,
+          synchronizerRank.synchronizers,
+          psid => routingSynchronizerState.getTopologySnapshotFor(psid).leftMap(_.cause),
+        ).leftMap(error => SubmissionResult.SynchronousError(error.asGrpcStatus): SubmissionResult)
         submitted <- withRoutingBudget(
           accounting,
           synchronizerRank,
@@ -836,6 +840,19 @@ class CantonSyncService(
 
   private type RoutingResult[A] =
     EitherT[FutureUnlessShutdown, SubmissionResult, FutureUnlessShutdown[A]]
+
+  private def checkAccountSynchronizerPermissions(
+      accounting: SubmissionAccounting,
+      synchronizers: => Set[PhysicalSynchronizerId],
+      topologySnapshot: PhysicalSynchronizerId => Either[String, TopologySnapshot],
+  )(implicit traceContext: TraceContext): EitherT[FutureUnlessShutdown, RpcError, Unit] =
+    trafficEnforcementBackendO.fold(EitherT.rightT[FutureUnlessShutdown, RpcError](()))(
+      _.value.checkAccountSynchronizerPermissions(
+        accounting,
+        synchronizers,
+        TrafficEnforcementBackend.trafficControlEnabled(topologySnapshot),
+      )
+    )
 
   /** Reserves the estimated request cost of the transaction and its reassignments before routing
     * starts. This prevents us from starting reassignments we can't afford and prevents concurrent
@@ -2016,6 +2033,12 @@ class CantonSyncService(
       span.setAttribute("command_id", commandId)
       logger.debug(s"Received submit-reassignment $commandId from ledger-api server")
 
+      val accounting = SubmissionAccounting.forSubmitter(
+        accountId = accountId,
+        actAs = Set(submitter),
+        adminParty = participantId.adminParty.toLf,
+      )
+
       /* @param synchronizer For unassignment this should be the source synchronizer, for assignment this is the target synchronizer
        */
       def doReassignment[E <: ReassignmentProcessorError, T](
@@ -2044,6 +2067,12 @@ class CantonSyncService(
                 Left(GrpcErrors.AbortedDueToShutdown.Error())
               )
           )
+          _ <- checkAccountSynchronizerPermissions(
+            accounting,
+            Set(psid),
+            _ => Right(topologySnapshot),
+          )
+            .onShutdown(Left(GrpcErrors.AbortedDueToShutdown.Error()))
           _ <- reassign(connectedSynchronizer, topologySnapshot)
             .leftMap {
               case ProtocolProcessor.TrafficEnforcementRejection(reason) => reason
@@ -2061,12 +2090,6 @@ class CantonSyncService(
       }
         .leftMap(error => SubmissionResult.SynchronousError(error.asGrpcStatus))
         .merge
-
-      val accounting = SubmissionAccounting.forSubmitter(
-        accountId = accountId,
-        actAs = Set(submitter),
-        adminParty = participantId.adminParty.toLf,
-      )
 
       def lookupPsid(
           synchronizerId: SynchronizerId
@@ -2330,7 +2353,11 @@ class CantonSyncService(
       val batches = synchronizerRankTarget.reassignments.toSeq
 
       for {
-        estimates <- batches.parTraverse { case ((submitter, source, stakeholders), cids) =>
+        // Unbounded parallelism: one estimate per batch, as for the reassignments themselves.
+        // The number of batches is not capped here.
+        estimates <- MonadUtil.parTraverseUnbounded(
+          batches
+        ) { case ((submitter, source, stakeholders), cids) =>
           val contractIds = cids.toSeq
           for {
             sourceSynchronizer <- sourceSynchronizerOf(source)
@@ -2343,7 +2370,12 @@ class CantonSyncService(
             )
             (unassignmentRequestCost, unassignmentResponseCost) = unassignmentCost
 
-            contracts <- contractIds.parTraverse { cid =>
+            // Unbounded: the lookups must be issued concurrently so that the contract store's batch
+            // aggregator can combine them into few DB queries. This holds for the default
+            // `Batching` config; with `NoBatching`, each cache miss is its own store query. The
+            // contracts of a batch are not capped here.
+            // TODO(#39268): load the contracts of a batch with one bulk lookup.
+            contracts <- MonadUtil.parTraverseUnbounded(contractIds) { cid =>
               sourceSynchronizer.ephemeral.contractLookup
                 .lookup(cid)
                 .toRight(s"Cannot find contract with id $cid")

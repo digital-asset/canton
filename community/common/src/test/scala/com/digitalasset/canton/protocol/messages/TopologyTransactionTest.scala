@@ -322,10 +322,6 @@ final class TopologyTransactionTest
       runTest(k1, k2)
     }
 
-    // The newest supported version on which the locally defined bounds do not apply yet
-    lazy val pvBeforeValidationBound: ProtocolVersion =
-      ProtocolVersion.supported.forgetNE.filter(_ < ProtocolVersion.v37).max
-
     // The newest supported version on which the bounds of the next protocol version do not apply yet
     lazy val pvBeforeNextValidationBound: ProtocolVersion =
       ProtocolVersion.supported.forgetNE.filter(_ < ProtocolVersion.v38).max
@@ -374,13 +370,6 @@ final class TopologyTransactionTest
           )
           .left
           .value shouldBe a[ProtoDeserializationError.InvariantViolation]
-      }
-
-      "not apply the limit before ProtocolVersion.v37" in {
-        SynchronizerTrustCertificate
-          .fromProtoV30(ProtocolVersionValidation(pvBeforeValidationBound), certificateP(max + 1))
-          .value
-          .featureFlags shouldBe Set(EnableMultiSynchronizer)
       }
 
       "deduplicate the feature flags" in {
@@ -449,12 +438,6 @@ final class TopologyTransactionTest
           .left
           .value shouldBe a[ProtoDeserializationError.InvariantViolation]
       }
-
-      "not apply the limit before ProtocolVersion.v37" in {
-        DelegationRestriction
-          .fromProtoV30(ProtocolVersionValidation(pvBeforeValidationBound), restrictionP(max + 1))
-          .value shouldBe Some(CanSignSpecificMappings(TopologyMapping.Code.NamespaceDelegation))
-      }
     }
 
     "decentralized namespace owners bounded by the synchronizer's topology limits" should {
@@ -499,18 +482,6 @@ final class TopologyTransactionTest
           )
           .left
           .value shouldBe a[ProtoDeserializationError.InvariantViolation]
-      }
-
-      "not apply the limit before ProtocolVersion.v37" in {
-        DecentralizedNamespaceDefinition
-          .fromProtoV30(
-            ProtocolVersionValidation(pvBeforeValidationBound),
-            limits,
-            definitionP(max + 1),
-          )
-          .value
-          .owners
-          .forgetNE should have size (max + 1).toLong
       }
 
       "serialize the owners independently of their order" in {
@@ -603,36 +574,6 @@ final class TopologyTransactionTest
         )
       }
 
-      "bound the keys to MaxKeys until ProtocolVersion.v37" in {
-        val keys = signingKeys(MaxKeys.unwrap + 1)
-        val higher =
-          TopologyLimitsView.default.copy(limits =
-            TopologyLimits.default.copy(maxSigningKeysPerEntity = PositiveInt.tryCreate(keys.size))
-          )
-        val exceeded =
-          s"repeated or map field has ${keys.size} elements, exceeding the maximum of $MaxKeys"
-
-        forAll(Seq(ProtocolVersion.earliest, pvBeforeValidationBound)) { pv =>
-          val pvv = ProtocolVersionValidation(pv)
-
-          OwnerToKeyMapping
-            .fromProtoV30(pvv, higher, ownerToKeyP(keys))
-            .left
-            .value shouldBe ProtoDeserializationError.InvariantViolation(
-            "public_keys",
-            exceeded,
-          )
-
-          PartyToKeyMapping
-            .fromProtoV30(pvv, higher, partyToKeyP(keys))
-            .left
-            .value shouldBe ProtoDeserializationError.InvariantViolation(
-            "signing_keys",
-            exceeded,
-          )
-        }
-      }
-
       "apply a synchronizer limit below MaxKeys from ProtocolVersion.v37" in {
         val keys = signingKeys(limits.maxSigningKeysPerEntity.unwrap + 1)
         val exceeded =
@@ -653,18 +594,6 @@ final class TopologyTransactionTest
           "signing_keys",
           exceeded,
         )
-
-        val beforeBound = ProtocolVersionValidation(pvBeforeValidationBound)
-        OwnerToKeyMapping
-          .fromProtoV30(beforeBound, limits, ownerToKeyP(keys))
-          .value
-          .keys
-          .forgetNE should have size keys.size.toLong
-        PartyToKeyMapping
-          .fromProtoV30(beforeBound, limits, partyToKeyP(keys))
-          .value
-          .signingKeys
-          .forgetNE should have size keys.size.toLong
       }
 
       "take the limit from the caller, not from a constant" in {
@@ -688,21 +617,6 @@ final class TopologyTransactionTest
           keys = ProtoUnvalidatedSeq(keys.map(_.toProtoV30.valueOrFail("serialize key"))),
           threshold = PositiveInt.one.unwrap,
         )
-
-      "bound the party signing keys to MaxKeys before ProtocolVersion.v37" in {
-        val keys = signingKeys(MaxKeys.unwrap + 1)
-        val higher = PositiveInt.tryCreate(keys.size)
-
-        forAll(Seq(ProtocolVersion.earliest, pvBeforeValidationBound)) { pv =>
-          SigningKeysWithThreshold
-            .fromProtoV30(ProtocolVersionValidation(pv), higher, partySigningKeysP(keys))
-            .left
-            .value shouldBe ProtoDeserializationError.InvariantViolation(
-            "keys",
-            s"repeated or map field has ${keys.size} elements, exceeding the maximum of $MaxKeys",
-          )
-        }
-      }
 
       "bound the party signing keys by the caller's limit from ProtocolVersion.v37" in {
         val keys = signingKeys(MaxKeys.unwrap + 1)
@@ -769,17 +683,6 @@ final class TopologyTransactionTest
           )
           .left
           .value shouldBe a[ProtoDeserializationError.InvariantViolation]
-      }
-
-      "not apply the limit before ProtocolVersion.v37" in {
-        PartyToParticipant
-          .fromProtoV30(
-            ProtocolVersionValidation(pvBeforeValidationBound),
-            limits,
-            mappingP(max + 1),
-          )
-          .value
-          .participants should have size (max + 1).toLong
       }
     }
 
@@ -1294,6 +1197,11 @@ final class TopologyTransactionTest
         include(s"Cannot create a topology transaction for protocol version ${ProtocolVersion.v37}")
       protocolVersionToCreate(ProtocolVersion.v37, Some(ProtocolVersion.dev)).left.value should
         include(s"Cannot create a topology transaction for protocol version ${ProtocolVersion.dev}")
+    }
+
+    "reject a deleted protocol version that the store does not admit" in {
+      protocolVersionToCreate(ProtocolVersion.v37, Some(ProtocolVersion.v35)).left.value should
+        include(s"Cannot create a topology transaction for protocol version ${ProtocolVersion.v35}")
     }
 
     "accept a lower admissible protocol version on a store of the dev protocol version" in {

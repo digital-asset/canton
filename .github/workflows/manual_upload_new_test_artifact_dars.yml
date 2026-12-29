@@ -1,0 +1,82 @@
+# Uploads test artifact DARs from a selected ref using the workflow on main.
+#
+# How to trigger:
+#   gh workflow run manual_upload_new_test_artifact_dars.yml -R <repository> --ref main -f dar_ref=<branch-or-tag>
+name: Manual Upload New Test Artifact DARs
+on:
+  workflow_dispatch:
+    inputs:
+      dar_ref:
+        description: Branch, tag or commit containing the test DARs
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  pick_runner:
+    name: Pick runner
+    if: ${{ contains(fromJSON('["DACH-NY/canton", "digital-asset/canton"]'), github.repository) }}
+    runs-on: ubuntu-latest
+    outputs:
+      runner: ${{ steps.pick_runner.outputs.runner }}
+    steps:
+      - name: Require main
+        if: github.ref != 'refs/heads/main'
+        shell: bash
+        run: |
+          echo "::error::Run this workflow from main and select the DAR source with dar_ref."
+          exit 1
+      - name: Validate DAR source ref
+        shell: bash
+        env:
+          DAR_REF: ${{ inputs.dar_ref }}
+        run: |
+          if [[ -z "${DAR_REF//[[:space:]]/}" ]]; then
+            echo "::error::dar_ref must not be empty."
+            exit 1
+          fi
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github
+      - id: pick_runner
+        uses: ./.github/actions/utils/pick_runner
+
+  upload_new_test_artifact_dars:
+    name: Upload new test artifact DARs
+    needs: pick_runner
+    runs-on: ${{ needs.pick_runner.outputs.runner }}
+    environment: release
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Checkout DAR source
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.dar_ref }}
+          path: .dar-source
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          # Keep these paths in sync with test_dars in update-s3-test-artifact-dars.sh.
+          sparse-checkout: |
+            /community/daml-lf/core-test-lib/archive/src/test/resources/DarReaderTest-v115.dar
+            /community/daml-lf/transaction-tests/src/test/resources/InterfaceTestPackage-v1.dar
+
+      - name: Upload test artifact DARs to S3
+        uses: ./.github/actions/nix/nix_run
+        env:
+          DAR_SOURCE_REPOSITORY: ${{ github.workspace }}/.dar-source
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_RELEASE_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_RELEASE_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+          AWS_REGION: ${{ secrets.AWS_REGION != '' && secrets.AWS_REGION || 'us-east-1' }}
+          AWS_DEFAULT_REGION: ${{ secrets.AWS_REGION != '' && secrets.AWS_REGION || 'us-east-1' }}
+          AWS_RETRY_MODE: adaptive
+          AWS_MAX_ATTEMPTS: "10"
+        with:
+          command: ./scripts/ci/update-s3-test-artifact-dars.sh

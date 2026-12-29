@@ -167,7 +167,7 @@ jobs:
     uses: ./.github/workflows/_setup_and_validation.yml
     secrets: inherit
     with:
-      runner: ${{ needs.pick_runner.outputs.runner }}
+      runner: ${{ needs.pick_runner.outputs.runner_mid }}
       draft_only: ${{ needs.plan_ci.outputs.draft-only == 'true' }}
 
   static_tests:
@@ -734,11 +734,12 @@ jobs:
       !cancelled() &&
       needs.pick_runner.result == 'success' &&
       needs.pick_runner.outputs.runner != 'ubuntu-latest'
-    runs-on: ${{ needs.pick_runner.outputs.runner }}
+    runs-on: ${{ needs.pick_runner.outputs.runner_small }}
     # Reporting only: a problem here must never turn the run red.
     continue-on-error: true
     permissions:
       actions: read
+      checks: read
       contents: read
     steps:
       - name: Checkout
@@ -746,6 +747,12 @@ jobs:
 
       - name: Compute cost
         uses: ./.github/actions/utils/cost
+
+      # The cost action puts the token in GH_TOKEN for the later steps of this job.
+      - name: Runner resource usage
+        uses: ./.github/actions/nix/nix_run
+        with:
+          command: python3 scripts/ci/resource_usage_report.py --summary --run-ids "$GITHUB_RUN_ID" >> "$GITHUB_STEP_SUMMARY"
 
   notify:
     name: Notify on Failure

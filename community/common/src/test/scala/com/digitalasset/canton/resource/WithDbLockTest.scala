@@ -16,7 +16,7 @@ import com.digitalasset.canton.store.db.{DbTest, PostgresTest}
 import com.digitalasset.canton.time.WallClock
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.FutureInstances.*
-import com.digitalasset.canton.util.{EitherTUtil, FutureUtil}
+import com.digitalasset.canton.util.{EitherTUtil, FutureUtil, MonadUtil}
 import com.digitalasset.canton.{BaseTest, HasExecutionContext}
 import org.scalatest.FutureOutcome
 import org.scalatest.wordspec.FixtureAsyncWordSpec
@@ -101,7 +101,10 @@ trait WithDbLockTest extends FixtureAsyncWordSpec with BaseTest with HasExecutio
 
     for {
       // run a handful of functions that would blow up if not synchronized with a db lock
-      result <- (0 to 3).toList.parTraverse(_ => env.withLock()(run())).value.map(_ => ())
+      result <- MonadUtil
+        .parTraverseUnbounded((0 to 3).toList)(_ => env.withLock()(run()))
+        .value
+        .map(_ => ())
     } yield result shouldBe ()
   }
 

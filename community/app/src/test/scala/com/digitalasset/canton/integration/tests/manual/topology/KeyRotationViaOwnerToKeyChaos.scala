@@ -3,12 +3,12 @@
 
 package com.digitalasset.canton.integration.tests.manual.topology
 
-import cats.syntax.parallel.*
 import com.digitalasset.canton.console.ParticipantReference
 import com.digitalasset.canton.crypto.{KeyPurpose, SigningKeyUsage}
 import com.digitalasset.canton.integration.TestConsoleEnvironment
 import com.digitalasset.canton.logging.{ErrorLoggingContext, TracedLogger}
 import com.digitalasset.canton.util.FutureInstances.*
+import com.digitalasset.canton.util.MonadUtil
 
 import scala.concurrent.Future
 import scala.concurrent.duration.*
@@ -27,9 +27,10 @@ private[topology] class KeyRotationViaOwnerToKeyChaos(val logger: TracedLogger)
       globalReservations: Reservations,
   ): Future[Unit] = {
     import env.*
-    participants.local
-      .filter(canUseNode)
-      .parTraverse_(participant => Future(keyRotationViaOwnerToKey(participant)))
+    MonadUtil.parTraverseUnbounded_(
+      participants.local
+        .filter(canUseNode)
+    )(participant => Future(keyRotationViaOwnerToKey(participant)))
   }
   def keyRotationViaOwnerToKey(node: ParticipantReference)(implicit
       loggingContext: ErrorLoggingContext,

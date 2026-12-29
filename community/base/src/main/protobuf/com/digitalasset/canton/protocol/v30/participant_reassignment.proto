@@ -82,15 +82,6 @@ message ReassignmentSubmitterMetadata {
   string workflow_id = 6; // optional
 }
 
-message UnassignmentView {
-  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.StableProtoVersion";
-
-  com.digitalasset.canton.crypto.v30.Salt salt = 1;
-  string target_physical_synchronizer_id = 2;
-  int64 target_timestamp = 3;
-  repeated ActiveContract contracts = 4;
-}
-
 message UnassignmentData {
   option (scalapb.message).companion_extends = "com.digitalasset.canton.version.StorageProtoVersion";
 
@@ -101,14 +92,6 @@ message UnassignmentData {
   string target_physical_synchronizer_id = 5;
   google.protobuf.Timestamp target_timestamp = 6;
   google.protobuf.Timestamp unassignment_ts = 7;
-}
-
-message AssignmentView {
-  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.StableProtoVersion";
-
-  com.digitalasset.canton.crypto.v30.Salt salt = 1;
-  repeated ActiveContract contracts = 2;
-  ReassignmentId reassignment_id = 3;
 }
 
 message ActiveContract {

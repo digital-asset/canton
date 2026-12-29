@@ -7,7 +7,7 @@ import cats.syntax.either.*
 import cats.syntax.traverse.*
 import com.digitalasset.canton.ProtoDeserializationError
 import com.digitalasset.canton.protocol.StaticSynchronizerParameters
-import com.digitalasset.canton.sequencer.admin.{v30, v31}
+import com.digitalasset.canton.sequencer.admin.v31
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.topology.SynchronizerId
 import com.digitalasset.canton.version.*
@@ -26,15 +26,6 @@ final case class OnboardingStateForSequencerV2(
 
   override protected val companionObj: OnboardingStateForSequencerV2.type =
     OnboardingStateForSequencerV2
-
-  private def toProtoV30: Either[String, v30.OnboardingStateForSequencerV2] =
-    sequencerSnapshot.traverse(_.toProtoV30).map { snapshot =>
-      v30.OnboardingStateForSequencerV2(
-        topologySnapshot,
-        staticSynchronizerParameters.map(_.toByteString),
-        snapshot,
-      )
-    }
 
   private def toProtoV31: v31.OnboardingStateForSequencerV2 =
     v31.OnboardingStateForSequencerV2(
@@ -66,12 +57,9 @@ object OnboardingStateForSequencerV2
   )(protocolVersionRepresentativeFor(protocolVersion))
 
   override val versioningTable: VersioningTable = VersioningTable(
-    ProtoVersion(30) -> VersionedProtoCodec.applyE(ProtocolVersion.minimum)(
-      v30.OnboardingStateForSequencerV2
-    )(supportedProtoVersion(_)(fromProtoV30), _.toProtoV30),
-    ProtoVersion(31) -> VersionedProtoCodec.applyE(ProtocolVersion.v37)(
+    ProtoVersion(31) -> VersionedProtoCodec.applyE(ProtocolVersion.minimum)(
       v31.OnboardingStateForSequencerV2
-    )(supportedProtoVersion(_)(fromProtoV31), _.toProtoV31.asRight[String]),
+    )(supportedProtoVersion(_)(fromProtoV31), _.toProtoV31.asRight[String])
   )
 
   // Generic proto parsing
@@ -113,18 +101,6 @@ object OnboardingStateForSequencerV2
       synchronizerId,
     )(rpv)
   }
-
-  private def fromProtoV30(
-      value: v30.OnboardingStateForSequencerV2
-  ): ParsingResult[OnboardingStateForSequencerV2] =
-    fromProto[v30.SequencerSnapshot](
-      value.topologyTransaction,
-      value.staticSynchronizerParameters,
-      value.sequencerSnapshot,
-      synchronizerIdP = None,
-      SequencerSnapshot.fromProtoV30,
-      ProtoVersion(30),
-    )
 
   private def fromProtoV31(
       value: v31.OnboardingStateForSequencerV2

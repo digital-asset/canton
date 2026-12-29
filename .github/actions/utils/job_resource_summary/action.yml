@@ -1,0 +1,13 @@
+name: Job resource summary
+description: >
+  Reports the peak memory, average CPU and duration of the runner container as a job annotation.
+  Use it as the last step of a job with `if: always()`. The job must check out scripts/ci.
+  Scrape the annotations with scripts/ci/resource_usage_report.py to size runner classes.
+  It never fails the job and does nothing on runners without cgroups.
+
+runs:
+  using: composite
+  steps:
+    - name: Report job resource usage
+      shell: bash
+      run: bash scripts/ci/job_resource_summary.sh

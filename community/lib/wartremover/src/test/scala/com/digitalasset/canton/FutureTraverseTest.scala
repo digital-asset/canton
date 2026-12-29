@@ -42,6 +42,44 @@ class FutureTraverseTest extends AnyWordSpec with Matchers {
       assertIsError(result, "traverse", 2)
     }
 
+    "recommend the MonadUtil variants, not Cats' parTraverse, in its hints" in {
+      val result = WartTestTraverser(FutureTraverse) {
+        (??? : Seq[Int]).traverse(x => Future.successful(x))
+        (??? : Seq[Int]).traverse_(x => Future.successful(x))
+      }
+      result.errors.length shouldBe 2
+      result.errors.foreach { message =>
+        message should include("MonadUtil.parTraverseWithLimit")
+        message should include("MonadUtil.parTraverseUnbounded")
+        message should not include "Use .parTraverse"
+      }
+      succeed
+    }
+
+    "recommend MonadUtil, not Cats' par methods, for flatTraverse, traverseFilter and filterA" in {
+      def hint(result: WartTestTraverser.Result): String = {
+        result.errors.length shouldBe 1
+        result.errors.head
+      }
+      val flat = hint(WartTestTraverser(FutureTraverse) {
+        (??? : Seq[Int]).flatTraverse(x => Future.successful(Seq(x)))
+      })
+      val filter = hint(WartTestTraverser(FutureTraverse) {
+        (??? : Seq[Int]).traverseFilter(x => Future.successful(Option(x)))
+      })
+      val filterA = hint(WartTestTraverser(FutureTraverse) {
+        (??? : Seq[Int]).filterA(x => Future.successful(x > 0))
+      })
+      flat should include("MonadUtil.parFlatTraverseUnbounded")
+      filter should include("MonadUtil.parTraverseFilterUnbounded")
+      filterA should include("MonadUtil.parFilterAUnbounded")
+      Seq(flat, filter, filterA).foreach { message =>
+        message should include("MonadUtil.sequential")
+        message should not include "Use .par"
+      }
+      succeed
+    }
+
     "detect traverseTap instances with Future" in {
       val result = WartTestTraverser(FutureTraverse) {
         (??? : Seq[Int]).traverseTap(x => Future.successful(x))

@@ -3,8 +3,8 @@
 
 Reads the current week's row from the rota Google Sheet and prints the Slack user ID(s)
 of whoever is on the requested rotation, space-separated, on one line. Most rotations
-resolve to one person, ``flaky-canton`` spans three columns and ``flaky-sdk`` two, and they
-print one ID per filled slot.
+resolve to one person, ``flaky-canton`` spans two columns (three on tabs up to 2026H2) and
+prints one ID per filled slot.
 
 If the sheet cannot be read for any reason (missing/invalid credentials, network error,
 tab/row not found, unresolved name), it falls back to a deterministic pick from the
@@ -55,38 +55,60 @@ ROSTER_PATH = Path(__file__).resolve().parent / "roster_people.json"
 # slack_notify_failure_with_volunteer action copy these lines into the Slack alert.
 ROSTER_MISS_PREFIX = "roster-miss: "
 
-# rotation cli name -> the sheet column header(s) it maps to.
+# rotation cli name -> the sheet column header(s) it maps to (tabs from 2027H1 on).
 ROTATION_HEADERS: dict[str, list[str]] = {
     "ci": ["CI"],
     "flaky-canton": ["Flaky Canton"],
-    "release-blackduck": ["Release & Blackduck"],
+    "release-owner": ["Release owner"],
+    "release-chopper": ["Release chopper"],
     "l3": ["L3"],
     "l4": ["L4"],
     "sdk": ["SDK"],
     "flaky-sdk": ["Flaky SDK"],
-    "flaky-coordination": ["Flaky coordination"],
 }
 
 # rotation cli name -> number of sheet columns (people) it should resolve to. Most
-# rotations are one person, flaky-canton has three slots and flaky-sdk two (a slot may be
-# empty). A sheet that yields a different count (typo'd/duplicated/missing header) is
-# treated as a lookup failure so it degrades to the fallback pool rather than silently
-# pinging the wrong set. update_rota_topics and remind_upcoming_rota read their counts
-# from here too.
-ROTATION_COLUMNS: dict[str, int] = {"flaky-canton": 3, "flaky-sdk": 2}
+# rotations are one person, flaky-canton has two slots (a slot may be empty). A sheet that
+# yields a different count (typo'd/duplicated/missing header) is treated as a lookup failure
+# so it degrades to the fallback pool rather than silently pinging the wrong set.
+# update_rota_topics and remind_upcoming_rota read their counts from here too.
+ROTATION_COLUMNS: dict[str, int] = {"flaky-canton": 2}
 DEFAULT_ROTATION_COLUMNS = 1
 
+# Tabs up to 2026H2 have a different layout: one shared "Release & Blackduck" column for both
+# release rotations, three Flaky Canton slots and two Flaky SDK slots.
+LAST_LEGACY_TAB = "2026H2"
+LEGACY_ROTATION_HEADERS: dict[str, list[str]] = {
+    "release-owner": ["Release & Blackduck"],
+    "release-chopper": ["Release & Blackduck"],
+}
+LEGACY_ROTATION_COLUMNS: dict[str, int] = {"flaky-canton": 3, "flaky-sdk": 2}
 
-def expected_columns(rotation: str) -> int:
-    """Number of sheet columns ``rotation`` should resolve to (see ROTATION_COLUMNS)."""
-    return ROTATION_COLUMNS.get(rotation, DEFAULT_ROTATION_COLUMNS)
+
+def is_legacy_tab(monday: dt.date) -> bool:
+    # Relies on "YYYYHn" tab names sorting chronologically. Callers that pass
+    # ROTATION_HEADERS directly (the CI rota) rely on that header being the same in both layouts.
+    return half_year_tab(monday) <= LAST_LEGACY_TAB
+
+
+def rotation_headers(rotation: str, monday: dt.date) -> list[str]:
+    """Sheet header(s) of ``rotation`` on the tab holding ``monday``."""
+    if is_legacy_tab(monday):
+        return LEGACY_ROTATION_HEADERS.get(rotation, ROTATION_HEADERS[rotation])
+    return ROTATION_HEADERS[rotation]
+
+
+def expected_columns(rotation: str, monday: dt.date) -> int:
+    """Number of sheet columns ``rotation`` should resolve to on the tab holding ``monday``."""
+    table = LEGACY_ROTATION_COLUMNS if is_legacy_tab(monday) else ROTATION_COLUMNS
+    return table.get(rotation, DEFAULT_ROTATION_COLUMNS)
 
 
 # CircleCI job name -> rotation to ping when that job fails on main (the red-main ping).
 # Exact matches win, then TEST_JOB_PREFIXES, then everything else pings the CI rota. Keep in
 # sync with the jobs that invoke slack_notify_failure_with_volunteer.
 JOB_ROTATION: dict[str, str] = {
-    "blackduck": "release-blackduck",
+    "blackduck": "release-chopper",
 }
 
 # Test jobs ping the Flaky Canton rota, since fixing a broken test is theirs, while the CI
@@ -361,7 +383,7 @@ def resolve_rotation_ids(
     for rot in rotations:
         try:
             header_row, cols = find_header_columns(
-                values, ROTATION_HEADERS[rot], expected_columns(rot)
+                values, rotation_headers(rot, monday), expected_columns(rot, monday)
             )
             names = names_for_week(values, header_row, cols, monday)
             found = resolve_slack_ids(names, slack_id_by_name)
@@ -412,7 +434,7 @@ def notify_tooling_failure(
                 header_row, cols = find_header_columns(
                     sheet_values,
                     ROTATION_HEADERS["ci"],
-                    expected_columns("ci"),
+                    expected_columns("ci", week),
                 )
                 names = names_for_week(sheet_values, header_row, cols, week)
                 targets = resolve_slack_ids(names, roster["slack_id_by_name"])
@@ -544,7 +566,7 @@ def self_test() -> None:
     assert half_year_tab(dt.date(2025, 12, 29)) == "2025H2"
 
     # rotation_for_job: mapped jobs route to their rota, everything else to CI
-    assert rotation_for_job("blackduck") == "release-blackduck"
+    assert rotation_for_job("blackduck") == "release-chopper"
     assert rotation_for_job("nightly_integration_test_37") == "flaky-canton"
     assert rotation_for_job("test_37") == "flaky-canton"
     assert rotation_for_job("test_38") == "flaky-canton"  # a version bump needs no edit
@@ -583,7 +605,7 @@ def self_test() -> None:
     assert rotations_for_jobs("build_docs, crash_recovery_test_37") == ["ci", "flaky-canton"]
     assert rotations_for_jobs("crash_recovery_test_37, build_docs") == ["flaky-canton", "ci"]
     assert rotations_for_jobs("compile, build_docs") == ["ci"]
-    assert rotations_for_jobs("blackduck") == ["release-blackduck"]
+    assert rotations_for_jobs("blackduck") == ["release-chopper"]
     assert rotation_for_job("test_docker_images") == "ci"  # infra job despite the test_ name
     assert rotation_for_job("test_ping_arm") == "ci"
     assert rotation_for_job("crash_recovery_test_37") == "flaky-canton"
@@ -598,6 +620,22 @@ def self_test() -> None:
         TEST_JOB_ROTATION,
     ]:  # every mapping targets a real rotation
         assert mapped in ROTATION_HEADERS, mapped
+
+    # tab layouts: 2026H2 and earlier keep the old headers and counts, 2027H1 on the new ones
+    legacy, current = dt.date(2026, 12, 28), dt.date(2027, 1, 4)
+    assert rotation_headers("release-chopper", legacy) == ["Release & Blackduck"]
+    assert rotation_headers("release-owner", legacy) == ["Release & Blackduck"]
+    assert rotation_headers("release-chopper", current) == ["Release chopper"]
+    assert rotation_headers("release-owner", current) == ["Release owner"]
+    assert (expected_columns("flaky-canton", legacy), expected_columns("flaky-sdk", legacy)) == (
+        3,
+        2,
+    )
+    assert (expected_columns("flaky-canton", current), expected_columns("flaky-sdk", current)) == (
+        2,
+        1,
+    )
+    assert expected_columns("ci", legacy) == expected_columns("ci", current) == 1
 
     # _b64url: URL-safe alphabet, no padding
     assert _b64url(b"\xff\xff\xff") == b"____"

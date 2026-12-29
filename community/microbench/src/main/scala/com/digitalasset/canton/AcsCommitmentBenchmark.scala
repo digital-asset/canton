@@ -6,7 +6,6 @@ package com.digitalasset.canton.participant.pruning
 import cats.data.EitherT
 import cats.syntax.either.*
 import cats.syntax.functor.*
-import cats.syntax.parallel.*
 import com.daml.metrics.ExecutorServiceMetrics
 import com.daml.metrics.api.noop.NoOpMetricsFactory
 import com.daml.metrics.api.{HistogramInventory, MetricName, MetricsContext}
@@ -81,6 +80,7 @@ import com.digitalasset.canton.topology.{
   UniqueIdentifier,
 }
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.canton.{
   HasExecutorServiceGeneric,
   LfPartyId,
@@ -217,7 +217,9 @@ class AcsCommitmentBenchmark
       _ = contractDeployment.foreach { case (ts, tb, change) =>
         processor.publish(RecordTime(ts, tb.v), change)
       }
-      remote <- remoteCommitments.parTraverse(commitmentMsg)
+      // Unbounded: one commitment message per remote commitment. The number follows the benchmark
+      // parameters and is not capped here.
+      remote <- MonadUtil.parTraverseUnbounded(remoteCommitments)(commitmentMsg)
       delivered = remote.flatten.map(cmt =>
         (
           cmt.message.period.toInclusive,
@@ -228,8 +230,9 @@ class AcsCommitmentBenchmark
       - <- processor.flush()
       // First ask for the remote commitments to be processed, and then compute locally
       // This triggers catch-up mode
-      _ <- delivered
-        .parTraverse_ { case (ts, batch) =>
+      // Unbounded: one batch per remote commitment. Not capped here.
+      _ <- MonadUtil
+        .parTraverseUnbounded_(delivered) { case (ts, batch) =>
           processor.processBatchInternal(ts.forgetRefinement, batch)
         }
     } yield {}

@@ -4,7 +4,6 @@
 package com.digitalasset.canton.participant.store
 
 import cats.data.{EitherT, OptionT}
-import cats.syntax.parallel.*
 import com.digitalasset.canton.LfPartyId
 import com.digitalasset.canton.concurrent.DirectExecutionContext.directExecutionContext
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
@@ -12,6 +11,7 @@ import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.protocol.*
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.daml.lf.transaction.{CreationTime, FatContractInstance}
 
 import scala.concurrent.ExecutionContext
@@ -43,7 +43,9 @@ trait ContractLookup {
   ): EitherT[FutureUnlessShutdown, LfContractId, List[
     GenContractInstance { type InstCreatedAtTime <: ContractsCreatedAtTime }
   ]] =
-    ids.toList.parTraverse(id => lookup(id).toRight(id))
+    // Unbounded parallelism is deliberate: this default serves the in-memory store, whose lookups
+    // are already-completed reads from memory. `DbContractStore` overrides it with a single query.
+    MonadUtil.parTraverseUnbounded(ids.toList)(id => lookup(id).toRight(id))
 
   def lookupManyUncached(
       ids: Seq[LfContractId]
@@ -51,7 +53,12 @@ trait ContractLookup {
       traceContext: TraceContext
   ): FutureUnlessShutdown[
     List[Option[GenContractInstance { type InstCreatedAtTime <: ContractsCreatedAtTime }]]
-  ] = ids.toList.parTraverse(id => lookup(id).value)
+  ] =
+    // Unbounded parallelism is deliberate: in the database store these lookups go through the
+    // cache and its batch aggregator, which coalesces them into batched queries (for the default
+    // `Batching` config; with `NoBatching`, each cache miss is its own store query); in the
+    // in-memory store they are already-completed reads from memory.
+    MonadUtil.parTraverseUnbounded(ids.toList)(id => lookup(id).value)
 
   def lookupE(id: LfContractId)(implicit
       traceContext: TraceContext

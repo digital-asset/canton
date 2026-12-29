@@ -2,11 +2,12 @@
 """Update the rota Slack channel topics with this week's duty assignments.
 
 Reads the current week's row from the rota Google Sheet (reusing select_rota's helpers)
-and rewrites three channel topics with whoever is on duty:
+and rewrites four channel topics with whoever is on duty:
 
     #team-canton              L3 and L4 support duty
-    #team-canton-ci           CI rota and Release & Blackduck rota
-    #team-canton-flaky-tests  flaky rota (up to 3 Canton people plus up to 2 SDK people)
+    #team-canton-ci           CI rota
+    #team-canton-releases     release calendar link, Release owner and Release chopper
+    #team-canton-flaky-tests  flaky rota (up to 2 Canton people plus 1 SDK person, 3 and 2 on tabs up to 2026H2)
 
 The date shown is the current week's Monday, refreshed every week. By default the script
 is a dry run (it logs the topics and writes nothing). Pass --apply to call
@@ -17,7 +18,7 @@ and exits non-zero, so the workflow's failure alert fires.
 
 Environment: GCLOUD_SHEETS_SA_KEY (Viewer on the sheet), ROTA_SHEET_ID (optional
 override), SLACK_BOT_QA_NOTIFICATIONS (bot token, needs channels:manage or groups:write
-and channel membership), SLACK_CHANNEL_ID_TEAM_CANTON[_CI|_FLAKY_TESTS] (target channel
+and channel membership), SLACK_CHANNEL_ID_TEAM_CANTON[_CI|_RELEASES|_FLAKY_TESTS] (target channel
 ids, apply mode only).
 """
 
@@ -41,7 +42,15 @@ SLACK_TOKEN_ENV = select_rota.SLACK_TOKEN_ENV
 # Rotations shown in the topics. A sheet column count other than select_rota.expected_columns()
 # degrades to a placeholder rather than pinging the wrong set. This order is also the order the
 # failure log lists failed rotations in.
-TOPIC_ROTATIONS = ("l3", "l4", "ci", "release-blackduck", "flaky-canton", "flaky-sdk")
+TOPIC_ROTATIONS = (
+    "l3",
+    "l4",
+    "ci",
+    "release-owner",
+    "release-chopper",
+    "flaky-canton",
+    "flaky-sdk",
+)
 
 
 def _mentions(slack_ids: list[str]) -> str:
@@ -53,6 +62,23 @@ def _duty_topic(resolve: Resolver, date_str: str, segments: tuple[tuple[str, str
     """Middot-join '<label> from <date>: <mentions>' parts (team-canton, team-canton-ci)."""
     return "  ·  ".join(
         f"{label} from {date_str}: {_mentions(resolve(r))}" for label, r in segments
+    )
+
+
+RELEASE_CALENDAR_URL = "https://sv-cal.canton.foundation/?dev=1"
+
+
+def _release_topic(resolve: Resolver, date_str: str, monday: dt.date) -> str:
+    """The release calendar link is always first, then the release rota parts.
+
+    Tabs up to 2026H2 have one shared "Release & Blackduck" column, so a single part is shown
+    instead of the same person twice."""
+    if select_rota.is_legacy_tab(monday):
+        segments = (("Release & Blackduck", "release-chopper"),)
+    else:
+        segments = (("Release owner", "release-owner"), ("Release chopper", "release-chopper"))
+    return "  ·  ".join(
+        (f"Release calendar: {RELEASE_CALENDAR_URL}", _duty_topic(resolve, date_str, segments))
     )
 
 
@@ -69,18 +95,21 @@ CHANNELS = (
     (
         "#team-canton",
         "SLACK_CHANNEL_ID_TEAM_CANTON",
-        lambda resolve, d: _duty_topic(
+        lambda resolve, d, m: _duty_topic(
             resolve, d, (("L3 support duty", "l3"), ("L4 support duty", "l4"))
         ),
     ),
     (
         "#team-canton-ci",
         "SLACK_CHANNEL_ID_TEAM_CANTON_CI",
-        lambda resolve, d: _duty_topic(
-            resolve, d, (("CI rota", "ci"), ("Release & Blackduck rota", "release-blackduck"))
-        ),
+        lambda resolve, d, m: _duty_topic(resolve, d, (("CI rota", "ci"),)),
     ),
-    ("#team-canton-flaky-tests", "SLACK_CHANNEL_ID_TEAM_CANTON_FLAKY_TESTS", _flaky_topic),
+    ("#team-canton-releases", "SLACK_CHANNEL_ID_TEAM_CANTON_RELEASES", _release_topic),
+    (
+        "#team-canton-flaky-tests",
+        "SLACK_CHANNEL_ID_TEAM_CANTON_FLAKY_TESTS",
+        lambda resolve, d, m: _flaky_topic(resolve, d),
+    ),
 )
 
 
@@ -98,8 +127,8 @@ def make_resolver(
         try:
             row, cols = select_rota.find_header_columns(
                 values,
-                select_rota.ROTATION_HEADERS[rotation],
-                select_rota.expected_columns(rotation),
+                select_rota.rotation_headers(rotation, monday),
+                select_rota.expected_columns(rotation, monday),
             )
             names = select_rota.names_for_week(values, row, cols, monday)
             slack_ids = select_rota.resolve_slack_ids(names, id_by_name)
@@ -115,10 +144,12 @@ def make_resolver(
     return resolve, failures
 
 
-def build_gap_message(failed_rotations: set[str], date_str: str, sheet_url: str) -> str:
+def build_gap_message(
+    failed_rotations: set[str], date_str: str, sheet_url: str, monday: dt.date
+) -> str:
     """Log line naming the unresolved rotations, in topic order, and where to fix them."""
     ordered = sorted(failed_rotations, key=TOPIC_ROTATIONS.index)
-    labels = ", ".join(select_rota.ROTATION_HEADERS[r][0] for r in ordered)
+    labels = ", ".join(select_rota.rotation_headers(r, monday)[0] for r in ordered)
     return (
         f"could not resolve the rota for the week of {date_str}: {labels}. "
         'The affected Slack topics show a "(nobody on rota)" placeholder. '
@@ -167,7 +198,7 @@ def main(argv: list[str] | None = None) -> int:
     token = os.environ.get(SLACK_TOKEN_ENV)
 
     for label, channel_env, build in CHANNELS:
-        topic = build(resolve, date_str)
+        topic = build(resolve, date_str, monday)
         channel_id = os.environ.get(channel_env)
         select_rota.log(
             f"{label} ({channel_env}={channel_id or 'unset'}) "
@@ -202,7 +233,7 @@ def main(argv: list[str] | None = None) -> int:
         exit_code = 1
         if not sheet_read_failed:
             sheet_url = f"https://docs.google.com/spreadsheets/d/{sheet_id}"
-            select_rota.log(f"ERROR: {build_gap_message(failures, date_str, sheet_url)}")
+            select_rota.log(f"ERROR: {build_gap_message(failures, date_str, sheet_url, monday)}")
 
     return exit_code
 
@@ -216,9 +247,71 @@ def self_test() -> None:
     for rotation in TOPIC_ROTATIONS:
         assert rotation in select_rota.ROTATION_HEADERS
 
-    monday = dt.date(2025, 6, 30)
+    # 2027H1 layout: separate release columns, two Flaky Canton slots, one Flaky SDK slot
+    monday = dt.date(2027, 1, 4)
     serial = (monday - select_rota.SHEETS_EPOCH).days
     header = [
+        "Week",
+        "L3",
+        "L4",
+        "CI",
+        "Release owner",
+        "Release chopper",
+        "Flaky Canton",
+        "Flaky Canton",
+        "Flaky SDK",
+    ]
+    roster = {
+        "slack_id_by_name": {
+            "Al": "UL3",
+            "Bo": "UL4",
+            "Ci": "UCI",
+            "Ro": "URO",
+            "Rc": "URC",
+            "Ca": "UC1",
+            "Cb": "UC2",
+            "Sd": "USDK",
+        },
+    }
+
+    # a fully populated week: every channel resolves, no failures
+    resolve, failures = make_resolver(
+        [header, [serial, "Al", "Bo", "Ci", "Ro", "Rc", "Ca", "Cb", "Sd"]], monday, roster
+    )
+    topics = {label: build(resolve, "January 4", monday) for label, _, build in CHANNELS}
+    assert failures == set()
+    assert topics["#team-canton"] == (
+        "L3 support duty from January 4: <@UL3>  ·  L4 support duty from January 4: <@UL4>"
+    )
+    assert topics["#team-canton-ci"] == "CI rota from January 4: <@UCI>"
+    assert topics["#team-canton-releases"] == (
+        "Release calendar: https://sv-cal.canton.foundation/?dev=1  ·  "
+        "Release owner from January 4: <@URO>  ·  Release chopper from January 4: <@URC>"
+    )
+    assert topics["#team-canton-flaky-tests"] == (
+        "Rota from January 4: <@UC1>, <@UC2> (Canton), <@USDK> (SDK)"
+    )
+
+    # a single Canton person is valid (empty slots are skipped), not a failure
+    one, one_failures = make_resolver(
+        [header, [serial, "Al", "Bo", "Ci", "Ro", "Rc", "Ca", "", "Sd"]], monday, roster
+    )
+    assert one("flaky-canton") == ["UC1"]
+    assert _flaky_topic(one, "January 4") == "Rota from January 4: <@UC1> (Canton), <@USDK> (SDK)"
+    assert one_failures == set()
+
+    # a sheet with three Flaky Canton columns no longer matches the 2027H1 layout
+    three = [*header, "Flaky Canton"]
+    third, third_failures = make_resolver(
+        [three, [serial, "Al", "Bo", "Ci", "Ro", "Rc", "Ca", "Cb", "Sd", "Cc"]], monday, roster
+    )
+    assert third("flaky-canton") == [] and third_failures == {"flaky-canton"}
+
+    # the old tab layout (up to 2026H2) still resolves: shared Release & Blackduck column,
+    # three Flaky Canton slots and two Flaky SDK slots
+    old_monday = dt.date(2026, 12, 28)
+    old_serial = (old_monday - select_rota.SHEETS_EPOCH).days
+    old_header = [
         "Week",
         "L3",
         "L4",
@@ -230,88 +323,63 @@ def self_test() -> None:
         "Flaky SDK",
         "Flaky SDK",
     ]
-    roster = {
-        "slack_id_by_name": {
-            "Al": "UL3",
-            "Bo": "UL4",
-            "Ci": "UCI",
-            "Rb": "URB",
-            "Ca": "UC1",
-            "Cb": "UC2",
-            "Sd": "USDK",
-        },
-    }
+    old, old_failures = make_resolver(
+        [old_header, [old_serial, "Al", "Bo", "Ci", "Ro", "Ca", "Cb", "", "Sd", ""]],
+        old_monday,
+        roster,
+    )
+    assert old("release-chopper") == ["URO"] and old("flaky-canton") == ["UC1", "UC2"]
+    assert old("flaky-sdk") == ["USDK"] and old_failures == set()
+    assert _release_topic(old, "December 28", old_monday) == (
+        "Release calendar: https://sv-cal.canton.foundation/?dev=1  ·  "
+        "Release & Blackduck from December 28: <@URO>"
+    )
+    sdk_roster = {**roster, "slack_id_by_name": {**roster["slack_id_by_name"], "Se": "USDK2"}}
+    for sdk_cells, expected in ((["", "Sd"], ["USDK"]), (["Sd", "Se"], ["USDK", "USDK2"])):
+        sdk_old, sdk_old_failures = make_resolver(
+            [old_header, [old_serial, "Al", "Bo", "Ci", "Ro", "Ca", "Cb", "", *sdk_cells]],
+            old_monday,
+            sdk_roster,
+        )
+        assert sdk_old("flaky-sdk") == expected and sdk_old_failures == set()
 
-    # a fully populated week: every channel resolves, no failures
-    resolve, failures = make_resolver(
-        [header, [serial, "Al", "Bo", "Ci", "Rb", "Ca", "Cb", "", "Sd", ""]], monday, roster
-    )
-    topics = {label: build(resolve, "June 30") for label, _, build in CHANNELS}
-    assert failures == set()
-    assert topics["#team-canton"] == (
-        "L3 support duty from June 30: <@UL3>  ·  L4 support duty from June 30: <@UL4>"
-    )
-    assert topics["#team-canton-ci"] == (
-        "CI rota from June 30: <@UCI>  ·  Release & Blackduck rota from June 30: <@URB>"
-    )
-    assert topics["#team-canton-flaky-tests"] == (
-        "Rota from June 30: <@UC1>, <@UC2> (Canton), <@USDK> (SDK)"
-    )
-
-    # a single Canton person is valid (empty slots are skipped), not a failure
-    one, one_failures = make_resolver(
-        [header, [serial, "Al", "Bo", "Ci", "Rb", "Ca", "", "", "Sd", ""]], monday, roster
-    )
-    assert one("flaky-canton") == ["UC1"]
-    assert _flaky_topic(one, "June 30") == "Rota from June 30: <@UC1> (Canton), <@USDK> (SDK)"
-    assert one_failures == set()
-
-    # Flaky SDK has two slots: either may be empty, both filled lists both, and a sheet with
-    # a single Flaky SDK column is a lookup failure (placeholder) rather than a partial read
-    second_only, second_failures = make_resolver(
-        [header, [serial, "Al", "Bo", "Ci", "Rb", "Ca", "Cb", "", "", "Sd"]], monday, roster
-    )
-    assert second_only("flaky-sdk") == ["USDK"] and second_failures == set()
-    two_sdk_roster = {**roster, "slack_id_by_name": {**roster["slack_id_by_name"], "Se": "USDK2"}}
-    both, _ = make_resolver(
-        [header, [serial, "Al", "Bo", "Ci", "Rb", "Ca", "Cb", "", "Sd", "Se"]],
+    # a sheet with a single Flaky SDK slot is the 2027H1 layout, two slots is a lookup failure
+    two_sdk, two_sdk_failures = make_resolver(
+        [[*header, "Flaky SDK"], [serial, "Al", "Bo", "Ci", "Ro", "Rc", "Ca", "Cb", "Sd", "Se"]],
         monday,
-        two_sdk_roster,
+        roster,
     )
-    assert _flaky_topic(both, "June 30") == (
-        "Rota from June 30: <@UC1>, <@UC2> (Canton), <@USDK>, <@USDK2> (SDK)"
-    )
-    single, single_failures = make_resolver(
-        [header[:-1], [serial, "Al", "Bo", "Ci", "Rb", "Ca", "Cb", "", "Sd"]], monday, roster
-    )
-    assert single("flaky-sdk") == [] and single_failures == {"flaky-sdk"}
+    assert two_sdk("flaky-sdk") == [] and two_sdk_failures == {"flaky-sdk"}
 
     # an empty rota (all slots blank for the week) is valid: placeholder, no failure
     nobody, nobody_failures = make_resolver(
-        [header, [serial, "", "Bo", "Ci", "Rb", "Ca", "Cb", "", "", ""]], monday, roster
+        [header, [serial, "", "Bo", "Ci", "Ro", "Rc", "Ca", "Cb", ""]], monday, roster
     )
     assert nobody("flaky-sdk") == [] and nobody("l3") == [] and nobody_failures == set()
-    assert _flaky_topic(nobody, "June 30") == (
-        "Rota from June 30: <@UC1>, <@UC2> (Canton), (nobody on rota) (SDK)"
+    assert _flaky_topic(nobody, "January 4") == (
+        "Rota from January 4: <@UC1>, <@UC2> (Canton), (nobody on rota) (SDK)"
     )
 
     # missing header/name -> placeholder, and the failed rotations feed the log in order
     broken, broken_failures = make_resolver([["Week", "L4"], [serial, "Bo"]], monday, roster)
     assert broken("l3") == [] and broken("l4") == ["UL4"] and broken("ci") == []
     assert broken_failures == {"l3", "ci"}
-    assert build_gap_message(broken_failures, "June 30", "https://sheet") == (
-        "could not resolve the rota for the week of June 30: L3, CI. "
+    assert build_gap_message(broken_failures, "January 4", "https://sheet", monday) == (
+        "could not resolve the rota for the week of January 4: L3, CI. "
         'The affected Slack topics show a "(nobody on rota)" placeholder. '
         "Check the sheet header and week row, and roster_people.json: https://sheet"
     )
 
     # empty values (the total sheet-read-failure path): every rotation fails and every topic
-    # is all-placeholder, including the flaky Canton slot
+    # is all-placeholder, including the flaky Canton slot, and the calendar link stays
     empty, empty_failures = make_resolver([], monday, roster)
-    empty_topics = {label: build(empty, "June 30") for label, _, build in CHANNELS}
+    empty_topics = {label: build(empty, "January 4", monday) for label, _, build in CHANNELS}
     assert empty_failures == set(TOPIC_ROTATIONS)
     assert empty_topics["#team-canton-flaky-tests"] == (
-        "Rota from June 30: (nobody on rota) (Canton), (nobody on rota) (SDK)"
+        "Rota from January 4: (nobody on rota) (Canton), (nobody on rota) (SDK)"
+    )
+    assert empty_topics["#team-canton-releases"].startswith(
+        "Release calendar: https://sv-cal.canton.foundation/?dev=1  ·  "
     )
 
     # main()'s exit-code contract, driven through --values-file so no network is touched
@@ -327,9 +395,9 @@ def _self_test_main_exit_codes(
     through --values-file and a temp roster so no network and no repo files are touched."""
     import tempfile
 
-    full = [header, [serial, "Al", "Bo", "Ci", "Rb", "Ca", "Cb", "", "Sd", ""]]
-    empty_rota = [header, [serial, "", "Bo", "Ci", "Rb", "Ca", "Cb", "", "Sd", ""]]
-    gap = [header, [serial, "Zed", "Bo", "Ci", "Rb", "Ca", "Cb", "", "Sd", ""]]
+    full = [header, [serial, "Al", "Bo", "Ci", "Ro", "Rc", "Ca", "Cb", "Sd"]]
+    empty_rota = [header, [serial, "", "Bo", "Ci", "Ro", "Rc", "Ca", "Cb", "Sd"]]
+    gap = [header, [serial, "Zed", "Bo", "Ci", "Ro", "Rc", "Ca", "Cb", "Sd"]]
     date = monday.isoformat()
     original_roster_path = select_rota.ROSTER_PATH
     with tempfile.TemporaryDirectory() as tmp:

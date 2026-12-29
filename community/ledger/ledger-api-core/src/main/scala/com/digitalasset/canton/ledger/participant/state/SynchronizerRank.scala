@@ -21,6 +21,10 @@ final case class SynchronizerRank(
     synchronizerId: PhysicalSynchronizerId, // synchronizer for submission
 ) {
   lazy val contractCount: Int = reassignments.values.map(_.size).sum
+
+  /** Every synchronizer this rank sends to: the reassignment sources and the target. */
+  def synchronizers: Set[PhysicalSynchronizerId] =
+    reassignments.keySet.map { case (_, source, _) => source } + synchronizerId
 }
 
 object SynchronizerRank {

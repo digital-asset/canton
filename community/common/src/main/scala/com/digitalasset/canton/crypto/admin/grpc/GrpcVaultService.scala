@@ -6,7 +6,6 @@ package com.digitalasset.canton.crypto.admin.grpc
 import cats.data.EitherT
 import cats.syntax.either.*
 import cats.syntax.eq.*
-import cats.syntax.parallel.*
 import cats.syntax.traverse.*
 import com.digitalasset.base.error.{ErrorCategory, ErrorCode, Explanation, Resolution, RpcError}
 import com.digitalasset.canton.ProtoDeserializationError.{
@@ -37,7 +36,7 @@ import com.digitalasset.canton.serialization.{
 }
 import com.digitalasset.canton.tracing.{TraceContext, TraceContextGrpc}
 import com.digitalasset.canton.util.EitherUtil.RichEither
-import com.digitalasset.canton.util.{EitherTUtil, OptionUtil}
+import com.digitalasset.canton.util.{EitherTUtil, MonadUtil, OptionUtil}
 import com.digitalasset.canton.validation.ProtoValidation
 import com.digitalasset.canton.version.{ProtocolVersion, ProtocolVersionValidation, ReleaseVersion}
 import com.digitalasset.nonempty.NonEmpty
@@ -167,8 +166,9 @@ class GrpcVaultService(
     val result = for {
       keys <- EitherT.right(crypto.cryptoPublicStore.publicKeysWithName)
       publicKeys <-
-        // TODO(#33650) - replace with unboundedFilterA; safe because number of PKs in store is bounded "naturally"
-        keys.toList.parFilterA(pk =>
+        // Unbounded parallelism is deliberate: an operator triggers this listing, and the keys are
+        // the node's own stored keys. Each check is a call to the private key store.
+        MonadUtil.parFilterAUnbounded(keys.toList)(pk =>
           crypto.cryptoPrivateStore
             .existsPrivateKey(pk.publicKey.id, pk.publicKey.purpose)
             .leftMap { err =>
@@ -187,9 +187,10 @@ class GrpcVaultService(
       keysMetadata <-
         crypto.cryptoPrivateStore.toExtended match {
           case Some(extended) =>
-            // TODO(#33650) - replace with unboundedTraverse; safe because number of filtered PKs is bounded "naturally
-            //  encrypted is not implemented as a single query; given a low number this should be fine
-            filteredPublicKeys.parTraverse { pk =>
+            // Unbounded parallelism is deliberate: an operator triggers this listing, and the keys
+            // are the node's own stored keys (narrowed by the request's filters). Each key needs at
+            // most two small reads of the private key store.
+            MonadUtil.parTraverseUnbounded(filteredPublicKeys) { pk =>
               for {
                 encrypted <- extended
                   .encrypted(pk.publicKey.id)
@@ -201,9 +202,12 @@ class GrpcVaultService(
               } yield PrivateKeyMetadata(pk, encrypted, None)
             }
           case None =>
-            // TODO(#33650) - replace with unboundedTraverse; safe because number of filtered PKs bounded "naturally";
-            //  queryKmsKeyId is in-memory
-            filteredPublicKeys.parTraverse { pk =>
+            // Unbounded parallelism is deliberate: an operator triggers this listing, and the keys
+            // are the node's own stored keys. `queryKmsKeyId` reads the KMS metadata through a
+            // cache; a cache miss costs one DB query per key.
+            // TODO(#39268): look up all keys with `KmsMetadataStore.getAll`. Its cache has no bulk
+            // loader yet, so a miss would still cost one query per key.
+            MonadUtil.parTraverseUnbounded(filteredPublicKeys) { pk =>
               crypto.cryptoPrivateStore
                 .queryKmsKeyId(pk.id)
                 .map(PrivateKeyMetadata(pk, None, _))

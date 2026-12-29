@@ -4,7 +4,6 @@
 package com.digitalasset.canton.integration.tests.nightly.kms
 
 import cats.data.EitherT
-import cats.syntax.parallel.*
 import com.daml.metrics.ExecutorServiceMetrics
 import com.daml.metrics.api.noop.NoOpMetricsFactory
 import com.digitalasset.canton.concurrent.{ExecutionContextIdlenessExecutorService, Threading}
@@ -22,6 +21,7 @@ import com.digitalasset.canton.integration.{
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.util.FutureInstances.*
+import com.digitalasset.canton.util.MonadUtil
 
 import scala.concurrent.Future
 
@@ -49,7 +49,9 @@ trait KmsCryptoNoPreDefinedKeysIntegrationTest extends KmsCryptoIntegrationTestB
       case kmsStore: KmsCryptoPrivateStore =>
         for {
           listKeys <- EitherT.right(kmsStore.listAllKmsKeys)
-          _ <- listKeys.toList.parTraverse(kmsKeyId => kmsClient.deleteKey(kmsKeyId))
+          _ <- MonadUtil.parTraverseUnbounded(listKeys.toList)(kmsKeyId =>
+            kmsClient.deleteKey(kmsKeyId)
+          )
         } yield ()
       case _ => EitherT.rightT[FutureUnlessShutdown, KmsError](())
     }
@@ -58,7 +60,7 @@ trait KmsCryptoNoPreDefinedKeysIntegrationTest extends KmsCryptoIntegrationTestB
   protected def deleteAllGenerateKeys(): Unit =
     shutdownProcessing.await_("delete all canton-created keys") {
       val deleteResult = UseKms.withKmsClient(kmsConfig, timeouts, loggerFactory) { kmsClient =>
-        provideEnvironment.nodes.local.parTraverse_ { node =>
+        MonadUtil.parTraverseUnbounded_(provideEnvironment.nodes.local) { node =>
           if (protectedNodes.contains(node.name))
             deleteKeys(node.crypto.cryptoPrivateStore, kmsClient).failOnShutdown
           else EitherT.rightT[Future, KmsError](())

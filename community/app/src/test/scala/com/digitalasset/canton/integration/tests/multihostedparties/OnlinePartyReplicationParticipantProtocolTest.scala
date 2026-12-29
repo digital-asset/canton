@@ -4,7 +4,6 @@
 package com.digitalasset.canton.integration.tests.multihostedparties
 
 import cats.Monad
-import cats.syntax.parallel.*
 import com.digitalasset.canton.concurrent.Threading
 import com.digitalasset.canton.config.CantonRequireTypes.InstanceName
 import com.digitalasset.canton.config.ConsoleCommandTimeout
@@ -49,6 +48,7 @@ import com.digitalasset.canton.resource.MemoryStorage
 import com.digitalasset.canton.sequencing.protocol.channel.SequencerChannelId
 import com.digitalasset.canton.topology.transaction.ParticipantPermission
 import com.digitalasset.canton.topology.{ParticipantId, PartyId}
+import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.canton.version.ProtocolVersion
 import com.digitalasset.canton.{RepairCounter, config}
 import io.scalaland.chimney.dsl.*
@@ -349,22 +349,23 @@ sealed trait OnlinePartyReplicationParticipantProtocolTest
       val noSessionKeyOwner = false
       // Connect both participants. It does not matter which participant connects first.
       asyncExec("Connect source and target participants")(
-        Seq(
-          ("source", spClient, sourceProcessor, participant2, noSessionKeyOwner),
-          ("target", tpClient, targetProcessor, participant1, sessionKeyOwner),
-        )
-          .parTraverse_ { case (role, client, processor, recipientParticipant, keyOwner) =>
-            clue(s"connect $role participant to sequencer channel")(
-              client.connectToSequencerChannel(
-                sequencer1.id,
-                channelId,
-                recipientParticipant.id,
-                processor,
-                isSessionKeyOwner = keyOwner,
-                partyToTargetParticipantEffectiveAt,
-              )
+        MonadUtil.parTraverseUnbounded_(
+          Seq(
+            ("source", spClient, sourceProcessor, participant2, noSessionKeyOwner),
+            ("target", tpClient, targetProcessor, participant1, sessionKeyOwner),
+          )
+        ) { case (role, client, processor, recipientParticipant, keyOwner) =>
+          clue(s"connect $role participant to sequencer channel")(
+            client.connectToSequencerChannel(
+              sequencer1.id,
+              channelId,
+              recipientParticipant.id,
+              processor,
+              isSessionKeyOwner = keyOwner,
+              partyToTargetParticipantEffectiveAt,
             )
-          }
+          )
+        }
       )
 
       eventually() {

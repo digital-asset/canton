@@ -4,7 +4,6 @@
 package com.digitalasset.canton.store
 
 import cats.data.Validated.Valid
-import cats.syntax.parallel.*
 import com.digitalasset.canton.crypto.provider.symbolic.SymbolicCrypto
 import com.digitalasset.canton.crypto.{Signature, SigningKeyUsage, SigningPublicKey, TestHash}
 import com.digitalasset.canton.data.CantonTimestamp
@@ -20,6 +19,7 @@ import com.digitalasset.canton.sequencing.{SequencedSerializedEvent, SequencerTe
 import com.digitalasset.canton.store.SequencedEventStore.*
 import com.digitalasset.canton.topology.{PhysicalSynchronizerId, SynchronizerId, UniqueIdentifier}
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.canton.{BaseTest, CloseableTest, FailOnShutdown, SequencerCounter}
 import com.google.protobuf.ByteString
 import org.scalatest.exceptions.TestFailedException
@@ -211,8 +211,8 @@ trait SequencedEventStoreTest extends PrunableByTimeTest with CloseableTest with
     "not find sequenced events in empty store" in {
       val store = mk()
       val criteria = List(ByTimestamp(CantonTimestamp.Epoch), LatestUpto(CantonTimestamp.MaxValue))
-      criteria
-        .parTraverse_ { criterion =>
+      MonadUtil
+        .parTraverseUnbounded_(criteria) { criterion =>
           store
             .find(criterion)
             .value
@@ -243,7 +243,7 @@ trait SequencedEventStoreTest extends PrunableByTimeTest with CloseableTest with
 
       for {
         _stored <- store.store(events)
-        found <- criteria.parTraverse(store.find).toValidatedNec
+        found <- MonadUtil.parTraverseUnbounded(criteria)(store.find).toValidatedNec
       } yield {
         assert(found.isValid, "finding deliver events succeeds")
 
@@ -301,8 +301,8 @@ trait SequencedEventStoreTest extends PrunableByTimeTest with CloseableTest with
 
       for {
         storedEvents <- store.store(events)
-        found <- (0L to 199L).toList
-          .parTraverse { i =>
+        found <- MonadUtil
+          .parTraverseUnbounded((0L to 199L).toList) { i =>
             store.find(ByTimestamp(CantonTimestamp.ofEpochMilli(i))).value
           }
       } yield {
@@ -885,7 +885,7 @@ trait SequencedEventStoreTest extends PrunableByTimeTest with CloseableTest with
 
       for {
         _stored <- store.store(events)
-        found <- criteria.parTraverse(store.find).toValidatedNec
+        found <- MonadUtil.parTraverseUnbounded(criteria)(store.find).toValidatedNec
       } yield {
         assert(found.isValid, "finding deliver events succeeds")
 

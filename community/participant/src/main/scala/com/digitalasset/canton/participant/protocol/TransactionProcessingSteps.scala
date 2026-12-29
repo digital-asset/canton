@@ -7,7 +7,6 @@ import cats.data.EitherT
 import cats.syntax.either.*
 import cats.syntax.eq.*
 import cats.syntax.option.*
-import cats.syntax.parallel.*
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.concurrent.FutureSupervisor
 import com.digitalasset.canton.config.RequireTypes.NonNegativeLong
@@ -103,7 +102,13 @@ import com.digitalasset.canton.topology.client.TopologySnapshot
 import com.digitalasset.canton.topology.{ParticipantId, PhysicalSynchronizerId}
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.ShowUtil.*
-import com.digitalasset.canton.util.{EitherTUtil, ErrorUtil, FutureUnlessShutdownUtil, RoseTree}
+import com.digitalasset.canton.util.{
+  EitherTUtil,
+  ErrorUtil,
+  FutureUnlessShutdownUtil,
+  MonadUtil,
+  RoseTree,
+}
 import com.digitalasset.canton.version.ProtocolVersionValidation
 import com.digitalasset.canton.{
   LedgerSubmissionId,
@@ -401,14 +406,15 @@ class TransactionProcessingSteps(
         )
 
       val result = for {
-        _ <- submitterInfo.actAs
-          .parTraverse(rawSubmitter =>
-            EitherT
-              .fromEither[FutureUnlessShutdown](LfPartyId.fromString(rawSubmitter))
-              .leftMap[SubmissionTrackingData.RejectionCause](msg =>
-                causeWithTemplate(msg, MalformedSubmitter(rawSubmitter))
-              )
-          )
+        // Unbounded: this is a pure validation of the submitter party ids, with no IO. The number
+        // of act-as parties is capped by the Ledger API (default 1000).
+        _ <- MonadUtil.parTraverseUnbounded(submitterInfo.actAs)(rawSubmitter =>
+          EitherT
+            .fromEither[FutureUnlessShutdown](LfPartyId.fromString(rawSubmitter))
+            .leftMap[SubmissionTrackingData.RejectionCause](msg =>
+              causeWithTemplate(msg, MalformedSubmitter(rawSubmitter))
+            )
+        )
 
         // The contracts are reassigned only once the submission is in flight and deduplicated,
         // so that a duplicate submission does not compete for the contracts.

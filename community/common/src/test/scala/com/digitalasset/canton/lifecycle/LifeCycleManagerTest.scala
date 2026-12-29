@@ -3,7 +3,6 @@
 
 package com.digitalasset.canton.lifecycle
 
-import cats.syntax.parallel.*
 import com.digitalasset.canton.concurrent.Threading
 import com.digitalasset.canton.discard.Implicits.*
 import com.digitalasset.canton.lifecycle.LifeCycleManager.ManagedResource
@@ -15,6 +14,7 @@ import com.digitalasset.canton.lifecycle.LifeCycleManagerTest.{
 import com.digitalasset.canton.lifecycle.UnlessShutdown.AbortedDueToShutdown
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.FutureInstances.*
+import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.canton.{BaseTest, HasExecutionContext}
 import org.scalatest.wordspec.AnyWordSpec
 
@@ -147,7 +147,7 @@ class LifeCycleManagerTest extends AnyWordSpec with BaseTest with HasExecutionCo
           _ => {
             val rotated: Seq[Promise[Unit]] = (promises ++ promises).slice(index, index + count)
             rotated(0).success(())
-            rotated.drop(1).parTraverse_(_.future).futureValue
+            MonadUtil.parTraverseUnbounded_(rotated.drop(1))(_.future).futureValue
             Future.unit
           },
         )

@@ -3,14 +3,13 @@
 
 package com.digitalasset.canton.concurrent
 
-import cats.syntax.parallel.*
 import com.daml.metrics.ExecutorServiceMetrics
 import com.daml.metrics.api.noop.NoOpMetricsFactory
 import com.digitalasset.canton.BaseTest
 import com.digitalasset.canton.config.DefaultProcessingTimeouts
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.util.FutureInstances.*
-import com.digitalasset.canton.util.{LazyValWithContext, ResourceUtil}
+import com.digitalasset.canton.util.{LazyValWithContext, MonadUtil, ResourceUtil}
 import org.scalatest.wordspec.AnyWordSpec
 
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
@@ -168,31 +167,32 @@ class ThreadingTest extends AnyWordSpec with BaseTest {
         // Start computation
         val idle = taskFuture.compareAndSet(
           None, {
-            val blockingTasks = ((0 until numberOfTasksToRun): Seq[Int]).parTraverse_ { i =>
-              Future {
-                logger.debug(s"$description: Starting task $i...")
-                if (closed.get()) {
-                  logger.warn(s"$description: Task $i started after closing. Aborting...")
-                } else {
-                  // Only do this, if the runner has not been closed.
-                  // So that tasks running after close are not counted.
-                  running.release()
+            val blockingTasks =
+              MonadUtil.parTraverseUnbounded_((0 until numberOfTasksToRun): Seq[Int]) { i =>
+                Future {
+                  logger.debug(s"$description: Starting task $i...")
+                  if (closed.get()) {
+                    logger.warn(s"$description: Task $i started after closing. Aborting...")
+                  } else {
+                    // Only do this, if the runner has not been closed.
+                    // So that tasks running after close are not counted.
+                    running.release()
 
-                  logger.info(
-                    s"$description: Started task $i. (Total: ${running.availablePermits()})\n$ec"
-                  )
+                    logger.info(
+                      s"$description: Started task $i. (Total: ${running.availablePermits()})\n$ec"
+                    )
 
-                  if (wrapInBlocking)
-                    blocking {
+                    if (wrapInBlocking)
+                      blocking {
+                        blocker.acquire()
+                      }
+                    else
                       blocker.acquire()
-                    }
-                  else
-                    blocker.acquire()
 
-                  logger.debug(s"$description: Terminated task $i")
+                    logger.debug(s"$description: Terminated task $i")
+                  }
                 }
               }
-            }
 
             logger.info(s"$description: Starting $numberOfExtraTasks extra tasks...")
 
@@ -285,9 +285,10 @@ class ThreadingTest extends AnyWordSpec with BaseTest {
 
         // Use a few more threads to avoid flakes
         val concurrentInitializationThreads = expectedNumberOfParallelTasks.unwrap + 1
-        val futures = ((1 to (concurrentInitializationThreads)): Seq[Int]).parTraverse_ { _ =>
-          Future(lvt.blocker)
-        }
+        val futures =
+          MonadUtil.parTraverseUnbounded_((1 to concurrentInitializationThreads): Seq[Int]) { _ =>
+            Future(lvt.blocker)
+          }
 
         // Sleep a bit to make sure that all futures are blocked
         Threading.sleep(500)
@@ -319,9 +320,10 @@ class ThreadingTest extends AnyWordSpec with BaseTest {
 
         // Use a few more threads to avoid flakes
         val concurrentInitializationThreads = expectedNumberOfParallelTasks.unwrap + 1
-        val futures = ((1 to (concurrentInitializationThreads)): Seq[Int]).parTraverse_ { _ =>
-          Future(lvt.blockerWithContext)
-        }
+        val futures =
+          MonadUtil.parTraverseUnbounded_((1 to concurrentInitializationThreads): Seq[Int]) { _ =>
+            Future(lvt.blockerWithContext)
+          }
 
         // Sleep a bit to make sure that all futures are blocked
         Threading.sleep(500)
@@ -338,7 +340,7 @@ class ThreadingTest extends AnyWordSpec with BaseTest {
     // Run some extra tasks to keep submitting to the fork join pool.
     // This is necessary, because the fork join pool occasionally fails to create a worker thread.
     // It is ok to do so in this test, because there are plenty of extra tasks in production.
-    ((0 until numberOfExtraTasks): Seq[Int]).parTraverse_ { i =>
+    MonadUtil.parTraverseUnbounded_((0 until numberOfExtraTasks): Seq[Int]) { i =>
       Future {
         logger.debug(s"$description: Running extra task $i...")
       }

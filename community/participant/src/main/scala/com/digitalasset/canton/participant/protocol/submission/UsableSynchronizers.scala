@@ -7,7 +7,6 @@ import cats.data.EitherT
 import cats.implicits.toFoldableOps
 import cats.syntax.alternative.*
 import cats.syntax.bifunctor.*
-import cats.syntax.parallel.*
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
@@ -21,7 +20,7 @@ import com.digitalasset.canton.topology.client.TopologySnapshot
 import com.digitalasset.canton.topology.store.UnknownOrUnvettedPackages
 import com.digitalasset.canton.topology.{ParticipantId, PhysicalSynchronizerId}
 import com.digitalasset.canton.tracing.TraceContext
-import com.digitalasset.canton.util.{EitherTUtil, LfTransactionUtil}
+import com.digitalasset.canton.util.{EitherTUtil, LfTransactionUtil, MonadUtil}
 import com.digitalasset.canton.version.{
   HashingSchemeVersion,
   LfSerializationVersionToProtocolVersions,
@@ -51,8 +50,9 @@ object UsableSynchronizers {
       ec: ExecutionContext,
       traceContext: TraceContext,
   ): FutureUnlessShutdown[(List[SynchronizerNotUsedReason], List[PhysicalSynchronizerId])] =
-    synchronizers
-      .parTraverse { case (synchronizerId, snapshot) =>
+    // Unbounded: one check per candidate synchronizer, and a participant is connected to few.
+    MonadUtil
+      .parTraverseUnbounded(synchronizers) { case (synchronizerId, snapshot) =>
         UsableSynchronizers
           .check(
             synchronizerId,
@@ -264,9 +264,13 @@ object UsableSynchronizers {
       ec: ExecutionContext,
       traceContext: TraceContext,
   ): EitherT[FutureUnlessShutdown, NonEmpty[List[PackageUnknownTo]], Unit] =
+    // Unbounded: one vetted-packages lookup per informee participant, served by the snapshot's
+    // vetting cache. The number of informee participants is not capped; it follows the parties of
+    // the transaction.
+    // TODO(#39268): load the vetted packages of all participants with one bulk lookup.
     EitherT(
-      requiredPackages.toList
-        .parTraverse(unknownPackages(snapshot, ledgerTime))
+      MonadUtil
+        .parTraverseUnbounded(requiredPackages.toList)(unknownPackages(snapshot, ledgerTime))
         .map(_.combineAll.unknownOrUnvetted.toList.flatMap { case (participantId, packageIds) =>
           packageIds.toSeq.map(packageId => PackageUnknownTo(packageId, participantId))
         })

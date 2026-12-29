@@ -23,6 +23,7 @@ import com.digitalasset.canton.integration.util.{
   HasReassignmentCommandsHelpers,
   PartiesAllocator,
   PartyToParticipantDeclarative,
+  TestUtils,
 }
 import com.digitalasset.canton.integration.{
   CommunityIntegrationTest,
@@ -422,6 +423,14 @@ final class ReassignmentsConfirmationThresholdIntegrationTest
             ).map(_.decisionTimeout).max
 
             environment.simClock.value.advance(decisionTimeout.asJava)
+
+            // With the BFT orderer, the first block after the clock jump can still carry the old
+            // time. Wait until both synchronizers have sequenced an event at the new time, so that
+            // the pings below are not sequenced at the old time
+            val decisionTimeoutPassedTs = environment.simClock.value.now
+            Seq(sequencer1, sequencer2).foreach(
+              TestUtils.waitForTargetTimeOnSynchronizerNode(decisionTimeoutPassedTs, logger)
+            )
 
             // Issue pings on the synchronizers to ensure that P3 times out its
             // dropped unassignment and assignment confirmations (#32994).

@@ -3,7 +3,6 @@
 
 package com.digitalasset.canton.integration.tests.manual.topology
 
-import cats.syntax.parallel.*
 import com.digitalasset.canton.BaseTest.eventually
 import com.digitalasset.canton.admin.api.client.data.SequencerConnections
 import com.digitalasset.canton.admin.api.client.data.topology.ListMediatorSynchronizerStateResult
@@ -26,6 +25,7 @@ import com.digitalasset.canton.topology.transaction.{
   TopologyChangeOp,
 }
 import com.digitalasset.canton.util.FutureInstances.*
+import com.digitalasset.canton.util.MonadUtil
 import org.scalatest.matchers.should.Matchers
 
 import java.util.concurrent.atomic.AtomicReference
@@ -189,30 +189,29 @@ class MediatorGroupChaos(
                 parallelTopologyChangeTimeout.await_(
                   s"add mediator ${mediator.name} to group ${group.unwrap} proposals"
                 )(
-                  owners
-                    .parTraverse(owner =>
-                      Future(
-                        catchTopologyExceptionsAndLogAsInfo(
-                          "add mediator",
-                          s"${mediator.name} to group ${group.unwrap} propose_delta on owner ${owner.name}",
-                          fail(_), // trigger fail so the surrounding "eventually" retries
-                        ) {
-                          // The owner validates the proposal against its own topology state, so it
-                          // must have processed the mediator's identity first. Otherwise, the
-                          // proposal is rejected with TOPOLOGY_INSUFFICIENT_KEYS.
-                          if (!identityTransactionsVisibleOnNode(owner, proposals = false))
-                            fail(s"${owner.name} has not yet observed ${mediator.name}'s identity")
+                  MonadUtil.parTraverseUnbounded(owners)(owner =>
+                    Future(
+                      catchTopologyExceptionsAndLogAsInfo(
+                        "add mediator",
+                        s"${mediator.name} to group ${group.unwrap} propose_delta on owner ${owner.name}",
+                        fail(_), // trigger fail so the surrounding "eventually" retries
+                      ) {
+                        // The owner validates the proposal against its own topology state, so it
+                        // must have processed the mediator's identity first. Otherwise, the
+                        // proposal is rejected with TOPOLOGY_INSUFFICIENT_KEYS.
+                        if (!identityTransactionsVisibleOnNode(owner, proposals = false))
+                          fail(s"${owner.name} has not yet observed ${mediator.name}'s identity")
 
-                          owner.topology.mediators.propose_delta(
-                            daId,
-                            group = group,
-                            adds = List(mediator.id),
-                            mustFullyAuthorize = !needMultiOwnerAuthorization,
-                            synchronize = Some(topologyChangeTimeout),
-                          )
-                        }
-                      )
+                        owner.topology.mediators.propose_delta(
+                          daId,
+                          group = group,
+                          adds = List(mediator.id),
+                          mustFullyAuthorize = !needMultiOwnerAuthorization,
+                          synchronize = Some(topologyChangeTimeout),
+                        )
+                      }
                     )
+                  )
                 )
 
                 listMediators(sequencerToConnectTo, group).item.active.forgetNE should contain(
@@ -290,25 +289,24 @@ class MediatorGroupChaos(
                 parallelTopologyChangeTimeout.await_(
                   s"remove mediator ${mediator.name} from group ${group.unwrap} proposal"
                 )(
-                  owners
-                    .parTraverse(owner =>
-                      Future(
-                        catchTopologyExceptionsAndLogAsInfo(
-                          "remove mediator",
-                          s"${mediator.name} from group ${group.unwrap} propose_delta on owner ${owner.name}",
-                          triggerExceptionRetryByEventually,
-                        )(
-                          owner.topology.mediators.propose_delta(
-                            daId,
-                            group = group,
-                            removes = List(mediatorId),
-                            updateThreshold = Some(newThreshold),
-                            mustFullyAuthorize = !needMultiOwnerAuthorization,
-                            synchronize = Some(topologyChangeTimeout),
-                          )
+                  MonadUtil.parTraverseUnbounded(owners)(owner =>
+                    Future(
+                      catchTopologyExceptionsAndLogAsInfo(
+                        "remove mediator",
+                        s"${mediator.name} from group ${group.unwrap} propose_delta on owner ${owner.name}",
+                        triggerExceptionRetryByEventually,
+                      )(
+                        owner.topology.mediators.propose_delta(
+                          daId,
+                          group = group,
+                          removes = List(mediatorId),
+                          updateThreshold = Some(newThreshold),
+                          mustFullyAuthorize = !needMultiOwnerAuthorization,
+                          synchronize = Some(topologyChangeTimeout),
                         )
                       )
                     )
+                  )
                 )
 
                 listMediators(
@@ -354,24 +352,23 @@ class MediatorGroupChaos(
           parallelTopologyChangeTimeout.await_(
             s"$operation mediator group ${group.unwrap} threshold proposal"
           )(
-            owners
-              .parTraverse(owner =>
-                Future(
-                  catchTopologyExceptionsAndLogAsInfo(
-                    s"$operation mediator group threshold",
-                    s"$operation mediator group ${group.unwrap} threshold propose_delta on owner ${owner.name}",
-                    fail(_), // trigger fail so the surrounding "eventually" retries
-                  )(
-                    owner.topology.mediators.propose_delta(
-                      daId,
-                      group = group,
-                      updateThreshold = Some(newThreshold),
-                      mustFullyAuthorize = !needMultiOwnerAuthorization,
-                      synchronize = Some(topologyChangeTimeout),
-                    )
+            MonadUtil.parTraverseUnbounded(owners)(owner =>
+              Future(
+                catchTopologyExceptionsAndLogAsInfo(
+                  s"$operation mediator group threshold",
+                  s"$operation mediator group ${group.unwrap} threshold propose_delta on owner ${owner.name}",
+                  fail(_), // trigger fail so the surrounding "eventually" retries
+                )(
+                  owner.topology.mediators.propose_delta(
+                    daId,
+                    group = group,
+                    updateThreshold = Some(newThreshold),
+                    mustFullyAuthorize = !needMultiOwnerAuthorization,
+                    synchronize = Some(topologyChangeTimeout),
                   )
                 )
               )
+            )
           )
 
           listMediators(sequencer, group).item.threshold shouldBe newThreshold

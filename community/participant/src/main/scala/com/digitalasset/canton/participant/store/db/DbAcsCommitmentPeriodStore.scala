@@ -7,7 +7,6 @@ import cats.Eval
 import cats.syntax.eq.*
 import cats.syntax.foldable.*
 import cats.syntax.functor.*
-import cats.syntax.parallel.*
 import com.daml.nameof.NameOf.functionFullName
 import com.digitalasset.canton.concurrent.FutureSupervisor
 import com.digitalasset.canton.config.ProcessingTimeout
@@ -35,7 +34,7 @@ import com.digitalasset.canton.resource.{DbStorage, DbStore}
 import com.digitalasset.canton.store.db.{DbDeserializationException, DbPrunableByTimeSynchronizer}
 import com.digitalasset.canton.store.{IndexedString, IndexedSynchronizer}
 import com.digitalasset.canton.tracing.TraceContext
-import com.digitalasset.canton.util.{ErrorUtil, HexString}
+import com.digitalasset.canton.util.{ErrorUtil, HexString, MonadUtil}
 import com.digitalasset.nonempty.NonEmpty
 import com.google.protobuf.ByteString
 import slick.jdbc.{GetResult, PositionedParameters, SetParameter, SimpleJdbcAction}
@@ -551,7 +550,8 @@ class DbAcsCommitmentPeriodStore(
                 .externalize(participant)}: fromExclusive $from must be less than toInclusive $to"
           })
       }
-      failOnFirstViolation(allTables.parTraverse(checkTable))
+      // Unbounded: always exactly the three period tables, one query each.
+      failOnFirstViolation(MonadUtil.parTraverseUnbounded(allTables)(checkTable))
     }
 
     def checkDisjoint(): FutureUnlessShutdown[Unit] = {
@@ -596,8 +596,8 @@ class DbAcsCommitmentPeriodStore(
         table2 <- allTables
         if table1 <= table2 // avoid checking the same pair twice
       } yield (table1, table2)
-      // We only have 6 table pairs, so we can run them in parallel without worrying about overwhelming the database
-      failOnFirstViolation(tablePairs.parTraverse { case (first, second) =>
+      // Unbounded: always exactly the 6 table pairs, one query each.
+      failOnFirstViolation(MonadUtil.parTraverseUnbounded(tablePairs) { case (first, second) =>
         checkDisjoint(first, second)
       })
     }

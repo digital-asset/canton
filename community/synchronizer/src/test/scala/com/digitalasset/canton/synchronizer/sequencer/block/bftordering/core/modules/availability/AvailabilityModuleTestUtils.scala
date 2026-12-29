@@ -76,7 +76,7 @@ import java.time.Instant
 import java.util.concurrent.atomic.AtomicReference
 import scala.collection.concurrent.TrieMap
 import scala.collection.mutable
-import scala.concurrent.duration.DurationInt
+import scala.concurrent.duration.{DurationInt, FiniteDuration}
 import scala.util.{Random, Try}
 
 private[availability] trait AvailabilityModuleTestUtils { self: BftSequencerBaseTest =>
@@ -426,6 +426,11 @@ private[availability] trait AvailabilityModuleTestUtils { self: BftSequencerBase
       jitterConstructor: (BftBlockOrdererConfig, Random) => JitterGenerator =
         OutputFetchProtocolState.createJitterGenerator,
       enableReDissemination: Boolean = false,
+      outputFetchMinimumDelay: FiniteDuration =
+        BftBlockOrdererConfig.DefaultOutputFetchMinimumDelay,
+      availabilityOutputFetchTimeBetweenAnotherNodeCanReRequestSameBatch: FiniteDuration =
+        BftBlockOrdererConfig.DefaultAvailabilityOutputFetchTimeBetweenAnotherNodeCanReRequestSameBatch,
+      rateLimiterNanoTime: () => Long = () => System.nanoTime(),
   )(implicit
       synchronizerProtocolVersion: ProtocolVersion,
       context: E#ActorContextT[Availability.Message[E]],
@@ -467,9 +472,13 @@ private[availability] trait AvailabilityModuleTestUtils { self: BftSequencerBase
       timeouts,
       disseminationProtocolState,
       outputFetchProtocolState,
+      rateLimiterNanoTime = rateLimiterNanoTime,
     )(messageAuthorizer, jitterConstructor)(
       new BftBlockOrdererConfig(
         outputFetchTimeout = BftBlockOrdererConfig.DefaultOutputFetchTimeout,
+        outputFetchMinimumDelay = outputFetchMinimumDelay,
+        availabilityOutputFetchTimeBetweenAnotherNodeCanReRequestSameBatch =
+          availabilityOutputFetchTimeBetweenAnotherNodeCanReRequestSameBatch,
         availabilityMaxNonOrderedBatchesPerNode = maxNonOrderedBatchesPerNode,
         availabilityDisseminationPatience = Option.when(enableReDissemination)(5.seconds),
       ),

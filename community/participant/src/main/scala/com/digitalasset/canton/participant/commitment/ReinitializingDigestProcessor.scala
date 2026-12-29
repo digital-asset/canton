@@ -5,7 +5,6 @@ package com.digitalasset.canton.participant.commitment
 
 import cats.syntax.eq.*
 import cats.syntax.functor.*
-import cats.syntax.parallel.*
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.data.Offset
 import com.digitalasset.canton.ledger.participant.state.InternalIndexService
@@ -33,7 +32,7 @@ import com.digitalasset.canton.topology.{ParticipantId, SynchronizerId}
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.PekkoUtil.syntax.*
 import com.digitalasset.canton.util.Thereafter.syntax.*
-import com.digitalasset.canton.util.{ErrorUtil, PekkoUtil}
+import com.digitalasset.canton.util.{ErrorUtil, MonadUtil, PekkoUtil}
 import org.apache.pekko.stream.scaladsl.{Keep, Sink, Source}
 import org.apache.pekko.stream.{KillSwitch, KillSwitches, Materializer}
 
@@ -197,10 +196,10 @@ class ReinitializingDigestProcessorImpl(
       tombstoneTimepoint: Timepoint
   )(implicit traceContext: TraceContext): FutureUnlessShutdown[Unit] = {
     metrics.reinitializeTombstones.updateValue(0)
-    Seq[AcsDigestStore.DigestJournal[?]](acsDigestStore.party, acsDigestStore.participant)
-      .parTraverse_(store =>
-        writeTombstonesTo(store)(tombstoneTimepoint, writeJournalTombstonesBatchSize)
-      )
+    // Unbounded: always exactly the two digest journals, each processed page by page.
+    MonadUtil.parTraverseUnbounded_(
+      Seq[AcsDigestStore.DigestJournal[?]](acsDigestStore.party, acsDigestStore.participant)
+    )(store => writeTombstonesTo(store)(tombstoneTimepoint, writeJournalTombstonesBatchSize))
   }
 
   private def writeTombstonesTo[K](journal: AcsDigestStore.DigestJournal[K])(

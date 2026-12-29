@@ -52,7 +52,7 @@ jobs:
     name: Resolve Timings Artifact Run
     # One repo-wide artifact lookup for the whole matrix instead of one per shard,
     # so the shared GITHUB_TOKEN rate-limit budget is not drained at run start.
-    runs-on: ${{ inputs.runner }}
+    runs-on: ubuntu-latest
     permissions:
       actions: read
       contents: read
@@ -165,6 +165,11 @@ jobs:
         uses: ./.github/actions/utils/toxiproxy/stop_toxiproxy_container
         with:
           container-name: ${{ steps.start_toxiproxy.outputs.container-name }}
+
+      - name: Job resource summary
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/utils/job_resource_summary
 
   aggregate_shard_outputs:
     name: Aggregate Shard Outputs

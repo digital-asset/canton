@@ -4,7 +4,6 @@
 package com.digitalasset.canton.participant.sync
 
 import cats.data.EitherT
-import cats.syntax.parallel.*
 import com.digitalasset.canton.SynchronizerAlias
 import com.digitalasset.canton.crypto.SyncCryptoApiParticipantProvider
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
@@ -20,6 +19,7 @@ import com.digitalasset.canton.topology.{
   UnknownPhysicalSynchronizerId,
 }
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.nonempty.NonEmpty
 
 import scala.concurrent.ExecutionContext
@@ -102,8 +102,10 @@ class CantonDynamicSynchronizerParameterGetter(
             NonEmpty.from(aliases),
             "No synchronizer defined",
           )
-          // TODO(#33650) – replace with unboundedTraverseFilter; safe because the number of connected synchronizer aliases is an administratively bounded, strictly small configuration list (1 to 10)
-          allTolerances <- EitherT.right(aliases.parTraverseFilter(getTolerance))
+          // Unbounded parallelism is deliberate: one lookup per synchronizer alias.
+          allTolerances <- EitherT.right(
+            MonadUtil.parTraverseFilterUnbounded(aliases)(getTolerance)
+          )
           allTolerancesNE <- EitherT.fromOption[FutureUnlessShutdown](
             NonEmpty.from(allTolerances),
             "All defined synchronizers returned errors",

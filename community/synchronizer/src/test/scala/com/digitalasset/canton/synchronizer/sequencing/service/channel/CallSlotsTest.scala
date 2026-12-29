@@ -10,7 +10,7 @@ import com.digitalasset.canton.synchronizer.sequencing.service.channel.Sequencer
   PoolCapacityExhausted,
   PoolClosed,
 }
-import com.digitalasset.canton.topology.ParticipantId
+import com.digitalasset.canton.topology.{Member, ParticipantId}
 import com.digitalasset.canton.{BaseTest, HasExecutionContext}
 import org.scalatest.wordspec.AnyWordSpec
 
@@ -163,6 +163,27 @@ final class CallSlotsTest extends AnyWordSpec with BaseTest with HasExecutionCon
 
       callEnd.success(())
       slots.numOfAvailable shouldBe 100
+    }
+
+    "report who holds the calls" in {
+      val slots = new CallSlots(PositiveInt.tryCreate(10), PositiveInt.MaxValue)
+      def takeSlot(memberO: Option[Member], callEnd: Future[Unit] = Future.never): Unit =
+        slots.withSlot(memberO, 0, callEnd)(_ => accept).value
+
+      slots.holders shouldBe empty
+
+      val member1CallEnd = Promise[Unit]()
+      takeSlot(Some(member1), member1CallEnd.future)
+      takeSlot(Some(member2))
+      takeSlot(Some(member2))
+      takeSlot(None)
+
+      // Most calls first; ties in a fixed order
+      slots.holders shouldBe Seq(Some(member2) -> 2L, None -> 1L, Some(member1) -> 1L)
+
+      // A member whose calls have all ended holds none
+      member1CallEnd.success(())
+      slots.holders shouldBe Seq(Some(member2) -> 2L, None -> 1L)
     }
   }
 }

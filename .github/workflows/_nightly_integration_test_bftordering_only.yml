@@ -13,6 +13,10 @@ on:
         description: Name reported to the flaky-test pipeline. Empty falls back to this workflow's own job id.
         default: ""
         type: string
+      notify_on_failure:
+        description: Whether to send the nightly Slack failure notification.
+        default: false
+        type: boolean
     secrets:
       DATADOG_API_KEY:
         required: true
@@ -86,12 +90,17 @@ jobs:
 
       - name: Slack Failure Notification
         # Posts to DA Slack and needs DA secrets, so skip on the OSS mirror, like _notify.yml.
-        if: (failure() || cancelled()) && github.repository == 'DACH-NY/canton'
+        if: (failure() || cancelled()) && inputs.notify_on_failure && github.repository == 'DACH-NY/canton'
         uses: ./.github/actions/slack/slack_notify_failure_with_volunteer
         with:
           webhook_url: ${{ secrets.SLACK_WEBHOOK_TEAM_CANTON_INTERNAL }}
           failed_job: ${{ inputs.job_name || github.job }}
           fixed_volunteer: U04S25SG9D5 # Daniel
+
+      - name: Job resource summary
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/utils/job_resource_summary
 
   aggregate_shard_outputs:
     name: Aggregate Shard Outputs

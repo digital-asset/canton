@@ -16,6 +16,7 @@ import com.digitalasset.canton.lifecycle.{FutureUnlessShutdown, UnlessShutdown}
 import com.digitalasset.canton.networking.grpc.GrpcError
 import com.digitalasset.canton.platform.apiserver.client.RichTrafficServiceClient
 import com.digitalasset.canton.platform.apiserver.services.command.TrafficEnforcementBackend.TrafficRegistration
+import com.digitalasset.canton.platform.config.AccountSynchronizerRule
 import com.digitalasset.canton.tea.v1.RegisterSubmissionRequest.ChargedAccount
 import com.digitalasset.canton.tea.v1.{
   AvailableBalanceCheck,
@@ -30,7 +31,11 @@ import com.digitalasset.canton.tea.v1.{
   ReleaseSubmissionResponse,
 }
 import com.digitalasset.canton.tea.{AccountId, TrafficEnforcementErrors}
-import com.digitalasset.canton.topology.DefaultTestIdentities
+import com.digitalasset.canton.topology.{
+  DefaultTestIdentities,
+  PhysicalSynchronizerId,
+  SynchronizerId,
+}
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.canton.{
@@ -45,9 +50,11 @@ import com.google.rpc.status.Status as RpcStatus
 import io.grpc.Status
 import org.mockito.captor.ArgCaptor
 import org.mockito.{ArgumentMatchersSugar, MockitoSugar}
+import org.scalatest.Assertion
 import org.scalatest.wordspec.AsyncWordSpec
 
 import java.util.UUID
+import scala.collection.immutable.ListSet
 
 class TrafficEnforcementBackendTest
     extends AsyncWordSpec
@@ -345,6 +352,109 @@ class TrafficEnforcementBackendTest
       checksBalance(enforce = true, noAccount) shouldBe false
       checksBalance(enforce = false, explicit) shouldBe false
       checksBalance(enforce = false, fallbackParty) shouldBe false
+    }
+  }
+
+  "checkAccountSynchronizerPermissions" should {
+
+    val syncA = DefaultTestIdentities.physicalSynchronizerId
+    val syncB = syncA.copy(logical = SynchronizerId.tryFromString("synchronizerB::namespace"))
+    val syncC = syncA.copy(logical = SynchronizerId.tryFromString("synchronizerC::namespace"))
+    // C comes before B, so a lookup that finds traffic control off doesn't end the check.
+    val aliceRoute = ListSet(syncA, syncC, syncB)
+    val client = mock[RichTrafficServiceClient]
+    val backend = newBackend(
+      trafficServiceClient = client,
+      accountSynchronizerPermissions = Map(
+        AccountId.tryCreate(alice) ->
+          AccountSynchronizerRule(AccountSynchronizerRule.Allowlist, Set(syncA.logical)),
+        AccountId.tryCreate("ops") ->
+          AccountSynchronizerRule(AccountSynchronizerRule.Denylist, Set(syncA.logical)),
+        AccountId.tryCreate(adminParty) ->
+          AccountSynchronizerRule(AccountSynchronizerRule.Allowlist, Set.empty),
+      ),
+    )
+
+    def explicit(account: String) =
+      SubmissionAccounting.forSubmitter(Some(AccountId.tryCreate(account)), Set(alice), adminParty)
+
+    // Traffic control is on except on C, so a synchronizer we wrongly exclude gets denied.
+    def run(
+        accounting: SubmissionAccounting,
+        synchronizers: Set[PhysicalSynchronizerId],
+        onB: FutureUnlessShutdown[Either[String, Boolean]] = FutureUnlessShutdown.pure(Right(true)),
+    ) = {
+      val result = backend
+        .checkAccountSynchronizerPermissions(
+          accounting,
+          synchronizers,
+          {
+            case `syncC` => EitherT.rightT(false)
+            case `syncB` => EitherT(onB)
+            case _ => EitherT.rightT(true)
+          },
+        )
+        .futureValueUS
+      verifyZeroInteractions(client)
+      result
+    }
+
+    def check(accounting: SubmissionAccounting, synchronizers: PhysicalSynchronizerId*) =
+      run(accounting, synchronizers.toSet)
+
+    def denied(
+        account: String,
+        accounting: SubmissionAccounting,
+        synchronizers: Set[PhysicalSynchronizerId],
+        blocked: PhysicalSynchronizerId,
+    ): Assertion = {
+      val status = run(accounting, synchronizers).left.value.asGrpcStatus
+      status.getCode shouldBe Status.Code.FAILED_PRECONDITION.value()
+      status.getMessage should (startWith(
+        TrafficEnforcementErrors.AccountSynchronizerPermissionDenied.id
+      ) and include(
+        s"Account '$account' may not submit to synchronizer ${blocked.logical.toProtoPrimitive}"
+      ))
+    }
+
+    "deny a synchronizer the rule blocks while traffic control is on there" in {
+      denied(alice, explicit(alice), aliceRoute, blocked = syncB)
+    }
+
+    "allow a synchronizer the rule blocks while traffic control is off there" in {
+      run(explicit(alice), aliceRoute, FutureUnlessShutdown.pure(Right(false))) shouldBe Right(())
+    }
+
+    "reject the submission when we can't tell whether traffic control is on" in {
+      def lookupFailed(onB: FutureUnlessShutdown[Either[String, Boolean]], reason: String) =
+        loggerFactory.assertLogs(
+          run(explicit(alice), aliceRoute, onB).left.value,
+          _.errorMessage should (include(syncB.toProtoPrimitive) and include(reason)),
+        ) shouldBe a[TrafficEnforcementErrors.TrafficControlLookupFailed.Reject]
+
+      lookupFailed(FutureUnlessShutdown.pure(Left("no snapshot")), "no snapshot")
+      lookupFailed(FutureUnlessShutdown.failed(new RuntimeException("lookup broke")), "broke")
+    }
+
+    "apply a denylist" in {
+      check(explicit("ops"), syncB) shouldBe Right(())
+      denied("ops", explicit("ops"), Set(syncA), blocked = syncA)
+    }
+
+    "treat an empty allowlist as blocking every synchronizer" in {
+      denied(adminParty, explicit(adminParty), Set(syncA), blocked = syncA)
+    }
+
+    "apply the submitting party's rule when the submission names no account" in {
+      val fallbackAlice = SubmissionAccounting.forSubmitter(None, Set(alice), adminParty)
+      denied(alice, fallbackAlice, Set(syncB), blocked = syncB)
+    }
+
+    "not restrict an account without a rule, a participant admin submission, or one without an account" in {
+      check(explicit("Alice/fees"), syncB) shouldBe Right(())
+      check(SubmissionAccounting.participantAdmin(adminParty), syncA) shouldBe Right(())
+      check(SubmissionAccounting.forSubmitter(None, Set(alice, bob), adminParty), syncA) shouldBe
+        Right(())
     }
   }
 

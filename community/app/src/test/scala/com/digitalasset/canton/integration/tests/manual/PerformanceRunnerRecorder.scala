@@ -5,7 +5,6 @@ package com.digitalasset.canton.integration.tests.manual
 
 import better.files.File
 import cats.data.EitherT
-import cats.syntax.parallel.*
 import com.daml.ledger.api.v2.transaction.Transaction
 import com.daml.ledger.api.v2.transaction_filter.TransactionShape.TRANSACTION_SHAPE_ACS_DELTA
 import com.daml.ledger.api.v2.transaction_filter.{
@@ -60,7 +59,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
 import com.digitalasset.canton.topology.{ForceFlag, ForceFlags, MediatorId, SynchronizerId}
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.FutureInstances.*
-import com.digitalasset.canton.util.ResourceUtil
+import com.digitalasset.canton.util.{MonadUtil, ResourceUtil}
 import org.scalatest.concurrent.PatienceConfiguration
 
 import java.time.{Instant, Duration as JDuration}
@@ -443,7 +442,7 @@ trait PerformanceRunnerRecorder
       logger.info(_),
       _ => (),
     ) {
-      val doneF = runners.parTraverse(r => EitherT(r.startup()))
+      val doneF = MonadUtil.parTraverseUnbounded(runners)(r => EitherT(r.startup()))
 
       try {
         eventually(Timeout, MaxPollInterval) {

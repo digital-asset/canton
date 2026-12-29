@@ -36,6 +36,8 @@ import com.google.common.annotations.VisibleForTesting
 import monocle.Lens
 import monocle.macros.GenLens
 
+import scala.annotation.tailrec
+
 /** A single view of a transaction, embedded in a Merkle tree. Nodes of the Merkle tree may or may
   * not be blinded.
   *
@@ -56,6 +58,17 @@ final case class TransactionView private (
     with HasLoggerName {
 
   @transient override protected lazy val companionObj: TransactionView.type = TransactionView
+
+  lazy val viewDepth: Int = {
+    @tailrec
+    def go(views: Seq[TransactionView], acc: Int): Int =
+      if (views.isEmpty) {
+        acc
+      } else {
+        go(views.flatMap(_.subviews.unblindedElements), acc + 1)
+      }
+    go(Seq(this), 0)
+  }
 
   def subviewHashesConsistentWith(subviewHashes: Seq[ViewHash]): Boolean =
     subviews.hashesConsistentWith(hashOps)(subviewHashes)
@@ -101,6 +114,7 @@ final case class TransactionView private (
     }
   }
 
+  // If this is made lazy then stack safely of the rootHash call needs to be considered
   val viewHash: ViewHash = ViewHash.fromRootHash(rootHash)
 
   lazy val allSubviews: RoseTree[TransactionView] =
@@ -367,11 +381,14 @@ object TransactionView
 
   override def name: String = "TransactionView"
 
+  private val maxPrettyViewDepth = 100
+
   override protected val pretty: Pretty[TransactionView] = prettyOfClass(
     param("root hash", _.rootHash),
     param("view common data", _.viewCommonData),
     param("view participant data", _.viewParticipantData),
-    param("subviews", _.subviews),
+    param("subviews", _.subviews, _.viewDepth <= maxPrettyViewDepth),
+    param("view depth", _.viewDepth, _.viewDepth > maxPrettyViewDepth),
   )
   override val versioningTable: VersioningTable = VersioningTable(
     ProtoVersion(30) -> VersionedProtoCodec(ProtocolVersion.minimum)(v30.ViewNode)(

@@ -174,9 +174,10 @@ message GetUpdateResponse {
 message GetUpdatesPageRequest {
   // Exclusive lower bound offset of the requested ledger section (non-negative integer).
   // The response page will only contain updates whose offset is strictly greater than this.
-  // If set to zero or not defined, the lower bound is set to the actual pruning offset or to the beginning of the
-  // ledger if the participant was not pruned yet.
-  // If set to positive and the ledger has been pruned, this parameter must be greater or equal than the pruning offset.
+  // If not defined, the lower bound is set to the actual pruning offset or to the beginning of the ledger if the
+  // participant was not pruned yet.
+  // If set to zero, the lower bound is the beginning of the ledger. The request fails if the ledger has been pruned.
+  // If set to positive and the ledger has been pruned, this parameter must be greater than or equal to the pruning offset.
   //
   // Optional
   optional int64 begin_offset_exclusive = 1;

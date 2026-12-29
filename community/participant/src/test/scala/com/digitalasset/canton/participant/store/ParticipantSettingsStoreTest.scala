@@ -4,11 +4,11 @@
 package com.digitalasset.canton.participant.store
 
 import cats.syntax.option.*
-import cats.syntax.parallel.*
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, PositiveNumeric}
 import com.digitalasset.canton.participant.admin.ResourceLimits
 import com.digitalasset.canton.participant.store.ParticipantSettingsStore.Settings
 import com.digitalasset.canton.time.NonNegativeFiniteDuration
+import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.canton.{BaseTestWordSpec, HasExecutionContext}
 import monocle.Lens
 import monocle.macros.GenLens
@@ -121,10 +121,12 @@ trait ParticipantSettingsStoreTest
       val store = mk()
       store.refreshCache().failOnShutdown.futureValue
 
-      (1 until 10)
-        .map(NonNegativeInt.tryCreate)
-        .toList
-        .parTraverse_(i => store.writeResourceLimits(ResourceLimits(Some(i), None)))
+      MonadUtil
+        .parTraverseUnbounded_(
+          (1 until 10)
+            .map(NonNegativeInt.tryCreate)
+            .toList
+        )(i => store.writeResourceLimits(ResourceLimits(Some(i), None)))
         .failOnShutdown
         .futureValue
 

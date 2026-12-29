@@ -55,6 +55,7 @@ import com.digitalasset.canton.topology.client.{
 }
 import com.digitalasset.canton.topology.{ParticipantId, PartyId, PhysicalSynchronizerId}
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.canton.util.ReassignmentTag.{Source, Target}
 import com.digitalasset.canton.version.HashingSchemeVersion.V2
 import com.digitalasset.canton.{
@@ -350,8 +351,12 @@ class TrafficCostEstimator(
 
     for {
       // Mock signatures for the actAs parties
-      mockedSignatures <- submitterInfo.actAs
-        .parTraverse { party =>
+      // Unbounded: one cached lookup per act-as party, reaching the topology store once per party
+      // on a cold cache. The number of parties is capped by the Ledger API
+      // (`submissionActAsSizeLimit`, default 1000).
+      // TODO(#39268): look up the signing keys of all parties with one bulk lookup.
+      mockedSignatures <- MonadUtil
+        .parTraverseUnbounded(submitterInfo.actAs) { party =>
           for {
             partyId <- EitherT.fromEither[FutureUnlessShutdown](PartyId.fromLfParty(party))
             signingKeysWithThresholdO <- EitherT

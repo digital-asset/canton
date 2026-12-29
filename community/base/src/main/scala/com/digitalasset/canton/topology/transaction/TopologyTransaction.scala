@@ -260,8 +260,10 @@ object TopologyTransaction
   type GenericTopologyTransaction = TopologyTransaction[TopologyChangeOp, TopologyMapping]
   type PositiveTopologyTransaction = TopologyTransaction[TopologyChangeOp.Replace, TopologyMapping]
 
+  // Proto v30 is admitted on synchronizers on pv=37 and later (see `admissibleRpvs`).
   val versioningTable: VersioningTable =
-    VersioningTable(
+    VersioningTable.withMinimumPvOverride(
+      minimumPvOverride = ProtocolVersion.v36,
       ProtoVersion(30) -> VersionedProtoCodec.applyE(ProtocolVersion.v36)(v30.TopologyTransaction)(
         supportedProtoVersionMemoizedPVV(_)(fromProtoV30),
         _.toProtoV30,
@@ -298,11 +300,13 @@ object TopologyTransaction
       requested: Option[ProtocolVersion],
   ): Either[String, ProtocolVersion] =
     requested.fold[Either[String, ProtocolVersion]](Right(storeProtocolVersion)) { requestedPv =>
-      val requestedRpv = TopologyTransaction.protocolVersionRepresentativeFor(requestedPv)
-
       val storeAdmissibleRpvs =
         admissibleRpvs(protocolVersionRepresentativeFor(storeProtocolVersion))
-      val isRequestedRpvAdmissible = storeAdmissibleRpvs.contains(requestedRpv)
+      // `requested` may be a deleted protocol version. The versioning table has no entry below
+      // protocol version 36, so look up the representative only from there on.
+      val isRequestedRpvAdmissible =
+        requestedPv >= ProtocolVersion.v36 &&
+          storeAdmissibleRpvs.contains(protocolVersionRepresentativeFor(requestedPv))
 
       Either.cond(
         /*

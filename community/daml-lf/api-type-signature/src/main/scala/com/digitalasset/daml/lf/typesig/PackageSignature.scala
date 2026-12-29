@@ -3,6 +3,8 @@
 
 package com.digitalasset.daml.lf.typesig
 
+import cats.syntax.bifunctor.*
+import cats.syntax.functor.*
 import com.digitalasset.daml.lf.archive.DamlLf
 import com.digitalasset.daml.lf.data.ImmArray.ImmArraySeq
 import com.digitalasset.daml.lf.data.Ref
@@ -13,10 +15,6 @@ import com.digitalasset.daml.lf.data.Ref.{
   PackageVersion,
   QualifiedName,
 }
-import scalaz.std.either.*
-import scalaz.std.tuple.*
-import scalaz.syntax.bifunctor.*
-import scalaz.syntax.std.boolean.*
 
 import java.util as j
 import scala.collection.immutable.{Map, SeqOps}
@@ -135,7 +133,7 @@ final case class PackageSignature(
     ) { case ((s, astIfs), (ifcName, astIf)) =>
       astIf
         .resolveRetroImplements(Ref.TypeConId(packageId, ifcName), s)(setTpl)
-        .rightMap(newIf => astIfs.updated(ifcName, newIf))
+        .map(newIf => astIfs.updated(ifcName, newIf))
     }
     (sEnd, copy(typeDecls = typeDecls ++ newTpls, interfaces = newIfcs))
   }
@@ -223,9 +221,11 @@ object PackageSignature {
   ): (S, CC[PackageSignature]) = {
     type St = (S, CC[PackageSignature])
     val findTpl = setPackageTemplates[St] { case ((s, newSignatures), pkgId) =>
-      findPackage(s, pkgId).map(_.rightMap(_ andThen ((_, newSignatures)))).orElse {
+      findPackage(s, pkgId).map(_.map(_ andThen ((_, newSignatures)))).orElse {
         val ix = newSignatures indexWhere (_.packageId == pkgId)
-        (ix >= 0) option ((newSignatures(ix), newSig => (s, newSignatures.updated(ix, newSig))))
+        Option.when(ix >= 0)(
+          (newSignatures(ix), (newSig: PackageSignature) => (s, newSignatures.updated(ix, newSig)))
+        )
       }
     }
 

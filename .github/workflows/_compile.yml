@@ -73,3 +73,8 @@ jobs:
           ivy-cache-matched-key: ${{ steps.cache_restore.outputs.ivy-cache-matched-key }}
           sbt-cache-hit: ${{ steps.cache_restore.outputs.sbt-cache-hit }}
           sbt-cache-matched-key: ${{ steps.cache_restore.outputs.sbt-cache-matched-key }}
+
+      - name: Job resource summary
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/utils/job_resource_summary

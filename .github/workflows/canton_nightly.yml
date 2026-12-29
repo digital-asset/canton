@@ -521,6 +521,7 @@ jobs:
       runner: ${{ needs.pick_runner.outputs.runner }}
       protocol_version: '37'
       job_name: nightly_integration_test_37_bftordering_only
+      notify_on_failure: true
 
   build_and_publish_docker:
     name: Build and Publish Docker
@@ -798,3 +799,76 @@ jobs:
     secrets: inherit
     with:
       needs_json: ${{ toJSON(needs) }}
+
+  resource_usage:
+    name: Resource Usage
+    # Reporting only: nothing depends on it and a problem here must never turn the run red.
+    # It reads the job-resource-summary annotations of this run, so it runs after every other job.
+    needs:
+      - pick_runner
+      - validate_jobs
+      - compile
+      - package_community
+      - package_kms_driver
+      - build_scaladoc
+      - build_docs_snippets
+      - build_docs
+      - unstable_test_37
+      - unstable_test_slow_37
+      - nightly_test_37_with_java17
+      - nightly_test_37
+      - test_data_continuity_dumps
+      - test_37_with_expensive_checks
+      - test_37_with_ml_dsa_default_signing
+      - test_37_requires_external_kms_with_ml_dsa_default_signing
+      - ledger_api_compatibility_tests_38
+      - protocol_continuity_test_all
+      - nightly_toxiproxy_test_slow_37
+      - nightly_stability_crash_recovery_test_37
+      - stability_crash_recovery_test_alerting
+      - package_jsonapi
+      - assembly_ledger_api_test_tool
+      - nightly_external_parties_test_37
+      - nightly_integration_test_37
+      - nightly_integration_test_with_session_keys_37
+      - postgres_conformance_test_15
+      - postgres_conformance_test_16
+      - postgres_conformance_test_17
+      - nightly_model_based_test_37
+      - nightly_test_upgrades_matrix_and_check
+      - nightly_integration_test_37_bftordering_only
+      - build_and_publish_docker
+      - publish_libraries
+      - publish_release
+      - deployment_smoke_latest_snapshot
+      - test_scala3
+      - nightly_crash_recovery_test_37
+      - benchmark
+      - nightly_cn_topology_snapshot_test_only
+      - nightly_cn_topology_cilr_snapshot_test_only
+      - test_ping_windows
+      - test_performance_runner
+      - test_ping_arm
+      - nightly_topology_chaos_test_37
+      - publish_canton_open_source_code_drop
+      - blackduck
+      - benchmark_transaction_snapshot
+      - notify
+    if: "!cancelled()"
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          sparse-checkout: scripts/ci/resource_usage_report.py
+          sparse-checkout-cone-mode: false
+
+      - name: Runner resource usage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/resource_usage_report.py --summary --run-ids "$GITHUB_RUN_ID" >> "$GITHUB_STEP_SUMMARY"

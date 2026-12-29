@@ -3,6 +3,8 @@
 
 package com.digitalasset.canton.synchronizer.sequencing.service.channel
 
+import com.daml.metrics.api.testing.InMemoryMetricsFactory
+import com.daml.metrics.api.{MetricName, MetricsContext}
 import com.digitalasset.canton.concurrent.Threading
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, PositiveInt}
 import com.digitalasset.canton.config.{PositiveFiniteDuration, ProcessingTimeout}
@@ -22,6 +24,7 @@ import com.digitalasset.canton.sequencing.protocol.channel.{
   SequencerChannelId,
   SequencerChannelMetadata,
 }
+import com.digitalasset.canton.synchronizer.metrics.SequencerChannelMetrics
 import com.digitalasset.canton.synchronizer.sequencing.authentication.{
   MemberAuthenticationStore,
   StoredAuthenticationToken,
@@ -30,6 +33,7 @@ import com.digitalasset.canton.synchronizer.sequencing.service.channel.Sequencer
   MemberChannelsExhausted,
   PermissionDenied,
   PoolCapacityExhausted,
+  PoolClosed,
 }
 import com.digitalasset.canton.time.SimClock
 import com.digitalasset.canton.topology.{Member, ParticipantId}
@@ -37,8 +41,8 @@ import com.digitalasset.canton.tracing.SerializableTraceContext
 import com.digitalasset.canton.util.ResourceUtil
 import com.digitalasset.canton.{BaseTest, HasExecutionContext, config, time}
 import com.google.protobuf.ByteString
-import io.grpc.StatusRuntimeException
 import io.grpc.stub.{ServerCallStreamObserver, StreamObserver}
+import io.grpc.{Status, StatusRuntimeException}
 import org.mockito.captor.ArgCaptor
 import org.mockito.invocation.InvocationOnMock
 import org.scalatest.wordspec.AnyWordSpec
@@ -81,6 +85,52 @@ final class GrpcSequencerChannelPoolTest
 
     val maxRequestSize: NonNegativeInt = NonNegativeInt.tryCreate(1024)
 
+    private val metricsFactory = new InMemoryMetricsFactory
+    private val channelMetricsPrefix = MetricName("test") :+ "channels"
+
+    /** The value of the pool's call-slots gauge for `state`, or None if it is not registered. */
+    def callSlots(state: String): Option[Any] =
+      metricsFactory.metrics.asyncGauges
+        .get(channelMetricsPrefix :+ "call-slots")
+        .flatMap(_.get(MetricsContext("state" -> state)))
+        .map(_())
+
+    /** The value of each series of the closed meter, by reason. */
+    def closedChannelsSeries: Map[String, Long] =
+      metricsFactory.metrics.meters
+        .get(channelMetricsPrefix :+ "closed")
+        .flatMap(_.get(MetricsContext.Empty))
+        .fold(Map.empty[String, Long])(
+          _.markers.iterator
+            .map { case (context, count) =>
+              context.labels("reason") -> count.get()
+            }
+            .toMap
+        )
+
+    /** The channels counted as closed so far, by reason; reasons never counted are left out. */
+    def closedChannels: Map[String, Long] =
+      closedChannelsSeries.filter { case (_, count) => count > 0 }
+
+    def numOfClosedChannels: Long = closedChannelsSeries.values.sum
+
+    /** The value of each series of the rejected-calls meter, by reason. */
+    def rejectedCallsSeries: Map[String, Long] =
+      metricsFactory.metrics.meters
+        .get(channelMetricsPrefix :+ "rejected-calls")
+        .flatMap(_.get(MetricsContext.Empty))
+        .fold(Map.empty[String, Long])(
+          _.markers.iterator
+            .map { case (context, count) =>
+              context.labels("reason") -> count.get()
+            }
+            .toMap
+        )
+
+    /** The rejected calls counted so far, by reason; reasons never counted are left out. */
+    def rejectedCalls: Map[String, Long] =
+      rejectedCallsSeries.filter { case (_, count) => count > 0 }
+
     // Runs the pool's callbacks, such as removing a closed channel
     val poolExecutionContext = new PausableExecutionContext(parallelExecutionContext)
 
@@ -93,6 +143,7 @@ final class GrpcSequencerChannelPoolTest
       maxActiveChannelsPerMember,
       channelTtl,
       maxMetadataWaitingTime,
+      new SequencerChannelMetrics(MetricName("test"), metricsFactory),
       loggerFactory,
     )(poolExecutionContext)
 
@@ -235,6 +286,13 @@ final class GrpcSequencerChannelPoolTest
         val expectedNumOfSlots =
           2L * maxActiveChannels.value.toLong - 2L * active - waiting - pending - stalled
         channelPool.numOfAvailableSlots shouldBe expectedNumOfSlots
+        channelPool.numOfEndingCalls shouldBe stalled.toLong
+        // The gauge reports the same state, in call slots
+        callSlots("free") shouldBe Some(expectedNumOfSlots)
+        callSlots("pending") shouldBe Some(pending.toLong)
+        callSlots("waiting") shouldBe Some(waiting.toLong)
+        callSlots("active") shouldBe Some(2L * active)
+        callSlots("ending") shouldBe Some(stalled.toLong)
       }
 
     def assertNumOfScheduledTasks(expected: Int): Unit =
@@ -662,6 +720,7 @@ final class GrpcSequencerChannelPoolTest
       checkMetrics()
       channelPool.size shouldBe 0
       channelPool.numOfAvailableSlots shouldBe 2
+      closedChannels shouldBe Map("token-expired" -> 1L)
     }
 
     "release both slots when a member's token expires (active channel)" in withEnv(
@@ -778,6 +837,7 @@ final class GrpcSequencerChannelPoolTest
         verify(channel3Observer, never).onCompleted()
       }
       checkMetrics(pending = 1, waiting = 1)
+      closedChannels shouldBe Map("member-disconnected" -> 2L)
     }
 
     "close every pending connection owned by a revoked member and cancel its timer" in withEnv(
@@ -1185,6 +1245,8 @@ final class GrpcSequencerChannelPoolTest
         always(500.millis)(channelPool.size shouldBe 1)
         checkMetrics(waiting = 1)
         verify(newObs, never).onCompleted()
+        // Only the old channel was removed, once, although its close also tried to remove it
+        numOfClosedChannels shouldBe 1
 
         // member2 must still be able to join the reconnected channel.
         createAndInitializeChannel(channelId1, member2, member1)
@@ -1246,6 +1308,8 @@ final class GrpcSequencerChannelPoolTest
       poolExecutionContext.resume()
       always(500.millis)(channelPool.size shouldBe 1)
       checkMetrics(waiting = 1)
+      // Removed once, when member1 left, and not again by its close
+      closedChannels shouldBe Map("members-left" -> 1L)
     }
 
     "not let a member join a channel whose first member is leaving" in withEnv() { env =>
@@ -1268,6 +1332,193 @@ final class GrpcSequencerChannelPoolTest
       } finally finishClosing()
       leaveF.futureValue
       checkMetrics(waiting = 1)
+    }
+  }
+
+  "GrpcSequencerChannelPool metrics" should {
+
+    "count every removed channel once, but not pending connections" in withEnv() { env =>
+      import env.*
+
+      val (waitingObs, waitingReqObs) = createAndInitializeChannel(channelId1, member1, member2)
+      createAndInitializeChannel(channelId2, member1, member3).discard
+      createAndInitializeChannel(channelId2, member3, member1).discard
+      createUninitializedChannel().value.discard
+      checkMetrics(pending = 1, waiting = 1, active = 1)
+      numOfClosedChannels shouldBe 0
+
+      // The member completes its waiting channel
+      waitingReqObs.onCompleted()
+      eventually(2.seconds)(verify(waitingObs).onCompleted())
+      checkMetrics(pending = 1, active = 1)
+      closedChannels shouldBe Map("members-left" -> 1L)
+
+      // Closes the active channel and the pending connection
+      channelPool.closeChannels(waitForClosed = true)
+      checkMetrics()
+      closedChannels shouldBe Map("members-left" -> 1L, "member-disconnected" -> 1L)
+
+      // Nothing left to close
+      channelPool.closeChannels(waitForClosed = true)
+      closedChannels shouldBe Map("members-left" -> 1L, "member-disconnected" -> 1L)
+    }
+
+    "unregister the gauges when the pool is closed" in withEnv() { env =>
+      import env.*
+
+      createAndInitializeChannel(channelId1, member1, member2).discard
+      checkMetrics(waiting = 1)
+
+      channelPool.close()
+
+      SequencerChannelMetrics.CallSlotState.all.foreach(state =>
+        callSlots(state.label) shouldBe None
+      )
+      closedChannels shouldBe Map("pool-closed" -> 1L)
+    }
+
+    "count calls rejected by the limits of the pool and of the member" in withEnv(
+      PositiveInt.one,
+      maxActiveChannelsPerMember = PositiveInt.one,
+    ) { env =>
+      import env.*
+
+      createUninitializedChannel(authenticatedMemberO = Some(member1)).value.discard
+      createUninitializedChannel(authenticatedMemberO = Some(member1)).left.value shouldBe
+        MemberChannelsExhausted(member1, PositiveInt.one)
+      createUninitializedChannel(authenticatedMemberO = Some(member2)).value.discard
+      expectMaxPoolSizeReachedError(
+        createUninitializedChannel(authenticatedMemberO = Some(member3))
+      )
+
+      rejectedCalls shouldBe Map(
+        "member-channels-exhausted" -> 1L,
+        "pool-capacity-exhausted" -> 1L,
+      )
+    }
+
+    "count calls whose member is not permitted" in withEnv() { env =>
+      import env.*
+
+      // An expired token
+      createUninitializedChannel(
+        memberTokenExpiresAt = Some(clock.now.minusSeconds(1))
+      ).left.value shouldBe a[PermissionDenied]
+      // A metadata member that does not match the authenticated member
+      val (resObs, reqObs) =
+        createUninitializedChannel(authenticationCheck =
+          _ => Left("not the authenticated member")
+        ).value
+      loggerFactory.assertLogs(
+        initializeChannel(channelId1, expectSuccess = false)(resObs, reqObs).discard,
+        _.warningMessage should include("not the authenticated member"),
+      )
+      verify(resObs).onError(any[Throwable])
+
+      rejectedCalls shouldBe Map("permission-denied" -> 2L)
+    }
+
+    "count calls that send an invalid first message" in withEnv() { env =>
+      import env.*
+
+      // An empty request instead of the metadata
+      val (resObs1, reqObs1) = createUninitializedChannel().value
+      sendRequest(reqObs1)(v30.ConnectToSequencerChannelRequest.Request.Empty)
+      // Metadata that does not match the existing channel
+      createAndInitializeChannel(channelId1, member1, member2).discard
+      val (resObs2, reqObs2) =
+        createUninitializedChannel(authenticatedMemberO = Some(member2)).value
+      initializeChannel(channelId1, member2, member3, expectSuccess = false)(
+        resObs2,
+        reqObs2,
+      ).discard
+
+      verify(resObs1).onError(any[Throwable])
+      verify(resObs2).onError(any[Throwable])
+      rejectedCalls shouldBe Map("invalid-request" -> 2L)
+    }
+
+    "count pending connections by the deadline that closes them, once" in withEnv(
+      maxMetadataWaitingTime = PositiveFiniteDuration(2.minutes)
+    ) { env =>
+      import env.*
+
+      val (resObs, reqObs) = createUninitializedChannel().value
+      // The token expires before the metadata deadline
+      createUninitializedChannel(memberTokenExpiresAt = Some(clock.now.add(1.minute))).value.discard
+      // The token expires after the metadata deadline
+      createUninitializedChannel(
+        memberTokenExpiresAt = Some(clock.now.add(3.minutes)),
+        authenticatedMemberO = Some(member2),
+      ).value.discard
+
+      clock.advance(1.minute.toJava)
+      eventually(2.seconds)(rejectedCalls shouldBe Map("permission-denied" -> 1L))
+
+      clock.advance(1.minute.toJava)
+      eventually(2.seconds)(
+        rejectedCalls shouldBe Map("permission-denied" -> 1L, "metadata-timeout" -> 2L)
+      )
+      checkMetrics()
+
+      // Metadata that arrives after the deadline is rejected, but not counted again
+      initializeChannel(channelId1, expectSuccess = false)(resObs, reqObs).discard
+      verify(resObs, times(1)).onCompleted()
+      rejectedCalls shouldBe Map("permission-denied" -> 1L, "metadata-timeout" -> 2L)
+    }
+
+    "count pending connections closed with their member or with the pool" in withEnv() { env =>
+      import env.*
+
+      createUninitializedChannel(authenticatedMemberO = Some(member1)).value.discard
+      createUninitializedChannel(authenticatedMemberO = Some(member2)).value.discard
+      // Channels are not counted
+      createAndInitializeChannel(channelId1, member1, member3).discard
+      createAndInitializeChannel(channelId2, member2, member3).discard
+
+      channelPool.closeChannels(Some(member1), waitForClosed = true)
+      rejectedCalls shouldBe Map("pending-connection-closed" -> 1L)
+
+      channelPool.close()
+      rejectedCalls shouldBe Map("pending-connection-closed" -> 1L, "pool-closed" -> 1L)
+
+      createUninitializedChannel().left.value shouldBe PoolClosed
+      rejectedCalls shouldBe Map("pending-connection-closed" -> 1L, "pool-closed" -> 2L)
+    }
+
+    "not count calls that their member ends or that become channels" in withEnv() { env =>
+      import env.*
+
+      val (_, reqObs1) = createUninitializedChannel().value
+      reqObs1.onCompleted()
+      val (resObs2, reqObs2) = createUninitializedChannel().value
+      reqObs2.onError(Status.CANCELLED.asRuntimeException())
+      // gRPC ends a call that the client cancelled
+      endCall(resObs2)
+      createAndInitializeChannel(channelId1, member1, member2).discard
+      createAndInitializeChannel(channelId1, member2, member1).discard
+      checkMetrics(active = 1)
+
+      channelPool.closeChannels(waitForClosed = true)
+      checkMetrics()
+      rejectedCalls shouldBe empty
+    }
+
+    "classify every error of the pool" in {
+      val member = ParticipantId("member")
+      Seq[(SequencerChannelInternalError, Option[String])](
+        SequencerChannelInternalError.PoolCapacityExhausted -> Some("pool-capacity-exhausted"),
+        SequencerChannelInternalError.MemberChannelsExhausted(member, PositiveInt.one) ->
+          Some("member-channels-exhausted"),
+        SequencerChannelInternalError.PermissionDenied("denied") -> Some("permission-denied"),
+        SequencerChannelInternalError.InvalidRequest("invalid") -> Some("invalid-request"),
+        SequencerChannelInternalError.PendingConnectionClosed -> Some("pending-connection-closed"),
+        SequencerChannelInternalError.PoolClosed -> Some("pool-closed"),
+        SequencerChannelInternalError.Unavailable("unavailable") -> None,
+        SequencerChannelInternalError.Internal("internal") -> None,
+      ).foreach { case (error, expectedLabel) =>
+        GrpcSequencerChannelPool.rejectionReason(error).map(_.label) shouldBe expectedLabel
+      }
     }
   }
 
@@ -1581,6 +1832,8 @@ final class GrpcSequencerChannelPoolTest
       assertNumOfScheduledTasks(0)
       // member stream should not be completed for the second time
       verify(resObs, never).onCompleted()
+      // Counted only under the reason that removed it first
+      closedChannels shouldBe Map("member-disconnected" -> 1L)
     }
 
     "not attempt to close already closed active channel if channel TTL is exceeded" in withEnv(
@@ -1612,6 +1865,8 @@ final class GrpcSequencerChannelPoolTest
       // member streams should not be completed for the second time
       verify(resObs1, never).onCompleted()
       verify(resObs2, never).onCompleted()
+      // Counted only under the reason that removed it first
+      closedChannels shouldBe Map("member-disconnected" -> 1L)
     }
 
     "close waiting channel once channel TTL is exceeded" in withEnv(channelTtl = channelTtl) {
@@ -1630,6 +1885,7 @@ final class GrpcSequencerChannelPoolTest
           verify(resObs, times(1)).onCompleted()
           channelPool.size shouldBe 0
         }
+        closedChannels shouldBe Map("channel-ttl-expired" -> 1L)
     }
 
     "close active channel once channel TTL is exceeded" in withEnv(channelTtl = channelTtl) { env =>
@@ -1649,6 +1905,7 @@ final class GrpcSequencerChannelPoolTest
         verify(resObs2, times(1)).onCompleted()
         channelPool.size shouldBe 0
       }
+      closedChannels shouldBe Map("channel-ttl-expired" -> 1L)
     }
 
     "measure the channel TTL from the first member's arrival" in withEnv(channelTtl = channelTtl) {

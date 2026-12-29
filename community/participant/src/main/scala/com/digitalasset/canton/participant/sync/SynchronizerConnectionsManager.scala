@@ -8,7 +8,6 @@ import cats.data.EitherT
 import cats.syntax.either.*
 import cats.syntax.eq.*
 import cats.syntax.functorFilter.*
-import cats.syntax.parallel.*
 import cats.syntax.traverse.*
 import com.digitalasset.base.error.RpcError
 import com.digitalasset.canton.*
@@ -409,8 +408,8 @@ private[sync] class SynchronizerConnectionsManager(
         synchronizers: Seq[SynchronizerAlias]
     ): EitherT[FutureUnlessShutdown, SyncServiceError, Unit] = {
       // we need to start all synchronizers concurrently in order to avoid the reassignment processing
-      // to hang
-      val futE = synchronizers.parTraverse(synchronizer =>
+      // to hang. The fan-out is unbounded because a participant is connected to a few synchronizers.
+      val futE = MonadUtil.parTraverseUnbounded(synchronizers)(synchronizer =>
         (for {
           connectedSynchronizer <- EitherT.fromOption[FutureUnlessShutdown](
             connectedSynchronizerForAlias(synchronizer),
@@ -1537,11 +1536,12 @@ private[sync] class SynchronizerConnectionsManager(
   def disconnectSynchronizers()(implicit
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, SyncServiceError, Unit] =
-    connectedSynchronizers.lsids.toList
-      .mapFilter(aliasManager.aliasForSynchronizerId)
-      .distinct
-      // TODO(#33650) – Replace with unboundedTraverse_; safe because there is one to a few synchronizers ever
-      .parTraverse_(disconnectSynchronizer)
+    // Unbounded: a participant is connected to a few synchronizers.
+    MonadUtil.parTraverseUnbounded_(
+      connectedSynchronizers.lsids.toList
+        .mapFilter(aliasManager.aliasForSynchronizerId)
+        .distinct
+    )(disconnectSynchronizer)
 
   /** Start the upgrade of the participant to the successor (automatic workflow).
     *

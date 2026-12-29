@@ -315,7 +315,7 @@ Cats itself does not specify whether the computations run sequentially or concur
 and this may even change with different versions of Cats.
 Our code therefore explicitly specifies whether parallel or sequential execution is desired:
 Using the plain `traverse` and `traverse_` methods makes compilation fail.
-For parallel execution, use the corresponding methods from `Parallel` such as `parTraverse` and `parTraverse_`.
+For parallel execution, use a bounded `MonadUtil` variant such as `parTraverseWithLimit`, or `MonadUtil.parTraverseUnbounded` with a comment that says why unbounded parallelism is safe (see its Scaladoc for when it is). Test code needs no such comment.
 For sequential execution, use the methods in `MonadUtil`.
 You can use `traverse` and friends on the singleton containers `Option` and `Either` though
 because there is no question of parallelism.
@@ -323,7 +323,7 @@ because there is no question of parallelism.
 **Examples:**
 
 ```scala
-(xs: Seq[A]).parTraverse(f)
+MonadUtil.parTraverseWithLimit(parallelism)(xs)(f)
 MonadUtil.sequentialTraverse(xs)(f)
 (xO: Option[A]).traverse(f)
 ```

@@ -6,7 +6,6 @@ syntax = "proto3";
 package com.digitalasset.canton.protocol.v32;
 
 import "com/digitalasset/canton/crypto/v30/crypto.proto";
-import "com/digitalasset/canton/protocol/v30/common_stable.proto";
 import "com/digitalasset/canton/protocol/v30/sequencing.proto";
 import "com/digitalasset/canton/protocol/v30/traffic_control_parameters.proto";
 import "google/protobuf/duration.proto";
@@ -29,57 +28,6 @@ message CompressedBatch {
 
   // contains possibly compressed v31.EnvelopeWithoutRecipients
   repeated bytes compressed_envelopes = 3;
-}
-
-// Compared to v31:
-//  - Switch batch to new CompressedBatch.v32
-message SubmissionRequest {
-  option (scalapb.message).companion_extends = "com.digitalasset.canton.version.StableProtoVersion";
-
-  // Sender of the request.
-  // This request must be wrapped in a SignedContent and
-  // the signature therein must validate under one of the sender's public keys.
-  // The request metadata must contain a valid authentication token belonging to the sender.
-  // (Details in SequencerAuthenticationServerInterceptor.)
-  // TARGET STATE: The sender must be authorized (cf. TopologySnapshot.isMemberKnown)
-  // CURRENT STATE: The sender authorization check might have a few gaps (e.g., see MemberAuthenticationService.isActive)
-  //   and/or may use the wrong snapshot.
-  string sender = 1;
-
-  // Will be included in the receipt of the request.
-  // The sender should not reuse a message_id until max_sequencing_time,
-  // because otherwise it will be unable to correlate receipts with requests.
-  string message_id = 2;
-
-  // The payload, mandatory
-  // At most one recipient of an envelope may be (a) a mediator, (b) a mediator group, or (c) all synchronizer members.
-  CompressedBatch batch = 4;
-
-  // Maximum sequencing time for the request.
-  // If the request can't be sequenced until the specified time, the sequencer will reject it.
-  // After max_sequencing_time, no event corresponding to the request will be emitted.
-  // in microseconds of UTC time since Unix epoch
-  int64 max_sequencing_time = 5;
-
-  // Optional timestamp (in microseconds of UTC time since Unix epoch) of topology snapshot to be used for
-  // processing the request (e.g., validation, signing, resolving group addresses).
-  // If defined, it must meet the following conditions:
-  // (1) it must be before or at the sequencing timestamp,
-  // (2) it must be by at most DynamicSynchronizerParameters.sequencerTopologyTimestampTolerance before the sequencing timestamp,
-  //     where the DynamicSynchronizerParameters are taken from the topology state at topology_timestamp,
-  // (3) the sequencer must have signing keys registered in the topology snapshot.
-  // If defined and invalid, the request is rejected.
-  // If undefined or invalid, the topology snapshot at sequencing time will be used instead.
-  // DEPRECATED: Should always be empty
-  optional int64 topology_timestamp = 6;
-
-  // Optional rule used to aggregate requests.
-  // Note that the threshold parameter is ignored for p35 and later. Also, the list of eligible members is
-  // restricted to very specific recipients. Anything else will be rejected as invalid argument / parse error.
-  v30.AggregationRule aggregation_rule = 7;
-
-  // Optional submission cost computed by the sender. Must be provided if traffic control is enabled on the receiving synchronizer.
-  v30.SequencingSubmissionCost submission_cost = 8;
 }
 
 // Compared to v31:

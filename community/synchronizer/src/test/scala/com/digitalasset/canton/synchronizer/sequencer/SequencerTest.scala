@@ -3,7 +3,6 @@
 
 package com.digitalasset.canton.synchronizer.sequencer
 
-import cats.syntax.parallel.*
 import com.daml.metrics.ExecutorServiceMetrics
 import com.daml.metrics.api.noop.NoOpMetricsFactory
 import com.digitalasset.canton.concurrent.FutureSupervisor
@@ -36,6 +35,7 @@ import com.digitalasset.canton.synchronizer.sequencer.traffic.SequencerTrafficCo
 import com.digitalasset.canton.time.WallClock
 import com.digitalasset.canton.topology.*
 import com.digitalasset.canton.topology.transaction.{ParticipantAttributes, ParticipantPermission}
+import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.canton.version.{
   IgnoreInSerializationTestExhaustivenessCheck,
   RepresentativeProtocolVersion,
@@ -266,7 +266,7 @@ class SequencerTest
 
       for {
         _ <- valueOrFail(
-          List(alice, bob, carole, topologyClientMember).parTraverse(
+          MonadUtil.parTraverseUnbounded(List(alice, bob, carole, topologyClientMember))(
             sequencer.registerMemberInternal(_, CantonTimestamp.Epoch)
           )
         )(

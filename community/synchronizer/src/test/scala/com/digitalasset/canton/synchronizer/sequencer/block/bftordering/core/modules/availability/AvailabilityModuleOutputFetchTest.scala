@@ -297,6 +297,186 @@ class AvailabilityModuleOutputFetchTest
               Seq(BatchIdAndEpochNumber(ABatchId, anEpochNumber))
             )
           }
+
+        "suppress recently served duplicate requests for the same requester and batch" in {
+          val outputFetchProtocolState = new MainOutputFetchProtocolState()
+          implicit val context
+              : ProgrammableUnitTestContext[Availability.Message[ProgrammableUnitTestEnv]] =
+            new ProgrammableUnitTestContext
+          val availabilityStore = spy(
+            new FakeAvailabilityStore[ProgrammableUnitTestEnv](
+              TrieMap(ABatchId -> ABatch)
+            )
+          )
+          val availability = createAndStartAvailability[ProgrammableUnitTestEnv](
+            outputFetchProtocolState = outputFetchProtocolState,
+            availabilityStore = availabilityStore,
+            cryptoProvider = ProgrammableUnitTestEnv.noSignatureCryptoProvider,
+            availabilityOutputFetchTimeBetweenAnotherNodeCanReRequestSameBatch = 1.day,
+          )
+
+          availability.receive(
+            RemoteOutputFetch.FetchRemoteBatchData.create(ABatchId, anEpochNumber, Node1)
+          )
+          context.runPipedMessagesAndReceiveOnModule(availability)
+
+          availability.receive(
+            RemoteOutputFetch.FetchRemoteBatchData.create(ABatchId, anEpochNumber, Node1)
+          )
+          context.runPipedMessagesAndReceiveOnModule(availability)
+
+          verify(availabilityStore, times(1)).fetchBatches(
+            Seq(BatchIdAndEpochNumber(ABatchId, anEpochNumber))
+          )
+        }
+
+        "still serve different batches from the same requester" in {
+          val outputFetchProtocolState = new MainOutputFetchProtocolState()
+          implicit val context
+              : ProgrammableUnitTestContext[Availability.Message[ProgrammableUnitTestEnv]] =
+            new ProgrammableUnitTestContext
+          val availabilityStore = spy(
+            new FakeAvailabilityStore[ProgrammableUnitTestEnv](
+              TrieMap(ABatchId -> ABatch, AnotherBatchId -> ABatch)
+            )
+          )
+          val availability = createAndStartAvailability[ProgrammableUnitTestEnv](
+            outputFetchProtocolState = outputFetchProtocolState,
+            availabilityStore = availabilityStore,
+            cryptoProvider = ProgrammableUnitTestEnv.noSignatureCryptoProvider,
+            availabilityOutputFetchTimeBetweenAnotherNodeCanReRequestSameBatch = 1.day,
+          )
+          availability.receive(
+            RemoteOutputFetch.FetchRemoteBatchData.create(ABatchId, anEpochNumber, Node1)
+          )
+          context.runPipedMessagesAndReceiveOnModule(availability)
+          availability.receive(
+            RemoteOutputFetch.FetchRemoteBatchData.create(AnotherBatchId, anEpochNumber, Node1)
+          )
+          context.runPipedMessagesAndReceiveOnModule(availability)
+
+          verify(availabilityStore).fetchBatches(
+            Seq(BatchIdAndEpochNumber(ABatchId, anEpochNumber))
+          )
+          verify(availabilityStore).fetchBatches(
+            Seq(BatchIdAndEpochNumber(AnotherBatchId, anEpochNumber))
+          )
+        }
+
+        "resume serving after suppression window expires" in {
+          val outputFetchProtocolState = new MainOutputFetchProtocolState()
+          implicit val context
+              : ProgrammableUnitTestContext[Availability.Message[ProgrammableUnitTestEnv]] =
+            new ProgrammableUnitTestContext
+          val availabilityStore = spy(
+            new FakeAvailabilityStore[ProgrammableUnitTestEnv](TrieMap(ABatchId -> ABatch))
+          )
+          var simulatedTimeForRateLimiting = 0L
+          val availability = createAndStartAvailability[ProgrammableUnitTestEnv](
+            otherNodes = Set(Node1),
+            outputFetchProtocolState = outputFetchProtocolState,
+            availabilityStore = availabilityStore,
+            cryptoProvider = ProgrammableUnitTestEnv.noSignatureCryptoProvider,
+            availabilityOutputFetchTimeBetweenAnotherNodeCanReRequestSameBatch = 1.second,
+            rateLimiterNanoTime = () => simulatedTimeForRateLimiting,
+          )
+
+          availability.receive(
+            RemoteOutputFetch.FetchRemoteBatchData.create(ABatchId, anEpochNumber, Node1)
+          )
+          context.runPipedMessagesAndReceiveOnModule(availability)
+
+          simulatedTimeForRateLimiting += 999.millis.toNanos
+          availability.receive(
+            RemoteOutputFetch.FetchRemoteBatchData.create(ABatchId, anEpochNumber, Node1)
+          )
+
+          simulatedTimeForRateLimiting += 1.millis.toNanos
+          availability.receive(
+            RemoteOutputFetch.FetchRemoteBatchData.create(ABatchId, anEpochNumber, Node1)
+          )
+
+          verify(availabilityStore, times(2)).fetchBatches(
+            Seq(BatchIdAndEpochNumber(ABatchId, anEpochNumber))
+          )
+        }
+
+        "clean up stale served entries at the 256-request boundary while keeping fresh ones" in {
+          val outputFetchProtocolState = new MainOutputFetchProtocolState()
+          var simulatedTimeForRateLimiting = 0L
+          implicit val context
+              : ProgrammableUnitTestContext[Availability.Message[ProgrammableUnitTestEnv]] =
+            new ProgrammableUnitTestContext
+          val availabilityStore = spy(
+            new FakeAvailabilityStore[ProgrammableUnitTestEnv](
+              TrieMap(
+                ABatchId -> ABatch,
+                AnotherBatchId -> ABatch,
+              )
+            )
+          )
+          val availability = createAndStartAvailability[ProgrammableUnitTestEnv](
+            otherNodes = Set(Node1),
+            outputFetchProtocolState = outputFetchProtocolState,
+            availabilityStore = availabilityStore,
+            cryptoProvider = ProgrammableUnitTestEnv.noSignatureCryptoProvider,
+            availabilityOutputFetchTimeBetweenAnotherNodeCanReRequestSameBatch = 1.second,
+            rateLimiterNanoTime = () => simulatedTimeForRateLimiting,
+          )
+
+          // stale entry candidate
+          availability.receive(
+            RemoteOutputFetch.FetchRemoteBatchData.create(ABatchId, anEpochNumber, Node1)
+          )
+          context.runPipedMessagesAndReceiveOnModule(availability)
+          val timeOfStaleEntry = simulatedTimeForRateLimiting
+          availability.getOutputFetchRecentlyServedRequests should contain(
+            (Node1, ABatchId) -> timeOfStaleEntry
+          )
+
+          simulatedTimeForRateLimiting += 2.seconds.toNanos
+
+          // fresh entry candidate
+          availability.receive(
+            RemoteOutputFetch.FetchRemoteBatchData.create(AnotherBatchId, anEpochNumber, Node1)
+          )
+          context.runPipedMessagesAndReceiveOnModule(availability)
+
+          // Two requests above already incremented the cleanup counter,
+          // so 254 more requests trigger cleanup at request #256.
+          (0 until 254).foreach { i =>
+            availability.receive(
+              RemoteOutputFetch.FetchRemoteBatchData.create(
+                BatchId.createForTesting(s"dummy-$i"),
+                anEpochNumber,
+                Node1,
+              )
+            )
+            context.runPipedMessagesAndReceiveOnModule(availability)
+          }
+
+          availability.getOutputFetchRecentlyServedRequests should not contain key(
+            (Node1, ABatchId)
+          )
+          availability.receive(
+            RemoteOutputFetch.FetchRemoteBatchData.create(ABatchId, anEpochNumber, Node1)
+          )
+          context.runPipedMessagesAndReceiveOnModule(availability)
+          availability.getOutputFetchRecentlyServedRequests should contain(
+            (Node1, ABatchId) -> simulatedTimeForRateLimiting
+          )
+          availability.receive(
+            RemoteOutputFetch.FetchRemoteBatchData.create(AnotherBatchId, anEpochNumber, Node1)
+          )
+          context.runPipedMessagesAndReceiveOnModule(availability)
+
+          verify(availabilityStore, times(2)).fetchBatches(
+            Seq(BatchIdAndEpochNumber(ABatchId, anEpochNumber))
+          )
+          verify(availabilityStore, times(1)).fetchBatches(
+            Seq(BatchIdAndEpochNumber(AnotherBatchId, anEpochNumber))
+          )
+        }
       }
 
     "it receives OutputFetch.AttemptedBatchDataLoad (from local store) and " +

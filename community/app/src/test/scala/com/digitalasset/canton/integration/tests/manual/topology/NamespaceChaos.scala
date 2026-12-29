@@ -3,7 +3,6 @@
 
 package com.digitalasset.canton.integration.tests.manual.topology
 
-import cats.syntax.parallel.*
 import com.digitalasset.canton.BaseTest.eventually
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.console.{
@@ -15,6 +14,7 @@ import com.digitalasset.canton.integration.TestConsoleEnvironment
 import com.digitalasset.canton.logging.ErrorLoggingContext
 import com.digitalasset.canton.topology.transaction.DecentralizedNamespaceDefinition
 import com.digitalasset.canton.util.FutureInstances.*
+import com.digitalasset.canton.util.MonadUtil
 import org.scalatest.EitherValues.convertEitherToValuable
 import org.scalatest.matchers.should.Matchers
 
@@ -115,25 +115,26 @@ private[topology] trait NamespaceChaos extends TopologyOperations with Matchers 
             topologyChangeTimeout.await_(
               s"add $namespacePurpose owner: ${ownerToAdd.name} proposals"
             )(
-              ownerNodesUpdated
-                .appended(ownerToAdd)
-                .parTraverse(existingOwner =>
-                  Future(
-                    catchTopologyExceptionsAndLogAsInfo(
-                      s"add $namespacePurpose owner",
-                      s"${ownerToAdd.name} exception in authorization",
-                      _ => (),
-                    )(
-                      existingOwner.topology.decentralized_namespaces
-                        .propose(
-                          decentralizedNamespace = updatedNamespace,
-                          store = sequencerToConnectTo.synchronizer_id,
-                          signedBy = Seq(existingOwner.fingerprint),
-                          serial = Some(serial.increment.value),
-                        )
-                    )
+              MonadUtil.parTraverseUnbounded(
+                ownerNodesUpdated
+                  .appended(ownerToAdd)
+              )(existingOwner =>
+                Future(
+                  catchTopologyExceptionsAndLogAsInfo(
+                    s"add $namespacePurpose owner",
+                    s"${ownerToAdd.name} exception in authorization",
+                    _ => (),
+                  )(
+                    existingOwner.topology.decentralized_namespaces
+                      .propose(
+                        decentralizedNamespace = updatedNamespace,
+                        store = sequencerToConnectTo.synchronizer_id,
+                        signedBy = Seq(existingOwner.fingerprint),
+                        serial = Some(serial.increment.value),
+                      )
                   )
                 )
+              )
             )
           }
           clue(s"add $namespacePurpose owner")(s"${ownerToAdd.name} verifying")(
@@ -201,24 +202,23 @@ private[topology] trait NamespaceChaos extends TopologyOperations with Matchers 
             topologyChangeTimeout.await_(
               s"remove $namespacePurpose owner: ${ownerToRemove.name} proposals"
             )(
-              ownerNodes
-                .parTraverse(existingOwner =>
-                  Future(
-                    catchTopologyExceptionsAndLogAsInfo(
-                      s"remove $namespacePurpose owner",
-                      s"${ownerToRemove.name} exception in authorization",
-                      _ => (),
-                    )(
-                      existingOwner.topology.decentralized_namespaces
-                        .propose(
-                          decentralizedNamespace = updatedNamespace,
-                          store = sequencerToConnectTo.synchronizer_id,
-                          signedBy = Seq(existingOwner.fingerprint),
-                          serial = Some(serial.increment.value),
-                        )
-                    )
+              MonadUtil.parTraverseUnbounded(ownerNodes)(existingOwner =>
+                Future(
+                  catchTopologyExceptionsAndLogAsInfo(
+                    s"remove $namespacePurpose owner",
+                    s"${ownerToRemove.name} exception in authorization",
+                    _ => (),
+                  )(
+                    existingOwner.topology.decentralized_namespaces
+                      .propose(
+                        decentralizedNamespace = updatedNamespace,
+                        store = sequencerToConnectTo.synchronizer_id,
+                        signedBy = Seq(existingOwner.fingerprint),
+                        serial = Some(serial.increment.value),
+                      )
                   )
                 )
+              )
             )
           }
           clue(s"remove $namespacePurpose owner")(s"${ownerToRemove.name} verifying")(
@@ -278,24 +278,23 @@ private[topology] trait NamespaceChaos extends TopologyOperations with Matchers 
           topologyChangeTimeout.await_(
             s"modify $namespacePurpose owner threshold: threshold=$modifiedThreshold proposals"
           )(
-            ownerNodes
-              .parTraverse(existingOwner =>
-                Future(
-                  catchTopologyExceptionsAndLogAsInfo(
-                    s"modify $namespacePurpose owner threshold",
-                    s"threshold=$modifiedThreshold exception in authorization",
-                    _ => (),
-                  )(
-                    existingOwner.topology.decentralized_namespaces
-                      .propose(
-                        decentralizedNamespace = updatedNamespace,
-                        store = sequencerToConnectTo.synchronizer_id,
-                        signedBy = Seq(existingOwner.fingerprint),
-                        serial = Some(serial.increment.value),
-                      )
-                  )
+            MonadUtil.parTraverseUnbounded(ownerNodes)(existingOwner =>
+              Future(
+                catchTopologyExceptionsAndLogAsInfo(
+                  s"modify $namespacePurpose owner threshold",
+                  s"threshold=$modifiedThreshold exception in authorization",
+                  _ => (),
+                )(
+                  existingOwner.topology.decentralized_namespaces
+                    .propose(
+                      decentralizedNamespace = updatedNamespace,
+                      store = sequencerToConnectTo.synchronizer_id,
+                      signedBy = Seq(existingOwner.fingerprint),
+                      serial = Some(serial.increment.value),
+                    )
                 )
               )
+            )
           )
         )
         clue(s"modify $namespacePurpose owner threshold")(

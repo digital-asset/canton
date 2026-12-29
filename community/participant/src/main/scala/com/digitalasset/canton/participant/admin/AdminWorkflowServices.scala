@@ -6,7 +6,6 @@ package com.digitalasset.canton.participant.admin
 import cats.data.EitherT
 import cats.syntax.either.*
 import cats.syntax.functor.*
-import cats.syntax.parallel.*
 import com.daml.grpc.adapter.ExecutionSequencerFactory
 import com.daml.ledger.api.v2.state_service.GetActiveContractsResponse.ContractEntry
 import com.daml.ledger.api.v2.update_service.GetUpdatesResponse
@@ -192,7 +191,10 @@ class AdminWorkflowServices(
       lc: LedgerClient,
   )(implicit traceContext: TraceContext): Future[Boolean] =
     for {
-      pkgRes <- pkgs.keys.toList.parTraverse(lc.packageService.getPackageStatus(_))
+      // Unbounded: one status request per package of a built-in DAR, a set fixed by the code.
+      pkgRes <- MonadUtil.parTraverseUnbounded(pkgs.keys.toList)(
+        lc.packageService.getPackageStatus(_)
+      )
     } yield pkgRes.forall(pkgResponse => pkgResponse.packageStatus.isPackageStatusRegistered)
 
   private def adminWorkflowsAreLoaded()(implicit

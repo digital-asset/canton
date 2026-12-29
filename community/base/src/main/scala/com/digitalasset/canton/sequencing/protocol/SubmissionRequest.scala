@@ -9,7 +9,7 @@ import cats.syntax.traverse.*
 import com.digitalasset.canton.config.RequireTypes.InvariantViolation
 import com.digitalasset.canton.crypto.{HashOps, HashPurpose}
 import com.digitalasset.canton.data.CantonTimestamp
-import com.digitalasset.canton.protocol.{SynchronizerLimits, v32, v33, v34}
+import com.digitalasset.canton.protocol.{SynchronizerLimits, v33, v34}
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.serialization.{
   DeterministicEncoding,
@@ -29,8 +29,6 @@ import com.digitalasset.canton.version.{
 }
 import com.google.common.annotations.VisibleForTesting
 import com.google.protobuf.ByteString
-
-import scala.math.Ordered.orderingToOrdered
 
 /** @param aggregationRule
   *   If [[scala.Some$]], this submission request is aggregatable. Its envelopes will be delivered
@@ -63,21 +61,7 @@ final case class SubmissionRequest private (
   lazy val requestType: SubmissionRequestType =
     SubmissionRequestType.submissionRequestType(batch.allRecipients, sender)
 
-  val shouldHaveEmptyTopologyTimestamp: Boolean =
-    representativeProtocolVersion >= SubmissionRequest.emptyCantonTimestampRpv
-
   // Caches the serialized request to be able to do checks on its size without re-serializing
-  lazy val toProtoV32: v32.SubmissionRequest =
-    v32.SubmissionRequest(
-      sender = sender.toProtoPrimitive,
-      messageId = messageId.toProtoPrimitive,
-      batch = Some(batch.toProtoV32),
-      maxSequencingTime = maxSequencingTime.toProtoPrimitive,
-      topologyTimestamp = None,
-      aggregationRule = aggregationRule.map(_.toProtoV30),
-      submissionCost = submissionCost.map(_.toProtoV30),
-    )
-
   lazy val toProtoV33: v33.SubmissionRequest =
     v33.SubmissionRequest(
       sender = sender.toProtoPrimitive,
@@ -234,15 +218,8 @@ object SubmissionRequest
 
   val versioningTable: VersioningTable = VersioningTable(
     // TODO(#36148) When introducing a new proto version after v32, please drop the old aggregation rule
-    ProtoVersion(32) -> VersionedProtoCodec.withDependency(
-      ProtocolVersion.minimum
-    )(v32.SubmissionRequest)(
-      supportedProtoVersionMemoizedPVV(_)(fromProtoV32),
-      _.toProtoV32, // Serialization of SubmissionRequest
-      _.toProtoV30, // Serialization of Recipients
-    ),
     ProtoVersion(33) -> VersionedProtoCodec.withDependency(
-      ProtocolVersion.v37
+      ProtocolVersion.minimum
     )(v33.SubmissionRequest)(
       supportedProtoVersionMemoizedPVV(_)(fromProtoV33),
       _.toProtoV33, // Serialization of SubmissionRequest
@@ -256,10 +233,6 @@ object SubmissionRequest
       _.toProtoV30, // Serialization of Recipients
     ),
   )
-
-  private lazy val emptyCantonTimestampRpv
-      : RepresentativeProtocolVersion[SubmissionRequest.this.type] =
-    protocolVersionRepresentativeFor(ProtocolVersion.v36)
 
   override def name: String = "submission request"
 
@@ -307,10 +280,6 @@ object SubmissionRequest
   sealed private trait ProtoSubmissionRequest {
     def batch: Option[ProtoBatch]
   }
-  private final case class ProtoSubmissionRequestV32(wrapped: v32.SubmissionRequest)
-      extends ProtoSubmissionRequest {
-    def batch: Option[ProtoBatchV32] = wrapped.batch.map(ProtoBatchV32.apply)
-  }
   private final case class ProtoSubmissionRequestV33(wrapped: v33.SubmissionRequest)
       extends ProtoSubmissionRequest {
     def batch: Option[ProtoBatchV32] = wrapped.batch.map(ProtoBatchV32.apply)
@@ -319,17 +288,6 @@ object SubmissionRequest
       extends ProtoSubmissionRequest {
     def batch: Option[ProtoBatchV33] = wrapped.batch.map(ProtoBatchV33.apply)
   }
-
-  def fromProtoV32(
-      pvv: ProtocolVersionValidation,
-      context: SubmissionRequestDeserializationContext,
-      requestP: v32.SubmissionRequest,
-  )(bytes: ByteString): ParsingResult[SubmissionRequest] =
-    fromProtoGeneric(
-      pvv,
-      context,
-      ProtoSubmissionRequestV32(requestP),
-    )(bytes)
 
   private def fromProtoV33(
       pvv: ProtocolVersionValidation,
@@ -361,12 +319,6 @@ object SubmissionRequest
     val SubmissionRequestDeserializationContext(decompressionPolicy, synchronizerLimits) = context
     val batchContext = BatchDeserializationContext(decompressionPolicy, synchronizerLimits)
     def batchFromProto: ParsingResult[Batch[ClosedEnvelope]] = protoSubmissionRequest match {
-      case ProtoSubmissionRequestV32(wrapped) =>
-        ProtoConverter.parseRequired(
-          Batch.fromProtoV32(pvv, batchContext, _),
-          "SubmissionRequest.batch",
-          wrapped.batch,
-        )
       case ProtoSubmissionRequestV33(wrapped) =>
         ProtoConverter.parseRequired(
           Batch.fromProtoV32(pvv, batchContext, _),
@@ -388,14 +340,6 @@ object SubmissionRequest
       aggregationRuleP,
       submissionCostP,
     ) = protoSubmissionRequest match {
-      case ProtoSubmissionRequestV32(wrapped) =>
-        (
-          wrapped.sender,
-          wrapped.messageId,
-          wrapped.maxSequencingTime,
-          wrapped.aggregationRule.traverse(AggregationRule.fromProtoV30(pvv, _)),
-          wrapped.submissionCost,
-        )
       case ProtoSubmissionRequestV33(wrapped) =>
         (
           wrapped.sender,
@@ -415,7 +359,6 @@ object SubmissionRequest
     }
 
     val protoVersion = protoSubmissionRequest match {
-      case ProtoSubmissionRequestV32(_) => ProtoVersion(32)
       case ProtoSubmissionRequestV33(_) => ProtoVersion(33)
       case ProtoSubmissionRequestV34(_) => ProtoVersion(34)
     }

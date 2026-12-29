@@ -186,7 +186,7 @@ final class PreviousProtocolVersionPartyAllocationIntegrationTest
         ),
         testedProtocolVersion,
       )
-      prepareSignedTopoTx(testedProtocolVersion, txn2)
+      prepareSignedTopoTx(txn2)
 
       val foundTx2 = findTx("Carol36")
       logger.info(
@@ -215,14 +215,13 @@ final class PreviousProtocolVersionPartyAllocationIntegrationTest
         ProtocolVersion.v36,
       )
       loggerFactory.assertThrowsAndLogs[CommandFailure](
-        prepareSignedTopoTx(ProtocolVersion.v36, txn3),
+        prepareSignedTopoTx(txn3),
         _.shouldBeCommandFailure(
           TopologyManagerError.HostingStatesNotExpressible,
           s"${participant2.id} -> Nominated",
         ),
       )
       prepareSignedTopoTx(
-        ProtocolVersion.v36,
         txn3,
         forceFlags = ForceFlags(ForceFlag.AllowV30PartyToParticipantAfterHostingStates),
       )
@@ -245,7 +244,6 @@ final class PreviousProtocolVersionPartyAllocationIntegrationTest
       // Next apply a pv37+/v31 PTP with the new HostingState support
       // valid with party key sharing participant1's namespace.
       prepareSignedTopoTx(
-        testedProtocolVersion,
         TopologyTransaction.tryCreate(
           TopologyChangeOp.Replace,
           PositiveInt.two,
@@ -266,7 +264,7 @@ final class PreviousProtocolVersionPartyAllocationIntegrationTest
             ),
           ),
           testedProtocolVersion,
-        ),
+        )
       )
 
       val foundTx2 = findTx("David36")
@@ -281,7 +279,6 @@ final class PreviousProtocolVersionPartyAllocationIntegrationTest
       // Nominated unless forced; the force flag lets the case reach the authorization check.
       loggerFactory.assertThrowsAndLogs[CommandFailure](
         prepareSignedTopoTx(
-          ProtocolVersion.v36,
           TopologyTransaction.tryCreate(
             TopologyChangeOp.Replace,
             PositiveInt.three,
@@ -483,7 +480,6 @@ final class PreviousProtocolVersionPartyAllocationIntegrationTest
       // Next apply a pv37+/v31 PTP with the new HostingState support
       // valid with party key sharing participant1's namespace.
       prepareSignedTopoTx(
-        testedProtocolVersion,
         TopologyTransaction.tryCreate(
           TopologyChangeOp.Replace,
           PositiveInt.two,
@@ -540,14 +536,13 @@ final class PreviousProtocolVersionPartyAllocationIntegrationTest
         ProtocolVersion.v36,
       )
       loggerFactory.assertThrowsAndLogs[CommandFailure](
-        prepareSignedTopoTx(ProtocolVersion.v36, advanceOnV30, Some(participant2)),
+        prepareSignedTopoTx(advanceOnV30, Some(participant2)),
         _.shouldBeCommandFailure(
           TopologyManagerError.HostingStatesNotExpressible,
           s"${participant2.id} -> Nominated",
         ),
       )
       prepareSignedTopoTx(
-        ProtocolVersion.v36,
         advanceOnV30,
         Some(participant2),
         ForceFlags(ForceFlag.AllowV30PartyToParticipantAfterHostingStates),
@@ -625,7 +620,7 @@ final class PreviousProtocolVersionPartyAllocationIntegrationTest
     )
     val partyId = tx.mapping.partyId
 
-    prepareSignedTopoTx(protocolVersion, tx, additionalSignerO)
+    prepareSignedTopoTx(tx, additionalSignerO)
 
     eventually() {
       env.nodes.all.foreach(
@@ -680,7 +675,6 @@ final class PreviousProtocolVersionPartyAllocationIntegrationTest
   }
 
   private def prepareSignedTopoTx[Op <: TopologyChangeOp, M <: TopologyMapping](
-      protocolVersion: ProtocolVersion,
       tx: TopologyTransaction[Op, M],
       additionalSignerO: Option[LocalParticipantReference] = None,
       forceFlags: ForceFlags = ForceFlags.none,
@@ -701,7 +695,7 @@ final class PreviousProtocolVersionPartyAllocationIntegrationTest
         tx,
         sig,
         isProposal = false,
-        protocolVersion,
+        testedProtocolVersion,
       )
     ) { alternateSigner =>
       val additionalSignature = alternateSigner.crypto.privateCrypto
@@ -716,7 +710,7 @@ final class PreviousProtocolVersionPartyAllocationIntegrationTest
         tx,
         NonEmpty.mk(Seq, sig, additionalSignature),
         isProposal = false,
-        protocolVersion,
+        testedProtocolVersion,
       )
     }
 

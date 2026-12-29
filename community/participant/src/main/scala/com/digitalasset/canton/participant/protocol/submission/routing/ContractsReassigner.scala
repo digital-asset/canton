@@ -5,7 +5,6 @@ package com.digitalasset.canton.participant.protocol.submission.routing
 
 import cats.data.EitherT
 import cats.syntax.eq.*
-import cats.syntax.parallel.*
 import com.digitalasset.canton.error.TransactionRoutingError
 import com.digitalasset.canton.error.TransactionRoutingError.AutomaticReassignmentForTransactionFailure
 import com.digitalasset.canton.ledger.participant.state.{
@@ -36,8 +35,8 @@ import com.digitalasset.canton.protocol.*
 import com.digitalasset.canton.topology.client.TopologySnapshot
 import com.digitalasset.canton.topology.{ParticipantId, PhysicalSynchronizerId}
 import com.digitalasset.canton.tracing.TraceContext
-import com.digitalasset.canton.util.EitherTUtil
 import com.digitalasset.canton.util.ReassignmentTag.{Source, Target}
+import com.digitalasset.canton.util.{EitherTUtil, MonadUtil}
 import com.digitalasset.canton.{LfPackageId, LfSubmissionId}
 
 import java.util.UUID
@@ -110,50 +109,56 @@ private[routing] class ContractsReassigner(
 
         // The source topology is read from a map, not recomputed. Each batch only submits its
         // reassignment.
-        _ <- synchronizerRankTarget.reassignments.toSeq
-          .parTraverse_ { case ((lfParty, sourceSynchronizerId, _), cids) =>
-            val randomSuffix = UUID.randomUUID().toString.replace("-", "")
+        // Unbounded parallelism: there is one batch per distinct (submitter, source synchronizer,
+        // stakeholders). Each batch is a full reassignment: an unassignment and an assignment,
+        // each awaited. The number of batches is not capped here.
+        // TODO(#39268): decide whether automatic reassignments need a limit and a setting of
+        // their own.
+        _ <- MonadUtil.parTraverseUnbounded_(
+          synchronizerRankTarget.reassignments.toSeq
+        ) { case ((lfParty, sourceSynchronizerId, _), cids) =>
+          val randomSuffix = UUID.randomUUID().toString.replace("-", "")
 
-            def reassignmentSubmissionInfo(isUnassigned: Boolean) = {
-              val kind = if (isUnassigned) "u" else "a"
+          def reassignmentSubmissionInfo(isUnassigned: Boolean) = {
+            val kind = if (isUnassigned) "u" else "a"
 
-              ReassignmentSubmissionInfo(
-                submitter = lfParty,
-                submittingParticipant = submittingParticipant,
-                commandId = submitterInfo.commandId,
-                submissionId = Some(
-                  LfSubmissionId.assertFromString(
-                    s"$submissionId-$kind$randomSuffix"
-                  )
-                ),
-                userId = submitterInfo.userId,
-                workflowId = None,
-                origin = ReassignmentOrigin.Automatic,
-              )
-            }
-
-            for {
-              sourceTopology <- EitherT.fromEither[FutureUnlessShutdown](
-                synchronizerState.getTopologySnapshotFor(sourceSynchronizerId)
-              )
-
-              // We check above all reassigned contracts are validated
-              validatedContractIds = validatedContractPackageIds.view
-                .filterKeys(cids.contains)
-                .toMap
-
-              _ <- perform(
-                Source(sourceSynchronizerId),
-                Source(sourceTopology),
-                Target(targetPsid),
-                Target(targetTopology),
-                Source(reassignmentSubmissionInfo(isUnassigned = true)),
-                Target(reassignmentSubmissionInfo(isUnassigned = false)),
-                validatedContractIds,
-                accounting,
-              )
-            } yield ()
+            ReassignmentSubmissionInfo(
+              submitter = lfParty,
+              submittingParticipant = submittingParticipant,
+              commandId = submitterInfo.commandId,
+              submissionId = Some(
+                LfSubmissionId.assertFromString(
+                  s"$submissionId-$kind$randomSuffix"
+                )
+              ),
+              userId = submitterInfo.userId,
+              workflowId = None,
+              origin = ReassignmentOrigin.Automatic,
+            )
           }
+
+          for {
+            sourceTopology <- EitherT.fromEither[FutureUnlessShutdown](
+              synchronizerState.getTopologySnapshotFor(sourceSynchronizerId)
+            )
+
+            // We check above all reassigned contracts are validated
+            validatedContractIds = validatedContractPackageIds.view
+              .filterKeys(cids.contains)
+              .toMap
+
+            _ <- perform(
+              Source(sourceSynchronizerId),
+              Source(sourceTopology),
+              Target(targetPsid),
+              Target(targetTopology),
+              Source(reassignmentSubmissionInfo(isUnassigned = true)),
+              Target(reassignmentSubmissionInfo(isUnassigned = false)),
+              validatedContractIds,
+              accounting,
+            )
+          } yield ()
+        }
       } yield ()
     } else {
       EitherT.pure[FutureUnlessShutdown, TransactionRoutingError](())

@@ -18,6 +18,7 @@ import com.digitalasset.canton.participant.admin.PackageService.{
 import com.digitalasset.canton.participant.admin.PackageServiceTest.readCantonExamples
 import com.digitalasset.canton.participant.store.DamlPackageStore.readPackageId
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.canton.{BaseTest, HasExecutionContext, InUS, LfPackageId}
 import org.scalatest.Assertion
 import org.scalatest.wordspec.AsyncWordSpec
@@ -247,10 +248,10 @@ trait DamlPackageStoreTest extends AsyncWordSpec with BaseTest with HasExecution
           _ = pkg shouldBe Some(remainingPackage)
 
           // Cleanup for the next iteration
-          _ <- Seq(mainPackageId, darId2).parTraverse(d => store.removeDar(d))
-          _ <- (Seq(damlPackage, damlPackage2) ++ damlPackages.takeRight(2)).parTraverse(p =>
-            store.removePackage(readPackageId(p))
-          )
+          _ <- MonadUtil.parTraverseUnbounded(Seq(mainPackageId, darId2))(d => store.removeDar(d))
+          _ <- MonadUtil.parTraverseUnbounded(
+            Seq(damlPackage, damlPackage2) ++ damlPackages.takeRight(2)
+          )(p => store.removePackage(readPackageId(p)))
 
         } yield { succeed }
 

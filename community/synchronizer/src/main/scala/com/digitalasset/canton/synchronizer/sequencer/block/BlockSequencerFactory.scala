@@ -4,7 +4,6 @@
 package com.digitalasset.canton.synchronizer.sequencer.block
 
 import cats.data.EitherT
-import cats.syntax.parallel.*
 import cats.syntax.traverse.*
 import com.digitalasset.canton.concurrent.FutureSupervisor
 import com.digitalasset.canton.crypto.SynchronizerCryptoClient
@@ -38,6 +37,7 @@ import com.digitalasset.canton.synchronizer.sequencing.traffic.{
 import com.digitalasset.canton.time.Clock
 import com.digitalasset.canton.topology.SequencerId
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.canton.version.ProtocolVersion
 import com.google.common.annotations.VisibleForTesting
 import io.opentelemetry.api.trace
@@ -152,9 +152,15 @@ abstract class BlockSequencerFactory(
         .right(
           store.setInitialState(snapshot, snapshot.initialTopologyEffectiveTimestamp)
         )
+      // Unbounded: the traffic purchased store combines concurrent stores into few DB queries
+      // through its batch aggregator, so the stores must be issued concurrently. This holds for
+      // the default `Batching` config; with `NoBatching`, each store is its own DB query. There is
+      // one entry per member in the snapshot, and the number of members is not capped here.
       _ <- EitherT
         .right(
-          snapshot.snapshot.trafficPurchased.parTraverse_(trafficPurchasedStore.store)
+          MonadUtil.parTraverseUnbounded_(snapshot.snapshot.trafficPurchased)(
+            trafficPurchasedStore.store
+          )
         )
       _ <- EitherT
         .right(trafficConsumedStore.store(snapshot.snapshot.trafficConsumed))

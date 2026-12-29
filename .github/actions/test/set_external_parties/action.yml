@@ -1,0 +1,11 @@
+name: Set External Parties Test Mode
+description: Enable external parties for capable tests.
+
+runs:
+  using: composite
+  steps:
+    - name: Set external parties test mode
+      shell: bash
+      run: |
+        echo "CANTON_TEST_EXTERNAL_PARTIES=true" >> "$GITHUB_ENV"
+        echo "Canton will use external parties for capable tests"

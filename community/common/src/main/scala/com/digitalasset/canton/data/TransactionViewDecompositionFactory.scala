@@ -3,6 +3,7 @@
 
 package com.digitalasset.canton.data
 
+import cats.Eval
 import cats.data.{Chain, EitherT}
 import cats.implicits.catsSyntaxEq
 import cats.syntax.functor.*
@@ -43,7 +44,7 @@ trait TransactionViewDecompositionFactory {
   )(implicit
       ec: ExecutionContext,
       tc: TraceContext,
-  ): FutureUnlessShutdown[Seq[NewView]]
+  ): FutureUnlessShutdown[Eval[Seq[NewView]]]
 
   def fromTransaction(
       topologySnapshot: TopologySnapshot,
@@ -63,6 +64,7 @@ trait TransactionViewDecompositionFactory {
         viewRbContext,
         submittingAdminPartyO,
       )
+        .map(_.value)
         .map(checkTransactionViewLimits(_, limits, metrics))
     )
 
@@ -256,57 +258,59 @@ case object TransactionViewDecompositionFactoryImpl extends TransactionViewDecom
     private def build(
         nodeId: LfNodeId,
         state: BuildState[NewView],
-    ): BuildState[NewView] =
+    ): Eval[BuildState[NewView]] =
       node(nodeId) match {
         case actionNode: LfActionNode =>
           val info = actionNodeInfoM(nodeId)
-          buildNewView[NewView](nodeId, actionNode, info, state)
+          Eval.defer(buildNewView[NewView](nodeId, actionNode, info, state))
         case rollbackNode: LfNodeRollback =>
-          builds(rollbackNode.children.toSeq, state.enterRollback()).exitRollback()
+          builds(rollbackNode.children.toSeq, state.enterRollback()).map(_.exitRollback())
       }
 
     def builds(
         nodeIds: Seq[LfNodeId],
-        state: BuildState[NewView],
-    ): BuildState[NewView] =
-      nodeIds.foldLeft(state)((s, nid) => build(nid, s))
+        initState: BuildState[NewView],
+    ): Eval[BuildState[NewView]] =
+      nodeIds.foldLeft(Eval.now(initState))((ebs, nid) => ebs.flatMap(state => build(nid, state)))
 
     private def buildNewView[V >: NewView](
         nodeId: LfNodeId,
         actionNode: LfActionNode,
         info: ActionNodeInfo,
         state: BuildState[V],
-    ): BuildState[V] = {
-      val childState = info.children.foldLeft(state.childState) { (bs, nId) =>
-        buildChildView(nId, info.participants, bs)
-      }
-      val newView = NewView(
-        LfTransactionUtil.lightWeight(actionNode),
-        /* We can use tryCreate here because at this point we only have one quorum
-         * that is generated directly from the informees of the action node.
-         * Only later in the process (after the tree is built) do we aggregate all the children
-         * unique quorums together into a list held by the `parent` view.
-         */
-        ViewConfirmationParameters
-          .tryCreate(
-            info.informees.keySet ++ childState.informees,
-            (info.quorum +: childState.quorums.toList).distinct,
-          ),
-        info.seed,
-        nodeId,
-        childState.views.toList,
-        fromRollbackState(state.rollbackState),
-      )
+    ): Eval[BuildState[V]] =
+      info.children
+        .foldLeft(Eval.now(state.childState)) { (ebs, nId) =>
+          ebs.flatMap(bs => buildChildView(nId, info.participants, bs))
+        }
+        .map { childState =>
+          val newView = NewView(
+            LfTransactionUtil.lightWeight(actionNode),
+            /* We can use tryCreate here because at this point we only have one quorum
+             * that is generated directly from the informees of the action node.
+             * Only later in the process (after the tree is built) do we aggregate all the children
+             * unique quorums together into a list held by the `parent` view.
+             */
+            ViewConfirmationParameters
+              .tryCreate(
+                info.informees.keySet ++ childState.informees,
+                (info.quorum +: childState.quorums.toList).distinct,
+              ),
+            info.seed,
+            nodeId,
+            childState.views.toList,
+            fromRollbackState(state.rollbackState),
+          )
 
-      state.withNewView(newView, childState.rollbackState)
-    }
+          state.withNewView(newView, childState.rollbackState)
+        }
 
     @SuppressWarnings(Array("org.wartremover.warts.PartialFunctionApply"))
     private def buildChildView(
         nodeId: LfNodeId,
         currentParticipants: Set[ParticipantId],
         state: BuildState[TransactionViewDecomposition],
-    ): BuildState[TransactionViewDecomposition] = {
+    ): Eval[BuildState[TransactionViewDecomposition]] = {
       /* The recipients of a transaction node are all participants that
        * host a witness of the node. So we should look at the participant recipients of
        * a node to decide when a new view is needed. In particular, a change in the informees triggers a new view only if
@@ -326,26 +330,28 @@ case object TransactionViewDecompositionFactoryImpl extends TransactionViewDecom
               nodeId,
               fromRollbackState(state.rollbackState),
             )
-            val childState = info.children.foldLeft(state.childState) { (bs, nId) =>
-              buildChildView(nId, currentParticipants, bs)
-            }
-
-            state
-              .withViews(
-                sameView +: childState.views,
-                info.informees.keySet ++ childState.informees,
-                info.quorum +: childState.quorums,
-                childState.rollbackState,
-              )
+            info.children
+              .foldLeft(Eval.now(state.childState)) { (ebs, nId) =>
+                ebs.flatMap(bs => buildChildView(nId, currentParticipants, bs))
+              }
+              .map { childState =>
+                state
+                  .withViews(
+                    sameView +: childState.views,
+                    info.informees.keySet ++ childState.informees,
+                    info.quorum +: childState.quorums,
+                    childState.rollbackState,
+                  )
+              }
           } else
             buildNewView(nodeId, actionNode, info, state)
 
         case rollbackNode: LfNodeRollback =>
           rollbackNode.children
-            .foldLeft(state.enterRollback()) { (bs, nId) =>
-              buildChildView(nId, currentParticipants, bs)
+            .foldLeft(Eval.now(state.enterRollback())) { (ebs, nId) =>
+              ebs.flatMap(bs => buildChildView(nId, currentParticipants, bs))
             }
-            .exitRollback()
+            .map(_.exitRollback())
       }
     }
   }
@@ -373,7 +379,7 @@ case object TransactionViewDecompositionFactoryImpl extends TransactionViewDecom
   )(implicit
       ec: ExecutionContext,
       tc: TraceContext,
-  ): FutureUnlessShutdown[Seq[NewView]] =
+  ): FutureUnlessShutdown[Eval[Seq[NewView]]] =
     extractTopologyInfo(topologySnapshot, transaction, submittingAdminPartyO).map(
       safeFromTransaction(_, transaction, viewRbContext, submittingAdminPartyO)
     )
@@ -383,7 +389,7 @@ case object TransactionViewDecompositionFactoryImpl extends TransactionViewDecom
       transaction: WellFormedTransaction[WithoutSuffixes],
       viewRbContext: RollbackScope,
       submittingAdminPartyO: Option[LfPartyId],
-  ): Seq[NewView] = {
+  ): Eval[Seq[NewView]] = {
 
     val tx: LfVersionedTransaction = transaction.unwrap
     val rootNodes = tx.roots.toSeq
@@ -415,8 +421,7 @@ case object TransactionViewDecompositionFactoryImpl extends TransactionViewDecom
         rootNodes,
         BuildState[NewView](rollbackState = rollbackState),
       )
-      .views
-      .toList
+      .map(_.views.toList)
 
   }
 

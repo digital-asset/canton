@@ -4,11 +4,9 @@
 package com.digitalasset.daml.lf
 package typesig
 
+import cats.Semigroup
+import cats.syntax.functor.*
 import com.digitalasset.daml.lf.archive.Dar
-import scalaz.Semigroup
-import scalaz.std.tuple.*
-import scalaz.syntax.functor.*
-import scalaz.syntax.std.map.*
 
 import scala.collection.immutable.Map
 
@@ -77,11 +75,11 @@ object EnvironmentSignature {
 
   def fromPackageSignatures(all: Iterable[PackageSignature]): EnvironmentSignature = {
     val typeDecls = all.iterator.flatMap { case PackageSignature(packageId, _, typeDecls, _) =>
-      typeDecls mapKeys (Identifier(packageId, _))
+      typeDecls.map { case (name, decl) => Identifier(packageId, name) -> decl }
     }.toMap
     val astInterfaces = all.iterator.flatMap {
       case PackageSignature(packageId, _, _, astInterfaces) =>
-        astInterfaces mapKeys (Identifier(packageId, _))
+        astInterfaces.map { case (name, ifc) => Identifier(packageId, name) -> ifc }
     }.toMap
     val metadata = all.iterator.map { case PackageSignature(packageId, metadata, _, _) =>
       packageId -> metadata
@@ -89,7 +87,7 @@ object EnvironmentSignature {
     EnvironmentSignature(metadata, typeDecls, astInterfaces)
   }
 
-  implicit val environmentInterfaceSemigroup: Semigroup[EnvironmentSignature] = Semigroup instance {
+  implicit val environmentInterfaceSemigroup: Semigroup[EnvironmentSignature] = Semigroup.instance {
     (f1, f2) =>
       EnvironmentSignature(
         f1.metadata ++ f2.metadata,

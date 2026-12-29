@@ -112,7 +112,7 @@ object SignedMessage
 
   override val versioningTable: VersioningTable = VersioningTable(
     SupportedVersions.ProtoData30 ->
-      VersionedProtoCodec(ProtocolVersion.v36)(v30.SignedMessage)(
+      VersionedProtoCodec(ProtocolVersion.minimum)(v30.SignedMessage)(
         supportedProtoVersionPVV(_)((pvv, parser, proto) => fromProtoV30(pvv, parser)(proto)),
         _.toProtoV30,
       )

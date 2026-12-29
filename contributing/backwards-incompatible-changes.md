@@ -14,10 +14,11 @@ We try to automatically catch breaking changes through various tests and/or chec
 - `FlywayMigrationChecksumsTest`: checks via checksums that our released Flyway migration files haven't changed.
 - 'Protobuf continuity tests': checks that Protobuf continuity (wire compatibility, forward/backward-compatibility for parsing) is not broken.
 - 'Data continuity tests': integration tests that try to load and use data from previous Canton releases.
+- `ConsoleCommandBackwardsCompatibilityReaderTest`: during nightly build, checks that console commands still match the previous minor release.
 - TODO(i7509): Add line about cross-version tests
 
 However, despite these tests there are ways in which we can accidentally break backwards-compatibility.
-For example, if you change the return type of the `prune` console command, this would currently not be caught by the above tests.
+For example, if you change a field of a type used by a console command, this would currently not be caught by the above tests.
 Therefore, please proceed with care if making any change that affects our public APIs.
 As it isn't always obvious whether a given change is backwards-compatible and if not, how it should best be implemented then,
 common past examples of either case follow.
@@ -30,6 +31,13 @@ non-breaking approach would be too expensive, you must:
 - Clearly mark the console command changes in the release notes as `BREAKING:`
 - Provide a clear migration step for the user that minimizes the impact on the
   user.
+
+If `ConsoleCommandBackwardsCompatibilityReaderTest` fails:
+
+- Avoid the break if you can.
+- Otherwise, agree on it with the command's owner.
+- Add it to the `allowlist` in the test.
+- Add a release note with migration steps.
 
 ## Examples of changes that weren't implemented in a backwards-compatible manner
 ### Changing the gRPC status of `EnterpriseSequencerAdministrationService.Prune` for errors from `INVALID_ARGUMENT` to `FAILED_PRECONDITION`

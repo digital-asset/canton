@@ -4,7 +4,6 @@
 package com.digitalasset.canton.platform.component
 
 import com.daml.ledger.api.v2.state_service.GetActiveContractsResponse
-import com.daml.ledger.api.v2.update_service.GetUpdateResponse
 import com.daml.metrics.api.testing.InMemoryMetricsFactory
 import com.daml.metrics.api.testing.InMemoryMetricsFactory.InMemoryTimer
 import com.daml.metrics.api.{HistogramInventory, MetricName}
@@ -30,6 +29,19 @@ import com.digitalasset.canton.ledger.api.{
   TransactionFormat,
   TransactionShape,
 }
+import com.digitalasset.canton.ledger.participant.state.Update.TopologyTransactionEffective.AuthorizationEvent
+import com.digitalasset.canton.ledger.participant.state.Update.TopologyTransactionEffective.AuthorizationEvent.{
+  Added,
+  ChangedTo,
+  Revoked,
+}
+import com.digitalasset.canton.ledger.participant.state.Update.TopologyTransactionEffective.AuthorizationLevel.{
+  Confirmation,
+  Observation,
+  Submission,
+}
+import com.digitalasset.canton.ledger.participant.state.Update.TopologyTransactionEffective.TopologyEvent.PartyToParticipantAuthorization
+import com.digitalasset.canton.ledger.participant.state.index.IndexerHostedPartyFilter
 import com.digitalasset.canton.ledger.participant.state.{
   Reassignment,
   ReassignmentInfo,
@@ -41,14 +53,14 @@ import com.digitalasset.canton.metrics.{LedgerApiServerHistograms, LedgerApiServ
 import com.digitalasset.canton.participant.store.PersistedContractInstance
 import com.digitalasset.canton.platform.indexer.IndexerConfig
 import com.digitalasset.canton.platform.indexer.IndexerConfig.AchsConfig
-import com.digitalasset.canton.platform.store.backend.common.UpdatePointwiseQueries.LookupKey
 import com.digitalasset.canton.platform.{ContractId, UserId, WorkflowId}
 import com.digitalasset.canton.protocol.{ContractInstance, ReassignmentId}
 import com.digitalasset.canton.store.db.DbStorageSetup.DbBasicConfig
 import com.digitalasset.canton.topology.SynchronizerId
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.ReassignmentTag
-import com.digitalasset.daml.lf.data.Time
+import com.digitalasset.daml.lf.data.{Ref, Time}
+import com.digitalasset.nonempty.NonEmpty
 import com.google.protobuf.ByteString
 import org.apache.pekko.stream.scaladsl.{Sink, Source}
 import org.scalatest.concurrent.PatienceConfiguration
@@ -60,6 +72,7 @@ import java.util.concurrent.atomic.{AtomicLong, AtomicReference}
 import scala.concurrent.Future
 import scala.concurrent.duration.{Duration, FiniteDuration}
 import scala.util.Random
+import scala.util.hashing.MurmurHash3
 
 /** Goal of this test is to provide a light-weight approach to ingest synthetic Index DB data for
   * load-testing, benchmarking purposes. This test is not supposed to run in CI (this is why it is
@@ -210,6 +223,111 @@ class IndexComponentLoadTest extends IndexComponentLoadTestBase {
       fetchCompletions()
   }
 
+  it should "Ingest PtP history fixture" ignore {
+    ptpHistoryIngestionFixture()
+  }
+
+  it should "Fetch hosted parties" ignore {
+    fetchHostedParties()
+  }
+
+  it should "Fetch hosted parties on all participants" ignore {
+    fetchHostedParties(filter = IndexerHostedPartyFilter(allParticipants = true))
+  }
+
+  it should "Fetch hosted parties on the dominant synchronizer" ignore {
+    fetchHostedParties(
+      filter = IndexerHostedPartyFilter(synchronizerIds = Some(NonEmpty(Set, synchronizer1)))
+    )
+  }
+
+  it should "Fetch hosted parties on all participants on the dominant synchronizer" ignore {
+    fetchHostedParties(
+      filter = IndexerHostedPartyFilter(
+        allParticipants = true,
+        synchronizerIds = Some(NonEmpty(Set, synchronizer1)),
+      )
+    )
+  }
+
+  it should "Fetch hosted parties on a rare synchronizer" ignore {
+    fetchHostedParties(
+      filter = IndexerHostedPartyFilter(synchronizerIds = Some(NonEmpty(Set, synchronizer2)))
+    )
+  }
+
+  it should "Fetch hosted parties on two rare synchronizers" ignore {
+    fetchHostedParties(
+      filter = IndexerHostedPartyFilter(
+        synchronizerIds = Some(NonEmpty(Set, synchronizer2, synchronizer3))
+      )
+    )
+  }
+
+  it should "Fetch hosted parties for 1 party" ignore {
+    fetchHostedParties(
+      filter = IndexerHostedPartyFilter(
+        parties = NonEmpty.from(ptpPartiesHostedOn(None, allParticipants = false, limit = 1))
+      )
+    )
+  }
+
+  it should "Fetch hosted parties for 1 party on all participants" ignore {
+    fetchHostedParties(
+      filter = IndexerHostedPartyFilter(
+        parties = NonEmpty.from(ptpPartiesHostedOn(None, allParticipants = true, limit = 1)),
+        allParticipants = true,
+      )
+    )
+  }
+
+  it should "Fetch hosted parties for 10 parties" ignore {
+    fetchHostedParties(
+      filter = IndexerHostedPartyFilter(
+        parties = NonEmpty.from(ptpPartiesHostedOn(None, allParticipants = false, limit = 10))
+      )
+    )
+  }
+
+  it should "Fetch hosted parties for 1000 parties" ignore {
+    fetchHostedParties(
+      filter = IndexerHostedPartyFilter(
+        parties = NonEmpty.from(ptpPartiesHostedOn(None, allParticipants = false, limit = 1000))
+      )
+    )
+  }
+
+  it should "Fetch hosted parties for 1000 parties on all participants" ignore {
+    fetchHostedParties(
+      filter = IndexerHostedPartyFilter(
+        parties = NonEmpty.from(ptpPartiesHostedOn(None, allParticipants = true, limit = 1000)),
+        allParticipants = true,
+      )
+    )
+  }
+
+  it should "Fetch hosted parties with combined filters" ignore {
+    fetchHostedParties(
+      filter = IndexerHostedPartyFilter(
+        parties = NonEmpty.from(ptpPartiesHostedOn(None, allParticipants = true, limit = 1000)),
+        allParticipants = true,
+        synchronizerIds = Some(NonEmpty(Set, synchronizer2, synchronizer3)),
+      )
+    )
+  }
+
+  it should "Fetch hosted parties at a historical offset" ignore {
+    // mid-history snapshot: a large part of the fixture is already hosted there
+    val midLedger = Offset.tryFromLong(index.currentLedgerEnd().value.lastOffset.unwrap / 2)
+    fetchHostedParties(validAt = Some(midLedger))
+  }
+
+  it should "Fetch hosted parties paginated" ignore {
+    // the streamed count guards against the pagination terminating prematurely
+    val streamedParties = fetchHostedParties()
+    fetchHostedPartiesPaginated(pageSize = 1000) shouldBe streamedParties
+  }
+
   it should "Measure ACHS rendering time during initialization with small survival region" ignore {
     measureAchsInitializationTime(
       regionName = "small",
@@ -240,8 +358,14 @@ trait IndexComponentLoadTestBase
     extends AnyFlatSpec
     with IndexComponentTest
     with PersistenceSqlQueries {
+  import IndexComponentLoadTestBase.PtpHosting
+
   val benchmarkedTaskPatience =
     PatienceConfiguration.Timeout(Span.convertDurationToSpan(Duration(2000, "seconds")))
+
+  // a load test database has millions of interned strings to load, possibly from cold caches
+  override protected def servicesStartupPatience: PatienceConfiguration.Timeout =
+    benchmarkedTaskPatience
 
   val testAcsChangeFactory = TestAcsChangeFactory()
 
@@ -442,6 +566,233 @@ trait IndexComponentLoadTestBase
       .futureValue(benchmarkedTaskPatience)
   }
 
+  // LAPI_PTP_PARTIES scales the fixture down for trying the tests out
+  private val ptpFixtureParties: Int =
+    sys.env.get("LAPI_PTP_PARTIES").fold(10_000_000)(_.toInt)
+
+  private def ptpParty(index: Int): Ref.Party =
+    Ref.Party.assertFromString(f"load-test-party-$index%09d")
+
+  // The local participant comes first. There are 1001 participants because 1001 has no common
+  // divisor with 100 and 1000: the parties of every synchronizer are spread over all participants.
+  private val ptpParticipants: Vector[Ref.ParticipantId] =
+    Vector(Ref.ParticipantId.assertFromString(IndexComponentTest.TestParticipantId)) ++
+      (1 until 1001).map(index =>
+        Ref.ParticipantId.assertFromString(s"load-test-participant-$index")
+      )
+
+  // Synchronizer1 hosts every party, synchronizer2 every 100th party and synchronizer3 every
+  // 1000th party.
+  private val ptpEveryNthPartyHostedOn: Map[SynchronizerId, Int] =
+    Map(synchronizer1 -> 1, synchronizer2 -> 100, synchronizer3 -> 1000)
+
+  // A party is hosted on three consecutive participants, the same on all its synchronizers.
+  private def participantIndices(partyIndex: Int): Seq[Int] =
+    (partyIndex until partyIndex + 3).map(_ % ptpParticipants.size)
+
+  private def isRevoked(
+      partyIndex: Int,
+      synchronizerId: SynchronizerId,
+      participantIndex: Int,
+  ): Boolean =
+    MurmurHash3.caseClassHash((partyIndex, synchronizerId, participantIndex)) % 10 == 0
+
+  /** The deterministic hostings of the PtP fixture.
+    *
+    * Every party is hosted on 3 participants on synchronizer1. Every 100th party is also hosted on
+    * 3 participants on synchronizer2, and every 1000th party on 3 participants on synchronizer3 as
+    * well. For 10 million parties this gives 30.33 million hostings: 30 million on synchronizer1,
+    * 300 thousand on synchronizer2 and 30 thousand on synchronizer3. A party has the same 3
+    * participants on all its synchronizers: they are assigned round-robin, including the local
+    * participant. Revocation is deterministic per hosting with a 10% share.
+    */
+  private def ptpHostings: Iterator[PtpHosting] =
+    for {
+      (synchronizerId, everyNthParty) <- ptpEveryNthPartyHostedOn.iterator
+      partyIndex <- Iterator.range(0, ptpFixtureParties, everyNthParty)
+      participantIndex <- participantIndices(partyIndex)
+    } yield PtpHosting(
+      party = ptpParty(partyIndex),
+      participant = ptpParticipants(participantIndex),
+      synchronizerId = synchronizerId,
+      revoked = isRevoked(partyIndex, synchronizerId, participantIndex),
+    )
+
+  /** Ingests the PtP history of [[ptpHostings]]: every hosting is added with observation
+    * permission, changed to confirmation and then to submission permission, and finally the revoked
+    * hostings are revoked: approximately 94 million events for 10 million parties.
+    *
+    * The hostings are shuffled, so that the parties of subsequent events have no locality. Every
+    * 1000 events share one update per synchronizer, approximately 250 thousand updates in total: an
+    * update per event makes the ingestion three times slower and nearly doubles the database.
+    *
+    * All updates are prepared in memory before the ingestion, so that only the ingestion is
+    * measured: this needs about 7 GB of heap, in addition to what the index services use.
+    *
+    * Rebuild the fixture database before rerunning: re-ingestion appends events rather than
+    * replacing the earlier history.
+    */
+  protected def ptpHistoryIngestionFixture(): Unit = {
+    logger.warn("start preparing hostings...")
+    val hostings = Random.shuffle(ptpHostings.toVector)
+    logger.warn(s"prepared ${hostings.size} hostings")
+    val nextRecordTime = nextRecordTimeFactory()
+
+    logger.warn("start preparing updates...")
+    val steps = Iterator[(AuthorizationEvent, Iterator[PtpHosting])](
+      Added(Observation) -> hostings.iterator,
+      ChangedTo(Confirmation) -> hostings.iterator,
+      ChangedTo(Submission) -> hostings.iterator,
+      Revoked -> hostings.iterator.filter(_.revoked),
+    )
+    val events = for {
+      (authorizationEvent, stepHostings) <- steps
+      hosting <- stepHostings
+    } yield hosting.synchronizerId -> PartyToParticipantAuthorization(
+      party = hosting.party,
+      participant = hosting.participant,
+      authorizationEvent = authorizationEvent,
+    )
+    val updates = events
+      .grouped(1000)
+      .flatMap(_.groupMap(_._1)(_._2))
+      .map { case (synchronizerId, events) =>
+        Update.TopologyTransactionEffective(
+          updateId = randomUpdateId,
+          events = events.toSet,
+          genericTopologyEvents = Seq.empty,
+          synchronizerId = synchronizerId,
+          effectiveTime = nextRecordTime(),
+          traceContext = implicitly,
+        ) -> Vector.empty[ContractInstance]
+      }
+      .toVector
+    logger.warn(s"prepared ${updates.size} updates")
+    indexUpdates(updates, actionName = "ingesting ptp history")
+  }
+
+  /** Random parties of [[ptpHostings]] with a hosting that is never revoked: the queries can filter
+    * for hosted parties without looking them up. They are derived from the rules of the fixture, so
+    * the database has to be ingested with the same rules.
+    *
+    * @param synchronizerId
+    *   the synchronizer of the hosting. Without it any synchronizer counts: the parties are then
+    *   taken from synchronizer1, which hosts every party
+    * @param allParticipants
+    *   whether the hostings on all participants count, or only those on the local participant
+    * @param limit
+    *   the number of parties: fewer are returned if the fixture has fewer
+    */
+  protected def ptpPartiesHostedOn(
+      synchronizerId: Option[SynchronizerId],
+      allParticipants: Boolean,
+      limit: Int,
+  ): Set[Ref.Party] = {
+    val synchronizer = synchronizerId.getOrElse(synchronizer1)
+    Random
+      .shuffle(
+        Iterator
+          .range(0, ptpFixtureParties, ptpEveryNthPartyHostedOn(synchronizer))
+          .filter(partyIndex =>
+            participantIndices(partyIndex)
+              // participant 0 is the local one
+              .filter(allParticipants || _ == 0)
+              .exists(!isRevoked(partyIndex, synchronizer, _))
+          )
+          .toVector
+      )
+      .take(limit)
+      .map(ptpParty)
+      .toSet
+  }
+
+  /** Fetches the hosted parties snapshot and checks that it is not empty.
+    *
+    * @return
+    *   the number of parties in the snapshot
+    */
+  protected def fetchHostedParties(
+      filter: IndexerHostedPartyFilter = IndexerHostedPartyFilter(),
+      validAt: Option[Offset] = None,
+  ): Long = {
+    implicit val loggingContextWithTrace: LoggingContextWithTrace =
+      LoggingContextWithTrace(loggerFactory)
+    val snapshotAt = validAt.getOrElse(index.currentLedgerEnd().value.lastOffset)
+    logger.warn(s"start hosted parties fetch at offset ${snapshotAt.unwrap}...")
+    val startTime = System.currentTimeMillis()
+    val (parties, hostings) = index
+      .hostedParties(
+        filter = filter,
+        validAt = snapshotAt,
+        fromExcl = None,
+        limit = None,
+        continuationChecksum = PageTokenUtils.emptyChecksum,
+      )
+      .runWith(Sink.fold((0L, 0L)) { case ((parties, hostings), response) =>
+        (parties + 1, hostings + response.getHostedParty.hostingParticipants.size)
+      })
+      .futureValue(benchmarkedTaskPatience)
+    val millis = System.currentTimeMillis() - startTime
+    logger.warn(
+      s"finished hosted parties fetch in ${seconds(millis)} s, $parties hosted parties with $hostings hostings returned."
+    )
+    parties should be > 0L
+    parties
+  }
+
+  /** @return
+    *   the number of parties in the hosted parties snapshot fetched page by page
+    */
+  protected def fetchHostedPartiesPaginated(
+      pageSize: Int,
+      filter: IndexerHostedPartyFilter = IndexerHostedPartyFilter(),
+      validAt: Option[Offset] = None,
+  ): Long = {
+    implicit val loggingContextWithTrace: LoggingContextWithTrace =
+      LoggingContextWithTrace(loggerFactory)
+    val snapshotAt = validAt.getOrElse(index.currentLedgerEnd().value.lastOffset)
+    logger.warn(
+      s"start fetching hosted parties pages of size $pageSize at offset ${snapshotAt.unwrap}..."
+    )
+    val startTime = System.currentTimeMillis()
+
+    def fetchPage(
+        fromExcl: Option[Ref.Party],
+        parties: Long,
+        slowestPageMillis: Long,
+    ): Future[(Long, Long)] = {
+      val pageStartTime = System.currentTimeMillis()
+      index
+        .hostedParties(
+          filter = filter,
+          validAt = snapshotAt,
+          fromExcl = fromExcl,
+          limit = Some(pageSize),
+          continuationChecksum = PageTokenUtils.emptyChecksum,
+        )
+        .runWith(Sink.seq)
+        .flatMap { page =>
+          val pageMillis = System.currentTimeMillis() - pageStartTime
+          val slowestSoFarMillis = slowestPageMillis.max(pageMillis)
+          page.lastOption.map(last => Ref.Party.assertFromString(last.getHostedParty.party)) match {
+            case Some(lastParty) if page.sizeIs == pageSize =>
+              fetchPage(Some(lastParty), parties + page.size, slowestSoFarMillis)
+            case _ =>
+              Future.successful((parties + page.size, slowestSoFarMillis))
+          }
+        }
+    }
+
+    val (parties, slowestPageMillis) =
+      fetchPage(None, 0L, 0L).futureValue(benchmarkedTaskPatience)
+    val millis = System.currentTimeMillis() - startTime
+    logger.warn(
+      s"finished fetching hosted parties in pages of $pageSize in ${seconds(millis)} s, " +
+        s"$parties hosted parties returned, slowest page took ${seconds(slowestPageMillis)} s."
+    )
+    parties
+  }
+
   protected def seconds(milliseconds: Long): String = {
     val secs = milliseconds / 1000
     val millis = milliseconds.abs - secs.abs * 1000
@@ -451,35 +802,14 @@ trait IndexComponentLoadTestBase
 
   private def startRecordTime(): CantonTimestamp = {
     logger.warn(s"looking up base record time")
-    val ledgerEnd = index.currentLedgerEnd().map(_.lastOffset)
-    ledgerEnd match {
-      case Some(offset) =>
-        // try to get the last one
-        logger.warn(s"looks like ledger not empty, getting record time from last update")
-        val lastUpdate: GetUpdateResponse.Update = index
-          .getUpdateBy(
-            LookupKey.ByOffset(offset),
-            TemplatePartyUpdateFormat(
-              includeTransactions = Some(
-                TransactionFormat(
-                  eventFormat = allPartyEventFormat,
-                  transactionShape = TransactionShape.LedgerEffects,
-                )
-              ),
-              includeReassignments = Some(allPartyEventFormat),
-              includeTopologyEvents = None,
-              includeAcsCommitments = None,
-              includeAcsChanges = None,
-            ),
-          )
-          .futureValue
-          .value
-          .update
-        lastUpdate.reassignment
-          .flatMap(_.recordTime)
-          .orElse(lastUpdate.transaction.flatMap(_.recordTime))
-          .map(CantonTimestamp.fromProtoTimestamp(_).value)
-          .getOrElse(fail("On LedgerEnd a reassignment or transaction is expected"))
+    // Record times only increase per synchronizer: the baseline has to be after all of them.
+    val lastRecordTime = index
+      .currentLedgerEnd()
+      .flatMap(_.synchronizerIndices.values.map(_.recordTime).maxOption)
+    lastRecordTime match {
+      case Some(recordTime) =>
+        logger.warn("looks like ledger not empty, using the last record time of all synchronizers")
+        recordTime
       case None =>
         // empty ledger getting now
         logger.warn(s"looks like ledger is empty, using now as a baseline record time")
@@ -968,4 +1298,14 @@ trait IndexComponentLoadTestBase
         benchmarkedTaskPatience
       )
   }
+}
+
+object IndexComponentLoadTestBase {
+
+  private final case class PtpHosting(
+      party: Ref.Party,
+      participant: Ref.ParticipantId,
+      synchronizerId: SynchronizerId,
+      revoked: Boolean,
+  )
 }

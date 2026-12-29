@@ -6,7 +6,6 @@ package com.digitalasset.canton.participant.commitment
 import cats.Eq
 import cats.syntax.eq.*
 import cats.syntax.functor.*
-import cats.syntax.parallel.*
 import cats.syntax.traverse.*
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.concurrent.DirectExecutionContext.directExecutionContext
@@ -43,9 +42,9 @@ import com.digitalasset.canton.participant.store.AcsDigestStore.{
 }
 import com.digitalasset.canton.platform.store.interning.StringInterning
 import com.digitalasset.canton.tracing.TraceContext
-import com.digitalasset.canton.util.ErrorUtil
 import com.digitalasset.canton.util.PekkoUtil.syntax.*
 import com.digitalasset.canton.util.collection.MapsUtil
+import com.digitalasset.canton.util.{ErrorUtil, MonadUtil}
 import com.digitalasset.canton.{InternedPartyId, LedgerParticipantId, LfPartyId}
 import com.digitalasset.nonempty.NonEmpty
 import com.google.common.annotations.VisibleForTesting
@@ -250,8 +249,10 @@ class InMemoryDigestAccumulator(
 
     val alreadyInMapF = {
       implicit val executionContext: ExecutionContext = directExecutionContext
-      // `parTraverse` without limit is fine here because all these futures have already been spawned
-      alreadyInMap.parTraverse { case (identifier, accumulator) =>
+      // Unbounded: these are futures that have already been spawned, so this combines futures and
+      // starts no new work. The identifiers still to be loaded are fetched with one bulk lookup per
+      // kind. The number of identifiers is not capped.
+      MonadUtil.parTraverseUnbounded(alreadyInMap) { case (identifier, accumulator) =>
         accumulator.awaitInitialization.map(identifier -> _)
       }
     }

@@ -5,7 +5,6 @@ package com.digitalasset.canton.participant.protocol.validation
 
 import cats.Eval
 import cats.data.EitherT
-import cats.syntax.parallel.*
 import com.daml.scalautil.Statement.discard
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.crypto.provider.symbolic.SymbolicPureCrypto
@@ -36,7 +35,7 @@ import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.ContractValidator.ContractAuthenticatorFn
 import com.digitalasset.canton.util.FutureInstances.*
 import com.digitalasset.canton.util.PackageConsumer.PackageResolver
-import com.digitalasset.canton.util.{ContractValidator, TestContractHasher}
+import com.digitalasset.canton.util.{ContractValidator, MonadUtil, TestContractHasher}
 import com.digitalasset.canton.version.ProtocolVersion
 import com.digitalasset.canton.{
   BaseTest,
@@ -369,8 +368,8 @@ class ExampleTransactionConformanceTest
           }
 
           "reinterpret views individually" in {
-            example.transactionViewTrees
-              .parTraverse_ { viewTree =>
+            MonadUtil
+              .parTraverseUnbounded_(example.transactionViewTrees) { viewTree =>
                 for {
                   result <- valueOrFail(check(sut, viewsWithNoInputKeys(Seq(viewTree))))(
                     s"model conformance check for view at ${viewTree.viewPosition}"

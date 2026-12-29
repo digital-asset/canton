@@ -149,16 +149,6 @@ private[bftordering] final class P2PGrpcConnectionManager(
 
   private[grpc] val stateRef = new AtomicReference[State](State())
 
-  p2pGrpcConnectionState.registerDisplacedEndpointRefsListener { (endpointIds, traceContext) =>
-    implicit val tc: TraceContext = traceContext
-    // Only attempts whose owning ref no longer owns the endpoint are stopped, each checked by its
-    //  attempt ID, so a replacement attempt is preserved. The setups are notified as disconnected
-    //  to balance their earlier connection notifications.
-    stopOutgoingConnectionAttemptsWithoutOwningRefs(endpointIds).foreach {
-      case (endpointId, setupId) => notifyEndpointDisconnection(setupId, endpointId)
-    }
-  }
-
   private val clientChannelBuilder = ClientChannelBuilder(loggerFactory)
 
   // Optional HTTP/2- and TCP-level transport instrumentation and metrics publishing.
@@ -224,13 +214,13 @@ private[bftordering] final class P2PGrpcConnectionManager(
       None
     }
 
-  // Only explicit operator removal clears identity bindings. Actor teardown is restricted to
-  //  state still owned by that actor; transport and self-connection cleanup retain bindings.
+  // Endpoint removal and self-connection handling close refs and clear their associations.
+  //  Actor teardown clears associations without closing the actor again; `expectedNetworkRefO`
+  //  restricts it to state still owned by that actor.
   def shutdownConnection(
       p2pAddressId: P2PAddress.Id,
       clearNetworkRefAssociations: Boolean,
       closeNetworkRefs: Boolean,
-      clearEndpointAssociations: Boolean,
       expectedNetworkRefO: Option[P2PNetworkRef[BftOrderingMessage]] = None,
   )(implicit traceContext: TraceContext): Unit = {
     logger.info(
@@ -246,7 +236,6 @@ private[bftordering] final class P2PGrpcConnectionManager(
           p2pAddressId,
           clearNetworkRefAssociations,
           closeNetworkRefs,
-          clearEndpointAssociations,
           expectedNetworkRefO,
         )
     val stoppedOutgoingSetups =
@@ -314,8 +303,11 @@ private[bftordering] final class P2PGrpcConnectionManager(
 
   // Called by the peer receiver of an incoming connection on error and on completion,
   //  which also occurs in case of duplicate connection.
-  //  Close the incoming network ref so it cannot re-establish the connection, but retain
-  //  endpoint identity bindings until explicit operator removal.
+  //  Since incoming connections are not managed by the operator of this node and
+  //  node ID <-> endpoint associations are transient, the latter must be removed and
+  //  the network ref, which for incoming connections is associated to the BFT node ID but
+  //  typically also to the endpoint, must also be closed, so that it neither re-asserts
+  //  the ID <-> endpoint association nor re-establishes the connection.
   private[grpc] def shutdownIncomingConnectionDueToRemoteCompletion(
       peerSender: PeerSender
   )(implicit traceContext: TraceContext): Unit = {
@@ -432,25 +424,26 @@ private[bftordering] final class P2PGrpcConnectionManager(
     Future
       .sequence(p2pGrpcConnectionState.connections.map {
         case (maybeP2PEndpointId, maybeBftNodeId) =>
-          // Prefer the endpoint ID: a pinned endpoint may hold its own ref without a node-level ref,
-          //  which node-addressed cleanup would miss, while endpoint-addressed cleanup also tears
-          //  down the shared node transport.
-          val maybeP2PAddressId: Option[P2PAddress.Id] =
-            maybeP2PEndpointId
-              .map(Left(_))
-              .orElse(maybeBftNodeId.map(Right(_)))
           Future(
-            maybeP2PAddressId.foreach(
-              shutdownConnection(
-                _,
-                clearNetworkRefAssociations = true,
-                closeNetworkRefs = true,
-                clearEndpointAssociations = false,
+            maybeP2PAddressId(maybeP2PEndpointId, maybeBftNodeId)
+              .foreach(
+                shutdownConnection(
+                  _,
+                  clearNetworkRefAssociations = true,
+                  closeNetworkRefs = true,
+                )
               )
-            )
           )
       })
       .map(_ => ())
+
+  private def maybeP2PAddressId(
+      maybeP2PEndpointId: Option[P2PEndpoint.Id],
+      maybeBftNodeId: Option[BftNodeId],
+  ): Option[P2PAddress.Id] =
+    maybeBftNodeId
+      .map(Right(_))
+      .orElse(maybeP2PEndpointId.map(Left(_)))
 
   private def connectIfNeeded(
       p2pEndpoint: P2PEndpoint,
@@ -645,19 +638,8 @@ private[bftordering] final class P2PGrpcConnectionManager(
       s"Associating P2P endpoint $maybeP2PEndpointId with $bftNodeId and new peer sender $peerSender"
     )
     maybeP2PEndpointId.map(
-      p2pGrpcConnectionState.associateP2PEndpointIdToBftNodeId(
-        _,
-        bftNodeId,
-        outgoingAttemptCompleting = maybeOutgoingChannel.isDefined,
-      )
+      p2pGrpcConnectionState.associateP2PEndpointIdToBftNodeId(_, bftNodeId)
     ) match {
-
-      // The self check lives in the endpoint association, which is skipped without an endpoint
-      //  (e.g., PV36/37 incoming connections), so such a self-connection must be rejected here.
-      case None if bftNodeId === thisNode =>
-        FutureUnlessShutdown.failed(
-          new IllegalStateException(s"Rejecting incoming self-connection from $bftNodeId")
-        )
 
       case None | Some(Right(())) =>
         if (!p2pGrpcConnectionState.addSenderIfMissing(bftNodeId, peerSender)) {
@@ -772,9 +754,7 @@ private[bftordering] final class P2PGrpcConnectionManager(
             emitIdentityEquivocation(metrics, p2pEndpointId, newBftNodeId)
             logger.warn(
               s"Detected identity equivocation when trying to associate P2P endpoint $maybeP2PEndpointId " +
-                s"with $bftNodeId: it is already associated with $previousBftNodeId. " +
-                "Check the peer's identity and endpoint configuration; to accept a different identity, " +
-                "remove and re-add the endpoint after correcting the configuration"
+                s"with $bftNodeId: it is already associated with $previousBftNodeId"
             )
         }
         FutureUnlessShutdown.failed(new RuntimeException(error.toString))
@@ -1475,9 +1455,18 @@ private[bftordering] final class P2PGrpcConnectionManager(
                 "adding the connection to the state asynchronously as soon as a sequencer ID is available"
             )
 
-            // Pre-PV38 callbacks cannot verify the advertised endpoint's owner, so the interceptor
-            //  does not pass that endpoint to routing. A configured outgoing endpoint may then
-            //  need a separate connection attempt before node-ID-based deduplication can occur.
+            // When P2P endpoint  authentication is enabled, a connecting node will communicate the externally reachable
+            //  P2P (and authentication) endpoint, which allows sequencer client authentication to take place; if the
+            //  communicated externally reachable P2P endpoint is wrong, authentication will fail and thus the P2P
+            //  connection won't be established.
+            //  When P2P endpoint authentication is disabled, however, a connecting node could skip communicating
+            //  its P2P endpoint or send a wrong one (e.g. it may not be aware that the Internet-exposed one is
+            //  different); in that case, a subsequent send attempt by this node to an endpoint of that peer won't find
+            //  the gRPC channel and will try and create a new one in the opposite direction; if successful, it will
+            //  effectively be a duplicate of the incoming connection.
+            //  However, when the sequencer ID of this duplicate connection is received, it will be detected as duplicate
+            //  by the connection state and shut down.
+            //  This also protects against potentially malicious peers that try to establish more than one connection.
             sequencerIdPromiseUS.futureUS
               .flatMap { sequencerId =>
                 // Registration for server-side transport metrics happens inside connectivity setup,
@@ -1571,12 +1560,7 @@ private[bftordering] final class P2PGrpcConnectionManager(
       peerSenderO: Option[PeerSender],
       affectedP2PEndpointIds: Seq[P2PEndpoint.Id],
       outgoingSetups: Seq[(P2PEndpoint.Id, P2PConnectionSetupId)],
-  )(implicit traceContext: TraceContext): Unit = {
-    // A sender without any endpoint still affects the authenticated peer count.
-    if (affectedP2PEndpointIds.isEmpty)
-      peerSenderO.foreach(sender =>
-        p2pConnectionEventListener.onNodeDisconnect(sender.connectionSetupId)
-      )
+  )(implicit traceContext: TraceContext): Unit =
     affectedP2PEndpointIds.foreach { endpointId =>
       val senderSetupIdO = peerSenderO.map(_.connectionSetupId)
       val outgoingSetupIds =
@@ -1588,7 +1572,6 @@ private[bftordering] final class P2PGrpcConnectionManager(
         case ids => ids.foreach(notifyEndpointDisconnection(_, endpointId))
       }
     }
-  }
 
   // Stop outgoing connection attempts observed before ref cleanup, then check for outgoing
   //  connection attempts registered during cleanup whose owning refs have since been removed.

@@ -6,7 +6,6 @@ package com.digitalasset.canton.participant.topology
 import cats.data.EitherT
 import cats.syntax.either.*
 import cats.syntax.eq.*
-import cats.syntax.parallel.*
 import com.daml.nameof.NameOf.functionFullName
 import com.digitalasset.canton.SynchronizerAlias
 import com.digitalasset.canton.common.sequencer.{
@@ -120,7 +119,9 @@ class ParticipantTopologyDispatcher(
         )
       )(x =>
         EitherT.right[SynchronizerRegistryError](
-          x.forgetNE.parTraverse(_.awaitIdle(timeout)).map(_.forall(identity))
+          // Unbounded: these are the outboxes of a single synchronizer, which are few, and the
+          // waits must overlap.
+          MonadUtil.parTraverseUnbounded(x.forgetNE)(_.awaitIdle(timeout)).map(_.forall(identity))
         )
       )
 
@@ -147,10 +148,13 @@ class ParticipantTopologyDispatcher(
         transactions: Seq[SignedTopologyTransaction[TopologyChangeOp, TopologyMapping]],
     )(implicit traceContext: TraceContext): FutureUnlessShutdown[Unit] = {
       val num = transactions.size
-      synchronizers.values.toList
-        .flatMap(_.forgetNE)
-        .collect { case outbox: StoreBasedSynchronizerOutbox => outbox }
-        .parTraverse(_.newTransactionsAdded(timestamp, num))
+      // Unbounded: this notifies the outboxes of the connected synchronizers, which are few.
+      MonadUtil
+        .parTraverseUnbounded(
+          synchronizers.values.toList
+            .flatMap(_.forgetNE)
+            .collect { case outbox: StoreBasedSynchronizerOutbox => outbox }
+        )(_.newTransactionsAdded(timestamp, num))
         .map(_ => ())
     }
   })
@@ -344,7 +348,8 @@ class ParticipantTopologyDispatcher(
               )
           })
 
-          _ <- outboxes.forgetNE.parTraverse_(
+          // Unbounded: these are the outboxes of a single synchronizer, which are few.
+          _ <- MonadUtil.parTraverseUnbounded_(outboxes.forgetNE)(
             _.startup().leftMap(
               SynchronizerRegistryError.InitialOnboardingError.Error(_): SynchronizerRegistryError
             )

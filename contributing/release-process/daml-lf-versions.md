@@ -42,7 +42,7 @@ version is 2.3.
    configure what versions exist, and which names (e.g. `latestStableLfVersion`) are
    bound to which version. Change versions and features only in
    `DamlLfVersion.scala` and `DamlLfFeature.scala`. Canton exports these as a
-   JSON file included in the daml-lf-language jar. Daml ingests this file from
+   JSON file included in the daml-lf-core jar. Daml ingests this file from
    the canton release.
 2. Each repo (`daml` and `canton`) pins a release from the main branch of the
    other repo. Canton uses daml only to build DARs. Thus, just for canton,
@@ -260,7 +260,7 @@ Canton:
 - `project/project/DamlVersions.scala`: the pinned daml release. Its damlc,
   codegen and daml-script build the canton test DARs.
 - The build generates `daml-lf-versions.json` and `daml-lf-features.json` (and
-  Scala) into the `daml-lf-language` jar.
+  Scala) into the `daml-lf-core` jar.
 - Canton test references: `daml.yaml` `--target`, `BuildCommon.scala`
   (`damlDarLfVersions`, codegen targets), `DamlScriptIT` suites, encoder `.lf`
   test files, `LanguageVersionSpec`, `EngineInfoTest`.

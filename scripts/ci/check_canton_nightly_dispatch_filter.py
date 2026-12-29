@@ -40,7 +40,14 @@ WORKFLOW = Path(__file__).parents[2] / ".github/workflows/canton_nightly.yml"
 
 # Jobs that run on every dispatch: the build prerequisites the selected jobs need, the
 # validation of the input itself, and `notify`, which reports on whatever ran.
-ALWAYS_RUN = {"pick_runner", "validate_jobs", "compile", "package_community", "notify"}
+ALWAYS_RUN = {
+    "pick_runner",
+    "validate_jobs",
+    "compile",
+    "package_community",
+    "notify",
+    "resource_usage",
+}
 
 # Jobs that run only when selected through `jobs` (the scheduler dispatches them on their
 # own cadence), never in a full nightly.

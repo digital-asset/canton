@@ -33,10 +33,10 @@ REMINDER_ROTATIONS = (
     "l3",
     "l4",
     "ci",
-    "release-blackduck",
+    "release-owner",
+    "release-chopper",
     "flaky-canton",
     "flaky-sdk",
-    "flaky-coordination",
     "sdk",
 )
 
@@ -45,7 +45,9 @@ def names_for_rotation(values: list[list[Any]], rotation: str, monday: dt.date) 
     """Names on the given rotation for ``monday``. Raises LookupError on a header/column-count
     mismatch, and its MissingWeekError subclass when the week has no row."""
     row, cols = select_rota.find_header_columns(
-        values, select_rota.ROTATION_HEADERS[rotation], select_rota.expected_columns(rotation)
+        values,
+        select_rota.rotation_headers(rotation, monday),
+        select_rota.expected_columns(rotation, monday),
     )
     return select_rota.names_for_week(values, row, cols, monday)
 
@@ -144,8 +146,13 @@ def main(argv: list[str] | None = None) -> int:
                 prior_read_failed = True
 
     exit_code = 1 if prior_read_failed else 0
+    seen_headers: set[tuple[str, ...]] = set()
     for rotation in REMINDER_ROTATIONS:
-        label = select_rota.ROTATION_HEADERS[rotation][0]
+        headers = tuple(select_rota.rotation_headers(rotation, target_monday))
+        if headers in seen_headers:
+            continue  # old tabs share one "Release & Blackduck" column, DM it once
+        seen_headers.add(headers)
+        label = headers[0]
         try:
             target_names = names_for_rotation(target_values, rotation, target_monday)
         except select_rota.MissingWeekError as exc:
@@ -226,6 +233,17 @@ def self_test() -> None:
     sdk = [["Week", "Flaky SDK", "Flaky SDK"], [target_serial, "", "Sd"]]
     assert names_for_rotation(sdk, "flaky-sdk", target_monday) == ["Sd"]
 
+    # 2027H1 tabs: one Flaky SDK slot and separate Release owner / Release chopper columns
+    new_monday = dt.date(2027, 1, 4)
+    new_serial = (new_monday - select_rota.SHEETS_EPOCH).days
+    new_tab = [
+        ["Week", "Release owner", "Release chopper", "Flaky SDK"],
+        [new_serial, "Ro", "Rc", "Sd"],
+    ]
+    assert names_for_rotation(new_tab, "release-owner", new_monday) == ["Ro"]
+    assert names_for_rotation(new_tab, "release-chopper", new_monday) == ["Rc"]
+    assert names_for_rotation(new_tab, "flaky-sdk", new_monday) == ["Sd"]
+
     # main()'s DM and exit-code contract, driven through --values-file so no network is touched
     _self_test_main(monday, prior_serial, target_serial)
 
@@ -237,11 +255,11 @@ def _self_test_main(monday: dt.date, prior_serial: int, target_serial: int) -> N
     import tempfile
 
     # every rotation's header with its expected column count, only the CI slot is filled
-    header = ["Week"] + [
-        select_rota.ROTATION_HEADERS[r][0]
-        for r in REMINDER_ROTATIONS
-        for _ in range(select_rota.expected_columns(r))
-    ]
+    header = ["Week"]
+    for r in REMINDER_ROTATIONS:
+        h = select_rota.rotation_headers(r, monday)[0]
+        if h not in header:  # old tabs share one "Release & Blackduck" column
+            header += [h] * select_rota.expected_columns(r, monday)
 
     def row(serial: int, ci_name: str) -> list[Any]:
         cells: list[Any] = [serial] + [""] * (len(header) - 1)

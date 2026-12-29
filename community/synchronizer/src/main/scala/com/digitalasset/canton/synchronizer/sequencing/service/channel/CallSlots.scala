@@ -46,6 +46,21 @@ private[channel] final class CallSlots(
 
   def numOfAvailable: Long = state.get().available
 
+  /** Who holds the calls, most first: each authenticated member with its calls, and None with the
+    * calls without an authenticated member. From one snapshot of the state.
+    */
+  def holders: Seq[(Option[Member], Long)] = {
+    val current = state.get()
+    val byMember = current.perMember.toSeq.map { case (member, held) =>
+      Option(member) -> held.calls.toLong
+    }
+    val unauthenticated =
+      2L * maxActiveChannels.value - current.available - byMember.map(_._2).sum
+    (byMember :+ (None -> unauthenticated))
+      .filter { case (_, calls) => calls > 0 }
+      .sortBy { case (memberO, calls) => (-calls, memberO.fold("")(_.toProtoPrimitive)) }
+  }
+
   /** Takes a slot for a call of `memberO` and runs `accept`. If `accept` fails or throws, releases
     * the slot; otherwise the call holds the slot until `callEnd` completes.
     *

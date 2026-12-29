@@ -3,13 +3,13 @@
 
 package com.digitalasset.canton.integration.tests.manual.topology
 
-import cats.syntax.parallel.*
 import com.digitalasset.canton.console.InstanceReference
 import com.digitalasset.canton.integration.TestConsoleEnvironment
 import com.digitalasset.canton.lifecycle.{FlagCloseable, HasCloseContext}
 import com.digitalasset.canton.logging.ErrorLoggingContext
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.FutureInstances.*
+import com.digitalasset.canton.util.MonadUtil
 
 import java.util.concurrent.atomic.AtomicInteger
 import scala.annotation.nowarn
@@ -126,8 +126,10 @@ private[topology] trait TopologyChange
         // the intended change is already in effect => there's nothing to do
         Future.successful(true)
       } else {
-        nodesThatAffectChange
-          .parTraverse(node => loopPerNode(node, iterationCounter.incrementAndGet()))
+        MonadUtil
+          .parTraverseUnbounded(nodesThatAffectChange)(node =>
+            loopPerNode(node, iterationCounter.incrementAndGet())
+          )
           .flatMap(partialResults => validatePartialResults(partialResults))
       }
     )

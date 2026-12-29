@@ -75,29 +75,6 @@ final case class SequencerSnapshot(
     )
   }
 
-  /** Fails if the pruning status contains a member that v30 cannot represent, see
-    * [[SequencerMemberStatus.toProtoV30]].
-    */
-  def toProtoV30: Either[String, v30.SequencerSnapshot] =
-    status.toProtoV30.map { statusP =>
-      v30.SequencerSnapshot(
-        latestTimestamp = lastTs.toProtoPrimitive,
-        lastBlockHeight = latestBlockHeight.toLong,
-        status = Some(statusP),
-        inFlightAggregations = inFlightAggregations.byId.toSeq.map(serializeInFlightAggregation),
-        additional =
-          additional.map(a => v30.ImplementationSpecificInfo(a.implementationName, a.info)),
-        trafficPurchased = trafficPurchased.map(_.toProtoV30),
-        trafficConsumed = trafficConsumed.map(_.toProtoV30),
-        memberPreviousTimestamps = previousTimestamps.toSeq.map { case (member, timestamp) =>
-          v30.SequencerSnapshot.MemberPreviousTimestamp(
-            member.toProtoPrimitive,
-            timestamp.map(_.toProtoPrimitive),
-          )
-        },
-      )
-    }
-
   def toProtoV31: v31.SequencerSnapshot =
     v31.SequencerSnapshot(
       latestTimestamp = lastTs.toProtoPrimitive,
@@ -147,15 +124,11 @@ object SequencerSnapshot
   )
 
   val versioningTable: VersioningTable = VersioningTable(
-    ProtoVersion(30) -> VersionedProtoCodec.applyE(ProtocolVersion.minimum)(v30.SequencerSnapshot)(
-      supportedProtoVersionPVV(_)(fromProtoV30),
-      _.toProtoV30,
-    ),
     // v31 can represent every member status, so its serialization never fails.
-    ProtoVersion(31) -> VersionedProtoCodec.applyE(ProtocolVersion.v37)(v31.SequencerSnapshot)(
+    ProtoVersion(31) -> VersionedProtoCodec.applyE(ProtocolVersion.minimum)(v31.SequencerSnapshot)(
       supportedProtoVersionPVV(_)(fromProtoV31),
       _.toProtoV31.asRight[String],
-    ),
+    )
   )
 
   override def name: String = "sequencer snapshot"
@@ -289,50 +262,6 @@ object SequencerSnapshot
           .flatMap(m => timestamp.traverse(CantonTimestamp.fromProtoPrimitive).map(m -> _))
       }
       .map(_.toMap)
-
-  def fromProtoV30(
-      pvv: ProtocolVersionValidation,
-      request: v30.SequencerSnapshot,
-  ): ParsingResult[SequencerSnapshot] =
-    for {
-      lastTs <- CantonTimestamp.fromProtoPrimitive(request.latestTimestamp)
-      previousTimestamps <- parsePreviousTimestamps(pvv, request.memberPreviousTimestamps)
-      status <- ProtoConverter.parseRequired(
-        SequencerPruningStatus.fromProtoV30(pvv, _),
-        "status",
-        request.status,
-      )
-      inFlightAggregations <- ProtoValidation
-        .validateLengthThen(
-          request.inFlightAggregations,
-          "in_flight_aggregations",
-          pvv,
-          ProtoValidation.MaxCollectionSize,
-        )((proto, _) => parseInFlightAggregationWithId(pvv)(proto))
-        .map(_.toMap)
-      trafficPurchased <- ProtoValidation.validateLengthThen(
-        request.trafficPurchased,
-        "traffic_purchased",
-        pvv,
-        ProtoValidation.MaxCollectionSize,
-      )((tp, _) => TrafficPurchased.fromProtoV30(pvv, tp))
-      trafficConsumed <- ProtoValidation.validateLengthThen(
-        request.trafficConsumed,
-        "traffic_consumed",
-        pvv,
-        ProtoValidation.MaxCollectionSize,
-      )((tc, _) => TrafficConsumed.fromProtoV30(pvv, tc))
-      rpv <- protocolVersionRepresentativeFor(ProtoVersion(30))
-    } yield SequencerSnapshot(
-      lastTs,
-      request.lastBlockHeight,
-      previousTimestamps,
-      status,
-      InFlightAggregations.fromMap(inFlightAggregations),
-      request.additional.map(a => ImplementationSpecificInfo(a.implementationName, a.info)),
-      trafficPurchased = trafficPurchased,
-      trafficConsumed = trafficConsumed,
-    )(rpv)
 
   def fromProtoV31(
       pvv: ProtocolVersionValidation,

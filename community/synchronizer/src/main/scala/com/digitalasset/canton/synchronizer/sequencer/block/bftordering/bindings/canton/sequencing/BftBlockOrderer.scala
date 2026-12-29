@@ -319,16 +319,7 @@ final class BftBlockOrderer(
     }
   }
 
-  private val p2pGrpcConnectionState = new P2PGrpcConnectionState(
-    thisNode,
-    loggerFactory,
-    // Without authentication, even an outgoing connection cannot verify the claimed node ID,
-    //  so it doesn't make sense to reject conflicting endpoint associations.
-    rejectConflictingEndpointAssociations =
-      maybeAuthenticationServices.isDefined && config.initialNetwork
-        .map(_.connectionManagementConfig.rejectConflictingEndpointAssociations)
-        .getOrElse(P2PConnectionManagementConfig().rejectConflictingEndpointAssociations),
-  )
+  private val p2pGrpcConnectionState = new P2PGrpcConnectionState(thisNode, loggerFactory)
 
   private val p2pEndpointsStore = setupP2PEndpointsStore(localStorage)(initTraceContext)
   private val availabilityStore =
@@ -736,7 +727,7 @@ final class BftBlockOrderer(
       }
       // Also offer the authentication service on BFT P2P endpoints, so that the BFT orderers don't have to also know the sequencer API endpoints
       maybeAuthenticationServices.fold(
-        logger.info("P2P authentication and endpoint identity conflict rejection disabled")
+        logger.info("P2P authentication disabled")
       ) { authenticationServices =>
         logger.info("P2P authentication enabled")
         activeServerBuilder

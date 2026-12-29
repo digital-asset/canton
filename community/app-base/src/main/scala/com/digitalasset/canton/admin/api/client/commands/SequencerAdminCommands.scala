@@ -556,11 +556,6 @@ object SequencerAdminCommands {
               .Failure(proto.SnapshotResponse.Failure(reason)) =>
           Left(reason)
         case proto.SnapshotResponse.Value
-              .Success(proto.SnapshotResponse.Success(Some(result))) =>
-          SequencerSnapshot
-            .fromProtoV30(AdminApiResponseValidation.Trusted, result)
-            .leftMap(_.toString)
-        case proto.SnapshotResponse.Value
               .VersionedSuccess(proto.SnapshotResponse.VersionedSuccess(snapshot)) =>
           SequencerSnapshot
             .fromTrustedByteString(snapshot)

@@ -16,6 +16,7 @@ import com.digitalasset.canton.sequencing.protocol.channel.{
   SequencerChannelId,
   SequencerChannelMetadata,
 }
+import com.digitalasset.canton.synchronizer.metrics.SequencerMetrics
 import com.digitalasset.canton.synchronizer.sequencing.authentication.MemberAuthenticationStore
 import com.digitalasset.canton.synchronizer.sequencing.service.AuthenticationCheck
 import com.digitalasset.canton.synchronizer.sequencing.service.channel.GrpcSequencerChannelBackpressureTest.Transport
@@ -226,6 +227,7 @@ abstract class GrpcSequencerChannelBackpressureTest(transport: Transport)
       // TTL and metadata timeouts must never fire (the SimClock is never advanced anyway)
       time.PositiveFiniteDuration.tryOfMinutes(10),
       time.PositiveFiniteDuration.tryOfMinutes(2),
+      SequencerMetrics.noop(getClass.getSimpleName).sequencerChannels,
       loggerFactory,
     )
 

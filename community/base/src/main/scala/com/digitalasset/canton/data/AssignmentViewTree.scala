@@ -484,13 +484,6 @@ final case class AssignmentView private (
 
   def hashPurpose: HashPurpose = HashPurpose.AssignmentView
 
-  protected def toProtoV30: v30.AssignmentView =
-    v30.AssignmentView(
-      salt = Some(salt.toProtoV30),
-      contracts = contracts.contracts.map(_.toProtoV30),
-      reassignmentId = Some(reassignmentId.toProtoV30),
-    )
-
   protected def toProtoV31: v31.AssignmentView =
     v31.AssignmentView(
       salt = Some(salt.toProtoV30),
@@ -516,14 +509,10 @@ object AssignmentView
   )
 
   val versioningTable: VersioningTable = VersioningTable(
-    ProtoVersion(30) -> VersionedProtoCodec(ProtocolVersion.minimum)(v30.AssignmentView)(
-      supportedProtoVersionMemoizedPVV(_)(fromProtoV30),
-      _.toProtoV30,
-    ),
-    ProtoVersion(31) -> VersionedProtoCodec(ProtocolVersion.v37)(v31.AssignmentView)(
+    ProtoVersion(31) -> VersionedProtoCodec(ProtocolVersion.minimum)(v31.AssignmentView)(
       supportedProtoVersionMemoizedPVV(_)(fromProtoV31),
       _.toProtoV31,
-    ),
+    )
   )
 
   def create(hashOps: HashOps)(
@@ -575,23 +564,6 @@ object AssignmentView
       reassignmentId,
       contracts,
     )(hashOps, rpv, Some(bytes))
-
-  private[this] def fromProtoV30(
-      pvv: ProtocolVersionValidation,
-      hashOps: HashOps,
-      assignmentViewP: v30.AssignmentView,
-  )(
-      bytes: ByteString
-  ): ParsingResult[AssignmentView] =
-    fromProto(
-      pvv,
-      hashOps,
-      ProtoVersion(30),
-      assignmentViewP.salt,
-      assignmentViewP.contracts,
-      assignmentViewP.reassignmentId,
-      ContractReassignment.fromProtoV30,
-    )(bytes)
 
   private[this] def fromProtoV31(
       pvv: ProtocolVersionValidation,

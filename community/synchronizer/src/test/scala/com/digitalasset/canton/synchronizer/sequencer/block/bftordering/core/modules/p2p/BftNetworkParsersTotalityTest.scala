@@ -24,7 +24,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.{
   GeneratorsBftOrdering,
 }
 import com.digitalasset.canton.synchronizer.sequencing.sequencer.bftordering.{v30, v31}
-import com.digitalasset.canton.version.{ProtocolVersion, ProtocolVersionValidation}
+import com.digitalasset.canton.version.ProtocolVersionValidation
 import org.scalacheck.rng.Seed
 import org.scalacheck.{Arbitrary, Gen}
 import org.scalatest.wordspec.AnyWordSpec
@@ -62,7 +62,7 @@ final class BftNetworkParsersTotalityTest extends AnyWordSpec with BftSequencerB
         signed(availabilityRemoteOutputFetchRemoteBatchDataFetchedArb),
       ).foreach(
         assertTotal(_, SignedPayloads(v30.AvailabilityMessage, v30.ConsensusMessage))(validation =>
-          AvailabilityModule.parseNetworkMessage(validation, limits, _)
+          AvailabilityModule.parseNetworkMessage(validation, limits, _, actualSender)
         )
       )
     }
@@ -97,18 +97,8 @@ final class BftNetworkParsersTotalityTest extends AnyWordSpec with BftSequencerB
     }
 
     "not throw on hostile state transfer messages" in {
-      // The wire format of the state transfer messages depends on the protocol version
-      val (responses, signedPayloads) =
-        if (synchronizerProtocolVersion >= ProtocolVersion.v37)
-          (
-            signed(stateTransferMessageBlockTransferResponse31Arb),
-            SignedPayloads(v31.StateTransferMessage, v30.ConsensusMessage),
-          )
-        else
-          (
-            signed(stateTransferMessageBlockTransferResponse30Arb),
-            SignedPayloads(v30.StateTransferMessage, v30.ConsensusMessage),
-          )
+      val responses = signed(stateTransferMessageBlockTransferResponse31Arb)
+      val signedPayloads = SignedPayloads(v31.StateTransferMessage, v30.ConsensusMessage)
 
       Seq(signed(stateTransferMessageBlockTransferRequestArb), responses).foreach(
         assertTotal(_, signedPayloads)(validation =>

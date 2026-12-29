@@ -7,7 +7,6 @@ import cats.data.EitherT
 import cats.implicits.{toBifunctorOps, toTraverseOps}
 import cats.syntax.either.*
 import cats.syntax.eq.*
-import cats.syntax.parallel.*
 import com.digitalasset.base.error.{ErrorCategory, ErrorCode, Explanation, Resolution, RpcError}
 import com.digitalasset.canton.ProtoDeserializationError.InvariantViolation
 import com.digitalasset.canton.admin.participant.v30
@@ -361,7 +360,10 @@ class GrpcParticipantInspectionService(
     val result = for {
       synchronizerSearchPeriods <-
         if (request.timeRanges.isEmpty) fetchDefaultSynchronizerTimeRanges()
-        else request.timeRanges.parTraverse(validateSynchronizerTimeRange)
+        else
+          // Unbounded: the per-item DB read blocks this thread, so the items are processed one
+          // after another; only the cached synchronizer index lookup is asynchronous.
+          MonadUtil.parTraverseUnbounded(request.timeRanges)(validateSynchronizerTimeRange)
       response <- EitherT.fromEither[FutureUnlessShutdown](for {
         counterParticipantIds <- request.counterParticipantIds
           .traverse(
@@ -396,7 +398,10 @@ class GrpcParticipantInspectionService(
     val result = for {
       synchronizerSearchPeriods <-
         if (request.timeRanges.isEmpty) fetchDefaultSynchronizerTimeRanges()
-        else request.timeRanges.parTraverse(validateSynchronizerTimeRange)
+        else
+          // Unbounded: the per-item DB read blocks this thread, so the items are processed one
+          // after another; only the cached synchronizer index lookup is asynchronous.
+          MonadUtil.parTraverseUnbounded(request.timeRanges)(validateSynchronizerTimeRange)
 
       response <- EitherT.fromEither[FutureUnlessShutdown](for {
         counterParticipantIds <- request.counterParticipantIds

@@ -91,8 +91,18 @@ instead generated them in Bazel and then checked them in to S3 at
 `s3://canton-public-releases/test-artifacts/`. SBT then downloads these
 artifacts.
 
-To upload a new version of an artifact, stage its new copy at the appropriate
-location identified in the `test_dars` array in `scripts/ci/update-s3-test-artifact-dars.sh`,
-then run the manual job `manual_upload_new_test_artifact_dars`. To update tests
-to use the new artifact, update the appropriate call to `testingDarsFromS3` with
-the new file's hash.
+To upload a new version of an artifact, commit and push it on a separate temporary
+branch at the appropriate location identified in the `test_dars` array in
+`scripts/ci/update-s3-test-artifact-dars.sh`. Then run the manual workflow from
+`main`, specifying the temporary branch with `dar_ref`:
+
+```shell
+gh workflow run manual_upload_new_test_artifact_dars.yml -R <repository> --ref main -f dar_ref=<temporary-branch>
+```
+
+The workflow uses the script from `main` and uploads only the expected regular
+DAR files from `dar_ref`. It skips individual missing files and fails if none
+are found. A tag or commit SHA can also be used as `dar_ref`.
+
+On a separate PR branch, update the appropriate call to `testingDarsFromS3` with
+the new file's hash. Do not merge the temporary branch containing the DAR.

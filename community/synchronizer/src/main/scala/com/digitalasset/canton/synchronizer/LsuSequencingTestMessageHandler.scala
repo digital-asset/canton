@@ -5,7 +5,6 @@ package com.digitalasset.canton.synchronizer
 
 import cats.syntax.functorFilter.*
 import cats.syntax.option.*
-import cats.syntax.parallel.*
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.crypto.SynchronizerCryptoClient
 import com.digitalasset.canton.data.CantonTimestamp
@@ -92,8 +91,12 @@ final class LsuSequencingTestMessageHandler(
       withCorrectPsid: NonEmpty[Seq[OpenEnvelope[LsuSequencingTestMessage]]],
   )(implicit traceContext: TraceContext): FutureUnlessShutdown[Unit] = for {
     snapshot <- cryptoApi.ips.awaitSnapshot(ts)
-    withCorrectPsidAndSignature: Seq[LsuSequencingTestMessage] <- withCorrectPsid.forgetNE
-      .parTraverseFilter { msg =>
+    // One signature check per envelope of the event. The number of envelopes is not capped here, so
+    // the parallelism is limited, as for the other signature verifications.
+    withCorrectPsidAndSignature: Seq[LsuSequencingTestMessage] <- MonadUtil
+      .parTraverseFilterWithLimit(cryptoApi.pureCrypto.signatureVerificationParallelism)(
+        withCorrectPsid.forgetNE
+      ) { msg =>
         LsuSequencingTestMessage
           .verifySignature(cryptoApi.syncCryptoVerifier, snapshot)(msg.protocolMessage)
           .value

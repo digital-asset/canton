@@ -25,14 +25,15 @@ import monocle.macros.syntax.lens.*
 
 import java.time.Duration
 
-/** Onboarding of participants with an offline root namespace key across an LSU that changes the
-  * topology transaction proto version (v30 -> v31).
+/** Onboarding of participants with an offline root namespace key, whose namespace certificates are
+  * in proto version v30, across an LSU between synchronizers whose topology transactions use proto
+  * version v31.
   *
   * Test scenario:
   *   - participant2 to participant5 have an offline root key and an intermediate key on the node,
-  *     with certificates in the old proto version.
+  *     with certificates in proto version v30.
   *   - participant2 is connected before the LSU.
-  *   - participant3 connects to the successor with its old certificates.
+  *   - participant3 connects to the successor with its v30 certificates.
   *   - participant4 connects with certificates re-signed for the successor, then rotates its
   *     intermediate key with a revocation in proto version v30.
   *   - participant5 rotates its intermediate key before connecting, then registers the successor
@@ -62,15 +63,10 @@ final class LsuTopologyVersionChangeOnboardingIntegrationTest
   private val offlineRootParticipants =
     Set("participant2", "participant3", "participant4", "participant5")
 
-  private lazy val oldPV: ProtocolVersion =
-    ProtocolVersion.stable
-      .filter(pv => protoVersion(pv) != protoVersion(LsuBase.DefaultNewPV))
-      .lastOption
-      .getOrElse(testedProtocolVersion)
+  private val oldPV: ProtocolVersion = ProtocolVersion.v37
 
-  private lazy val topologyVersionChanges: Boolean =
-    testedProtocolVersion == ProtocolVersion.latest &&
-      protoVersion(oldPV) != protoVersion(LsuBase.DefaultNewPV)
+  // The certificates signed for protocol version 36 are in proto version v30
+  private val certificatesPV: ProtocolVersion = ProtocolVersion.v36
 
   override lazy val environmentDefinition: EnvironmentDefinition =
     buildBaseEnvironmentDefinition(numParticipants = 5, numSequencers = 2, numMediators = 2)
@@ -125,15 +121,15 @@ final class LsuTopologyVersionChangeOnboardingIntegrationTest
   }
 
   "Participants with an offline root namespace key" should {
-    "be initialized with certificates signed for the old protocol version" onlyRunWhen (topologyVersionChanges) in {
+    "be initialized with certificates in proto version v30" onlyRunWith ProtocolVersion.latest in {
       implicit env =>
         import env.*
 
         Seq(participant2, participant3, participant4, participant5)
-          .foreach(initializeWithOfflineRoot(_, oldPV))
+          .foreach(initializeWithOfflineRoot(_, certificatesPV))
     }
 
-    "rotate the intermediate namespace key with the offline root key" onlyRunWhen (topologyVersionChanges) in {
+    "rotate the intermediate namespace key with the offline root key" onlyRunWith ProtocolVersion.latest in {
       implicit env =>
         import env.*
 
@@ -143,14 +139,14 @@ final class LsuTopologyVersionChangeOnboardingIntegrationTest
             s"${participant5.name}-intermediate-2",
             SigningKeyUsage.NamespaceOnly,
           )
-        val prefix = s"${certificatePrefix(participant5, oldPV)}-rotation"
+        val prefix = s"${certificatePrefix(participant5, certificatesPV)}-rotation"
         val newIntermediateKeyFile = s"$prefix-intermediate-key.pub"
         participant5.keys.public.download_to(newIntermediateKey.id, newIntermediateKeyFile)
         val rotation = Seq(
           offlineCertificate(
             root.rootKey,
             s"$prefix-intermediate",
-            oldPV,
+            certificatesPV,
             Seq(
               "--intermediate-delegation",
               "--root-pub-key",
@@ -162,10 +158,10 @@ final class LsuTopologyVersionChangeOnboardingIntegrationTest
           offlineCertificate(
             root.rootKey,
             s"$prefix-revocation",
-            oldPV,
+            certificatesPV,
             Seq(
               "--revoke-delegation",
-              s"${certificatePrefix(participant5, oldPV)}-intermediate.prep",
+              s"${certificatePrefix(participant5, certificatesPV)}-intermediate.prep",
             ),
           ),
         )
@@ -174,7 +170,7 @@ final class LsuTopologyVersionChangeOnboardingIntegrationTest
         offlineRoots.update(participant5.name, root.copy(intermediateKey = newIntermediateKey))
     }
 
-    "onboard on a synchronizer with the same protocol version" onlyRunWhen (topologyVersionChanges) in {
+    "onboard on the old synchronizer with the certificates in proto version v30" onlyRunWith ProtocolVersion.latest in {
       implicit env =>
         import env.*
 
@@ -182,7 +178,7 @@ final class LsuTopologyVersionChangeOnboardingIntegrationTest
         participant2.health.ping(participant1)
     }
 
-    "keep working on the successor when they were connected before the LSU" onlyRunWhen (topologyVersionChanges) in {
+    "keep working on the successor when they were connected before the LSU" onlyRunWith ProtocolVersion.latest in {
       implicit env =>
         import env.*
 
@@ -204,7 +200,7 @@ final class LsuTopologyVersionChangeOnboardingIntegrationTest
 
     // participant3, participant4 and participant5 were not connected to the old synchronizer:
     // they join the successor for the first time and must present their identity in its protocol version
-    "onboard on the successor with the certificates signed for the old protocol version" onlyRunWhen (topologyVersionChanges) in {
+    "onboard on the successor with the certificates in proto version v30" onlyRunWith ProtocolVersion.latest in {
       implicit env =>
         import env.*
 
@@ -212,7 +208,7 @@ final class LsuTopologyVersionChangeOnboardingIntegrationTest
         participant3.health.ping(participant1)
     }
 
-    "onboard on the successor with onboarding transactions re-signed offline" onlyRunWhen (topologyVersionChanges) in {
+    "onboard on the successor with onboarding transactions re-signed offline" onlyRunWith ProtocolVersion.latest in {
       implicit env =>
         import env.*
 
@@ -221,7 +217,7 @@ final class LsuTopologyVersionChangeOnboardingIntegrationTest
         participant4.health.ping(participant1)
     }
 
-    "rotate the intermediate namespace key on the successor with a revocation in proto version v30" onlyRunWhen (topologyVersionChanges) in {
+    "rotate the intermediate namespace key on the successor with a revocation in proto version v30" onlyRunWith ProtocolVersion.latest in {
       implicit env =>
         import env.*
 
@@ -259,7 +255,7 @@ final class LsuTopologyVersionChangeOnboardingIntegrationTest
           offlineCertificate(
             root.rootKey,
             s"$prefix-revocation",
-            oldPV,
+            certificatesPV,
             Seq("--revoke-delegation", delegationToRevoke),
           ),
         )
@@ -279,7 +275,7 @@ final class LsuTopologyVersionChangeOnboardingIntegrationTest
         participant4.health.ping(participant1)
     }
 
-    "onboard on the successor after a key rotation with the offline root key" onlyRunWhen (topologyVersionChanges) in {
+    "onboard on the successor after a key rotation with the offline root key" onlyRunWith ProtocolVersion.latest in {
       implicit env =>
         import env.*
 
