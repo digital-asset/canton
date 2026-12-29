@@ -4,7 +4,6 @@
 package com.digitalasset.canton.integration.tests.benchmarks
 
 import better.files.File
-import cats.syntax.parallel.*
 import cats.syntax.traverse.*
 import com.digitalasset.canton.config.RequireTypes.Port
 import com.digitalasset.canton.integration.performance.NightlyPerformanceBase
@@ -30,6 +29,7 @@ import com.digitalasset.canton.synchronizer.mediator.MediatorNodeBootstrap
 import com.digitalasset.canton.topology.MediatorId
 import com.digitalasset.canton.tracing.TracingConfig
 import com.digitalasset.canton.util.FutureInstances.*
+import com.digitalasset.canton.util.MonadUtil
 import monocle.macros.syntax.lens.*
 import org.scalatest.concurrent.PatienceConfiguration
 
@@ -264,8 +264,10 @@ trait SequencerReplayBenchmark
 
     // get our replay client
     val replayClients =
-      (Seq[SequencerSends]() ++ mediatorSendConfigs.values ++ participantSendConfigs)
-        .parTraverse(_.replayClient)
+      MonadUtil
+        .parTraverseUnbounded(
+          Seq[SequencerSends]() ++ mediatorSendConfigs.values ++ participantSendConfigs
+        )(_.replayClient)
         .futureValue(
           PatienceConfiguration.Timeout(StartupTimeout),
           PatienceConfiguration.Interval(IdleCheckInterval),
@@ -273,8 +275,8 @@ trait SequencerReplayBenchmark
 
     // wait for the sequencer transports to read the events that were stored in the sequencer from the original performance test
     // when we've read all events this will provide us
-    val startingTimestamps = replayClients
-      .parTraverse(_.waitForIdle(IdleDuration))
+    val startingTimestamps = MonadUtil
+      .parTraverseUnbounded(replayClients)(_.waitForIdle(IdleDuration))
       .futureValue(
         PatienceConfiguration.Timeout(replayTimeoutMinutes.minutes),
         PatienceConfiguration.Interval(IdleCheckInterval),
@@ -292,8 +294,10 @@ trait SequencerReplayBenchmark
       }
 
     // replay all the sends
-    val sendReports = replayClients
-      .parTraverse(_.replay(sendReplayParallelism, sendReplayRatePerSecond, sendReplayCycles))
+    val sendReports = MonadUtil
+      .parTraverseUnbounded(replayClients)(
+        _.replay(sendReplayParallelism, sendReplayRatePerSecond, sendReplayCycles)
+      )
       .futureValue(
         PatienceConfiguration.Timeout(replayTimeoutMinutes.minutes),
         PatienceConfiguration.Interval(IdleCheckInterval),
@@ -330,15 +334,15 @@ trait SequencerReplayBenchmark
     val participantSendConfigs = replayingParticipants.map(_.sendsConfig)
 
     val replayClients =
-      participantSendConfigs.toSeq
-        .parTraverse(_.replayClient)
+      MonadUtil
+        .parTraverseUnbounded(participantSendConfigs.toSeq)(_.replayClient)
         .futureValue(
           PatienceConfiguration.Timeout(StartupTimeout),
           PatienceConfiguration.Interval(IdleCheckInterval),
         )
 
-    val startingTimestamps = replayClients
-      .parTraverse(_.waitForIdle(IdleDuration))
+    val startingTimestamps = MonadUtil
+      .parTraverseUnbounded(replayClients)(_.waitForIdle(IdleDuration))
       .futureValue(
         PatienceConfiguration.Timeout(replayTimeoutMinutes.minutes),
         PatienceConfiguration.Interval(IdleCheckInterval),
@@ -354,8 +358,10 @@ trait SequencerReplayBenchmark
         .sequence
 
     // replay all sends again to generate load
-    replayClients
-      .parTraverse(_.replay(sendReplayParallelism, sendReplayRatePerSecond, sendReplayCycles))
+    MonadUtil
+      .parTraverseUnbounded(replayClients)(
+        _.replay(sendReplayParallelism, sendReplayRatePerSecond, sendReplayCycles)
+      )
       .futureValue(
         PatienceConfiguration.Timeout(replayTimeoutMinutes.minutes),
         PatienceConfiguration.Interval(IdleCheckInterval),

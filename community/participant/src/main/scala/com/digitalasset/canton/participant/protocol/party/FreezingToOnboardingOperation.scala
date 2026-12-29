@@ -14,7 +14,6 @@ import com.digitalasset.canton.version.{
   ProtocolVersion,
   ReleaseProtocolVersion,
   RepresentativeProtocolVersion,
-  UnsupportedProtoCodec,
   VersionedProtoCodec,
   VersioningCompanion,
 }
@@ -52,12 +51,11 @@ object FreezingToOnboardingOperation extends VersioningCompanion[FreezingToOnboa
 
   // Hosting states such as Freezing exist only from PV37 on
   override val versioningTable: VersioningTable = VersioningTable(
-    ProtoVersion(-1) -> UnsupportedProtoCodec(),
     ProtoVersion(30) -> VersionedProtoCodec
-      .storage(ReleaseProtocolVersion(ProtocolVersion.v37), v30.FreezingToOnboardingOperation)(
+      .storage(ReleaseProtocolVersion(ProtocolVersion.minimum), v30.FreezingToOnboardingOperation)(
         supportedProtoVersion(_)(fromProtoV30),
         _.toProtoV30,
-      ),
+      )
   )
 
   def apply(releaseProtocolVersion: ReleaseProtocolVersion): FreezingToOnboardingOperation =

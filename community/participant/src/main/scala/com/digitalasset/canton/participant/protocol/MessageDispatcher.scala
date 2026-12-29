@@ -7,7 +7,6 @@ import cats.data.Chain
 import cats.syntax.alternative.*
 import cats.syntax.foldable.*
 import cats.syntax.functorFilter.*
-import cats.syntax.parallel.*
 import cats.{Foldable, Monoid}
 import com.digitalasset.canton.concurrent.FutureSupervisor
 import com.digitalasset.canton.config.RequireTypes.NonNegativeLong
@@ -64,7 +63,7 @@ import com.digitalasset.canton.topology.processing.{SequencedTime, TopologyTrans
 import com.digitalasset.canton.topology.{ParticipantId, PhysicalSynchronizerId}
 import com.digitalasset.canton.tracing.{TraceContext, Traced}
 import com.digitalasset.canton.util.ShowUtil.*
-import com.digitalasset.canton.util.{Checked, ErrorUtil, OptionUtil}
+import com.digitalasset.canton.util.{Checked, ErrorUtil, MonadUtil, OptionUtil}
 import com.digitalasset.canton.{RequestCounter, SequencerCounter}
 import com.digitalasset.nonempty.NonEmpty
 import com.google.common.annotations.VisibleForTesting
@@ -1006,7 +1005,9 @@ private[participant] object MessageDispatcher {
         ec: ExecutionContext,
     ): FutureUnlessShutdown[Unit] = {
       checkExclusive(ticksAfter, tracker)
-      ticksAfter.parTraverse_(_.tickAfter)
+      // Unbounded: the ticks are futures that are already running, one per strand of envelopes in
+      // the batch.
+      MonadUtil.parTraverseUnbounded_(ticksAfter)(_.tickAfter)
     }
 
     private def toFuture[A](ticksAfter: Chain[TickAfter[A]], tracker: String)(implicit
@@ -1015,7 +1016,9 @@ private[participant] object MessageDispatcher {
         A: Monoid[A],
     ): FutureUnlessShutdown[A] = {
       checkExclusive(ticksAfter, tracker)
-      ticksAfter.parTraverse(_.tickAfter).map(_.fold)
+      // Unbounded: the ticks are futures that are already running, one per strand of envelopes in
+      // the batch.
+      MonadUtil.parTraverseUnbounded(ticksAfter)(_.tickAfter).map(_.fold)
     }
 
     private def checkExclusive(ticksAfter: Chain[TickAfter[?]], tracker: String)(implicit

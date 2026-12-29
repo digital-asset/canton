@@ -7,7 +7,6 @@ import cats.data.EitherT
 import cats.syntax.applicativeError.*
 import cats.syntax.eq.*
 import cats.syntax.functorFilter.*
-import cats.syntax.parallel.*
 import com.digitalasset.canton.LfPartyId
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.error.TransactionRoutingError
@@ -21,6 +20,7 @@ import com.digitalasset.canton.topology.transaction.ParticipantAttributes
 import com.digitalasset.canton.topology.transaction.ParticipantPermission.Submission
 import com.digitalasset.canton.topology.{ParticipantId, PhysicalSynchronizerId}
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.nonempty.NonEmpty
 
 import scala.concurrent.ExecutionContext
@@ -108,9 +108,12 @@ class AdmissibleSynchronizersComputation(
       PhysicalSynchronizerId,
       Map[LfPartyId, PartyInfo],
     ]] =
-      // TODO(#33650) - replace with unboundedTraverseFilter, safe because the number of topology snapshots is bounded by the participant's connected synchronizers
-      synchronizerState.topologySnapshots.toVector
-        .parTraverseFilter(queryPartyTopologySnapshotClient(partyInfos))
+      // Unbounded parallelism is deliberate: one query per topology snapshot, that is one per
+      // synchronizer in the routing state.
+      MonadUtil
+        .parTraverseFilterUnbounded(synchronizerState.topologySnapshots.toVector)(
+          queryPartyTopologySnapshotClient(partyInfos)
+        )
         .map(_.toMap)
 
     def ensureAllKnown[A, E](

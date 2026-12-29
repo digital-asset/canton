@@ -5,7 +5,6 @@ package com.digitalasset.canton.crypto.store.memory
 
 import cats.data.EitherT
 import cats.syntax.either.*
-import cats.syntax.parallel.*
 import cats.syntax.traverse.*
 import com.digitalasset.canton.config.CantonRequireTypes.String300
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
@@ -18,6 +17,7 @@ import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.canton.util.collection.MapsUtil
 import com.digitalasset.canton.version.ReleaseProtocolVersion
 import com.digitalasset.nonempty.NonEmpty
@@ -166,29 +166,16 @@ class InMemoryCryptoPrivateStore(
   @VisibleForTesting
   private[canton] def listPrivateKeys(purpose: KeyPurpose)(implicit
       traceContext: TraceContext
-  ): EitherT[FutureUnlessShutdown, CryptoPrivateStoreError, Set[StoredPrivateKey]] =
-    (purpose match {
-      case Signing =>
-        storedSigningKeyMap.values.toSeq
-          .parTraverse((x: SigningPrivateKeyWithName) =>
-            EitherT.fromEither[FutureUnlessShutdown](
-              wrapPrivateKeyInToStored(x.privateKey, x.name)
-                .leftMap[CryptoPrivateStoreError](
-                  CryptoPrivateStoreError.FailedToSerializeKey(_, releaseProtocolVersion.v)
-                )
-            )
-          )
-      case Encryption =>
-        storedDecryptionKeyMap.values.toSeq
-          .parTraverse((x: EncryptionPrivateKeyWithName) =>
-            EitherT.fromEither[FutureUnlessShutdown](
-              wrapPrivateKeyInToStored(x.privateKey, x.name)
-                .leftMap[CryptoPrivateStoreError](
-                  CryptoPrivateStoreError.FailedToSerializeKey(_, releaseProtocolVersion.v)
-                )
-            )
-          )
-    }).map(_.toSet)
+  ): EitherT[FutureUnlessShutdown, CryptoPrivateStoreError, Set[StoredPrivateKey]] = {
+    val keyMap = purpose match {
+      case Signing => storedSigningKeyMap
+      case Encryption => storedDecryptionKeyMap
+    }
+    val keysE = keyMap.values.toSeq
+      .traverse(pk => wrapPrivateKeyInToStored(pk.privateKey, pk.name))
+      .leftMap(CryptoPrivateStoreError.FailedToSerializeKey(_, releaseProtocolVersion.v))
+    EitherT.fromEither[FutureUnlessShutdown](keysE.map(_.toSet))
+  }
 
   @VisibleForTesting
   private[canton] def listPrivateKeys()(implicit
@@ -212,8 +199,8 @@ class InMemoryCryptoPrivateStore(
   private[crypto] def replaceStoredPrivateKeys(newKeys: Seq[StoredPrivateKey])(implicit
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, CryptoPrivateStoreError, Unit] =
-    newKeys
-      .parTraverse { newKey =>
+    MonadUtil
+      .sequentialTraverse(newKeys) { newKey =>
         for {
           _ <- deletePrivateKey(newKey.id)
           _ <- writePrivateKey(newKey)

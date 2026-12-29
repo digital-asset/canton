@@ -265,7 +265,7 @@ object OrderingRequestBatch
   override val versioningTable: framework.data.OrderingRequestBatch.VersioningTable =
     VersioningTable(
       SupportedVersions.ProtoData30 ->
-        VersionedProtoCodec(ProtocolVersion.v36)(v30.Batch)(
+        VersionedProtoCodec(ProtocolVersion.minimum)(v30.Batch)(
           supportedProtoVersionPVV(_)(fromProtoV30),
           _.toProtoV30,
         )

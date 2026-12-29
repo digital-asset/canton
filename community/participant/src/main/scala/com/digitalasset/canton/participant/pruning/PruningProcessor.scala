@@ -6,7 +6,6 @@ package com.digitalasset.canton.participant.pruning
 import cats.data.EitherT
 import cats.syntax.either.*
 import cats.syntax.eq.*
-import cats.syntax.parallel.*
 import cats.syntax.traverse.*
 import cats.{Eval, Monad}
 import com.daml.nameof.NameOf.functionFullName
@@ -288,9 +287,10 @@ class PruningProcessor(
           )
         )
 
-      // TODO(#33650) – replace with unboundedTraverseFilter; safe because bound to synchronizerIds for which there are maybe 1 to 10
-      synchronizerOffsets <- syncPersistentStateManager.getAllLogical.keySet.toList
-        .parTraverseFilter[FutureUnlessShutdown, PruningCutoffs.SynchronizerOffset] { lsid =>
+      lsids = syncPersistentStateManager.getAllLogical.keySet.toList
+      // Unbounded parallelism is deliberate: one query per logical synchronizer.
+      synchronizerOffsets <- MonadUtil
+        .parTraverseFilterUnbounded(lsids) { lsid =>
           participantNodePersistentState.value.ledgerApiStore
             .lastSynchronizerOffsetBeforeOrAt(lsid, pruneUpToInclusive)
             .map(
@@ -345,8 +345,9 @@ class PruningProcessor(
   )(implicit traceContext: TraceContext): FutureUnlessShutdown[Unit] =
     for {
       cutoffs <- getPruningCutoffs(fromExclusive, upToInclusive)
-      // TODO(#33650) – replace with unboundedTraverse; safe because there are maybe 1 to 10 synchronizers
-      _ <- cutoffs.synchronizerOffsets.parTraverse(pruneSynchronizer)
+      // Unbounded: one task per registered synchronizer that has something to prune, each running
+      // its store prunes one after another.
+      _ <- MonadUtil.parTraverseUnbounded(cutoffs.synchronizerOffsets)(pruneSynchronizer)
       _ <- cutoffs.globalOffsetO.fold(FutureUnlessShutdown.unit) {
         case (globalOffset, publicationTime) =>
           pruneDeduplicationStore(globalOffset, publicationTime)

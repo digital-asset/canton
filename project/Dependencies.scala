@@ -134,7 +134,6 @@ object Dependencies {
   lazy val scalafx_version = "17.0.1-R26"
   lazy val scalafx_all_version = "17-ea+8"
   lazy val scalatest_version = "3.2.19"
-  lazy val scalaz_version = "7.2.33"
   lazy val scopt_version = "4.2.0"
   lazy val shapeless_version = "2.3.13"
   lazy val slf4j_version = org_slf4j_jul_to_slf4j.revision
@@ -279,7 +278,6 @@ object Dependencies {
     "com.typesafe.scala-logging" %% "scala-logging" % scala_logging_version excludeAll (incompatibleLogging: _*)
   lazy val scalacheck = "org.scalacheck" %% "scalacheck" % scalacheck_version
   lazy val scalatest = "org.scalatest" %% "scalatest" % scalatest_version
-  lazy val scalaz_core = "org.scalaz" %% "scalaz-core" % scalaz_version
   lazy val scalatestScalacheck =
     "org.scalatestplus" %% "scalacheck-1-18" % (scalatest_version + ".0")
   lazy val mockito_scala = "org.mockito" %% "mockito-scala" % mockito_scala_version
@@ -300,6 +298,8 @@ object Dependencies {
   lazy val jupiter_interface = "net.aichler" % "jupiter-interface" % "0.11.1"
   lazy val junit_interface = "com.github.sbt" % "junit-interface" % "0.13.3"
 
+  lazy val archunit = "com.tngtech.archunit" % "archunit" % "1.4.1"
+
   lazy val checkerFramework = "org.checkerframework" % "checker-qual" % checkerFramework_version
 
   // TODO(#10852) Gerolf says that there is little value behind the scala wrapper. so let's drop it
@@ -315,6 +315,7 @@ object Dependencies {
   lazy val cats = "org.typelevel" %% "cats-core" % cats_version
   lazy val cats_law = "org.typelevel" %% "cats-laws" % cats_law_version
   lazy val cats_scalacheck = "io.chrisdavenport" %% "cats-scalacheck" % cats_scalacheck_version
+  lazy val alleycats = "org.typelevel" %% "alleycats-core" % cats_version
 
   lazy val chimney = "io.scalaland" %% "chimney" % chimney_version
   lazy val chimneyJavaConversion = "io.scalaland" %% "chimney-java-collections" % chimney_version

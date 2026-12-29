@@ -4,8 +4,8 @@
 
 - **Who gets pinged, and why.** Two alerts @-mention people, both resolving the on-duty name from the rota Google sheet via `select_rota.py` and matching a Slack ID in `roster_people.json`:
   - **Flaky/nightly alert** (`alert_slack.py`), when the same test fails on several consecutive commits on a tracked branch:
-    - a **flaky streak** and a **broken nightly** both ping the **Flaky Canton** rotation (three people), since fixing a broken test is theirs.
-  - **Red-main alert** (`slack_notify_failure_with_volunteer`), when a job fails on `main`: it pings the rota mapped to the failed job by `rotation_for_job` in `select_rota.py`. A red **blackduck** job pings the **Release & Blackduck** rota, test jobs (matched by `TEST_JOB_PREFIXES`) ping **Flaky Canton**, and everything else pings the **CI rota**.
+    - a **flaky streak** and a **broken nightly** both ping the **Flaky Canton** rotation (two people, three on sheet tabs up to 2026H2), since fixing a broken test is theirs.
+  - **Red-main alert** (`slack_notify_failure_with_volunteer`), when a job fails on `main`: it pings the rota mapped to the failed job by `rotation_for_job` in `select_rota.py`. A red **blackduck** job pings the **Release chopper** rota (the shared **Release & Blackduck** column on tabs up to 2026H2), test jobs (matched by `TEST_JOB_PREFIXES`) ping **Flaky Canton**, and everything else pings the **CI rota**.
     - **GitHub Actions** alerts on **build or infrastructure** jobs and on `critical_test_jobs`. Other test-job failures are excluded, since the flaky/nightly alert above covers them. Which jobs count as tests is set in [`notify_job_classification.yml`](notify_job_classification.yml), kept in sync with the workflow by `check_canton_build_required_gate.py`.
     - **CircleCI** has no test/infra split, so every failed job alerts and the prefixes decide who is pinged.
 - **Fallback when the lookup fails.** If the sheet cannot be read (`GCLOUD_SHEETS_SA_KEY` unset, the service account is not a Viewer), nobody is on rota that week, or the name has no Slack ID in `roster_people.json`, the alert @-mentions `fallback_pool` from `roster_people.json` instead of pinging no one. Any on-rota name with no Slack ID is also listed as a `:warning:` line in the alert, since that person is not pinged.
@@ -233,13 +233,14 @@ Run the `/investigate-flaky-test` Claude Code skill with the command shown in th
 
 ## Rota Slack channel topics
 
-`update_rota_topics.py` keeps three channel topics in sync with the people on duty this week, reading the same [rota Google Sheet](https://docs.google.com/spreadsheets/d/1PEmLKqoB2DpokVhao5PNxznMI5ufZZbXgUju7Npn0BU) and roster (`roster_people.json`) as `select_rota.py`:
+`update_rota_topics.py` keeps four channel topics in sync with the people on duty this week, reading the same [rota Google Sheet](https://docs.google.com/spreadsheets/d/1PEmLKqoB2DpokVhao5PNxznMI5ufZZbXgUju7Npn0BU) and roster (`roster_people.json`) as `select_rota.py`:
 
 | Channel | Rotations shown |
 |---|---|
 | `#team-canton` | L3 and L4 support duty |
-| `#team-canton-ci` | CI rota and Release & Blackduck rota |
-| `#team-canton-flaky-tests` | flaky rota (up to 3 Canton people plus up to 2 SDK people) |
+| `#team-canton-ci` | CI rota |
+| `#team-canton-releases` | release calendar link (always first), then Release owner and Release chopper |
+| `#team-canton-flaky-tests` | flaky rota (up to 2 Canton people plus 1 SDK person, up to 3 and 2 on tabs up to 2026H2) |
 
 The date in each topic is the current week's Monday. It is refreshed every week even when the person on duty is unchanged, so the topic always reflects the running week.
 
@@ -274,6 +275,7 @@ To trigger a run off-schedule, for example to apply topics right after fixing th
 | `SLACK_BOT_QA_NOTIFICATIONS` | secret | Setting the topics (bot needs `channels:manage` for public channels or `groups:write` for private ones, and must be a member of each channel) |
 | `SLACK_CHANNEL_ID_TEAM_CANTON` | variable | Target channel id |
 | `SLACK_CHANNEL_ID_TEAM_CANTON_CI` | variable | Target channel id |
+| `SLACK_CHANNEL_ID_TEAM_CANTON_RELEASES` | variable | Target channel id |
 | `SLACK_CHANNEL_ID_TEAM_CANTON_FLAKY_TESTS` | variable | Target channel id |
 
 ## Rota upcoming-shift reminders

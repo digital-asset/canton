@@ -5,7 +5,6 @@ package com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.mo
 
 import cats.syntax.either.*
 import cats.syntax.eq.*
-import cats.syntax.parallel.*
 import com.daml.nameof.NameOf.functionFullName
 import com.digitalasset.canton.caching.{CaffeineCache, ConcurrentCache}
 import com.digitalasset.canton.config.CantonRequireTypes.String68
@@ -34,7 +33,7 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.utils.Mi
 import com.digitalasset.canton.synchronizer.sequencer.config.SequencerCachingConfigs
 import com.digitalasset.canton.synchronizer.sequencing.sequencer.bftordering.v30
 import com.digitalasset.canton.tracing.{TraceContext, Traced}
-import com.digitalasset.canton.util.BatchAggregator
+import com.digitalasset.canton.util.{BatchAggregator, MonadUtil}
 import com.digitalasset.canton.version.{ProtocolVersion, ProtocolVersionValidation}
 import com.digitalasset.nonempty.NonEmpty
 import slick.jdbc.{GetResult, SetParameter}
@@ -327,8 +326,11 @@ class DbAvailabilityStore(
     PekkoFutureUnlessShutdown(
       gcName,
       () =>
-        staleBatchIds.toSeq
-          .parTraverse { case (epochNumber, batchIds) =>
+        // Unbounded: one delete per epoch, with the batch ids of an epoch already combined into a
+        // single statement. The number of epochs follows the batches that expired since the last
+        // epoch update and is not capped here.
+        MonadUtil
+          .parTraverseUnbounded(staleBatchIds.toSeq) { case (epochNumber, batchIds) =>
             NonEmpty.from(batchIds) match {
               case Some(oneOrMoreBatchIds) =>
                 import DbStorage.Implicits.BuilderChain.*

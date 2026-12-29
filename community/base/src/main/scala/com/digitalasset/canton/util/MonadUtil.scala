@@ -4,7 +4,7 @@
 package com.digitalasset.canton.util
 
 import cats.syntax.parallel.*
-import cats.{Monad, Monoid, Parallel}
+import cats.{FlatMap, Foldable, Monad, Monoid, Parallel, Traverse, TraverseFilter}
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.nonempty.NonEmpty
 
@@ -135,7 +135,11 @@ object MonadUtil {
       NonEmpty.from(chunk).fold(M.monad.unit)(processChunk)
     }
 
-  /** Parallel traverse with limited parallelism
+  /** Parallel traverse with at most `parallelism` effects running at a time.
+    *
+    * Runs consecutive groups of `parallelism` elements and starts a group only after the previous
+    * one has completed. If an effect fails (a `Left` or a failed future), later groups are not
+    * started; `parTraverseUnbounded` starts every effect.
     */
   def parTraverseWithLimit[X, M[_], S](parallelism: PositiveInt)(
       xs: immutable.Iterable[X]
@@ -159,6 +163,72 @@ object MonadUtil {
     M.monad.map(
       parTraverseWithLimit(parallelism)(xs)(processElement)
     )(_.flatten)
+
+  /** Parallel traverse with no limit on the number of concurrently running effects.
+    *
+    * This is a thin forwarder to Cats' `parTraverse`. It exists so that every use of unbounded
+    * parallelism is a deliberate and searchable choice. Unless one of the conditions under Risks
+    * holds, prefer a bounded alternative:
+    *   - `parTraverseWithLimit` runs groups of `parallelism` effects, one group after the other: a
+    *     slow effect delays the next group, and after a failure later groups are not started.
+    *   - `batchedSequentialTraverse` processes chunks; take its parameters from `BatchingConfig`.
+    *   - `sequentialTraverse` runs one effect at a time.
+    *
+    * '''Risks'''
+    *   - All effects are started at once. If each one needs an expensive operation (typically a
+    *     database query or an RPC), a large input can fill the database queue or the queue of the
+    *     execution context and stall other work.
+    *   - A query (or other I/O) per element is the N+1 anti-pattern. First check whether a single
+    *     query or a bulk call can produce the result.
+    *   - Do not nest unbounded parallel traversals: the number of concurrent effects multiplies.
+    *   - Go unbounded only if the code structure bounds the input to a small number, the step does
+    *     no I/O (for example, it only waits on effects that are already running), or the callee
+    *     batches concurrent calls (for example a `BatchAggregator`), so that a limit would only
+    *     shrink its batches. Otherwise, for per-element I/O, prefer a bounded alternative even for
+    *     moderate inputs.
+    *   - For a container with at most one element, such as `Option`, use plain `traverse`. There is
+    *     nothing to parallelize.
+    */
+  def parTraverseUnbounded[T[_], M[_], A, B](ta: T[A])(
+      f: A => M[B]
+  )(implicit T: Traverse[T], M: Parallel[M]): M[T[B]] =
+    ta.parTraverse(f)
+
+  /** Like `parTraverseUnbounded`, but discards the results. It forwards to Cats' `parTraverse_` and
+    * has the same risks; see `parTraverseUnbounded`. Bounded alternatives are
+    * `parTraverseWithLimit_`, `batchedSequentialTraverse_` and `sequentialTraverse_`.
+    */
+  def parTraverseUnbounded_[T[_], M[_], A, B](ta: T[A])(
+      f: A => M[B]
+  )(implicit T: Foldable[T], M: Parallel[M]): M[Unit] =
+    ta.parTraverse_(f)
+
+  /** Like `parTraverseUnbounded`, but flattens the results. It forwards to Cats' `parFlatTraverse`
+    * and has the same risks; see `parTraverseUnbounded`. A bounded alternative is
+    * `parTraverseWithLimit` followed by a flatten.
+    */
+  def parFlatTraverseUnbounded[T[_], M[_], A, B](ta: T[A])(
+      f: A => M[T[B]]
+  )(implicit T: Traverse[T], F: FlatMap[T], M: Parallel[M]): M[T[B]] =
+    ta.parFlatTraverse(f)
+
+  /** Like `parTraverseUnbounded`, but drops the elements for which `f` returns `None`. It forwards
+    * to Cats' `parTraverseFilter` and has the same risks; see `parTraverseUnbounded`. A bounded
+    * alternative is `parTraverseFilterWithLimit`.
+    */
+  def parTraverseFilterUnbounded[T[_], M[_], A, B](ta: T[A])(
+      f: A => M[Option[B]]
+  )(implicit T: TraverseFilter[T], M: Parallel[M]): M[T[B]] =
+    ta.parTraverseFilter(f)
+
+  /** Like `parTraverseUnbounded`, but keeps the elements for which `f` returns `true`. It forwards
+    * to Cats' `parFilterA` and has the same risks; see `parTraverseUnbounded`. A bounded
+    * alternative is `parTraverseFilterWithLimit` with `Option.when`.
+    */
+  def parFilterAUnbounded[T[_], M[_], A](ta: T[A])(
+      f: A => M[Boolean]
+  )(implicit T: TraverseFilter[T], M: Parallel[M]): M[T[A]] =
+    ta.parFilterA(f)
 
   /** Equivalent to sequential `traverseFilter`
     */

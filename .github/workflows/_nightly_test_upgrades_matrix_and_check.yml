@@ -120,6 +120,11 @@ jobs:
           failed_job: nightly_test_upgrades_matrix_and_check
           fixed_volunteer: U03HCPABC9M # Dylan
 
+      - name: Job resource summary
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/utils/job_resource_summary
+
   aggregate_shard_outputs:
     name: Aggregate Shard Outputs
     needs: nightly_test_upgrades_matrix_and_check

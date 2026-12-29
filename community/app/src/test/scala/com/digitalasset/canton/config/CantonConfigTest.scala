@@ -23,6 +23,7 @@ import com.digitalasset.canton.ledger.api.validation.LedgerApiSizeLimitsConfig
 import com.digitalasset.canton.logging.{ErrorLoggingContext, LogEntry, SuppressionRule}
 import com.digitalasset.canton.participant.config.ExtensionServiceAuthConfig
 import com.digitalasset.canton.platform.config.{
+  AccountSynchronizerRule,
   TopUpConfig,
   TrafficAccountingConfig,
   TrafficEnforcementServerConfig,
@@ -33,7 +34,8 @@ import com.digitalasset.canton.synchronizer.config.{
   SequencerPublicApiAuthConfig,
 }
 import com.digitalasset.canton.synchronizer.sequencer.BlockSequencerConfig.ThroughputCapConfig
-import com.digitalasset.canton.topology.{PartyId, UniqueIdentifier}
+import com.digitalasset.canton.tea.AccountId
+import com.digitalasset.canton.topology.{PartyId, SynchronizerId, UniqueIdentifier}
 import com.digitalasset.canton.version.HandshakeErrors.DeprecatedProtocolVersion
 import com.digitalasset.canton.version.{
   ApiDeprecation,
@@ -337,6 +339,55 @@ class CantonConfigTest extends AnyWordSpec with BaseTest {
           _.errorMessage should (include("negative-port.conf") and include("Unable to create Port")),
         )
       result.left.value shouldBe a[GenericConfigError.Error]
+    }
+  }
+
+  "the traffic accounting account synchronizer permissions" should {
+    val path =
+      "canton.participants.participant1.traffic-accounting.account-synchronizer-permissions"
+
+    "read literal account keys and logical synchronizer IDs, and write them back" in {
+      val config = ConfigFactory.parseString(s"""$path {
+          |  "canton.network/payments" { mode = allowlist, synchronizers = ["offline::1220aa"] }
+          |  "Alice::1220bb" { mode = denylist, synchronizers = [] }
+          |}""".stripMargin)
+      val accounting =
+        CantonConfig
+          .loadRawConfig(config)
+          .value
+          .participantsByString("participant1")
+          .trafficAccounting
+      accounting.accountSynchronizerPermissions shouldBe Map(
+        AccountId.tryCreate("canton.network/payments") -> AccountSynchronizerRule(
+          AccountSynchronizerRule.Allowlist,
+          Set(SynchronizerId.tryFromString("offline::1220aa")),
+        ),
+        AccountId.tryCreate("Alice::1220bb") ->
+          AccountSynchronizerRule(AccountSynchronizerRule.Denylist, Set.empty),
+      )
+      val written =
+        new CantonConfig.ConfigWriters(confidential = false).trafficEnforcementConfigWriter
+          .to(accounting)
+      new CantonConfig.ConfigReaders().trafficEnforcementConfigReader
+        .from(written)
+        .value shouldBe accounting
+    }
+
+    "reject invalid account keys, modes, lists and unknown fields" in {
+      Seq(
+        ("ops//payments", "mode = allowlist, synchronizers = []", "ops//payments"),
+        ("ops", "mode = allowlist, synchronizers = [invalid]", "synchronizers"),
+        ("ops", "synchronizers = []", "mode"),
+        ("ops", "mode = other, synchronizers = []", "mode"),
+        ("ops", "mode = allowlist", "synchronizers"),
+        ("ops", "mode = allowlist, synchronizers = [], denylist = []", "denylist"),
+      ).foreach { case (key, rule, expected) =>
+        val config = ConfigFactory.parseString(s"""$path."$key" { $rule }""")
+        loggerFactory.assertLogs(
+          CantonConfig.loadRawConfig(config).left.value shouldBe a[GenericConfigError.Error],
+          _.errorMessage should include(expected),
+        )
+      }
     }
   }
 

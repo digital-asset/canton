@@ -7,7 +7,6 @@ import cats.data.EitherT
 import cats.syntax.either.*
 import cats.syntax.eq.*
 import cats.syntax.foldable.*
-import cats.syntax.parallel.*
 import com.digitalasset.canton.concurrent.FutureSupervisor
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, PositiveInt}
 import com.digitalasset.canton.config.{BatchAggregatorConfig, ProcessingTimeout, TopologyConfig}
@@ -87,7 +86,7 @@ import com.digitalasset.canton.version.{
   RepresentativeProtocolVersion,
 }
 import com.digitalasset.canton.{LfPackageId, config}
-import com.digitalasset.nonempty.NonEmpty
+import com.digitalasset.nonempty.{NonEmpty, NonEmptyUtil}
 
 import java.util.concurrent.atomic.AtomicReference
 import scala.annotation.unused
@@ -521,7 +520,7 @@ abstract class TopologyManager[+StoreID <: TopologyStoreId, +CryptoType <: BaseC
         signingKeys,
         namespacesToSignFor,
         isProposal = !expectFullAuthorization,
-        protocolVersion,
+        managerVersion.serialization,
         existingTransaction,
         forceChanges,
       )
@@ -783,6 +782,7 @@ abstract class TopologyManager[+StoreID <: TopologyStoreId, +CryptoType <: BaseC
           isProposal,
           crypto.privateCrypto,
           protocolVersion,
+          signingParallelism = crypto.pureCrypto.signatureVerificationParallelism,
         )
         .leftMap {
           case SigningError.UnknownSigningKey(keyId) =>
@@ -816,15 +816,22 @@ abstract class TopologyManager[+StoreID <: TopologyStoreId, +CryptoType <: BaseC
             keysWithNoExistingSignatureNE,
             forSigning = true,
           )
-          keyWithUsage.toList.toNEF
-            .parTraverse { case (key, usage) =>
+          // One signing operation per key; with a KMS each one is an external call.
+          MonadUtil
+            .parTraverseWithLimit(crypto.pureCrypto.signatureVerificationParallelism)(
+              keyWithUsage.toSeq
+            ) { case (key, usage) =>
               crypto.privateCrypto
                 .sign(transaction.hash.hash, key, usage)
                 .leftMap(err =>
-                  TopologyManagerError.InternalError.TopologySigningError(err): TopologyManagerError
+                  TopologyManagerError.InternalError
+                    .TopologySigningError(err): TopologyManagerError
                 )
             }
-            .map(signatures => transaction.addSingleSignatures(signatures.fromNEF.toSet))
+            .map { signatures =>
+              // `keyWithUsage` is non-empty, so there is at least one signature
+              transaction.addSingleSignatures(NonEmptyUtil.fromUnsafe(signatures.toSet))
+            }
 
         case None =>
           logger.info("No keys available to this node can provide additional signatures.")

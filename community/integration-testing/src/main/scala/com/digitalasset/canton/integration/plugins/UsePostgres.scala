@@ -3,7 +3,6 @@
 
 package com.digitalasset.canton.integration.plugins
 
-import cats.syntax.parallel.*
 import com.daml.metrics.ExecutorServiceMetrics
 import com.daml.metrics.api.noop.NoOpMetricsFactory
 import com.daml.nameof.NameOf.functionFullName
@@ -28,6 +27,7 @@ import com.digitalasset.canton.store.db.{
 }
 import com.digitalasset.canton.tracing.{NoTracing, TraceContext}
 import com.digitalasset.canton.util.FutureInstances.parallelFuture
+import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.canton.util.retry.{AllExceptionRetryPolicy, Pause, Success as RetrySuccess}
 import com.digitalasset.canton.{TempDirectory, TempFile}
 import com.typesafe.config.{Config, ConfigFactory}
@@ -242,10 +242,13 @@ class UsePostgres(
 
   def recreateDatabases(config: CantonConfig): FutureUnlessShutdown[Unit] = {
     implicit val ec: ExecutionContext = dbSetupExecutionContext
-    nodeNamesOfConfig(config)
-      .map(generateDbName)
-      .distinct
-      .parTraverse_(dbName => recreateDatabase(dbName))
+    // Unbounded: one database recreation per distinct node database of the test configuration.
+    // The number of databases is not capped here.
+    MonadUtil.parTraverseUnbounded_(
+      nodeNamesOfConfig(config)
+        .map(generateDbName)
+        .distinct
+    )(dbName => recreateDatabase(dbName))
   }
 
   def recreateDatabase(node: InstanceReference): FutureUnlessShutdown[Unit] =
@@ -301,7 +304,11 @@ class UsePostgres(
   ): Future[Unit] = {
     implicit val ec: ExecutionContext = dbSetupExecutionContext
     val pgDumpRestore = PostgresDumpRestore(this, forceLocal, dockerCommandTimeout)
-    names.parTraverse_(db => pgDumpRestore.saveDump(db, dumpTempFile(tempDirectory, db)))
+    // Unbounded: one dump per database, with one database per node of the test configuration. The
+    // number of databases is not capped here.
+    MonadUtil.parTraverseUnbounded_(names)(db =>
+      pgDumpRestore.saveDump(db, dumpTempFile(tempDirectory, db))
+    )
   }
 
   private def dumpTempFile(tempDirectory: TempDirectory, dbName: String): TempFile =
@@ -328,6 +335,10 @@ class UsePostgres(
   )(implicit traceContext: TraceContext): Future[Unit] = {
     implicit val ec: ExecutionContext = dbSetupExecutionContext
     val pgDumpRestore = PostgresDumpRestore(this, forceLocal, dockerCommandTimeout)
-    names.parTraverse_(db => pgDumpRestore.restoreDump(db, dumpTempFile(tempDirectory, db).path))
+    // Unbounded: one restore per database, with one database per node of the test configuration.
+    // The number of databases is not capped here.
+    MonadUtil.parTraverseUnbounded_(names)(db =>
+      pgDumpRestore.restoreDump(db, dumpTempFile(tempDirectory, db).path)
+    )
   }
 }

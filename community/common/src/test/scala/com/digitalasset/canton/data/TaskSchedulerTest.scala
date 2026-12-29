@@ -3,7 +3,6 @@
 
 package com.digitalasset.canton.data
 
-import cats.syntax.parallel.*
 import com.daml.metrics
 import com.daml.metrics.api.MetricHandle.Gauge
 import com.daml.metrics.api.MetricHandle.Gauge.SimpleCloseableGauge
@@ -108,8 +107,8 @@ class TaskSchedulerTest extends AsyncWordSpec with BaseTest {
 
       // test a random selection of 1/720 of all permutations (the same permutation may be picked several times)
       val repetitions = (7 until indexedChanges.size).product
-      (0 until repetitions).toList
-        .parTraverse_ { _ =>
+      MonadUtil
+        .parTraverseUnbounded_((0 until repetitions).toList) { _ =>
           val shuffled = rand.shuffle(indexedChanges)
           val taskScheduler = mkTaskScheduler(
             initTs = CantonTimestamp.MinValue
@@ -133,15 +132,16 @@ class TaskSchedulerTest extends AsyncWordSpec with BaseTest {
             val missingTick = firstGapFrom(SequencerCounter(0))
             if (missingTick > SequencerCounter(0)) {
               val timestamp = allTicks(missingTick - 1)
-              barriersWithFutures.parTraverse_ { case (barrierTimestamp, barrierCompletion) =>
-                if (barrierTimestamp <= timestamp) {
-                  barrierCompletion.unwrap
-                } else {
-                  assert(
-                    !barrierCompletion.isCompleted,
-                    s"Barrier $barrierTimestamp is not completed at $timestamp",
-                  )
-                }
+              MonadUtil.parTraverseUnbounded_(barriersWithFutures) {
+                case (barrierTimestamp, barrierCompletion) =>
+                  if (barrierTimestamp <= timestamp) {
+                    barrierCompletion.unwrap
+                  } else {
+                    assert(
+                      !barrierCompletion.isCompleted,
+                      s"Barrier $barrierTimestamp is not completed at $timestamp",
+                    )
+                  }
               }
             } else Future.unit
           }
@@ -167,7 +167,7 @@ class TaskSchedulerTest extends AsyncWordSpec with BaseTest {
                 ticksAdded += sc
                 checkBarriers()
             }
-            _ <- tasks.result().parTraverse_(_.done())
+            _ <- MonadUtil.parTraverseUnbounded_(tasks.result())(_.done())
           } yield {
             assert(
               executionOrder.toSeq == tasksInExecutionOrder.indices,

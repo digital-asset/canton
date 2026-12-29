@@ -14,7 +14,7 @@ import com.digitalasset.canton.config.{
   TopologyConfig,
 }
 import com.digitalasset.canton.crypto.provider.symbolic.SymbolicCrypto
-import com.digitalasset.canton.crypto.{Crypto, SigningKeyUsage, SynchronizerCrypto}
+import com.digitalasset.canton.crypto.{SigningKeyUsage, SynchronizerCrypto}
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.lifecycle.{
@@ -23,7 +23,6 @@ import com.digitalasset.canton.lifecycle.{
   UnlessShutdown,
 }
 import com.digitalasset.canton.logging.{LogEntry, SuppressionRule, TracedLogger}
-import com.digitalasset.canton.protocol.StaticSynchronizerParameters
 import com.digitalasset.canton.protocol.messages.TopologyTransactionsBroadcast
 import com.digitalasset.canton.protocol.messages.TopologyTransactionsBroadcast.State
 import com.digitalasset.canton.time.WallClock
@@ -45,12 +44,10 @@ import com.digitalasset.canton.topology.transaction.TopologyTransaction.{
 }
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.MonadUtil
-import com.digitalasset.canton.version.ProtocolVersion
 import com.digitalasset.canton.{
   BaseTest,
   FailOnShutdown,
   HasExecutionContext,
-  ProtocolVersionChecksAsyncWordSpec,
   SequencerCounter,
   SynchronizerAlias,
 }
@@ -61,13 +58,11 @@ import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
 import scala.annotation.nowarn
 import scala.collection.mutable
 import scala.collection.mutable.ListBuffer
-import scala.concurrent.duration.*
 import scala.util.chaining.scalaUtilChainingOps
 
 final class StoreBasedSynchronizerOutboxTest
     extends AsyncWordSpec
     with BaseTest
-    with ProtocolVersionChecksAsyncWordSpec
     with HasExecutionContext
     with FailOnShutdown {
   import DefaultTestIdentities.*
@@ -107,7 +102,6 @@ final class StoreBasedSynchronizerOutboxTest
         Iterator.continually(TopologyTransactionsBroadcast.State.Accepted),
       rejections: Iterator[Option[TopologyTransactionRejection]] = Iterator.continually(None),
       dropSequencedBroadcast: Iterator[Boolean] = Iterator.continually(false),
-      targetParameters: StaticSynchronizerParameters = defaultStaticSynchronizerParameters,
   ) = {
     val source = new InMemoryTopologyStore(
       TopologyStoreId.AuthorizedStore,
@@ -119,10 +113,9 @@ final class StoreBasedSynchronizerOutboxTest
     val target = new InMemoryTopologyStore(
       TopologyStoreId.SynchronizerStore(
         DefaultTestIdentities.physicalSynchronizerId
-          .copy(protocolVersion = targetParameters.protocolVersion)
       ),
       predecessor = None,
-      targetParameters.protocolVersion,
+      testedProtocolVersion,
       loggerFactory.append("store", "Synchronizer"),
       timeouts,
     )
@@ -141,7 +134,7 @@ final class StoreBasedSynchronizerOutboxTest
     )
     val client = new StoreBasedSynchronizerTopologyClient(
       clock,
-      targetParameters,
+      defaultStaticSynchronizerParameters,
       store = target,
       packageDependencyResolver = NoPackageDependencies,
       topologyConfig = TopologyConfig(),
@@ -286,8 +279,6 @@ final class StoreBasedSynchronizerOutboxTest
       source: TopologyStore[TopologyStoreId.AuthorizedStore],
       target: TopologyStore[TopologyStoreId.SynchronizerStore],
       topologyConfig: TopologyConfig = topologyConfig,
-      targetParameters: StaticSynchronizerParameters = defaultStaticSynchronizerParameters,
-      outboxCrypto: Crypto = crypto,
   ): FutureUnlessShutdown[StoreBasedSynchronizerOutbox] = {
     val synchronizerOutbox = new StoreBasedSynchronizerOutbox(
       synchronizer,
@@ -298,7 +289,7 @@ final class StoreBasedSynchronizerOutboxTest
       target,
       timeouts,
       loggerFactory,
-      SynchronizerCrypto(outboxCrypto, targetParameters),
+      SynchronizerCrypto(crypto, defaultStaticSynchronizerParameters),
       topologyConfig,
       futureSupervisor = FutureSupervisor.Noop,
     )
@@ -558,95 +549,6 @@ final class StoreBasedSynchronizerOutboxTest
         res1.value.map(_.transaction) shouldBe transactions.take(1)
       }
 
-    }
-
-    "not dispatch transactions whose conversion to the synchronizer's protocol version is already there" onlyRunWhen (
-      testedProtocolVersion < ProtocolVersion.v37
-    ) in {
-      val targetParameters =
-        BaseTest.defaultStaticSynchronizerParametersWith(protocolVersion = ProtocolVersion.dev)
-      val (source, target, manager, handle, client) =
-        mk(transactions.length, targetParameters = targetParameters)
-      for {
-        res <- push(manager, transactions)
-        converted <- TopologySigningHelper
-          .convertTransactions(
-            res.value,
-            ProtocolVersion.dev,
-            SynchronizerCrypto(crypto, targetParameters),
-            topologyConfig,
-          )
-          .valueOrFail("convert transactions")
-        ts = CantonTimestamp.now()
-        _ <- target.update(
-          SequencedTime(ts),
-          EffectiveTime(ts),
-          removals = Map.empty,
-          additions = converted.map(ValidatedTopologyTransaction(_)),
-        )
-        outbox <- outboxConnected(
-          manager,
-          handle,
-          client,
-          source,
-          target,
-          targetParameters = targetParameters,
-          // the outbox's node does not hold the signing key (e.g. offline root key)
-          outboxCrypto =
-            SymbolicCrypto.create(testedReleaseProtocolVersion, timeouts, loggerFactory),
-        )
-        // awaitIdle does not bound the wait while the dispatch keeps failing
-        _ = eventually()(target.currentDispatchingWatermark.futureValueUS shouldBe defined)
-        idle <- outbox.awaitIdle(10.seconds)
-      } yield {
-        idle shouldBe true
-        handle.buffer shouldBe empty
-      }
-    }
-
-    "skip a transaction that the synchronizer's protocol version cannot express" onlyRunWhen (
-      testedProtocolVersion >= ProtocolVersion.v37
-    ) in {
-      // v30 cannot express the Nominated state, so the transaction cannot be converted for a
-      // synchronizer on protocol version 36. Retrying it would block the later transactions.
-      val targetParameters =
-        BaseTest.defaultStaticSynchronizerParametersWith(protocolVersion = ProtocolVersion.v36)
-      val nominated = txAddFromMapping(
-        PartyToParticipant.tryCreate(
-          PartyId(UniqueIdentifier.tryCreate("nominee", namespace)),
-          PositiveInt.one,
-          Seq(
-            HostingParticipant(
-              participant2,
-              ParticipantPermission.Confirmation,
-              HostingParticipant.HostingState.Nominated,
-            )
-          ),
-        )
-      )
-      val later = txAddFromMapping(mkPTP("later"))
-      val (source, target, manager, handle, client) = mk(2, targetParameters = targetParameters)
-      loggerFactory.assertLogsSeq(SuppressionRule.Level(Level.WARN))(
-        (for {
-          _ <- push(manager, Seq(rootCert, nominated, later))
-          _ <- outboxConnected(
-            manager,
-            handle,
-            client,
-            source,
-            target,
-            targetParameters = targetParameters,
-          )
-          _ <- eventuallyAsync(10.seconds) {
-            handle.buffer.map(_.mapping) shouldBe Seq(rootCert.mapping, later.mapping)
-            ()
-          }
-        } yield succeed).onShutdown(fail("shutdown")),
-        entries => {
-          entries should not be empty
-          forAll(entries)(_.warningMessage should include("cannot express it"))
-        },
-      )
     }
   }
 }

@@ -261,10 +261,11 @@ object ProtocolVersion extends PrettyPrintingCompanion[ProtocolVersion] {
       ProtocolVersion(33),
       ProtocolVersion(34),
       ProtocolVersion(35),
+      ProtocolVersion(36),
     )
 
   val stable: NonEmpty[List[StableProtocolVersion]] =
-    NonEmpty.mk(List, ProtocolVersion.v36, ProtocolVersion.v37, ProtocolVersion.v38)
+    NonEmpty.mk(List, ProtocolVersion.v37, ProtocolVersion.v38)
 
   // LF versions that should only be used with alpha/beta protocol versions
   val alphaOnlyLfVersions: NonEmpty[List[LanguageVersion]] =
@@ -390,7 +391,7 @@ object ProtocolVersion extends PrettyPrintingCompanion[ProtocolVersion] {
     ProtocolVersion.createStable(38)
 
   // Minimum stable protocol version introduced
-  lazy val minimum: ProtocolVersionWithStatus[ProtocolVersionAnnotation.Stable] = v36
+  lazy val minimum: ProtocolVersionWithStatus[ProtocolVersionAnnotation.Stable] = v37
 
   private def parseFromBuildInfo(pv: Seq[String]): List[ProtocolVersion] =
     pv.map(parseUncheckedS)

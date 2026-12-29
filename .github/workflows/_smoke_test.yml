@@ -62,6 +62,11 @@ jobs:
           num_parallel_tasks: "1"
           num_test_buckets: "0"
 
+      - name: Job resource summary
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/utils/job_resource_summary
+
   aggregate_shard_outputs:
     name: Aggregate Shard Outputs
     needs: smoke_test

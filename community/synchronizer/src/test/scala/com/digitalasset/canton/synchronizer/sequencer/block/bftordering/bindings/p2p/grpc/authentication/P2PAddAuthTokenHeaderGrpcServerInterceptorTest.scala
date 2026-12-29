@@ -65,7 +65,6 @@ import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framewor
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.framework.{
   ModuleRef,
   P2PConnectionEventListener,
-  P2PConnectionSetupId,
 }
 import com.digitalasset.canton.synchronizer.sequencing.authentication.grpc.{
   IdentityContextHelper,
@@ -285,7 +284,6 @@ class P2PAddAuthTokenHeaderGrpcServerInterceptorTest
         challengeReceived: Promise[Unit],
         callbackConfig: P2PAuthenticationCallbackConfig = P2PAuthenticationCallbackConfig(),
         endpointConfigurationGeneration: P2PEndpoint.Id => Option[UUID] = _ => None,
-        version: ProtocolVersion = ProtocolVersion.parseUnchecked(38),
     )(
         test: (
             P2PAddAuthTokenHeaderGrpcServerInterceptor,
@@ -297,7 +295,7 @@ class P2PAddAuthTokenHeaderGrpcServerInterceptorTest
       var signingKey = Option.empty[Fingerprint]
       // The callback server returns a challenge usable by this symbolic signing key and a token.
       withInterceptorAt(
-        version,
+        ProtocolVersion.parseUnchecked(38),
         setupCrypto = crypto =>
           signingKey =
             Some(crypto.generateSymbolicSigningKey(usage = SigningKeyUsage.All).fingerprint),
@@ -334,37 +332,10 @@ class P2PAddAuthTokenHeaderGrpcServerInterceptorTest
               )
             )
         }
-        val legacyService =
-          new SequencerAuthenticationServiceGrpc30.SequencerAuthenticationService {
-            override def challenge(request: ChallengeRequest): Future[ChallengeResponse] = {
-              challengeReceived.trySuccess(()).discard
-              releaseChallenge.map(_ =>
-                ChallengeResponse(
-                  nonce = ByteString.copyFrom(new Array[Byte](Nonce.length)),
-                  fingerprints = ProtoUnvalidatedSeq(
-                    Seq(ProtoUnvalidatedString(signingKey.value.toProtoPrimitive))
-                  ),
-                )
-              )
-            }
-            override def authenticate(request: AuthenticateRequest): Future[AuthenticateResponse] =
-              Future.successful(
-                AuthenticateResponse(
-                  token = token,
-                  expiresAt = Some(CantonTimestamp.MaxValue.toProtoTimestamp),
-                )
-              )
-            override def logout(request: LogoutRequest): Future[LogoutResponse] =
-              fail("The callback must not log out")
-          }
         val server = NettyServerBuilder
           .forPort(0)
           .addService(
             SequencerAuthenticationServiceGrpc.bindService(service, parallelExecutionContext)
-          )
-          .addService(
-            SequencerAuthenticationServiceGrpc30
-              .bindService(legacyService, parallelExecutionContext)
           )
           .build()
           .start()
@@ -375,119 +346,6 @@ class P2PAddAuthTokenHeaderGrpcServerInterceptorTest
           test(interceptor, endpoint, headers, token)
         } finally server.shutdownNow().discard
       }
-    }
-
-    Seq((36, false), (36, true), (37, false), (37, true), (38, false)).foreach {
-      case (pv, disconnectBeforeAssociation) =>
-        s"route an incoming endpoint only after verifier-bound authentication at PV$pv (disconnect first: $disconnectBeforeAssociation)" in {
-          implicit val metricsContext: MetricsContext = MetricsContext.Empty
-          withControlledCallback(
-            Future.successful(()),
-            Promise[Unit](),
-            version = ProtocolVersion.parseUnchecked(pv),
-          ) { (interceptor, endpoint, headers, _) =>
-            val self = DefaultTestIdentities.sequencerId
-            val peer = DefaultTestIdentities.daSequencerId
-            val peerNode = SequencerNodeId.toBftNodeId(peer)
-            val selfNode = SequencerNodeId.toBftNodeId(self)
-            val honestNode = BftNodeId("honest")
-            val state = new P2PGrpcConnectionState(selfNode, loggerFactory)
-            val store = new InMemoryP2PEndpointsStore(Set(endpoint))
-            val executor = Executors.newSingleThreadExecutor()
-            val input = mock[ModuleRef[BftOrderingMessage]]
-            val events = mock[P2PConnectionEventListener]
-            val clock = new SimClock(loggerFactory = loggerFactory)
-            val manager = new P2PGrpcConnectionManager(
-              testedProtocolVersionValidation,
-              selfNode,
-              P2PConnectionManagementConfig(),
-              state,
-              store,
-              Some(
-                AuthenticationInitialState(
-                  DefaultTestIdentities.physicalSynchronizerId.copy(
-                    protocolVersion = ProtocolVersion.parseUnchecked(pv)
-                  ),
-                  self,
-                  AuthenticationServices(
-                    mock[SynchronizerCryptoClient],
-                    mock[MemberAuthenticationService],
-                    mock[GrpcSequencerAuthenticationService],
-                    mock[SequencerAuthenticationServerInterceptor],
-                  ),
-                  AuthenticationTokenManagerConfig(),
-                  None,
-                  clock,
-                )
-              ),
-              None,
-              events,
-              input,
-              SequencerMetrics.noop(getClass.getSimpleName).bftOrdering,
-              clock,
-              P2PTransportMetricsConfig(enabled = false),
-              executor,
-              timeouts,
-              loggerFactory,
-            )
-            try {
-              val receiver = Promise[StreamObserver[BftOrderingMessage]]()
-              val next: ServerCallHandler[String, String] = (_, _) => {
-                manager
-                  .createServerSidePeerReceiver(input, mock[CallStreamObserver[BftOrderingMessage]])
-                  .value match {
-                  case UnlessShutdown.Outcome(value) => receiver.success(value).discard
-                  case UnlessShutdown.AbortedDueToShutdown => fail("Receiver setup aborted")
-                }
-                new ServerCall.Listener[String] {}
-              }
-              withMember(Some(peer)) {
-                interceptor.interceptCall(mock[ServerCall[String, String]], headers, next)
-              }
-              val incoming = receiver.future.futureValue
-              eventually(retryOnTestFailuresOnly = false) {
-                state.getSender(Right(peerNode)) should not be empty
-                state.getBftNodeId(endpoint.id) shouldBe Option.when(pv >= 38)(peerNode)
-                verify(events).onNodeId(
-                  eqTo(peerNode),
-                  eqTo(Option.when(pv >= 38)(endpoint)),
-                )(any[TraceContext])
-              }
-              verify(events).onConnect(
-                any[P2PConnectionSetupId],
-                eqTo(Option.when(pv >= 38)(endpoint.id)),
-              )(any[TraceContext])
-              eventually(retryOnTestFailuresOnly = false) {
-                store.listEndpoints().futureUnlessShutdown().futureValueUS shouldBe Seq(
-                  endpoint -> Option.when(pv >= 38)(peerNode)
-                )
-              }
-              if (pv < 38) {
-                // An unrelated identity can authenticate to the advertised endpoint both while
-                //  the incoming peer is connected and after that peer has disconnected.
-                if (disconnectBeforeAssociation) {
-                  incoming.onCompleted()
-                  eventually()(state.getSender(Right(peerNode)) shouldBe None)
-                  state.getBftNodeId(endpoint.id) shouldBe None
-                }
-                state.associateP2PEndpointIdToBftNodeId(endpoint.id, honestNode) shouldBe Right(())
-                if (!disconnectBeforeAssociation) {
-                  incoming.onCompleted()
-                  eventually()(state.getSender(Right(peerNode)) shouldBe None)
-                }
-                state.getBftNodeId(endpoint.id) shouldBe Some(honestNode)
-              } else {
-                incoming.onCompleted()
-                eventually()(state.getSender(Right(peerNode)) shouldBe None)
-                state.getBftNodeId(endpoint.id) shouldBe Some(peerNode)
-              }
-            } finally {
-              manager.close()
-              store.close()
-              executor.shutdown()
-            }
-          }
-        }
     }
 
     "retain the incoming configuration generation while reverse authentication is pending" in {

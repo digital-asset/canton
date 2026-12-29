@@ -13,6 +13,10 @@ on:
         description: Name reported to the flaky-test pipeline and used for artifacts. Empty falls back to this workflow's own job id.
         default: ""
         type: string
+      external_parties:
+        description: Run tests in external parties mode without Datadog reporting.
+        default: false
+        type: boolean
     secrets:
       DATADOG_API_KEY:
         required: true
@@ -35,7 +39,7 @@ jobs:
       DATADOG_API_KEY: ${{ secrets.DATADOG_API_KEY }}
       # Upload JUnit results to Datadog Test Optimization (see cleanup_test_job), but only
       # when the nightly calls this workflow. github.workflow is the caller's name.
-      DATADOG_TEST_OPTIMIZATION: ${{ github.workflow == 'Canton Nightly Workflow' }}
+      DATADOG_TEST_OPTIMIZATION: ${{ !inputs.external_parties && github.workflow == 'Canton Nightly Workflow' }}
       # Slack creds for the flaky consecutive-failure alert (alert_slack.py), set at job level so they reach the nix child process.
       SLACK_BOT_QA_NOTIFICATIONS: ${{ secrets.SLACK_BOT_QA_NOTIFICATIONS }}
       SLACK_CHANNEL_ID_TEAM_CANTON_NOTIFICATIONS: ${{ vars.SLACK_CHANNEL_ID_TEAM_CANTON_NOTIFICATIONS }}
@@ -59,6 +63,10 @@ jobs:
         with:
           protocol_version: ${{ inputs.protocol_version }}
 
+      - name: Set external parties test mode
+        if: ${{ inputs.external_parties }}
+        uses: ./.github/actions/test/set_external_parties
+
       - name: Run Model Based Tests
         uses: ./.github/actions/test/run_tests
         with:
@@ -72,6 +80,7 @@ jobs:
           failed_only_rerun: 'false'
           num_parallel_tasks: '1'
           num_test_buckets: '0'
+          report_to_datadog: ${{ !inputs.external_parties }}
           setup_gcp_kms: 'false'
           # Must stay below the job's timeout-minutes so the sbt wrapper reports the timeout
           # and the cleanup steps still run.
@@ -83,13 +92,18 @@ jobs:
         with:
           container-name: ${{ steps.start_postgres.outputs.container-name }}
 
+      - name: Job resource summary
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/utils/job_resource_summary
+
   aggregate_shard_outputs:
     name: Aggregate Shard Outputs
     needs: model_based_test
     if: always()
     uses: ./.github/workflows/_aggregate_test_shard_outputs.yml
     with:
-      datadog_test_optimization: ${{ github.workflow == 'Canton Nightly Workflow' }}
+      datadog_test_optimization: ${{ !inputs.external_parties && github.workflow == 'Canton Nightly Workflow' }}
       caller_job: model_based_test
       job_name: ${{ inputs.job_name }}
       shard_job_result: ${{ needs.model_based_test.result }}

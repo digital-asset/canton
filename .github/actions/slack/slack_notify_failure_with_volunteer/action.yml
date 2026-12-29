@@ -31,7 +31,7 @@ runs:
     - name: Choose volunteer
       id: choose_volunteer
       # Pick the rota for the failed job(s) from the rota Google Sheet: a blackduck
-      # job maps to the Release & Blackduck rota, test jobs to Flaky Canton, everything
+      # job maps to the Release chopper rota, test jobs to Flaky Canton, everything
       # else to the CI rota (see rotation_for_job in select_rota.py). FAILED_JOB can be
       # a comma-separated list, each job is resolved and the IDs combined. This
       # mirrors the CircleCI path, which passes --job "$CIRCLE_JOB", including its

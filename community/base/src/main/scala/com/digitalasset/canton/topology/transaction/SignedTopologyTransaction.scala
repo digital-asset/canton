@@ -8,11 +8,10 @@ import cats.data.EitherT
 import cats.instances.order.*
 import cats.instances.seq.*
 import cats.syntax.either.*
-import cats.syntax.functor.*
 import cats.syntax.functorFilter.*
-import cats.syntax.parallel.*
 import cats.syntax.traverse.*
 import com.digitalasset.canton.ProtoDeserializationError
+import com.digitalasset.canton.config.CryptoParallelismConfig
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.crypto.*
 import com.digitalasset.canton.data.CantonTimestamp
@@ -33,10 +32,11 @@ import com.digitalasset.canton.topology.transaction.SignedTopologyTransaction.Ge
 import com.digitalasset.canton.topology.transaction.TopologyTransaction.TxHash
 import com.digitalasset.canton.topology.{SynchronizerId, TopologyManagerError}
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.canton.validation.{ProtoValidation, ValidationParam}
 import com.digitalasset.canton.version.*
-import com.digitalasset.nonempty.NonEmpty
 import com.digitalasset.nonempty.NonEmptyReturningOps.*
+import com.digitalasset.nonempty.{NonEmpty, NonEmptyUtil}
 import com.google.common.annotations.VisibleForTesting
 import com.google.protobuf.ByteString
 import slick.jdbc.{GetResult, PositionedParameters, SetParameter}
@@ -359,6 +359,7 @@ object SignedTopologyTransaction
       crypto: CryptoPrivateApi,
       protocolVersion: ProtocolVersion,
       multiTxAndHashOps: Option[(NonEmpty[Set[TxHash]], HashOps)],
+      signingParallelism: PositiveInt,
   )(implicit
       ec: ExecutionContext,
       tc: TraceContext,
@@ -377,21 +378,25 @@ object SignedTopologyTransaction
           }
           .map(_.getOrElse(transaction.hash.hash))
       )
-      signaturesNE <- keysWithUsage.toSeq.toNEF.parTraverse { case (keyId, usage) =>
-        crypto.sign(hash, keyId, usage)
+      // One signing operation per key; with a KMS each one is an external call.
+      signatures <- MonadUtil.parTraverseWithLimit(signingParallelism)(keysWithUsage.toSeq) {
+        case (keyId, usage) => crypto.sign(hash, keyId, usage)
       }
       representativeProtocolVersion = versioningTable.protocolVersionRepresentativeFor(
         protocolVersion
       )
-      topologyTransactionSignatures = multiTxAndHashOps
-        .map { case (hashes, _) =>
-          signaturesNE.map[TopologyTransactionSignature](MultiTransactionSignature(hashes, _))
-        }
-        .getOrElse(
-          signaturesNE
-            .map[TopologyTransactionSignature](SingleTransactionSignature(transaction.hash, _))
-        )
-        .toSet
+      // `keysWithUsage` is non-empty, so there is at least one signature
+      topologyTransactionSignatures = NonEmptyUtil.fromUnsafe(
+        multiTxAndHashOps
+          .map { case (hashes, _) =>
+            signatures.map[TopologyTransactionSignature](MultiTransactionSignature(hashes, _))
+          }
+          .getOrElse(
+            signatures
+              .map[TopologyTransactionSignature](SingleTransactionSignature(transaction.hash, _))
+          )
+          .toSet
+      )
     } yield SignedTopologyTransaction(transaction, topologyTransactionSignatures, isProposal)(
       representativeProtocolVersion
     )
@@ -403,6 +408,8 @@ object SignedTopologyTransaction
       isProposal: Boolean,
       crypto: CryptoPrivateApi,
       protocolVersion: ProtocolVersion,
+      signingParallelism: PositiveInt =
+        CryptoParallelismConfig.defaultSignatureVerificationParallelism,
   )(implicit
       ec: ExecutionContext,
       tc: TraceContext,
@@ -414,6 +421,7 @@ object SignedTopologyTransaction
       crypto,
       protocolVersion,
       None,
+      signingParallelism,
     )
 
   /** Sign the given topology transaction.
@@ -427,6 +435,8 @@ object SignedTopologyTransaction
       crypto: CryptoPrivateApi,
       protocolVersion: ProtocolVersion,
       multiHash: Option[(NonEmpty[Set[TxHash]], HashOps)] = None,
+      signingParallelism: PositiveInt =
+        CryptoParallelismConfig.defaultSignatureVerificationParallelism,
   )(implicit
       ec: ExecutionContext,
       tc: TraceContext,
@@ -443,6 +453,7 @@ object SignedTopologyTransaction
       crypto,
       protocolVersion,
       multiHash,
+      signingParallelism,
     )
   }
 

@@ -5,7 +5,6 @@ package com.digitalasset.canton.synchronizer.sequencer.store
 
 import cats.data.EitherT
 import cats.syntax.option.*
-import cats.syntax.parallel.*
 import com.daml.metrics.api.testing.InMemoryMetricsFactory
 import com.daml.metrics.api.{HistogramInventory, MetricName, MetricsContext}
 import com.digitalasset.canton.config.RequireTypes.NonNegativeInt
@@ -23,6 +22,7 @@ import com.digitalasset.canton.synchronizer.sequencer.store.SaveLowerBoundError.
 import com.digitalasset.canton.time.NonNegativeFiniteDuration
 import com.digitalasset.canton.topology.{DefaultTestIdentities, Member, ParticipantId}
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.canton.{BaseTest, FailOnShutdown, ProtocolVersionChecksAsyncWordSpec}
 import com.digitalasset.nonempty.{NonEmpty, NonEmptyUtil}
 import com.google.protobuf.ByteString
@@ -130,8 +130,8 @@ trait SequencerStoreTest
       ): FutureUnlessShutdown[Sequenced[P]] =
         for {
           registeredSender <- store.registerMember(sender, ts)
-          recipientIds <- recipients.toList
-            .parTraverse(store.registerMember(_, ts))
+          recipientIds <- MonadUtil
+            .parTraverseUnbounded(recipients.toList)(store.registerMember(_, ts))
             .map(_.map(_.memberId).toSet)
         } yield Sequenced(
           ts,
@@ -226,8 +226,8 @@ trait SequencerStoreTest
       ): FutureUnlessShutdown[Unit] =
         for {
           (senderId, _) <- lookupRegisteredMember(expectedSender)
-          recipientIds <- expectedRecipients.toList
-            .parTraverse(lookupRegisteredMember)
+          recipientIds <- MonadUtil
+            .parTraverseUnbounded(expectedRecipients.toList)(lookupRegisteredMember)
             .map(_.map(_._1).toSet)
         } yield {
           event.timestamp shouldBe expectedTimestamp
@@ -1070,7 +1070,7 @@ trait SequencerStoreTest
       import env.*
 
       for {
-        _ <- List(alice, bob, carole).parTraverse(
+        _ <- MonadUtil.parTraverseUnbounded(List(alice, bob, carole))(
           store.registerMember(_, ts(0))
         )
         inactiveClientsBefore <- store.status(ts(0)).map(_.inactiveClients)

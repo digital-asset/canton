@@ -4,7 +4,6 @@
 package com.digitalasset.canton.topology.processing
 
 import cats.syntax.functorFilter.*
-import cats.syntax.parallel.*
 import com.daml.metrics.CacheMetrics
 import com.daml.nameof.NameOf.functionFullName
 import com.digitalasset.canton.SequencerCounter
@@ -418,7 +417,10 @@ class TopologyTransactionProcessor(
           logger.trace(
             s"Notifying listener group (${listenerGroup.head1.executionOrder}) of $sequencingTimestamp, $effectiveTimestamp and SC $sc"
           )
-          listenerGroup.forgetNE.parTraverse_(
+          // Unbounded parallelism is deliberate: the subscribers of a group share an execution
+          // order and are registered by the node's own components, and `subscribe` assumes that
+          // subscribers do not do heavy lifting.
+          MonadUtil.parTraverseUnbounded_(listenerGroup.forgetNE)(
             _.observed(
               sequencingTimestamp,
               effectiveTimestamp,

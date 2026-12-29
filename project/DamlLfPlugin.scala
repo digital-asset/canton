@@ -34,13 +34,13 @@ object DamlLfPlugin extends AutoPlugin {
     inConfig(Test)(unscopedProjectSettings)
 
   private def generateDar = Def.taskDyn {
-    import BuildCommon.DamlProjects.`daml-lf-encoder`
+    import BuildCommon.DamlProjects.`daml-lf-core-test-lib`
 
     val lfVers = lfVersions.value
     val lfSourceDir = lfSourceDirectory.value
     val lfDarOut = lfDarOutput.value
     val streams = Keys.streams.value
-    val encoderClasspath = (`daml-lf-encoder` / Compile / fullClasspath).value
+    val encoderClasspath = (`daml-lf-core-test-lib` / Compile / fullClasspath).value
 
     if (!lfDarOut.exists()) IO.createDirectory(lfDarOut)
 
@@ -58,10 +58,8 @@ object DamlLfPlugin extends AutoPlugin {
     import sbt.Scoped.richTaskSeq
     argsOpts.flatten
       .map { args =>
-        /* NOTE: this prints the entire strArg to log, which causes /scripts/ci/check-logs.sh to report it as error
-      since this will mention the string "Exception". Currently, we whitelist any string that contains "running
-      com.digitalasset.daml.lf.archive.testing.DamlLfEncoder" (see /project/errors-in-log-to-ignore.txt) */
-        (`daml-lf-encoder` / Compile / run).toTask(args)
+        (`daml-lf-core-test-lib` / Compile / runMain)
+          .toTask(s" com.digitalasset.daml.lf.archive.testing.DamlLfEncoder$args")
       }
       .join
       .map(_ => outputDarFiles)

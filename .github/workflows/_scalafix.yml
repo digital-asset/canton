@@ -32,3 +32,8 @@ jobs:
           cmd: scalafixCheck
           report_to_datadog: "false"
           execution_context_size: "4"
+
+      - name: Job resource summary
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/utils/job_resource_summary

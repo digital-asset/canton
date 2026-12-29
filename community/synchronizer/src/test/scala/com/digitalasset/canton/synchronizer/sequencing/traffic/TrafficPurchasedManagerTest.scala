@@ -4,7 +4,6 @@
 package com.digitalasset.canton.synchronizer.sequencing.traffic
 
 import cats.syntax.flatMap.*
-import cats.syntax.parallel.*
 import com.daml.metrics.api.{HistogramInventory, MetricName}
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeLong, PositiveInt}
 import com.digitalasset.canton.data.CantonTimestamp
@@ -368,7 +367,7 @@ class TrafficPurchasedManagerTest
         MonadUtil.sequentialTraverse_(updates.toList)(manager.addTrafficPurchased)
 
       // In the meantime, start reading the updates concurrently
-      val reads = updates.toList.parTraverse { u =>
+      val reads = MonadUtil.parTraverseUnbounded(updates.toList) { u =>
         manager.getTrafficPurchasedAt(
           member,
           u.sequencingTimestamp.immediateSuccessor,

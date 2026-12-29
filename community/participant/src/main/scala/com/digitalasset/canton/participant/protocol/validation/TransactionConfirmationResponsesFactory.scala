@@ -3,7 +3,6 @@
 
 package com.digitalasset.canton.participant.protocol.validation
 
-import cats.syntax.parallel.*
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.error.TransactionError
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
@@ -17,6 +16,7 @@ import com.digitalasset.canton.protocol.messages.*
 import com.digitalasset.canton.topology.client.TopologySnapshot
 import com.digitalasset.canton.topology.{ParticipantId, PhysicalSynchronizerId}
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.canton.{LfPartyId, checked}
 import com.digitalasset.nonempty.NonEmpty
 import org.slf4j.event.Level
@@ -173,9 +173,12 @@ class TransactionConfirmationResponsesFactory(
           }
         }
 
-        // TODO(#33650) - replace with unboundedTraverseFilter; safe because the number of views is bounded by the transaction's maximum payload size (at worst views are in the hundreds).
-        responses <- transactionValidationResult.viewValidationResults.toSeq
-          .parTraverseFilter { case (viewPosition, viewValidationResult) =>
+        views = transactionValidationResult.viewValidationResults.toSeq
+        // Unbounded: one topology query per view (`canConfirm`). The number of views follows the
+        // transaction and is not capped here.
+        // TODO(#39268): query the topology snapshot once for all views.
+        responses <- MonadUtil
+          .parTraverseFilterUnbounded(views) { case (viewPosition, viewValidationResult) =>
             for {
               hostedConfirmingParties <-
                 hostedConfirmingPartiesOfView(viewValidationResult)

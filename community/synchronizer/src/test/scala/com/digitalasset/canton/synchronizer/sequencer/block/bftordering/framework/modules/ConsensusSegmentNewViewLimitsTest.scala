@@ -124,7 +124,6 @@ class ConsensusSegmentNewViewLimitsTest extends AnyWordSpec with BftSequencerBas
 
         // Older (stable) protocol versions and NoValidation bypass the checks
         parse(nv, ProtocolVersionValidation.PV(ProtocolVersion.v37)) shouldBe a[Right[?, ?]]
-        parse(nv, ProtocolVersionValidation.PV(ProtocolVersion.v36)) shouldBe a[Right[?, ?]]
         parse(nv, ProtocolVersionValidation.NoValidation) shouldBe a[Right[?, ?]]
       }
     }

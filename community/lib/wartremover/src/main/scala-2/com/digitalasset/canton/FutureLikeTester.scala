@@ -29,8 +29,18 @@ object FutureLikeTester {
     val optionTTypeConstructor: Type = typeOf[OptionT[Future, Unit]].typeConstructor
     val futureTransformerType: Type = typeOf[FutureTransformer]
 
+    // Applies a type constructor to `Any` arguments and resolves type aliases, so that an alias
+    // such as `type ET[A] = EitherT[Future, String, A]` is recognised like the type it stands for.
+    def saturateAndDealias(typ: Type): Type = {
+      val saturated =
+        if (typ.takesTypeArgs) appliedType(typ, typ.typeParams.map(_ => definitions.AnyTpe))
+        else typ
+      saturated.dealias
+    }
+
     @tailrec
-    def go(typ: Type): Boolean =
+    def go(typ0: Type): Boolean = {
+      val typ = saturateAndDealias(typ0)
       if (typ.typeConstructor =:= futureTypeConstructor) true
       else if (typ.typeConstructor =:= eitherTTypeConstructor) {
         val args = typ.typeArgs
@@ -57,6 +67,7 @@ object FutureLikeTester {
                 case _ => false
               }
         }
+    }
 
     go
   }

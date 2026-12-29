@@ -40,7 +40,7 @@ object LfTransactionUtil {
     case _: LfNodeQueryByKey => false
   }
 
-  def usedContractId(node: LfActionNode): Vector[LfContractId] = node match {
+  def usedContractIds(node: LfActionNode): Vector[LfContractId] = node match {
     case _: LfNodeCreate => Vector.empty
     case n: LfNodeFetch => Vector(n.coid)
     case n: LfNodeExercises => Vector(n.targetCoid)

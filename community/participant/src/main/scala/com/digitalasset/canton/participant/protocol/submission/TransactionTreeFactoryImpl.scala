@@ -3,11 +3,11 @@
 
 package com.digitalasset.canton.participant.protocol.submission
 
+import cats.Eval
 import cats.data.EitherT
 import cats.syntax.bifunctor.*
 import cats.syntax.either.*
 import cats.syntax.eq.*
-import cats.syntax.parallel.*
 import com.daml.metrics.api.MetricsContext
 import com.digitalasset.canton.*
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, PositiveInt}
@@ -226,20 +226,26 @@ class TransactionTreeFactoryImpl(
 
   /** @return set of packages required for command execution, by party */
   private def requiredPackagesByParty(
-      rootViewDecompositions: Seq[TransactionViewDecomposition.NewView]
+      rootViewDecompositions: Seq[NewView]
   ): Map[LfPartyId, Set[PackageId]] = {
-    def requiredPackagesByParty(
-        rootViewDecomposition: TransactionViewDecomposition.NewView,
+
+    def go(
+        rootViewDecomposition: NewView,
         parentInformees: Set[LfPartyId],
-    ): Map[LfPartyId, Set[PackageId]] = {
+    ): Eval[Map[LfPartyId, Set[PackageId]]] = {
       val allInformees =
         parentInformees ++ rootViewDecomposition.viewConfirmationParameters.informees
-      val childRequirements =
-        rootViewDecomposition.tailNodes.foldLeft(Map.empty[LfPartyId, Set[PackageId]]) {
-          case (acc, newView: TransactionViewDecomposition.NewView) =>
-            MapsUtil.mergeMapsOfSets(acc, requiredPackagesByParty(newView, allInformees))
-          case (acc, _) => acc
+      val childRequirementsEval =
+        rootViewDecomposition.tailNodes.foldLeft(Eval.now(Map.empty[LfPartyId, Set[PackageId]])) {
+          case (accEval, newView: NewView) =>
+            Eval.defer(for {
+              acc <- accEval
+              newViewRequirements <- go(newView, allInformees)
+            } yield MapsUtil.mergeMapsOfSets(acc, newViewRequirements))
+          case (accEval, _) =>
+            accEval
         }
+
       val rootPackages = rootViewDecomposition.allNodes
         .collect { case sameView: TransactionViewDecomposition.SameView =>
           sameView.lfNode.packageIds.toSet
@@ -247,18 +253,21 @@ class TransactionTreeFactoryImpl(
         .flatten
         .toSet
 
-      allInformees.foldLeft(childRequirements) { case (acc, party) =>
-        acc.updated(party, acc.getOrElse(party, Set()).union(rootPackages))
+      childRequirementsEval.map { childRequirements =>
+        allInformees.foldLeft(childRequirements) { case (acc, party) =>
+          acc.updated(party, acc.getOrElse(party, Set()).union(rootPackages))
+        }
       }
+
     }
 
     rootViewDecompositions.foldLeft(Map.empty[LfPartyId, Set[PackageId]]) { case (acc, view) =>
-      MapsUtil.mergeMapsOfSets(acc, requiredPackagesByParty(view, Set.empty))
+      MapsUtil.mergeMapsOfSets(acc, go(view, Set.empty).value)
     }
   }
 
   private def createRootViews(
-      decompositions: Seq[TransactionViewDecomposition.NewView],
+      decompositions: Seq[NewView],
       state: State,
       contractOfId: ContractInstanceOfId,
       topologySnapshot: TopologySnapshot,
@@ -266,29 +275,16 @@ class TransactionTreeFactoryImpl(
       traceContext: TraceContext
   ): EitherT[FutureUnlessShutdown, TransactionTreeConversionError, Seq[TransactionView]] = {
 
-    // collect all contract ids referenced
-    val preloadCids = Set.newBuilder[LfContractId]
-    def go(view: TransactionViewDecomposition.NewView): Unit = {
-      preloadCids.addAll(
-        LfTransactionUtil.usedContractId(view.rootNode)
-      )
-      preloadCids.addAll(
-        view.tailNodes
-          .flatMap(x => LfTransactionUtil.usedContractId(x.lfNode))
-      )
-      view.childViews.foreach(go)
-    }
-    decompositions.foreach(go)
+    val preloadCids = viewContractIds(decompositions)
 
     // prefetch contracts using resolver. while we execute this on each contract individually,
     // we know that the contract loader will batch these requests together at the level of the contract
     // store
+    // Unbounded: the number of contract ids follows the transaction and is not capped here.
     EitherT
       .right(
-        preloadCids
-          .result()
-          .toList
-          .parTraverse(cid => contractOfId(cid).value.map((cid, _)))
+        MonadUtil
+          .parTraverseUnbounded(preloadCids.toSeq)(cid => contractOfId(cid).value.map((cid, _)))
           .map(_.toMap)
       )
       .flatMap { preloaded =>
@@ -316,6 +312,25 @@ class TransactionTreeFactoryImpl(
           )
         }
       }
+  }
+
+  private def viewContractIds(decompositions: Seq[NewView]): Set[LfContractId] = {
+    // collect all contract ids referenced
+    val cids = Set.newBuilder[LfContractId]
+
+    @tailrec
+    def go(views: Seq[NewView]): Unit =
+      if (views.isEmpty) {
+        ()
+      } else {
+        val nodes = views.flatMap(v => v.lfNode +: v.sameViews.map(_.lfNode))
+        cids.addAll(nodes.flatMap(LfTransactionUtil.usedContractIds))
+        go(views.flatMap(_.childViews))
+      }
+
+    go(decompositions)
+
+    cids.result()
   }
 
   private def createTransactionView(
@@ -705,7 +720,7 @@ class TransactionTreeFactoryImpl(
 
     val coreInputs = coreOtherNodes.view
       .flatMap { case (node, _) =>
-        LfTransactionUtil.usedContractId(node)
+        LfTransactionUtil.usedContractIds(node)
       }
       .filterNot(createdInSameViewOrSubviews.contains)
     val createdInSubviewArchivedInCore = consumedInCore intersect createdInSubviews
@@ -723,8 +738,11 @@ class TransactionTreeFactoryImpl(
     }
 
     for {
-      coreInputsWithInstances <- coreInputs.toSeq
-        .parTraverse(cid => withInstance(cid).map(cid -> _))
+      // Unbounded: `contractOfId` reads the prefetched contracts (or, when validating, an in-memory
+      // lookup), so this only combines results that are already computed. A contract that the
+      // prefetch missed falls back to the original loader.
+      coreInputsWithInstances <- MonadUtil
+        .parTraverseUnbounded(coreInputs.toSeq)(cid => withInstance(cid).map(cid -> _))
         .leftWiden[TransactionTreeConversionError]
         .map(_.toMap)
       viewParticipantData <- EitherT

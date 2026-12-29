@@ -105,7 +105,7 @@ class P2PNetworkInModule[E <: Env[E]](
 
       case Message.AvailabilityMessage(availabilityMessage) =>
         parseUntrusted(sentBy, "availability")(
-          AvailabilityModule.parseNetworkMessage(pvv, limits, availabilityMessage)
+          AvailabilityModule.parseNetworkMessage(pvv, limits, availabilityMessage, sentBy)
         )(msg => availability.asyncSend(msg))
         metrics.p2p.receive.labels.source.values.Availability(sentBy)
 

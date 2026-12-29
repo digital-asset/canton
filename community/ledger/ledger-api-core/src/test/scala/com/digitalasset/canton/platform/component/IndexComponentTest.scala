@@ -570,7 +570,7 @@ trait IndexComponentTest
     val consumer = indexerF(
       IndexerParams(repairMode = repairMode, commit = _ => (), shutdownRequested = () => false)
     ).flatMap(identity)
-      .futureValue(timeout = PatienceConfiguration.Timeout(60.seconds))
+      .futureValue(timeout = servicesStartupPatience)
     new IndexingFutureQueue(consumer)
   }
 
@@ -582,12 +582,18 @@ trait IndexComponentTest
         (indexer, dbSupport)
     }
 
+  /** How long the services may take to start. They load the whole string interning: the time grows
+    * with the data in the database.
+    */
+  protected def servicesStartupPatience: PatienceConfiguration.Timeout =
+    PatienceConfiguration.Timeout(60.seconds)
+
   private def acquireServices(
       params: ServiceParams
   )(implicit resourceContext: ResourceContext): Unit = {
     val indexResource = indexResourceOwner(params).acquire()
     val (index, indexer, participantContractStore, dbSupport, inMemoryState) =
-      indexResource.asFuture.futureValue(timeout = PatienceConfiguration.Timeout(60.seconds))
+      indexResource.asFuture.futureValue(timeout = servicesStartupPatience)
 
     testServicesRef.set(
       TestServices(

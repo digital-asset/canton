@@ -25,7 +25,6 @@ import com.digitalasset.canton.sequencing.authentication.grpc.{
 import com.digitalasset.canton.sequencing.authentication.{
   AuthenticationTokenManagerConfig,
   AuthenticationTokenProvider,
-  MemberAuthentication,
 }
 import com.digitalasset.canton.sequencing.client.transports.GrpcSequencerClientAuth.ChannelTokenFetcher
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.bindings.p2p.grpc.P2PGrpcNetworking.{
@@ -395,8 +394,10 @@ private[bftordering] class P2PAddAuthTokenHeaderGrpcServerInterceptor(
                         expectedVerifierO = Some(peer),
                       ).apply.value.unwrap.onComplete {
                         case Success(UnlessShutdown.Outcome(Right(token))) =>
-                          // Only PV38+ binds the callback verifier to the incoming peer. On older
-                          //  versions callback success alone does not verify endpoint ownership.
+                          // Start connection-manager setup only after callback
+                          //  authentication succeeds. Otherwise, a peer advertising
+                          //  another sequencer's endpoint could associate
+                          //  that endpoint with its own authenticated identity.
                           completeCallback(endpoint, token)
                         case Success(UnlessShutdown.Outcome(Left(status))) =>
                           failWithSanitizedStatus(status, "P2P callback authentication failed")
@@ -455,8 +456,8 @@ private[bftordering] class P2PAddAuthTokenHeaderGrpcServerInterceptor(
                   }
                 }
                 try {
-                  // Only pass the advertised endpoint to routing when the callback verified its
-                  //  verifier identity against the authenticated incoming peer.
+                  // Start the handler with the authenticated stream context, the advertised
+                  //  endpoint, and its configuration generation captured before the callback.
                   //
                   // The generation prevents a late self-connection result from affecting
                   //  a replacement endpoint configuration. `Contexts.interceptCall` preserves
@@ -469,10 +470,7 @@ private[bftordering] class P2PAddAuthTokenHeaderGrpcServerInterceptor(
                     streamContext
                       .withValue(
                         P2PAddAuthTokenHeaderGrpcServerInterceptor.peerEndpointContextKey,
-                        Option.when(
-                          MemberAuthentication
-                            .requiresVerifier(member, synchronizerId.protocolVersion)
-                        )(endpoint),
+                        Some(endpoint),
                       )
                       .withValue(
                         P2PAddAuthTokenHeaderGrpcServerInterceptor.endpointGenerationContextKey,
@@ -573,7 +571,6 @@ private[bftordering] class P2PAddAuthTokenHeaderGrpcServerInterceptor(
 }
 
 object P2PAddAuthTokenHeaderGrpcServerInterceptor {
-  // Only verifier-bound callbacks expose the endpoint to connection state and routing.
   val peerEndpointContextKey: Context.Key[Option[P2PEndpoint]] =
     Context.keyWithDefault[Option[P2PEndpoint]]("bft-orderer-p2p-peer-endpoint", None)
 

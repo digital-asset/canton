@@ -174,6 +174,7 @@ object BuildCommon {
       Global / excludeLintKeys += Compile / ideExcludedDirectories,
       Global / excludeLintKeys += Test / ideExcludedDirectories,
       Global / excludeLintKeys += `ledger-api-core` / Test / ideOutputDirectory,
+      Global / excludeLintKeys += DamlProjects.`daml-lf-core-test-lib` / Compile / logLevel,
     )
 
     publishSettings ++ buildSettings ++ globalSettings ++ commandAliases
@@ -625,6 +626,7 @@ object BuildCommon {
       wartremoverErrors += Wart.custom(s"${prefix}FutureAndThen"),
       wartremoverErrors += Wart.custom(s"${prefix}FutureTraverse"),
       wartremoverErrors += Wart.custom(s"${prefix}GlobalExecutionContext"),
+      wartremoverErrors += Wart.custom(s"${prefix}UnboundedParTraverse"),
       // NonUnitForEach is too aggressive for integration tests where we often ignore the result of console commands
       Compile / compile / wartremoverErrors += Wart.custom(s"${prefix}NonUnitForEach"),
       // Tests exercise the NoValidation semantics
@@ -706,7 +708,7 @@ object BuildCommon {
       `community-admin-api`,
       `community-app`,
       `community-app-base`,
-      `daml-lf-upgrades-matrix-integration`,
+      `daml-lf-integration-tests`,
       `community-base`,
       `community-common`,
       `community-synchronizer`,
@@ -815,8 +817,8 @@ object BuildCommon {
         assembly / logLevel := Level.Info,
         assembly / mainClass := Some("com.digitalasset.canton.CantonCommunityApp"),
         assembly / assemblyJarName := s"canton-open-source-${version.value}.jar",
-        // add the test DARs generated in daml-lf-encoder by DamlLfPlugin
-        Test / managedResources ++= (DamlProjects.`daml-lf-encoder` / Test / resources).value,
+        // add the test DARs generated in daml-lf-runtime by DamlLfPlugin
+        Test / managedResources ++= (DamlProjects.`daml-lf-runtime` / Test / managedResources).value,
         // Include external DARs in the cache inputs for dependent test packages.
         Test / damlDependencies := (`community-common` / Compile / damlBuild).value :+
           ((`traffic-enforcement-component` / Compile / resourceDirectory).value /
@@ -961,7 +963,7 @@ object BuildCommon {
         DamlProjects.`base-observability`,
         DamlProjects.`base-runtime`,
         DamlProjects.`base-security`,
-        DamlProjects.`daml-lf-transaction`,
+        DamlProjects.`daml-lf-core`,
         DamlProjects.`ledger-api-scala`,
         DamlProjects.`testing-utils` % Test,
         `community-admin-api`,
@@ -1022,7 +1024,7 @@ object BuildCommon {
           scalaVersion,
           sbtVersion,
           BuildInfoKey("damlLibrariesVersion" -> Dependencies.daml_libraries_version),
-          BuildInfoKey("stableProtocolVersions" -> List("36", "37", "38")),
+          BuildInfoKey("stableProtocolVersions" -> List("37", "38")),
           BuildInfoKey("betaProtocolVersions" -> List()),
         ),
         buildInfoPackage := "com.digitalasset.canton.buildinfo",
@@ -1033,33 +1035,72 @@ object BuildCommon {
         Test / testOptions -= Tests.Argument("-C", "com.digitalasset.canton.LogReporter"),
       )
 
-    lazy val `daml-lf-upgrades-matrix-integration` = project
-      .in(file("community/daml-lf/upgrades-matrix-integration"))
+    // Replaces the former daml-lf-snapshot and -upgrades-matrix-integration projects.
+    lazy val `daml-lf-integration-tests` = projectWith(ProtocPlugin)
+      .in(file("community/daml-lf/integration-tests"))
+      .enablePlugins(DamlPlugin, JmhPlugin)
+      .disablePlugins(WartRemover)
       .settings(
         sharedCommunitySettings,
+        target := baseDirectory.value / "target" / "scala",
         libraryDependencies ++= List(
-          cats,
+          circe_core % Test,
           google_protobuf_java,
-          org_apache_commons_commons_text,
-          org_typelevel_paiges_core,
-          scalactic,
-          scalatest,
+          google_protobuf_java_util,
+          scalatest % Test,
+          scopt,
         ),
         excludeTranscodeConflictingDependencies,
-        // TODO(#30144): replace with @nowarn once the bazel targets are deleted
-        Test / scalacOptions ++= Seq("-Wconf:msg=match may not be exhaustive:s"),
+        // The engine test scope brings scalameter, which needs an older `scala-xml` than scalatest.
+        dependencyOverrides += "org.scala-lang.modules" %% "scala-xml" % "2.5.0",
+        addProtobufFilesToHeaderCheck(Compile),
+        // One source directory per former project.
+        Compile / unmanagedSourceDirectories ++=
+          Seq("snapshot").map(baseDirectory.value / _ / "src/main/scala"),
+        Test / unmanagedSourceDirectories ++=
+          Seq("snapshot", "upgrades-matrix-integration")
+            .map(baseDirectory.value / _ / "src/test/scala"),
+        Jmh / unmanagedSourceDirectories ++=
+          Seq("data-bench", "interpreter-bench").map(baseDirectory.value / _ / "src/jmh/scala"),
+        Jmh / unmanagedResourceDirectories +=
+          (CommunityProjects.`ledger-common-dars` / Compile / resourceManaged).value,
+        // The Daml plugin accepts one directory per configuration.
+        Test / damlSourceDirectory := baseDirectory.value / "snapshot/src/test/daml",
+        Test / damlJavaCodegen := Seq(
+          (
+            baseDirectory.value / "snapshot/src/test/daml",
+            (Test / damlDarOutput).value / "ReplayBenchmark.dar",
+            "com.daml.lf.testing.snapshot.java",
+          )
+        ),
+        Test / testOptions += Tests.Setup { () =>
+          // The snapshot tests need a ConfigMap in their suite constructors. Due to bugs in the implementation
+          // of org.scalatest.ConfigMapWrapperSuite, this is not currently possible, hence we explicitly set damlVersion and
+          // dpmRegistry using system properties.
+          // Ref:
+          // - https://github.com/scalatest/scalatest/issues/1704
+          // - https://github.com/scalatest/scalatest/pull/600
+          System.setProperty("damlVersion", Dependencies.daml_libraries_version)
+          System.setProperty("dpmRegistry", Dependencies.dpm_registry)
+        },
+        // corpus-tests is a multi-package project whose suites CantonTestsCorpus records
+        Test / parallelDamlBuildSourceInput := baseDirectory.value / "snapshot/corpus-tests",
+        Test / testOptions += {
+          val dars = (Test / parallelDamlBuildDarsOutput).value.getAbsolutePath
+          Tests.Setup(() => System.setProperty("corpusTestsDars", dars))
+        },
+        Test / test := (Test / test).dependsOn(Test / parallelDamlBuild).value,
+        Test / testOnly := (Test / testOnly).dependsOn(Test / parallelDamlBuild).evaluated,
       )
       .dependsOn(
-        DamlProjects.`daml-lf-archive`,
-        DamlProjects.`daml-lf-data`,
-        DamlProjects.`daml-lf-interpreter`,
-        DamlProjects.`daml-lf-language`,
-        DamlProjects.`daml-lf-transaction`,
+        DamlProjects.`bindings-java`,
+        DamlProjects.`daml-lf-runtime` % "compile->compile;test->test",
+        DamlProjects.`daml-lf-core`,
+        DamlProjects.`daml-lf-core-test-lib`,
         DamlProjects.`base-util`,
         DamlProjects.`base-observability`,
         DamlProjects.`test-evidence-scalatest`,
-        DamlProjects.`daml-lf-tests`,
-        DamlProjects.`daml-lf-upgrades-matrix`,
+        // TODO (#30325): consider migrating PartiesAllocator to community-integration-testing
         `community-app` % "test->test;test->compile",
       )
 
@@ -1068,8 +1109,8 @@ object BuildCommon {
       .enablePlugins(DamlPlugin)
       .dependsOn(
         DamlProjects.`bindings-java`,
-        DamlProjects.`daml-lf-engine`,
-        DamlProjects.`daml-lf-transaction-test-lib` % Test,
+        DamlProjects.`daml-lf-runtime`,
+        DamlProjects.`daml-lf-core-test-lib` % Test,
         DamlProjects.`testing-utils` % Test,
         blake2b,
         `community-base`,
@@ -1183,10 +1224,8 @@ object BuildCommon {
       .dependsOn(
         DamlProjects.`base-runtime`,
         DamlProjects.`base-security` % "test->test",
-        DamlProjects.`daml-lf-archive-encoder` % Test,
-        DamlProjects.`daml-lf-encoder` % Test,
-        DamlProjects.`daml-lf-parser` % Test,
-        DamlProjects.`daml-lf-transaction`,
+        DamlProjects.`daml-lf-core`,
+        DamlProjects.`daml-lf-core-test-lib` % Test,
         DamlProjects.`test-evidence-generator` % "test->test",
         DamlProjects.`test-evidence-tag` % "test->test",
         `community-common` % "test->test",
@@ -1577,8 +1616,7 @@ object BuildCommon {
         .in(file("community/ledger/ledger-common-dars"))
         .dependsOn(
           DamlProjects.`bindings-java`,
-          DamlProjects.`daml-lf-archive`,
-          DamlProjects.`daml-lf-language`,
+          DamlProjects.`daml-lf-core`,
           DamlProjects.`base-observability`,
         )
         .enablePlugins(DamlPlugin)
@@ -1712,8 +1750,7 @@ object BuildCommon {
         `transcode-schema`,
         `transcode-daml-examples` % Test,
         `transcode-test-conformance` % Test,
-        DamlProjects.`daml-lf-language`,
-        DamlProjects.`daml-lf-archive` % Test,
+        DamlProjects.`daml-lf-core`,
       )
       .settings(
         sharedCommunitySettings,
@@ -1898,8 +1935,7 @@ object BuildCommon {
         DamlProjects.`base-observability` % "test->test",
         DamlProjects.`base-runtime` % "compile->compile;test->test",
         DamlProjects.`base-security` % "test->test",
-        DamlProjects.`daml-lf-parser` % Test,
-        DamlProjects.`daml-lf-encoder` % Test,
+        DamlProjects.`daml-lf-core-test-lib` % Test,
         DamlProjects.`test-evidence-generator` % "test->test",
         DamlProjects.`testing-utils` % Test,
         `community-common` % "compile->compile;test->test",
@@ -1967,7 +2003,7 @@ object BuildCommon {
           `transcode-daml-lf`,
           `transcode-codec-json`,
           `transcode-codec-proto-scala`,
-          DamlProjects.`daml-lf-transaction` % Test,
+          DamlProjects.`daml-lf-core` % Test,
         )
         .enablePlugins(DamlPlugin)
         .settings(
@@ -2437,7 +2473,7 @@ object BuildCommon {
       .dependsOn(
         `community-app` % "test->test",
         `model-based-testing-drivers`,
-        DamlProjects.`daml-lf-transaction-tests` % "test->test",
+        DamlProjects.`daml-lf-core-test-lib` % "test->test",
       )
       .settings(
         sharedCantonCommunitySettings,
@@ -2476,9 +2512,8 @@ object BuildCommon {
       .dependsOn(
         `model-based-testing-generators`,
         DamlProjects.`bindings-java`,
-        DamlProjects.`daml-lf-engine`,
+        DamlProjects.`daml-lf-runtime`,
         DamlProjects.`daml-lf-ide-ledger`,
-        DamlProjects.`daml-lf-interpreter`,
         `community-app-base`,
         `community-base`,
         `ledger-api-core`,
@@ -2602,30 +2637,13 @@ object BuildCommon {
       `test-evidence-generator`,
       `test-evidence-scalatest`,
       `test-evidence-tag`,
-      `daml-lf-data`,
-      `daml-lf-data-scalacheck`,
-      `daml-lf-data-tests`,
-      `daml-lf-repl`,
+      `daml-lf-core`,
+      `daml-lf-core-test-lib`,
       `daml-lf-ide-ledger`,
-      `daml-lf-language`,
-      `daml-lf-transaction`,
-      `daml-lf-transaction-tests`,
-      `daml-lf-transaction-test-lib`,
-      `daml-lf-archive`,
-      `daml-lf-stable-packages`,
-      `daml-lf-validation`,
       `daml-lf-upgrade-check`,
       // NOTE: We leave out the daml-lf-upgrade-check-test subproject here,
       // consult the comment above its definition to know more.
-      `daml-lf-snapshot`,
-      `daml-lf-snapshot-proto`,
-      `daml-lf-interpreter`,
-      `daml-lf-engine`,
-      `daml-lf-upgrades-matrix`,
-      `daml-lf-parser`,
-      `daml-lf-encoder`,
-      `daml-lf-archive-encoder`,
-      `daml-lf-tests`,
+      `daml-lf-runtime`,
       `daml-lf-api-type-signature`,
     )
 
@@ -3068,9 +3086,19 @@ object BuildCommon {
           .map(cp => s"-P:wartremover:cp:$cp"),
     )
 
-    lazy val `daml-lf-data` = project
-      .in(file("community/daml-lf/data"))
+    // Replaces the former daml-lf-data, -language, -archive, -stable-packages, -validation and
+    // -transaction projects. Its tests and test support are in daml-lf-core-test-lib.
+    lazy val `daml-lf-core` = projectWith(ProtocPlugin)
+      .in(file("community/daml-lf/core"))
+      .enablePlugins(DamlPlugin)
       .settings(
+        Compile / sourceGenerators += DamlLfVersion.generateVersionsScala.taskValue,
+        Compile / sourceGenerators += DamlLfFeature.generateFeaturesScala.taskValue,
+        Compile / resourceGenerators ++= Seq(
+          DamlLfVersion.generateVersionsJson.taskValue,
+          DamlLfFeature.generateFeaturesJson.taskValue,
+          DamlPlugin.damlStablePackagesManifest.taskValue,
+        ),
         sharedCommunitySettings,
         scalacOptions := lf_scalaopts_stricter,
         damlWartSettings,
@@ -3078,76 +3106,85 @@ object BuildCommon {
         libraryDependencies ++= Seq(
           bouncycastle_bcprov,
           cats,
+          google_common_protos % "protobuf",
           google_protobuf_java,
           guava,
+          monocle_macro,
         ),
+        Compile / bufLintCheck := {},
+        // protoc cleans its output directory, so it must not share it with the generated LF sources.
+        Compile / PB.targets := List(PB.gens.java -> (Compile / sourceManaged).value / "protobuf"),
+        // One source directory per layer.
+        Compile / unmanagedSourceDirectories ++=
+          Seq("data", "language", "archive", "stable-packages", "validation", "transaction")
+            .map(baseDirectory.value / _ / "src/main/scala"),
+        Compile / unmanagedResourceDirectories +=
+          baseDirectory.value / "stable-packages/src/main/resources",
+        Compile / PB.protoSources :=
+          Seq("archive", "transaction").map(baseDirectory.value / _ / "src/main/protobuf"),
+        addProtobufFilesToHeaderCheck(Compile),
       )
       .dependsOn(
         `base-util`
       )
 
-    lazy val `daml-lf-data-bench` = project
-      .in(file("community/daml-lf/data-bench"))
-      .enablePlugins(JmhPlugin)
-      .dependsOn(`daml-lf-data`)
-      .settings(Def.settings(sharedCommunitySettings, damlWartSettings))
-
-    lazy val `daml-lf-data-scalacheck` = project
-      .in(file("community/daml-lf/data-scalacheck"))
+    // Test support for daml-lf-core (generators, builders, the LF parser, the encoders) in the main
+    // scope, and the tests of daml-lf-core in the test scope. The tests cannot live
+    // in daml-lf-core, because they use the support code, which depends on daml-lf-core.
+    lazy val `daml-lf-core-test-lib` = project
+      .in(file("community/daml-lf/core-test-lib"))
+      .enablePlugins(DamlPlugin)
       .settings(
         sharedCommunitySettings,
         scalacOptions := lf_scalaopts_stricter,
         damlWartSettings,
         libraryDependencies ++= Seq(
-          scalacheck
-        ),
-      )
-      .dependsOn(
-        `base-util`,
-        `daml-lf-data`,
-      )
-
-    lazy val `daml-lf-data-tests` = project
-      .in(file("community/daml-lf/data-tests"))
-      .settings(
-        sharedCommunitySettings,
-        scalacOptions := lf_scalaopts_stricter,
-        damlWartSettings,
-        libraryDependencies ++= Seq(
-          google_protobuf_java % Test,
-          cats % Test,
+          archunit,
+          cats,
           cats_law % Test,
-          scalacheck % Test,
-          scalatest % Test,
+          circe_parser,
+          google_protobuf_java,
+          logback_classic % Runtime,
+          scala_lang_modules_scala_parser_combinators,
+          scalacheck,
+          scalatest,
+          scalatest_flatspec % Test,
+          scalatest_shouldmatchers % Test,
+          scalatest_wordspec,
           scalatestScalacheck % Test,
-          circe_parser % Test,
+          shapeless,
         ),
+        Compile / unmanagedSourceDirectories ++=
+          Seq("data-scalacheck", "test-lib", "parser", "archive-encoder", "encoder")
+            .map(baseDirectory.value / _ / "src/main/scala"),
+        Compile / unmanagedResourceDirectories +=
+          baseDirectory.value / "data-scalacheck/src/main/resources",
+        // Reduce DamlLfPlugin verbosity: prevents "running DamlLFEncoder <big list of files>" from flooding logs.
+        Compile / logLevel := Level.Warn,
+        Test / logLevel := Level.Info,
+        // One test source directory per layer of daml-lf-core.
+        Test / unmanagedSourceDirectories ++=
+          Seq(
+            "data",
+            "language",
+            "archive",
+            "stable-packages",
+            "validation",
+            "transaction",
+            "parser",
+          ).map(baseDirectory.value / _ / "src/test/scala"),
+        // The Daml plugin accepts one directory, so the layers share it.
+        Test / damlSourceDirectory := baseDirectory.value / "src/test/daml",
+        Test / damlDarLfVersions := Seq("2.1"),
+        Test / resourceGenerators += DamlPlugin
+          .testingDarsFromS3("DarReaderTest-v115", "d1675f71a8bc0c7822eea2d6626cd064d5acfbbc"),
       )
       .dependsOn(
-        `base-util` % Test,
+        `daml-lf-core`,
+        `base-util`,
+        CommunityProjects.`model-based-testing-generators` % Test,
         `scalatest-utils` % Test,
-        `daml-lf-data` % Test,
-        `daml-lf-data-scalacheck` % Test,
-      )
-
-    lazy val `daml-lf-repl` = project
-      .in(file("community/daml-lf/repl"))
-      .settings(
-        sharedCommunitySettings,
-        scalacOptions := lf_scalaopts_stricter,
-        damlWartSettings,
-        enablePublishLibrary,
-        libraryDependencies ++= Seq(jline),
-      )
-      .dependsOn(
-        `base-observability`,
-        `daml-lf-archive`,
-        `daml-lf-data`,
-        `daml-lf-interpreter`,
-        `daml-lf-language`,
-        `daml-lf-parser`,
-        `daml-lf-transaction`,
-        `daml-lf-validation`,
+        `testing-utils` % Test,
       )
 
     lazy val `daml-lf-ide-ledger` = project
@@ -3165,173 +3202,12 @@ object BuildCommon {
       .dependsOn(
         `base-util`,
         `base-observability`,
-        `daml-lf-data`,
-        `daml-lf-engine`,
-        `daml-lf-interpreter`,
-        `daml-lf-language`,
-        `daml-lf-snapshot-proto`,
-        `daml-lf-transaction`,
-        `daml-lf-parser` % Test,
+        `daml-lf-core`,
+        `daml-lf-runtime`,
+        `daml-lf-core-test-lib` % Test,
       )
 
-    lazy val `daml-lf-language` = project
-      .in(file("community/daml-lf/language"))
-      .settings(
-        Compile / sourceGenerators += DamlLfVersion.generateVersionsScala.taskValue,
-        Compile / sourceGenerators += DamlLfFeature.generateFeaturesScala.taskValue,
-        Compile / resourceGenerators ++= Seq(
-          DamlLfVersion.generateVersionsJson.taskValue,
-          DamlLfFeature.generateFeaturesJson.taskValue,
-        ),
-        sharedCommunitySettings,
-        scalacOptions := lf_scalaopts_stricter,
-        damlWartSettings,
-        enablePublishLibrary,
-        libraryDependencies ++= Seq(
-          scalatest % Test
-        ),
-      )
-      .dependsOn(
-        `base-util`,
-        `daml-lf-data`,
-      )
-
-    lazy val `daml-lf-transaction` = projectWith(ProtocPlugin)
-      .in(file("community/daml-lf/transaction"))
-      .settings(
-        sharedCommunitySettings,
-        scalacOptions := lf_scalaopts_stricter,
-        damlWartSettings,
-        enablePublishLibrary,
-        libraryDependencies ++= Seq(
-          cats,
-          google_common_protos % "protobuf",
-          google_protobuf_java,
-          monocle_macro,
-        ),
-        Compile / bufLintCheck := {},
-        Compile / PB.targets := List(PB.gens.java -> (Compile / sourceManaged).value),
-        addProtobufFilesToHeaderCheck(Compile),
-      )
-      .dependsOn(
-        `base-util`,
-        `daml-lf-data`,
-        `daml-lf-language`,
-      )
-
-    lazy val `daml-lf-transaction-test-lib` = project
-      .in(file("community/daml-lf/transaction-test-lib"))
-      .settings(
-        sharedCommunitySettings,
-        scalacOptions := lf_scalaopts_stricter,
-        damlWartSettings,
-        libraryDependencies ++= Seq(
-          cats,
-          google_protobuf_java,
-          scalacheck,
-          scalatest,
-          shapeless,
-        ),
-      )
-      .dependsOn(
-        `base-util`,
-        `daml-lf-data`,
-        `daml-lf-data-scalacheck`,
-        `daml-lf-language`,
-        `daml-lf-transaction`,
-      )
-
-    lazy val `daml-lf-transaction-tests` = project
-      .in(file("community/daml-lf/transaction-tests"))
-      .settings(
-        sharedCommunitySettings,
-        scalacOptions := lf_scalaopts_stricter,
-        damlWartSettings,
-        libraryDependencies ++= Seq(
-          google_protobuf_java % Test,
-          scalacheck % Test,
-          scalatestScalacheck % Test,
-          scalatest % Test,
-          shapeless % Test,
-        ),
-      )
-      .dependsOn(
-        `daml-lf-data` % Test,
-        `base-util` % Test,
-        `daml-lf-transaction` % Test,
-        `daml-lf-transaction-test-lib` % Test,
-        CommunityProjects.`model-based-testing-generators` % Test,
-      )
-
-    lazy val `daml-lf-archive` = projectWith(ProtocPlugin)
-      .in(file("community/daml-lf/archive"))
-      .enablePlugins(DamlPlugin)
-      .settings(
-        sharedCommunitySettings,
-        scalacOptions := lf_scalaopts_stricter,
-        damlWartSettings,
-        enablePublishLibrary,
-        libraryDependencies ++= List(
-          cats,
-          google_protobuf_java,
-          scalatest % Test,
-          scalatest_wordspec % Test,
-          scalatest_flatspec % Test,
-          scalatest_shouldmatchers % Test,
-          scalatestScalacheck % Test,
-        ),
-        Compile / bufLintCheck := {},
-        Compile / PB.targets := List(PB.gens.java -> (Compile / sourceManaged).value),
-        addProtobufFilesToHeaderCheck(Compile),
-        Test / damlDarLfVersions := Seq("2.1"),
-        Test / resourceGenerators += DamlPlugin
-          .testingDarsFromS3("DarReaderTest-v115", "d1675f71a8bc0c7822eea2d6626cd064d5acfbbc"),
-      )
-      .dependsOn(
-        `daml-lf-data`,
-        `daml-lf-language`,
-        `base-util`,
-      )
-
-    lazy val `daml-lf-stable-packages` = project
-      .in(file("community/daml-lf/stable-packages"))
-      .enablePlugins(DamlPlugin)
-      .settings(
-        sharedCommunitySettings,
-        Compile / resourceGenerators += DamlPlugin.damlStablePackagesManifest.taskValue,
-        scalacOptions := lf_scalaopts_stricter,
-        damlWartSettings,
-        enablePublishLibrary,
-        libraryDependencies ++= List(
-          scalatest % Test,
-          scalatest_shouldmatchers % Test,
-          scalatest_wordspec % Test,
-        ),
-      )
-      .dependsOn(
-        `daml-lf-archive`,
-        `daml-lf-data`,
-        `daml-lf-language`,
-      )
-
-    lazy val `daml-lf-validation` = project
-      .in(file("community/daml-lf/validation"))
-      .settings(
-        sharedCommunitySettings,
-        scalacOptions := lf_scalaopts_stricter,
-        damlWartSettings,
-        enablePublishLibrary,
-        libraryDependencies ++= List(
-          scalatest % Test
-        ),
-      )
-      .dependsOn(
-        `daml-lf-data`,
-        `daml-lf-language`,
-        `daml-lf-parser` % Test,
-        `daml-lf-stable-packages`,
-      )
-
+    // Used by the daml repository, so it has to remain its own project.
     lazy val `daml-lf-upgrade-check` = project
       .in(file("community/daml-lf/upgrade-check"))
       .settings(
@@ -3348,7 +3224,7 @@ object BuildCommon {
         CommunityProjects.`ledger-api-core`,
         `base-observability`,
         CommunityProjects.`community-base`,
-        `daml-lf-archive`,
+        `daml-lf-core`,
       )
 
     // We leave this project out of allProjects since we only want to build its
@@ -3394,113 +3270,52 @@ object BuildCommon {
         CommunityProjects.`ledger-api-core`,
         `base-observability`,
         CommunityProjects.`community-base`,
-        `daml-lf-archive`,
+        `daml-lf-core`,
         `daml-lf-upgrade-check`,
       )
 
-    // Isolate protobuf and snapshot into separate projects, so that we can
-    // accommodate the following dependency structure:
-    // * `daml-lf-snapshot` depends on `daml-lf-engine`, `daml-lf-snapshot-proto`
-    // * `daml-lf-engine` depends on `daml-lf-snapshot-proto`
-    // If these were both under the same project, we'd have a recursive-lazy value error.
-    lazy val `daml-lf-snapshot-proto` = projectWith(ProtocPlugin)
-      .in(file("community/daml-lf/snapshot-proto"))
-      .dependsOn(`daml-lf-transaction` % "compile->compile;protobuf->protobuf")
-      .settings(
-        sharedCommunitySettings,
-        damlWartSettings,
-        Compile / bufLintCheck := {},
-        Compile / PB.targets := List(PB.gens.java -> (Compile / sourceManaged).value),
-        addProtobufFilesToHeaderCheck(Compile),
-        enablePublishLibrary,
-      )
-
-    lazy val `daml-lf-snapshot` = {
-      val wartExclusions = Set(
-        "com.digitalasset.canton.EnforceVisibleForTesting",
-        "org.wartremover.warts.LeakingSealed",
-      )
-      project
-        .in(file("community/daml-lf/snapshot"))
-        .enablePlugins(DamlPlugin, JmhPlugin)
-        .dependsOn(
-          `bindings-java`,
-          `daml-lf-engine`,
-          `daml-lf-snapshot-proto`,
-          `daml-lf-data`,
-          `daml-lf-language`,
-          `daml-lf-transaction`,
-          `base-util`,
-          `base-observability`,
-          // TODO (#30325): consider migrating PartiesAllocator to community-integration-testing
-          CommunityProjects.`community-app` % "test->test",
-        )
-        .settings(
-          sharedCommunitySettings,
-          damlWartSettings,
-          wartremoverErrors ~= (_.filterNot(wart => wartExclusions(wart.clazz))),
-          Compile / compile / wartremoverErrors ~= (_.filterNot(wart =>
-            wartExclusions(wart.clazz)
-          )),
-          Compile / compileIncremental / wartremoverErrors ~= (_.filterNot(wart =>
-            wartExclusions(wart.clazz)
-          )),
-          enablePublishLibrary,
-          target := baseDirectory.value / "target" / "scala",
-          excludeTranscodeConflictingDependencies,
-          libraryDependencies ++= Seq(
-            google_protobuf_java,
-            google_protobuf_java_util,
-            scalatest % Test,
-            scopt,
-          ),
-          Test / damlJavaCodegen := Seq(
-            (
-              (Test / sourceDirectory).value / "daml",
-              (Test / damlDarOutput).value / "ReplayBenchmark.dar",
-              "com.daml.lf.testing.snapshot.java",
-            )
-          ),
-          Test / testOptions += Tests.Setup { () =>
-            // daml-lf-snapshot needs to receive a ConfigMap in its test suite constructors. Due to bugs in the implementation
-            // of org.scalatest.ConfigMapWrapperSuite, this is not currently possible, hence we explicitly set damlVersion and
-            // dpmRegistry using system properties.
-            // Ref:
-            // - https://github.com/scalatest/scalatest/issues/1704
-            // - https://github.com/scalatest/scalatest/pull/600
-            System.setProperty("damlVersion", Dependencies.daml_libraries_version)
-            System.setProperty("dpmRegistry", Dependencies.dpm_registry)
-          },
-          // corpus-tests is a multi-package project whose suites CantonTestsCorpus records
-          Test / parallelDamlBuildSourceInput := baseDirectory.value / "corpus-tests",
-          Test / testOptions += {
-            val dars = (Test / parallelDamlBuildDarsOutput).value.getAbsolutePath
-            Tests.Setup(() => System.setProperty("corpusTestsDars", dars))
-          },
-          Test / test := (Test / test).dependsOn(Test / parallelDamlBuild).value,
-          Test / testOnly := (Test / testOnly).dependsOn(Test / parallelDamlBuild).evaluated,
-        )
-    }
-
-    lazy val `daml-lf-interpreter` = project
-      .in(file("community/daml-lf/interpreter"))
+    // Replaces the former daml-lf-engine, -interpreter, -snapshot-proto, -interpreter-bench, -repl,
+    // -upgrades-matrix and -tests projects.
+    // DamlLfRuntimeLayeringTest enforces the dependencies between the layer directories.
+    lazy val `daml-lf-runtime` = projectWith(ProtocPlugin)
+      .in(file("community/daml-lf/runtime"))
+      .enablePlugins(DamlPlugin, DamlLfPlugin)
       .settings(
         sharedCommunitySettings,
         scalacOptions := lf_scalaopts_stricter,
         damlWartSettings,
         enablePublishLibrary,
         libraryDependencies ++= List(
-          google_protobuf_java % Test,
+          cats,
+          google_protobuf_java,
+          jline % Test,
+          jol_core % Test,
           org_apache_commons_commons_text,
           org_typelevel_paiges_core,
-          spray_json,
+          scalactic % Test,
+          scalameter % Test,
           scalatest % Test,
+          scalatest_compatible % Test,
           scalatest_shouldmatchers % Test,
           scalatest_wordspec % Test,
-          scalatest_compatible % Test,
           scalatestScalacheck % Test,
-          jol_core % Test,
+          spray_json,
         ),
+        Compile / bufLintCheck := {},
+        Compile / PB.targets := List(PB.gens.java -> (Compile / sourceManaged).value),
+        Compile / PB.protoSources := Seq(baseDirectory.value / "snapshot-proto/src/main/protobuf"),
+        addProtobufFilesToHeaderCheck(Compile),
+        // One source directory per layer.
+        Compile / unmanagedSourceDirectories ++=
+          Seq("interpreter", "engine").map(baseDirectory.value / _ / "src/main/scala"),
+        Test / unmanagedSourceDirectories ++=
+          Seq("interpreter", "engine", "repl", "upgrades-matrix")
+            .map(baseDirectory.value / _ / "src/test/scala") :+
+            baseDirectory.value / "encoder-tests/src/test/scala",
+        Test / unmanagedResourceDirectories += baseDirectory.value / "interpreter/src/test/resources",
+        // The Daml plugin accepts one directory per configuration.
+        Test / damlSourceDirectory := baseDirectory.value / "src/test/daml",
+        Test / lfSourceDirectory := baseDirectory.value / "encoder-tests/src/test/lf",
         // CostModelTest uses java.lang and java.math via reflection, so we need
         // to --add-opens to these tests.
         // To avoid setting add-opens on all of our SBT builds and tests, we
@@ -3515,106 +3330,11 @@ object BuildCommon {
         ),
       )
       .dependsOn(
-        `daml-lf-data`,
-        `daml-lf-language`,
-        `daml-lf-stable-packages`,
-        `daml-lf-transaction`,
-        `daml-lf-validation`,
-        `daml-lf-parser`,
-        `daml-lf-data-tests` % "test->test",
-        `base-util`,
-        `base-observability`,
-        `testing-utils` % Test,
-        `daml-lf-transaction-test-lib` % Test,
-      )
-
-    lazy val `daml-lf-interpreter-bench` = project
-      .in(file("community/daml-lf/interpreter-bench"))
-      .enablePlugins(JmhPlugin)
-      .settings(
-        sharedCommunitySettings,
-        damlWartSettings,
-        Compile / unmanagedResourceDirectories += (CommunityProjects.`ledger-common-dars` / Compile / resourceManaged).value,
-      )
-      .dependsOn(
-        `base-observability`,
-        `daml-lf-data`,
-        `daml-lf-engine`,
-        `daml-lf-interpreter`,
-        `daml-lf-language`,
-        `daml-lf-parser`,
-      )
-
-    lazy val `daml-lf-tests` =
-      project
-        .in(file("community/daml-lf/tests"))
-        .enablePlugins(DamlPlugin)
-        .settings(Def.settings(sharedCommunitySettings, damlWartSettings))
-
-    lazy val `daml-lf-engine` = project
-      .in(file("community/daml-lf/engine"))
-      .enablePlugins(DamlPlugin)
-      .settings(
-        sharedCommunitySettings,
-        scalacOptions := lf_scalaopts_stricter,
-        damlWartSettings,
-        enablePublishLibrary,
-        libraryDependencies ++= List(
-          cats,
-          google_protobuf_java,
-          scalactic % Test,
-          scalameter % Test,
-          scalatest % Test,
-          scalatestScalacheck % Test,
-        ),
-        Test / managedResourceDirectories += (`daml-lf-tests` / Compile / resourceManaged).value,
-      )
-      .dependsOn(
-        `daml-lf-archive`,
-        `daml-lf-data`,
-        `daml-lf-interpreter`,
-        `daml-lf-language`,
-        `daml-lf-stable-packages`,
-        `daml-lf-transaction`,
-        `daml-lf-validation`,
-        `daml-lf-snapshot-proto`,
+        `daml-lf-core` % "compile->compile;protobuf->protobuf",
+        `daml-lf-core-test-lib` % Test,
         `base-util`,
         `base-observability`,
         `test-evidence-scalatest` % Test,
-        `daml-lf-transaction-test-lib` % Test,
-        `daml-lf-parser` % Test,
-        `daml-lf-tests` % Test,
-        `testing-utils` % Test,
-      )
-
-    lazy val `daml-lf-upgrades-matrix` = project
-      .in(file("community/daml-lf/upgrades-matrix"))
-      .settings(
-        sharedCommunitySettings,
-        scalacOptions := lf_scalaopts_stricter,
-        damlWartSettings,
-        enablePublishLibrary,
-        libraryDependencies ++= List(
-          cats,
-          scalactic,
-          scalatest,
-        ),
-      )
-      .dependsOn(
-        `daml-lf-archive`,
-        `daml-lf-data`,
-        `daml-lf-interpreter`,
-        `daml-lf-language`,
-        `daml-lf-stable-packages`,
-        `daml-lf-transaction`,
-        `base-util`,
-        `base-observability`,
-        `daml-lf-engine`,
-        `test-evidence-scalatest`,
-        `daml-lf-transaction-test-lib`,
-        `daml-lf-parser`,
-        `daml-lf-encoder`,
-        `daml-lf-tests`,
         `testing-utils` % Test,
       )
 
@@ -3629,82 +3349,17 @@ object BuildCommon {
         libraryDependencies ++= List(
           google_protobuf_java,
           scala_logging,
-          scalaz_core,
-          scalacheck % Test,
-          scalaz_scalacheck_binding % Test,
-          shapeless % Test,
           scalatest % Test,
+          alleycats,
         ),
         Test / resourceGenerators += DamlPlugin
           .testingDarsFromS3("InterfaceTestPackage-v1", "b4414a4478f70a57007caac3d65d0187b68db1e9"),
       )
       .dependsOn(
-        `daml-lf-archive`,
-        `daml-lf-data`,
-        `daml-lf-parser` % Test,
+        `daml-lf-core`,
+        `daml-lf-core-test-lib` % Test,
         `base-util`,
         `scalatest-utils` % Test,
-      )
-
-    lazy val `daml-lf-parser` = project
-      .in(file("community/daml-lf/parser"))
-      .settings(
-        sharedCommunitySettings,
-        scalacOptions := lf_scalaopts_stricter,
-        damlWartSettings,
-        enablePublishLibrary,
-        libraryDependencies ++= List(
-          scala_lang_modules_scala_parser_combinators,
-          scalatest % Test,
-          scalatestScalacheck % Test,
-        ),
-      )
-      .dependsOn(
-        `daml-lf-data`,
-        `daml-lf-language`,
-        `daml-lf-stable-packages`,
-        `base-util`,
-      )
-
-    lazy val `daml-lf-encoder` = project
-      .in(file("community/daml-lf/encoder"))
-      .enablePlugins(
-        DamlLfPlugin
-      )
-      .settings(
-        sharedCommunitySettings,
-        scalacOptions := lf_scalaopts_stricter,
-        damlWartSettings,
-        enablePublishLibrary,
-        libraryDependencies ++= List(
-          logback_classic % Runtime,
-          scalatest % Test,
-        ),
-        // Reduce DamlLfPlugin verbosity: prevents "running DamlLFEncoder <big list of files>" from flooding logs.
-        Compile / logLevel := Level.Warn,
-      )
-      .dependsOn(
-        `daml-lf-archive`,
-        `daml-lf-archive-encoder`,
-        `daml-lf-data`,
-        `daml-lf-language`,
-        `daml-lf-validation`,
-        `daml-lf-parser`,
-        `base-util`,
-        `testing-utils` % Test,
-      )
-
-    lazy val `daml-lf-archive-encoder` = project
-      .in(file("community/daml-lf/archive-encoder"))
-      .settings(
-        sharedCommunitySettings,
-        scalacOptions := lf_scalaopts_stricter,
-        damlWartSettings,
-        enablePublishLibrary,
-      )
-      .dependsOn(
-        `daml-lf-archive`,
-        `daml-lf-data`,
       )
 
     lazy val `ledger-api-proto` = projectWith(ProtocPlugin)

@@ -5,7 +5,6 @@ package com.digitalasset.canton.integration.util
 
 import cats.data.EitherT
 import cats.syntax.either.*
-import cats.syntax.parallel.*
 import com.daml.ledger.api.v2.commands.Command
 import com.daml.ledger.api.v2.completion.Completion
 import com.daml.ledger.api.v2.transaction.Transaction as ApiTransaction
@@ -42,7 +41,7 @@ import com.digitalasset.canton.time.NonNegativeFiniteDuration
 import com.digitalasset.canton.topology.{ParticipantId, PartyId}
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.PackageConsumer.PackageResolver
-import com.digitalasset.canton.util.TryUtil
+import com.digitalasset.canton.util.{MonadUtil, TryUtil}
 import com.digitalasset.canton.version.InterpretationConfig as CantonInterpretationConfig
 import com.digitalasset.canton.{BaseTest, LfPackageId}
 import com.digitalasset.daml.lf.command.ApiCommands
@@ -580,30 +579,31 @@ object TestSubmissionService {
 
       for {
         contracts <-
-          syncService.syncPersistentStateManager.getAll.values.toSeq
-            .parTraverse { state =>
-              for {
-                allContracts <- contractStore.find(
-                  None,
-                  None,
-                  None,
-                  Int.MaxValue,
-                )
-                contractsWithKey = allContracts.filter(
-                  _.contractKeyWithMaintainers.map(_.globalKey).contains(key)
-                )
-                allContractIds = contractsWithKey.map(_.contractId).toSet
-                contractStates <- state.activeContractStore.fetchStates(allContractIds)
+          MonadUtil.parTraverseUnbounded(
+            syncService.syncPersistentStateManager.getAll.values.toSeq
+          ) { state =>
+            for {
+              allContracts <- contractStore.find(
+                None,
+                None,
+                None,
+                Int.MaxValue,
+              )
+              contractsWithKey = allContracts.filter(
+                _.contractKeyWithMaintainers.map(_.globalKey).contains(key)
+              )
+              allContractIds = contractsWithKey.map(_.contractId).toSet
+              contractStates <- state.activeContractStore.fetchStates(allContractIds)
 
-              } yield {
-                val activeContractIds = contractStates.collect {
-                  case (id, s) if s.status.isActive => id
-                }.toSet
-                val filterIds =
-                  if (resolveToActive) activeContractIds else allContractIds -- activeContractIds
-                allContracts.filter(c => filterIds(c.contractId))
-              }
+            } yield {
+              val activeContractIds = contractStates.collect {
+                case (id, s) if s.status.isActive => id
+              }.toSet
+              val filterIds =
+                if (resolveToActive) activeContractIds else allContractIds -- activeContractIds
+              allContracts.filter(c => filterIds(c.contractId))
             }
+          }
       } yield {
         contracts.flatMap(_.map(_.inst)).toVector
       }

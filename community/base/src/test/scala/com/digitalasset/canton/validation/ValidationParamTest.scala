@@ -45,7 +45,6 @@ class ValidationParamTest extends AnyWordSpec with Matchers {
       val value = ValidationParam(ProtocolVersion.minimum -> n(10))
 
       value.forProtocolVersion(ProtocolVersion.minimum) shouldBe Some(n(10))
-      value.forProtocolVersion(ProtocolVersion.v36) shouldBe Some(n(10))
       value.forProtocolVersion(ProtocolVersion.dev) shouldBe Some(n(10))
     }
   }

@@ -3,17 +3,11 @@
 
 package com.digitalasset.daml.lf.typesig
 
-import com.daml.nonempty.NonEmpty
+import cats.syntax.bifunctor.*
+import cats.syntax.functor.*
 import com.digitalasset.daml.lf.data.ImmArray.ImmArraySeq
 import com.digitalasset.daml.lf.data.Ref
-import scalaz.Semigroup
-import scalaz.Tags.FirstVal
-import scalaz.std.map.*
-import scalaz.std.set.*
-import scalaz.std.tuple.*
-import scalaz.syntax.std.map.*
-import scalaz.syntax.std.option.*
-import scalaz.syntax.traverse.*
+import com.digitalasset.nonempty.NonEmpty
 
 import java.util as j
 import scala.jdk.CollectionConverters.*
@@ -101,12 +95,9 @@ final case class DefTemplate[+Ty](
     */
   def resolveChoices[O >: Ty](
       astInterfaces: PartialFunction[Ref.TypeConId, DefInterface[O]]
-  ): Either[TemplateChoices.ResolveError[DefTemplate[O]], DefTemplate[O]] = {
-    import scalaz.std.either.*
-    import scalaz.syntax.bifunctor.*
+  ): Either[TemplateChoices.ResolveError[DefTemplate[O]], DefTemplate[O]] =
     tChoices resolveChoices astInterfaces bimap (_.map(r => copy(tChoices = r)), r =>
       copy(tChoices = r))
-  }
 
   def getKey: j.Optional[? <: Ty] = key.toJava
 
@@ -123,11 +114,8 @@ final case class DefTemplate[+Ty](
         // If unresolved, we need only add ifc as a future interface to resolve;
         // otherwise, we must self-resolve and add to preexisting resolutions
         case r @ Resolved(rc) =>
-          type K[C] = Semigroup[Resolved.Choices[C]]
           r.copy(resolvedChoices =
-            FirstVal
-              .unsubst[K, TemplateChoice[OTy]](Semigroup.apply)
-              .append(rc, ifc choicesAsResolved ifaceName)
+            Resolved.unionFirst[TemplateChoice[OTy]](rc, ifc choicesAsResolved ifaceName)
           )
       },
     )
@@ -143,7 +131,7 @@ object DefTemplate {
 
 /** Choices in a [[DefTemplate]]. */
 sealed abstract class TemplateChoices[+Ty] extends Product with Serializable {
-  import TemplateChoices.{Resolved, Unresolved, ResolveError, directAsResolved, logger}
+  import TemplateChoices.{Resolved, Unresolved, ResolveError, directAsResolved, logger, unionWith}
 
   /** Choices defined directly on the template */
   def directChoices: Map[Ref.ChoiceName, TemplateChoice[Ty]]
@@ -168,18 +156,16 @@ sealed abstract class TemplateChoices[+Ty] extends Product with Serializable {
         else
           overloads
             .get(None)
-            .cata(
-              { directChoice =>
-                logger.warn(s"discarded inherited choices for $choiceName, see #$githubIssue")
-                directChoice
-              }, {
-                val (Some(randomKey), randomChoice) = overloads.head1
-                logger.warn(
-                  s"selected $randomKey-inherited choice but discarded others for $choiceName, see #$githubIssue"
-                )
-                randomChoice
-              },
-            )
+            .fold {
+              val (Some(randomKey), randomChoice) = overloads.head1
+              logger.warn(
+                s"selected $randomKey-inherited choice but discarded others for $choiceName, see #$githubIssue"
+              )
+              randomChoice
+            } { directChoice =>
+              logger.warn(s"discarded inherited choices for $choiceName, see #$githubIssue")
+              directChoice
+            }
       }
   }
 
@@ -188,7 +174,9 @@ sealed abstract class TemplateChoices[+Ty] extends Product with Serializable {
 
   final def getResolvedChoices
       : j.Map[Ref.ChoiceName, ? <: j.Map[j.Optional[Ref.TypeConId], ? <: TemplateChoice[Ty]]] =
-    resolvedChoices.transform((_, m) => m.forgetNE.mapKeys(_.toJava).asJava).asJava
+    resolvedChoices
+      .transform((_, m) => m.forgetNE.map { case (k, v) => k.toJava -> v }.asJava)
+      .asJava
 
   /** Coerce to [[Resolved]] based on the environment `astInterfaces`, or fail with the choices that
     * could not be resolved.
@@ -198,26 +186,16 @@ sealed abstract class TemplateChoices[+Ty] extends Product with Serializable {
   ): Either[ResolveError[Resolved[O]], Resolved[O]] = this match {
     case Unresolved(direct, unresolved) =>
       val getAstInterface = astInterfaces.lift
-      type ResolutionResult[C] = (Set[Ref.TypeConId], Resolved.Choices[C])
-      val (missing, resolved): ResolutionResult[TemplateChoice[O]] =
-        FirstVal.unsubst[ResolutionResult, TemplateChoice[O]](
-          unresolved.forgetNE
-            .foldMap { tcn =>
-              getAstInterface(tcn).cata(
-                { astIf =>
-                  val tcnResolved = astIf choicesAsResolved tcn
-                  FirstVal.subst[ResolutionResult, TemplateChoice[O]](
-                    (
-                      Set.empty[Ref.TypeConId],
-                      tcnResolved,
-                    )
-                  )
-                },
-                (Set(tcn), Map.empty): ResolutionResult[Nothing],
-              )
-            }
-        )
-      val rChoices = Resolved(resolved.unionWith(directAsResolved(direct))(_ ++ _))
+      val (missing, resolved) = unresolved.forgetNE.foldLeft(
+        (Set.empty[Ref.TypeConId], Map.empty: Resolved.Choices[TemplateChoice[O]])
+      ) { case ((missing, resolved), tcn) =>
+        getAstInterface(tcn) match {
+          case Some(astIf) =>
+            (missing, Resolved.unionFirst(resolved, astIf choicesAsResolved tcn))
+          case None => (missing + tcn, resolved)
+        }
+      }
+      val rChoices = Resolved(unionWith(resolved, directAsResolved(direct))(_ ++ _))
       missing match {
         case NonEmpty(missing) => Left(ResolveError(missing, rChoices))
         case _ => Right(rChoices)
@@ -253,6 +231,12 @@ object TemplateChoices {
       )
   }
 
+  // values at keys present in both maps are combined with `f(left, right)`
+  private def unionWith[K, V](l: Map[K, V], r: Map[K, V])(f: (V, V) => V): Map[K, V] =
+    r.foldLeft(l) { case (acc, (k, rv)) =>
+      acc.updated(k, acc.get(k).fold(rv)(f(_, rv)))
+    }
+
   private[TemplateChoices] def directAsResolved[Ty](
       directChoices: Map[Ref.ChoiceName, TemplateChoice[Ty]]
   ) =
@@ -279,6 +263,10 @@ object TemplateChoices {
     // aggregation of choices (typically with tags, foldMap, semigroup)
     private[typesig] type Choices[C] =
       Map[Ref.ChoiceName, NonEmpty[Map[Option[Ref.TypeConId], C]]]
+
+    // union of resolved choices, preferring `l` over `r` for the same choice and source
+    private[typesig] def unionFirst[C](l: Choices[C], r: Choices[C]): Choices[C] =
+      unionWith(l, r)((lv, rv) => rv ++ lv)
   }
 }
 
@@ -321,7 +309,7 @@ final case class DefInterface[+Ty](
     retroImplements
       .foldLeft((s, retroImplements)) { (sr, tplName) =>
         val (s, remaining) = sr
-        setTemplate(s, tplName).cata(setter => (setter(addMySelf), remaining - tplName), sr)
+        setTemplate(s, tplName).fold(sr)(setter => (setter(addMySelf), remaining - tplName))
       }
       .map(remaining => copy(retroImplements = remaining))
   }

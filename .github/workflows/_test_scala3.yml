@@ -36,3 +36,8 @@ jobs:
           cmd: '++3.3 wartremover-extension/test'
           execution_context_size: '4'
           timeout: 25m
+
+      - name: Job resource summary
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/utils/job_resource_summary

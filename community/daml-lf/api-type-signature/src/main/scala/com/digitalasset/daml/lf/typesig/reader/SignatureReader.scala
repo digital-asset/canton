@@ -5,21 +5,22 @@ package com.digitalasset.daml.lf
 package typesig
 package reader
 
-import com.daml.nonempty.NonEmpty
+import alleycats.std.map.*
+import cats.*
+import cats.syntax.foldable.*
+import cats.syntax.monoid.*
+import cats.syntax.traverse.*
 import com.digitalasset.daml.lf.archive.DamlLf
 import com.digitalasset.daml.lf.data.ImmArray.ImmArraySeq
 import com.digitalasset.daml.lf.data.Ref.{PackageId, QualifiedName}
 import com.digitalasset.daml.lf.data.{FrontStack, ImmArray, Ref}
 import com.digitalasset.daml.lf.language.{Ast, Util as AstUtil}
+import com.digitalasset.nonempty.NonEmpty
 import com.google.protobuf.ByteString
-import scalaz.std.list.*
-import scalaz.std.map.*
-import scalaz.std.option.*
-import scalaz.syntax.monoid.*
-import scalaz.syntax.traverse.*
-import scalaz.{Enum as _, *}
 
 object SignatureReader {
+  type ErrOr[A] = Either[Error, A]
+
   import Errors.*
   import PackageSignature.TypeDecl
 
@@ -33,30 +34,30 @@ object SignatureReader {
   private def invalidDataTypeDefinition[Bot](
       ctx: QualifiedName,
       reason: String,
-  ): Error \/ Bot = -\/(InvalidDataTypeDefinition(errorMessage(ctx, reason)))
+  ): Error Either Bot = Left(InvalidDataTypeDefinition(errorMessage(ctx, reason)))
 
   private def unserializableDataType[Bot](
       ctx: QualifiedName,
       reason: String,
-  ): Error \/ Bot = -\/(UnserializableDataType(errorMessage(ctx, reason)))
+  ): Error Either Bot = Left(UnserializableDataType(errorMessage(ctx, reason)))
 
   object Error {
     type Tree = Errors[ErrorLoc, Error]
 
     implicit def `IRE semigroup`: Semigroup[Error] =
-      Semigroup.firstSemigroup
+      Semigroup.first
 
-    def treeReport(errors: Errors[ErrorLoc, SignatureReader.InvalidDataTypeDefinition]): Cord =
+    def treeReport(errors: Errors[ErrorLoc, SignatureReader.InvalidDataTypeDefinition]): String =
       stringReport(errors)(
-        _.fold(prop => Cord(s".${prop.name}"), ixName => Cord(s"'$ixName'")),
-        e => Cord(e.error),
+        _.fold(prop => s".${prop.name}", ixName => s"'$ixName'"),
+        e => e.error,
       )
   }
 
   private[reader] final case class State(
       typeDecls: Map[QualifiedName, TypeDecl] = Map.empty,
       interfaces: Map[QualifiedName, typesig.DefInterface.FWT] = Map.empty,
-      errors: Error.Tree = mzero[Error.Tree],
+      errors: Error.Tree = Errors.`Errors monoid`.empty,
   ) {
     def asOut(packageId: PackageId, metadata: PackageMetadata): typesig.PackageSignature =
       typesig.PackageSignature(packageId, metadata, typeDecls, interfaces)
@@ -65,13 +66,13 @@ object SignatureReader {
   private[reader] object State {
     implicit val stateMonoid: Monoid[State] =
       Monoid.instance(
+        State(),
         (l, r) =>
           State(
             l.typeDecls ++ r.typeDecls,
             l.interfaces ++ r.interfaces,
             l.errors |+| r.errors,
           ),
-        State(),
       )
   }
 
@@ -95,18 +96,16 @@ object SignatureReader {
     typesig.PackageSignature(dummyPkgId, dummyPkgMetadata, Map.empty, Map.empty)
 
   def readPackageSignature(
-      f: () => String \/ (PackageId, Ast.PackageSignature)
+      f: () => String Either (PackageId, Ast.PackageSignature)
   ): (Errors[ErrorLoc, InvalidDataTypeDefinition], typesig.PackageSignature) =
     f() match {
-      case -\/(e) =>
+      case Left(e) =>
         (point(InvalidDataTypeDefinition(e)), dummyInterface)
-      case \/-((templateGroupId, lfPackage)) =>
+      case Right((templateGroupId, lfPackage)) =>
         lfprintln(s"templateGroupId: $templateGroupId")
         lfprintln(s"package: $lfPackage")
-        val s: State = {
-          import scalaz.std.iterable.*
-          lfPackage.modules.values.foldMap(foldModule)
-        }
+        val s: State =
+          lfPackage.modules.foldMap(foldModule)
         val r = (
           filterOutUnserializableErrors(s.errors),
           s.asOut(templateGroupId, toIfaceMetadata(lfPackage.metadata)),
@@ -130,23 +129,23 @@ object SignatureReader {
           val fullName = QualifiedName(module.name, name)
           val tyVars: ImmArraySeq[Ast.TypeVarName] = params.map(_._1).toSeq
 
-          val result: Error \/ Option[(QualifiedName, TypeDecl)] =
+          val result: Error Either Option[(QualifiedName, TypeDecl)] =
             dataType match {
               case dfn: Ast.DataRecord =>
                 val it = module.templates.get(name) match {
                   case Some(tmpl) => template(fullName, dfn, tmpl)
                   case None => record(fullName, tyVars, dfn)
                 }
-                it map some
+                it map Some.apply
               case dfn: Ast.DataVariant =>
-                variant(fullName, tyVars, dfn) map some
+                variant(fullName, tyVars, dfn) map Some.apply
               case dfn: Ast.DataEnum =>
-                enumeration(fullName, tyVars, dfn) map some
+                enumeration(fullName, tyVars, dfn) map Some.apply
               case Ast.DataInterface =>
                 // ^ never actually used, as far as I can tell -SC
-                \/-(none)
+                Right(None)
             }
-          locate(Symbol("name"), rootErrOf[ErrorLoc](result)).toEither
+          locate(Symbol("name"), rootErrOf[ErrorLoc](result))
         }
         .partitionMap(identity)
     val ddts = dataTypes.view.collect { case Some(x) => x }.toMap
@@ -154,11 +153,14 @@ object SignatureReader {
     val (ierrors, astIfs) = module.interfaces.partitionMap { case (name, astIf) =>
       val fullName = QualifiedName(module.name, name)
       val result = interface(fullName, astIf)
-      locate(Symbol("name"), rootErrOf[ErrorLoc](result)).toEither
+      locate(Symbol("name"), rootErrOf[ErrorLoc](result))
     }
 
-    import scalaz.std.iterable.*
-    State(typeDecls = ddts, interfaces = astIfs.toMap, errors = (derrors ++ ierrors).suml)
+    State(
+      typeDecls = ddts,
+      interfaces = astIfs.toMap,
+      errors = Monoid.combineAll(derrors ++ ierrors),
+    )
   }
 
   private[reader] def record[T >: TypeDecl.Normal](
@@ -177,7 +179,7 @@ object SignatureReader {
   ) =
     for {
       fields <- fieldsOrCons(name, record.fields)
-      choices <- dfn.choices traverse (visitChoice(name, _))
+      choices <- dfn.choices.traverse(visitChoice(name, _))
       key <- dfn.key traverse (k => toIfaceType(name, k.typ))
     } yield name -> (TypeDecl.Template(
       Record(fields),
@@ -197,7 +199,7 @@ object SignatureReader {
   private def visitChoice(
       ctx: QualifiedName,
       choice: Ast.TemplateChoiceSignature,
-  ): Error \/ TemplateChoice[Type] =
+  ): Error Either TemplateChoice[Type] =
     for {
       tParam <- toIfaceType(ctx, choice.argBinder._2)
       tReturn <- toIfaceType(ctx, choice.returnType)
@@ -220,9 +222,9 @@ object SignatureReader {
       name: QualifiedName,
       tyVars: ImmArraySeq[Ast.TypeVarName],
       enumeration: Ast.DataEnum,
-  ): Error \/ (QualifiedName, T) =
+  ): Error Either (QualifiedName, T) =
     if (tyVars.isEmpty)
-      \/-(
+      Right(
         name -> TypeDecl.Normal(
           DefDataType(ImmArraySeq.empty, Enum(enumeration.constructors.toSeq))
         )
@@ -233,44 +235,49 @@ object SignatureReader {
   private[reader] def fieldsOrCons(
       ctx: QualifiedName,
       fields: ImmArray[(Ref.Name, Ast.Type)],
-  ): Error \/ ImmArraySeq[(Ref.Name, Type)] =
-    fields.toList traverse { case (fieldName, typ) =>
-      toIfaceType(ctx, typ).map(x => fieldName -> x)
-    } map (_.to(ImmArraySeq))
+  ): Error Either ImmArraySeq[(Ref.Name, Type)] = {
+    import ImmArray.traverseInstance
+    fields
+      .traverse { case (fieldName, typ) =>
+        toIfaceType(ctx, typ).map(x => fieldName -> x)
+      }
+      .map(_.toSeq)
+  }
 
   private[this] def interface(
       name: QualifiedName,
       astIf: Ast.DefInterfaceSignature,
-  ): Error \/ (QualifiedName, DefInterface.FWT) = for {
-    choices <- astIf.choices.traverse(visitChoice(name, _))
-    rawViewType <- toIfaceType(name, astIf.view)
-    viewType <- rawViewType match {
-      case TypeCon(TypeConId(tcn), Seq()) => \/-(Some(tcn))
-      case TypePrim(PrimType.Unit, _) => \/-(None)
-      case _ =>
-        invalidDataTypeDefinition(
-          name,
-          s"interface view type ${astIf.view.pretty} must be either a no-argument type reference or unit",
-        )
-    }
-    retroImplements = astIf.coImplements.keySet
-  } yield name -> typesig.DefInterface(choices, viewType, retroImplements)
+  ): Error Either (QualifiedName, DefInterface.FWT) =
+    for {
+      choices <- astIf.choices.traverse(visitChoice(name, _))
+      rawViewType <- toIfaceType(name, astIf.view)
+      viewType <- rawViewType match {
+        case TypeCon(TypeConId(tcn), Seq()) => Right(Some(tcn))
+        case TypePrim(PrimType.Unit, _) => Right(None)
+        case _ =>
+          invalidDataTypeDefinition(
+            name,
+            s"interface view type ${astIf.view.pretty} must be either a no-argument type reference or unit",
+          )
+      }
+      retroImplements = astIf.coImplements.keySet
+    } yield name -> typesig.DefInterface(choices, viewType, retroImplements)
 
   private[lf] def toIfaceType(
       ctx: QualifiedName,
       a: Ast.Type,
       args: FrontStack[Type] = FrontStack.empty,
-  ): Error \/ Type =
+  ): Error Either Type =
     a match {
       case Ast.TVar(x) =>
         if (args.isEmpty)
-          \/-(TypeVar(x))
+          Right(TypeVar(x))
         else
           unserializableDataType(ctx, "arguments passed to a type parameter")
       case Ast.TTyCon(c) =>
-        \/-(TypeCon(TypeConId(c), args.toImmArray.toSeq))
+        Right(TypeCon(TypeConId(c), args.toImmArray.toSeq))
       case AstUtil.TNumeric(Ast.TNat(n)) if args.isEmpty =>
-        \/-(TypeNumeric(n))
+        Right(TypeNumeric(n))
       case Ast.TBuiltin(bt) =>
         primitiveType(ctx, bt, args.toImmArray.toSeq)
       case Ast.TApp(tyfun, arg) =>
@@ -285,22 +292,22 @@ object SignatureReader {
       ctx: QualifiedName,
       a: Ast.BuiltinType,
       args: ImmArraySeq[Type],
-  ): Error \/ T = {
-    type Eo[A] = Error \/ A
+  ): Error Either T = {
+    type Eo[A] = Error Either A
     for {
       ab <- (a match {
-        case Ast.BTUnit => \/-((0, PrimType.Unit))
-        case Ast.BTBool => \/-((0, PrimType.Bool))
-        case Ast.BTInt64 => \/-((0, PrimType.Int64))
-        case Ast.BTText => \/-((0, PrimType.Text))
-        case Ast.BTDate => \/-((0, PrimType.Date))
-        case Ast.BTTimestamp => \/-((0, PrimType.Timestamp))
-        case Ast.BTParty => \/-((0, PrimType.Party))
-        case Ast.BTContractId => \/-((1, PrimType.ContractId))
-        case Ast.BTList => \/-((1, PrimType.List))
-        case Ast.BTOptional => \/-((1, PrimType.Optional))
-        case Ast.BTTextMap => \/-((1, PrimType.TextMap))
-        case Ast.BTGenMap => \/-((2, PrimType.GenMap))
+        case Ast.BTUnit => Right((0, PrimType.Unit))
+        case Ast.BTBool => Right((0, PrimType.Bool))
+        case Ast.BTInt64 => Right((0, PrimType.Int64))
+        case Ast.BTText => Right((0, PrimType.Text))
+        case Ast.BTDate => Right((0, PrimType.Date))
+        case Ast.BTTimestamp => Right((0, PrimType.Timestamp))
+        case Ast.BTParty => Right((0, PrimType.Party))
+        case Ast.BTContractId => Right((1, PrimType.ContractId))
+        case Ast.BTList => Right((1, PrimType.List))
+        case Ast.BTOptional => Right((1, PrimType.Optional))
+        case Ast.BTTextMap => Right((1, PrimType.TextMap))
+        case Ast.BTGenMap => Right((2, PrimType.GenMap))
         case Ast.BTUint256 =>
           throw new UnsupportedOperationException("Uint256 is not supported by api-type-signature")
         case Ast.BTNumeric =>
@@ -321,7 +328,7 @@ object SignatureReader {
         if (args.length != arity)
           invalidDataTypeDefinition(ctx, s"$a requires $arity arguments, but got ${args.length}")
         else
-          \/-(TypePrim(primType, args))
+          Right(TypePrim(primType, args))
       }: Eo[T]
     } yield typ
   }

@@ -3,7 +3,6 @@
 
 package com.digitalasset.canton.util
 
-import cats.syntax.parallel.*
 import cats.syntax.traverse.*
 import com.digitalasset.canton.concurrent.Threading
 import com.digitalasset.canton.config.BatchAggregatorConfig
@@ -114,7 +113,7 @@ class BatchAggregatorTest
           batchGetter = batchGetterWithCounter(requestsCountPerSize, blocker.futureUS),
         )
 
-        val resultF = List(1, 2, 3).parTraverse(aggregator.run)
+        val resultF = MonadUtil.parTraverseUnbounded(List(1, 2, 3))(aggregator.run)
 
         blocker.success(UnlessShutdown.unit)
 
@@ -201,7 +200,9 @@ class BatchAggregatorTest
         val requests = (0 until 100).map(_ => Random.nextInt(20)).toList
         val expectedResult = requests.map(key => (key, defaultKeyToValue(key)))
 
-        val results = requests.parTraverse(key => aggregator.run(key).map((key, _))).futureValueUS
+        val results = MonadUtil
+          .parTraverseUnbounded(requests)(key => aggregator.run(key).map((key, _)))
+          .futureValueUS
         results shouldBe expectedResult
       }
 
@@ -286,16 +287,17 @@ class BatchAggregatorTest
           )
 
         val resultF =
-          Seq(
-            NonEmpty(Seq, Traced(0)),
-            NonEmpty.from(1 to 5).map(_.map(Traced(_))).getOrElse(fail()),
-            NonEmpty(Seq, Traced(6)),
-          ).map(items => aggregator.runInSameBatch(items))
-            .map {
-              case Right(fus) => fus
-              case Left(_) => fail("Did not expect a batch size rejection")
-            }
-            .parTraverse(identity)
+          MonadUtil.parTraverseUnbounded(
+            Seq(
+              NonEmpty(Seq, Traced(0)),
+              NonEmpty.from(1 to 5).map(_.map(Traced(_))).getOrElse(fail()),
+              NonEmpty(Seq, Traced(6)),
+            ).map(items => aggregator.runInSameBatch(items))
+              .map {
+                case Right(fus) => fus
+                case Left(_) => fail("Did not expect a batch size rejection")
+              }
+          )(identity)
 
         blocker.success(UnlessShutdown.unit)
 
@@ -331,7 +333,8 @@ class BatchAggregatorTest
 
         result(1) shouldBe Left(PositiveInt.tryCreate(defaultMaximumBatchSize))
 
-        val resultF = result.collect { case Right(fus) => fus }.parTraverse(identity)
+        val resultF =
+          MonadUtil.parTraverseUnbounded(result.collect { case Right(fus) => fus })(identity)
 
         resultF.futureValueUS shouldBe Seq(List("0"), List("7"))
         requestsCountPerSize.toMap shouldBe Map(1 -> 2)

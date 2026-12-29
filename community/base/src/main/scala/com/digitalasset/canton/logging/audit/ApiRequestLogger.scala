@@ -57,7 +57,8 @@ class ApiRequestLogger(
     case Some(cause) =>
       responseKind match {
         case ResponseKind.SevereError => logger.error(createLogMessage(call, s"$status"), cause)
-        // TODO (i28285) - change to warn
+        // We log security at debug level to avoid potential log spamming attacks,
+        // also the information with more details is already logged in LedgerApi
         case ResponseKind.Security => logger.debug(createLogMessage(call, s"$status"), cause)
         case ResponseKind.MinorError => logger.info(createLogMessage(call, s"$status"), cause)
         case ResponseKind.OK =>
@@ -66,7 +67,8 @@ class ApiRequestLogger(
 
     case None =>
       responseKind match {
-        // TODO (i28285) - change to warn
+        // We log security at debug level to avoid potential log spamming attacks,
+        // also the information with more details is already logged in LedgerApi
         case ResponseKind.Security => logger.debug(createLogMessage(call, s"$status"))
         case ResponseKind.SevereError => logger.error(createLogMessage(call, s"$status"))
         case ResponseKind.MinorError => logger.info(createLogMessage(call, s"$status"))

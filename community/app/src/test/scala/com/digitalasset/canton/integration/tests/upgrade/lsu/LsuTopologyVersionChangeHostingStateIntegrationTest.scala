@@ -15,24 +15,24 @@ import com.digitalasset.canton.integration.bootstrap.{
 }
 import com.digitalasset.canton.integration.plugins.UseBftSequencer
 import com.digitalasset.canton.integration.plugins.UseBftSequencer.MultiSynchronizer
-import com.digitalasset.canton.integration.util.PartiesAllocator
 import com.digitalasset.canton.integration.util.TestUtils.waitForTargetTimeOnSequencer
 import com.digitalasset.canton.topology.transaction.HostingParticipant.HostingState
 import com.digitalasset.canton.topology.transaction.ParticipantPermission.{Observation, Submission}
-import com.digitalasset.canton.topology.{Party, PhysicalSynchronizerId}
+import com.digitalasset.canton.topology.{PartyId, PhysicalSynchronizerId}
 import com.digitalasset.canton.version.ProtocolVersion
 import monocle.syntax.all.*
 
 import java.time.Duration
 
-/** A history with a hosting state move that protocol version 36 accepts and protocol version 37
-  * rejects, across an LSU from protocol version 36 to 37.
+/** A history with a hosting state move that is only accepted between topology transactions in proto
+  * version v30, across an LSU from protocol version 37 to 38.
   *
   * Test scenario:
-  *   - On the old synchronizer, on protocol version 36, Alice is hosted on participant1 and
-  *     participant2. Alice, whose namespace participant1 holds, moves participant2 from Active back
-  *     to Onboarding by setting its onboarding flag. participant1 disables the optional topology
-  *     checks for this, as the submitting node rejects the move since 3.7.
+  *   - On the old synchronizer, Alice is hosted on participant1 and participant2. Alice, whose
+  *     namespace participant1 holds, moves participant2 from Active back to Onboarding by setting
+  *     its onboarding flag. Both topology transactions are created for protocol version 36, i.e. in
+  *     proto version v30. participant1 disables the optional topology checks for this, as the
+  *     submitting node rejects the move since 3.7.
   *   - The LSU initializes the successor's sequencer with the old synchronizer's history, which
   *     contains this move.
   *   - participant3 was not connected to the old synchronizer. It joins the successor and downloads
@@ -59,8 +59,11 @@ final class LsuTopologyVersionChangeHostingStateIntegrationTest extends LsuBase 
   override protected lazy val newOldMediators: Map[String, String] = Map("mediator2" -> "mediator1")
   override protected lazy val upgradeTime: CantonTimestamp = CantonTimestamp.Epoch.plusSeconds(30)
 
-  private val oldPV = ProtocolVersion.v36
-  private val newPV = ProtocolVersion.v37
+  private val oldPV = ProtocolVersion.v37
+  private val newPV = ProtocolVersion.v38
+
+  // The topology transactions created for protocol version 36 are in proto version v30
+  private val hostingPV = ProtocolVersion.v36
 
   override lazy val environmentDefinition: EnvironmentDefinition =
     buildBaseEnvironmentDefinition(numParticipants = 3, numSequencers = 2, numMediators = 2)
@@ -94,7 +97,7 @@ final class LsuTopologyVersionChangeHostingStateIntegrationTest extends LsuBase 
         )
       }
 
-  private var alice: Party = _
+  private var alice: PartyId = _
 
   private def participant2State(
       observer: LocalParticipantReference,
@@ -109,29 +112,34 @@ final class LsuTopologyVersionChangeHostingStateIntegrationTest extends LsuBase 
       .value
       .state
 
-  "A successor on protocol version 37" should {
-    "accept a move back to Onboarding that protocol version 36 accepted" onlyRunWhen (testedProtocolVersion == ProtocolVersion.latest) in {
+  "A successor" should {
+    "accept a move back to Onboarding between v30 transactions of the old synchronizer" onlyRunWhen (testedProtocolVersion == ProtocolVersion.latest) in {
       implicit env =>
         import env.*
 
-        alice = PartiesAllocator(Set(participant1, participant2))(
-          newParties = Seq("Alice" -> participant1.id),
-          targetTopology = Map(
-            "Alice" -> Map(
-              daId -> (
-                PositiveInt.one,
-                Set((participant1.id, Submission), (participant2.id, Observation)),
-              )
-            )
-          ),
-        ).loneElement
+        alice = PartyId.tryCreate("Alice", participant1.namespace)
+        Seq(participant1, participant2).foreach(
+          _.topology.party_to_participant_mappings.propose(
+            alice,
+            newParticipants = Seq(participant1.id -> Submission, participant2.id -> Observation),
+            serial = Some(PositiveInt.one),
+            store = daId,
+            protocolVersion = Some(hostingPV),
+          )
+        )
+        eventually() {
+          participant2State(participant1, daId) shouldBe HostingState.Active
+        }
 
-        // On protocol version 36, the party alone may set the onboarding flag of an Active entry
-        participant1.topology.party_to_participant_mappings.propose_delta(
+        // Between v30 transactions, the party alone may set the onboarding flag of an Active entry.
+        // `propose_delta` rejects this move in the console.
+        participant1.topology.party_to_participant_mappings.propose(
           alice,
-          adds = Seq(participant2.id -> Observation),
-          requiresPartyToBeOnboarded = true,
+          newParticipants = Seq(participant1.id -> Submission, participant2.id -> Observation),
+          serial = Some(PositiveInt.two),
+          participantsRequiringPartyToBeOnboarded = Seq(participant2.id),
           store = daId,
+          protocolVersion = Some(hostingPV),
         )
         eventually() {
           participant2State(participant1, daId) shouldBe HostingState.Onboarding

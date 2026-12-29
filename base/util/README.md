@@ -7,8 +7,8 @@ base-util  <-  base-observability  <-  base-runtime
                                    <-  base-security
 ```
 
-It is the only base library that the Daml-LF data model (`daml-lf-data`, `daml-lf-language`,
-`daml-lf-archive`, `daml-lf-transaction`, `daml-lf-parser`, ...) depends on. Everything in it ends up on
+It is the only base library that the Daml-LF data model (`daml-lf-core`, `daml-lf-transaction`,
+`daml-lf-parser`, ...) depends on. Everything in it ends up on
 the classpath of every Daml-LF consumer, including the targets in the daml repository. Keeping this
 library small is therefore the main design goal.
 

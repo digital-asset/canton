@@ -265,26 +265,13 @@ object PekkoP2PGrpcNetworking {
       connectionManager.close()
     }
 
-    override def shutdownConnection(
+    override def shutdownOutgoingConnection(
         p2pEndpointId: P2PEndpoint.Id
     )(implicit traceContext: TraceContext): Unit =
       connectionManager.shutdownConnection(
         Left(p2pEndpointId),
         clearNetworkRefAssociations = true,
         closeNetworkRefs = true,
-        // Explicit operator removal releases the endpoint's identity pin.
-        clearEndpointAssociations = true,
-      )
-
-    override def shutdownSelfConnection(
-        p2pEndpointId: P2PEndpoint.Id
-    )(implicit traceContext: TraceContext): Unit =
-      connectionManager.shutdownConnection(
-        Left(p2pEndpointId),
-        clearNetworkRefAssociations = true,
-        closeNetworkRefs = true,
-        // Keep the pin: the endpoint stays paused until it is removed and re-added.
-        clearEndpointAssociations = false,
       )
 
     private def createGrpcP2PConnectionManagerPekkoBehavior(
@@ -440,8 +427,6 @@ object PekkoP2PGrpcNetworking {
           clearNetworkRefAssociations = true,
           closeNetworkRefs = false, // Because we're already closing the actor
           expectedNetworkRefO = Some(getNetworkRef()),
-          // Transport cleanup retains the endpoint's identity pin.
-          clearEndpointAssociations = false,
         )
         Behaviors.stopped
       }

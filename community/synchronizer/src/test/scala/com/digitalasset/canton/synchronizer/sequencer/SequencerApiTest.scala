@@ -6,7 +6,6 @@ package com.digitalasset.canton.synchronizer.sequencer
 import cats.data.EitherT
 import cats.syntax.bifunctor.*
 import cats.syntax.either.*
-import cats.syntax.parallel.*
 import com.digitalasset.canton.*
 import com.digitalasset.canton.config.RequireTypes.PositiveInt
 import com.digitalasset.canton.crypto.{
@@ -236,7 +235,7 @@ abstract class SequencerApiTest
       MonadUtil.sequentialTraverse(members) { case (member, messageId) =>
         val client = topologyFactory.forOwnerAndSynchronizer(member, psid)
         for {
-          signedEnvelopes <- envelopes.parTraverse(signEnvelope(client, _))
+          signedEnvelopes <- MonadUtil.parTraverseUnbounded(envelopes)(signEnvelope(client, _))
         } yield (sign(mkRequest(member, messageId, signedEnvelopes.toList)), signedEnvelopes)
       },
     )
@@ -983,9 +982,9 @@ trait SequencerApiTestUtils
   )(implicit
       materializer: Materializer
   ): FutureUnlessShutdown[Seq[(Member, ConnectionSerializedEvent)]] =
-    // TODO(#33650) – replace with unboundedTraverseFilter; OK because members are statically bounded to a small number
-    members
-      .parTraverseFilter { member =>
+    // Unbounded parallelism is deliberate: one read per member.
+    MonadUtil
+      .parTraverseFilterUnbounded(members) { member =>
         for {
           source <- valueOrFail(
             sequencer.read(member, startTimestamp)
@@ -1196,21 +1195,20 @@ trait SequencerApiTestUtils
     (for {
       allMembers <- EitherT
         .right[Sequencer.RegisterError](headSnapshot.knownMembers())
-      _ <- allMembers.toSeq
-        .parTraverse_ { member =>
-          for {
-            firstKnownAtO <- EitherT
-              .right(headSnapshot.memberFirstKnownAt(member))
-            res <- firstKnownAtO match {
-              case Some((_, firstKnownAtEffectiveTime)) =>
-                sequencer
-                  .registerMemberInternal(member, firstKnownAtEffectiveTime.value)
-              case None =>
-                ErrorUtil.invalidState(
-                  s"Member $member has no first known at time, despite being in the topology"
-                )
-            }
-          } yield res
-        }
+      _ <- MonadUtil.parTraverseUnbounded_(allMembers.toSeq) { member =>
+        for {
+          firstKnownAtO <- EitherT
+            .right(headSnapshot.memberFirstKnownAt(member))
+          res <- firstKnownAtO match {
+            case Some((_, firstKnownAtEffectiveTime)) =>
+              sequencer
+                .registerMemberInternal(member, firstKnownAtEffectiveTime.value)
+            case None =>
+              ErrorUtil.invalidState(
+                s"Member $member has no first known at time, despite being in the topology"
+              )
+          }
+        } yield res
+      }
     } yield ()).futureValueUS
 }

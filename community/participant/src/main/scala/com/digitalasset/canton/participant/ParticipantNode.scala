@@ -777,6 +777,8 @@ class ParticipantNodeBootstrap(
                       estimateMultiplier = config.trafficAccounting.estimateMultiplier,
                       trafficEnforcementServerConfig =
                         config.trafficAccounting.trafficEnforcementServer,
+                      accountSynchronizerPermissions =
+                        config.trafficAccounting.accountSynchronizerPermissions,
                       instanceName = name,
                       ledgerApiPort = config.ledgerApi.clientConfig.port,
                       adminParty = participantId.adminParty.toLf,

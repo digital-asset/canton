@@ -3,12 +3,12 @@
 
 package com.digitalasset.canton.synchronizer.sequencing.traffic.store
 
-import cats.syntax.parallel.*
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeLong, PositiveInt}
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.sequencing.traffic.TrafficPurchased
 import com.digitalasset.canton.synchronizer.sequencer.store.SequencerStore
 import com.digitalasset.canton.topology.ParticipantId
+import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.canton.{BaseTest, FailOnShutdown, ProtocolVersionChecksAsyncWordSpec}
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.wordspec.AsyncWordSpec
@@ -68,7 +68,7 @@ trait TrafficPurchasedStoreTest
         val purchaseEntryBob =
           TrafficPurchased(bob.member, PositiveInt.one, NonNegativeLong.tryCreate(8L), t1)
         for {
-          _ <- allMembers.parTraverse(member =>
+          _ <- MonadUtil.parTraverseUnbounded(allMembers)(member =>
             sequencerStore.registerMember(member, CantonTimestamp.now())
           )
           _ <- store.store(purchaseEntryAlice1)
@@ -90,7 +90,7 @@ trait TrafficPurchasedStoreTest
         val purchaseEntryAlice1 =
           TrafficPurchased(alice.member, PositiveInt.one, NonNegativeLong.tryCreate(5L), t1)
         for {
-          _ <- allMembers.parTraverse(member =>
+          _ <- MonadUtil.parTraverseUnbounded(allMembers)(member =>
             sequencerStore.registerMember(member, CantonTimestamp.now())
           )
           _ <- store.store(purchaseEntryAlice1)
@@ -115,7 +115,7 @@ trait TrafficPurchasedStoreTest
             t1,
           )
         for {
-          _ <- allMembers.parTraverse(member =>
+          _ <- MonadUtil.parTraverseUnbounded(allMembers)(member =>
             sequencerStore.registerMember(member, CantonTimestamp.now())
           )
           _ <- store.store(purchaseEntryAlice1)
@@ -140,7 +140,7 @@ trait TrafficPurchasedStoreTest
         val purchaseEntryAlice2 =
           TrafficPurchased(alice.member, PositiveInt.one, NonNegativeLong.tryCreate(10L), t1)
         for {
-          _ <- allMembers.parTraverse(member =>
+          _ <- MonadUtil.parTraverseUnbounded(allMembers)(member =>
             sequencerStore.registerMember(member, CantonTimestamp.now())
           )
           _ <- store.store(purchaseEntryAlice1)
@@ -174,7 +174,7 @@ trait TrafficPurchasedStoreTest
             t3,
           )
         for {
-          _ <- allMembers.parTraverse(member =>
+          _ <- MonadUtil.parTraverseUnbounded(allMembers)(member =>
             sequencerStore.registerMember(member, CantonTimestamp.now())
           )
           _ <- store.store(purchaseEntryAlice1)
@@ -213,7 +213,7 @@ trait TrafficPurchasedStoreTest
             t3,
           )
         for {
-          _ <- allMembers.parTraverse(member =>
+          _ <- MonadUtil.parTraverseUnbounded(allMembers)(member =>
             sequencerStore.registerMember(member, CantonTimestamp.now())
           )
           _ <- store.store(purchaseEntryAlice1)
@@ -256,7 +256,7 @@ trait TrafficPurchasedStoreTest
             t3,
           )
         for {
-          _ <- allMembers.parTraverse(member =>
+          _ <- MonadUtil.parTraverseUnbounded(allMembers)(member =>
             sequencerStore.registerMember(member, CantonTimestamp.now())
           )
           _ <- store.store(purchaseEntryAlice1)
@@ -277,7 +277,7 @@ trait TrafficPurchasedStoreTest
       "keep every purchase of a member that has none at or below the pruning timestamp" in {
         val (store, sequencerStore) = mk()
         for {
-          _ <- allMembers.parTraverse(member =>
+          _ <- MonadUtil.parTraverseUnbounded(allMembers)(member =>
             sequencerStore.registerMember(member, CantonTimestamp.now())
           )
           _ <- store.store(purchaseEntryBob2)
@@ -298,7 +298,7 @@ trait TrafficPurchasedStoreTest
           TrafficPurchased(bob.member, PositiveInt.tryCreate(2), NonNegativeLong.tryCreate(10L), t2)
 
         for {
-          _ <- allMembers.parTraverse(member =>
+          _ <- MonadUtil.parTraverseUnbounded(allMembers)(member =>
             sequencerStore.registerMember(member, CantonTimestamp.now())
           )
           max0 <- store.maxTsO
@@ -317,7 +317,7 @@ trait TrafficPurchasedStoreTest
         val (store, sequencerStore) = mk()
 
         for {
-          _ <- allMembers.parTraverse(member =>
+          _ <- MonadUtil.parTraverseUnbounded(allMembers)(member =>
             sequencerStore.registerMember(member, CantonTimestamp.now())
           )
           // We should not really ever set the initial timestamp twice, but if we do make sure
@@ -358,10 +358,10 @@ trait TrafficPurchasedStoreTest
         val expectedBalancesAtT4 = Seq(aliceBalances(1), bobBalances(1))
 
         for {
-          _ <- allMembers.parTraverse(member =>
+          _ <- MonadUtil.parTraverseUnbounded(allMembers)(member =>
             sequencerStore.registerMember(member, CantonTimestamp.now())
           )
-          _ <- (aliceBalances ++ bobBalances).parTraverse(store.store(_))
+          _ <- MonadUtil.parTraverseUnbounded(aliceBalances ++ bobBalances)(store.store(_))
           balancesAtT0 <- store.lookupLatestBeforeInclusive(t0)
           balancesAtT1 <- store.lookupLatestBeforeInclusive(t1)
           balancesAtT2 <- store.lookupLatestBeforeInclusive(t2)

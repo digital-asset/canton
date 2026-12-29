@@ -19,6 +19,7 @@ import com.digitalasset.canton.platform.apiserver.services.metrics.{
   TrafficEnforcementInventory,
   TrafficEnforcementMetrics,
 }
+import com.digitalasset.canton.platform.config.AccountSynchronizerRule
 import com.digitalasset.canton.tea.v1.{
   CheckEstimatedCostRequest,
   CheckEstimatedCostResponse,
@@ -68,6 +69,7 @@ private[command] trait TrafficEnforcementBackendTestFixture {
       allowSubmissionsOnDegradation: Boolean = false,
       estimateMultiplier: Double = 1.0,
       selfFundedPurchases: Boolean = false,
+      accountSynchronizerPermissions: Map[AccountId, AccountSynchronizerRule] = Map.empty,
   ): TrafficEnforcementBackend =
     new TrafficEnforcementBackendImpl(
       enforceCostOnSubmissions = enforceCostOnSubmissions,
@@ -77,6 +79,7 @@ private[command] trait TrafficEnforcementBackendTestFixture {
       selfFundedPurchases = selfFundedPurchases,
       trafficServiceClient = trafficServiceClient,
       adminParty = adminParty,
+      accountSynchronizerPermissions = accountSynchronizerPermissions,
       metrics = noOpMetrics,
       timeouts = ProcessingTimeout(),
       loggerFactory = loggerFactory,

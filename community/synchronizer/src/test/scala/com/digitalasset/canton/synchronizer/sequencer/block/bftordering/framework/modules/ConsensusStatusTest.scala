@@ -107,7 +107,6 @@ class ConsensusStatusTest extends AnyWordSpec with BftSequencerBaseTest {
 
         // Older (stable) protocol versions and NoValidation bypass the check
         parse(oversized, ProtocolVersionValidation.PV(ProtocolVersion.v37)) shouldBe a[Right[?, ?]]
-        parse(oversized, ProtocolVersionValidation.PV(ProtocolVersion.v36)) shouldBe a[Right[?, ?]]
         parse(oversized, ProtocolVersionValidation.NoValidation) shouldBe a[Right[?, ?]]
       }
     }

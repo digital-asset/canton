@@ -18,7 +18,7 @@ import com.digitalasset.canton.store.db.{MigrationMode, PostgresTest}
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.BftSequencerBaseTest
 import com.digitalasset.canton.synchronizer.sequencer.block.bftordering.core.modules.pruning.PartitionMigrationTest.DbMigrationsTargeted
 import com.digitalasset.canton.tracing.TraceContext
-import com.digitalasset.canton.util.ResourceUtil
+import com.digitalasset.canton.util.{MonadUtil, ResourceUtil}
 import org.scalatest.wordspec.AsyncWordSpec
 
 import scala.concurrent.ExecutionContext
@@ -64,13 +64,12 @@ class PartitionMigrationTest extends AsyncWordSpec with BftSequencerBaseTest wit
   "Partition Migration" should {
     "create partitions and transfer data to partitioned tables" in {
       import storage.api.*
-      import cats.syntax.parallel.*
       import com.digitalasset.canton.util.FutureInstances.*
 
       val epochs = Seq(100, 200, 300, 400, 599)
 
       for {
-        _ <- epochs.parTraverse { epoch =>
+        _ <- MonadUtil.parTraverseUnbounded(epochs) { epoch =>
           for {
             _ <- storage
               .update(

@@ -5,7 +5,6 @@ package com.digitalasset.canton.participant.protocol.conflictdetection
 
 import cats.data.NonEmptyChain
 import cats.syntax.either.*
-import cats.syntax.parallel.*
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
 import com.digitalasset.canton.lifecycle.UnlessShutdown.Outcome
@@ -16,6 +15,7 @@ import com.digitalasset.canton.participant.store.ActiveContractStore
 import com.digitalasset.canton.participant.store.ActiveContractStore.*
 import com.digitalasset.canton.participant.util.{TimeOfChange, TimeOfRequest}
 import com.digitalasset.canton.protocol.{ExampleTransactionFactory, LfContractId}
+import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.canton.{
   BaseTest,
   InUS,
@@ -1040,7 +1040,7 @@ private[conflictdetection] trait RequestTrackerTest extends InUS {
         _ <- checkFinalize(rc, finalize0)
         finalize2 <- enterTR(rt, rc + 2, sc + 5, ts.plusMillis(7), CommitSet.empty, 0L, toF2)
         _ <- checkFinalize(rc + 2, finalize2)
-        _ <- List(coid00, coid01).parTraverse_ { coid =>
+        _ <- MonadUtil.parTraverseUnbounded_(List(coid00, coid01)) { coid =>
           checkContractState(acs, coid, (active, rc, ts))(
             s"contract $coid was created"
           )

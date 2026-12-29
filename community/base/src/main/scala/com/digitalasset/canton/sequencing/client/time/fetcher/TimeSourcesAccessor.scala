@@ -3,7 +3,6 @@
 
 package com.digitalasset.canton.sequencing.client.time.fetcher
 
-import cats.syntax.parallel.*
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdownImpl.*
@@ -19,7 +18,7 @@ import com.digitalasset.canton.sequencing.client.time.fetcher.TimeSourcesAccesso
 import com.digitalasset.canton.time.{Clock, PositiveFiniteDuration}
 import com.digitalasset.canton.topology.SequencerId
 import com.digitalasset.canton.tracing.TraceContext
-import com.digitalasset.canton.util.FutureUnlessShutdownUtil
+import com.digitalasset.canton.util.{FutureUnlessShutdownUtil, MonadUtil}
 
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
 import scala.collection.View
@@ -133,8 +132,10 @@ private[client] class OneCallAtATimeSourcesAccessor(
             .debug(s"Querying additional time sources: $sequencerIdsToStart")
           val futures = startTimeSources(timeSourcesToBeStarted, timeout)
           prevCompletionOrTimeoutPromise.futureUS.flatMap { result1 =>
-            futures
-              .parTraverse(recordReadingOnceComplete)
+            // Unbounded parallelism is deliberate: the time sources were already started above,
+            // one per sequencer, so this only records each reading as it arrives.
+            MonadUtil
+              .parTraverseUnbounded(futures)(recordReadingOnceComplete)
               .map { result2 =>
                 val aggregatedResult = result1 ++ result2.toMap
                 updateStatusAfterCompletion(completedSequencerIds = sequencerIdsToStart)
@@ -145,8 +146,10 @@ private[client] class OneCallAtATimeSourcesAccessor(
         case None =>
           logger.debug(s"Querying time sources: ${timeSources.keySet}")
           val futures = startTimeSources(timeSources.view, timeout)
-          futures
-            .parTraverse(recordReadingOnceComplete)
+          // Unbounded parallelism is deliberate: the time sources were already started above,
+          // one per sequencer, so this only records each reading as it arrives.
+          MonadUtil
+            .parTraverseUnbounded(futures)(recordReadingOnceComplete)
             .map { result =>
               updateStatusAfterCompletion(completedSequencerIds = timeSources.keySet)
               completionPromise.outcome_(result.toMap)

@@ -1,0 +1,42 @@
+# Creates a pull request for the latest Daml version on main or a release-line branch.
+#
+# How to trigger:
+#   gh workflow run manual_adhoc_daml_update.yml -R <repository> --ref <branch>
+name: Manual Ad Hoc Daml Update
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pick_runner:
+    name: Pick runner
+    if: ${{ contains(fromJSON('["DACH-NY/canton", "digital-asset/canton"]'), github.repository) }}
+    runs-on: ubuntu-latest
+    outputs:
+      runner: ${{ steps.pick_runner.outputs.runner }}
+    steps:
+      - name: Check release environment branch
+        shell: bash
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [[ "$REF" != "refs/heads/main" && ! "$REF" =~ ^refs/heads/release-line-[^/]+$ ]]; then
+            echo "::error::Select main or a release-line branch as the base for the Daml update PR."
+            exit 1
+          fi
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github
+      - id: pick_runner
+        uses: ./.github/actions/utils/pick_runner
+
+  daml_upgrade_pr:
+    name: Create Daml upgrade PR
+    needs: pick_runner
+    uses: ./.github/workflows/_daml_upgrade_pr.yml
+    secrets: inherit
+    with:
+      runner: ${{ needs.pick_runner.outputs.runner }}

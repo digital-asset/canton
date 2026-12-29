@@ -12,7 +12,6 @@ import com.digitalasset.daml.lf.language.{Ast, LanguageVersion}
 import org.scalatest.Inside
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
-import scalaz.\/-
 
 import java.io.File
 import scala.language.implicitConversions
@@ -181,7 +180,7 @@ class SignatureReaderSpec extends AnyWordSpec with Matchers with Inside {
           pkgIds = Set.empty,
         ),
       )
-    SignatureReader.readPackageSignature(() => \/-((packageId, pkg)))._2.metadata shouldBe
+    SignatureReader.readPackageSignature(() => Right((packageId, pkg)))._2.metadata shouldBe
       PackageMetadata(name, version)
   }
 
@@ -201,7 +200,9 @@ class SignatureReaderSpec extends AnyWordSpec with Matchers with Inside {
         inside(readArchiveFromFile(file)) { case Right(dar) =>
           dar.map { payload =>
             val (errors, ii) = typesig.PackageSignature.read(payload)
-            errors should ===(Errors.zeroErrors)
+            errors should ===(
+              Errors.zeroErrors[Errors.ErrorLoc, SignatureReader.InvalidDataTypeDefinition]
+            )
             ii
           }
         }

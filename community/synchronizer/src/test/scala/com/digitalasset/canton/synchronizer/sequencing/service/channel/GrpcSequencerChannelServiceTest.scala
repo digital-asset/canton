@@ -24,6 +24,7 @@ import com.digitalasset.canton.sequencing.protocol.channel.{
   SequencerChannelId,
   SequencerChannelMetadata,
 }
+import com.digitalasset.canton.synchronizer.metrics.SequencerMetrics
 import com.digitalasset.canton.synchronizer.sequencing.authentication.grpc.IdentityContextHelper
 import com.digitalasset.canton.synchronizer.sequencing.authentication.{
   MemberAuthenticationStore,
@@ -38,6 +39,7 @@ import com.digitalasset.canton.util.ResourceUtil
 import com.digitalasset.canton.{BaseTest, HasExecutionContext}
 import io.grpc.stub.{ServerCallStreamObserver, StreamObserver}
 import io.grpc.{Context, Status, StatusException, StatusRuntimeException}
+import org.mockito.captor.ArgCaptor
 import org.scalatest.Assertion
 import org.scalatest.time.SpanSugar.convertIntToGrainOfTime
 import org.scalatest.wordspec.AnyWordSpec
@@ -67,6 +69,7 @@ class GrpcSequencerChannelServiceTest extends AnyWordSpec with BaseTest with Has
       maxActiveChannelsPerMember,
       PositiveFiniteDuration.tryOfMinutes(1),
       PositiveFiniteDuration.tryOfSeconds(10),
+      SequencerMetrics.noop(getClass.getSimpleName).sequencerChannels,
       loggerFactory,
     )
 
@@ -234,23 +237,33 @@ class GrpcSequencerChannelServiceTest extends AnyWordSpec with BaseTest with Has
       pool.numOfAvailableSlots shouldBe 2
     }
 
-    "close a call beyond the pool's capacity once and log the rejection at INFO" in withEnv() {
-      env =>
-        import env.*
+    "close a call beyond the pool's capacity once and log the rejection at INFO" in withEnv(
+      AuthenticationCheck.AuthenticationToken
+    ) { env =>
+      import env.*
 
-        openConnection()
-        openConnection()
-        val (_, rejected) =
-          loggerFactory.assertLogsSeq(SuppressionRule.LevelAndAbove(Level.INFO))(
-            openConnection(),
-            entries =>
-              inside(entries) { case Seq(entry) =>
-                entry.infoMessage should include(PoolCapacityExhausted.message)
-              },
-          )
-        verify(rejected).onError(
-          argThat[StatusException](_.getStatus.getCode == Status.Code.ABORTED)
+      openConnection(Some(createToken(member1)))
+      openConnection(Some(createToken(member2)))
+      val (_, rejected) =
+        loggerFactory.assertLogsSeq(SuppressionRule.LevelAndAbove(Level.INFO))(
+          openConnection(Some(createToken(member1))),
+          entries =>
+            inside(entries) { case Seq(entry) =>
+              entry.infoMessage should include(PoolCapacityExhausted.message)
+              entry.infoMessage should include(member1.toString)
+              entry.infoMessage should include(s"Calls held by: $member1=1, $member2=1")
+            },
         )
+      val error = ArgCaptor[StatusException]
+      verify(rejected).onError(error.capture)
+      error.value.getStatus.getCode shouldBe Status.Code.ABORTED
+      // The holders are confidential: they must not reach the member
+      Seq(Option(error.value.getStatus.getDescription), Option(error.value.getTrailers)).flatten
+        .map(_.toString)
+        .foreach { sent =>
+          sent should not include member2.toString
+          sent should not include "Calls held"
+        }
     }
 
   }

@@ -47,7 +47,6 @@ object P2PNetworkOut {
         setupId: P2PConnectionSetupId,
         p2pEndpointId: P2PEndpoint.Id,
     ) extends Network
-    final case class NodeDisconnected(setupId: P2PConnectionSetupId) extends Network
     final case class Authenticated(bftNodeId: BftNodeId, maybeP2PEndpoint: Option[P2PEndpoint])
         extends Network
     final case class TopologyUpdate(membership: Membership) extends Network

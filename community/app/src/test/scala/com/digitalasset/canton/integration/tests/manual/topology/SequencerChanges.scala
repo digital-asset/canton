@@ -4,7 +4,6 @@
 package com.digitalasset.canton.integration.tests.manual.topology
 
 import cats.syntax.functor.*
-import cats.syntax.parallel.*
 import com.digitalasset.canton.admin.api.client.data.topology.ListSequencerSynchronizerStateResult
 import com.digitalasset.canton.config.ProcessingTimeout
 import com.digitalasset.canton.console.{
@@ -19,6 +18,7 @@ import com.digitalasset.canton.synchronizer.sequencer.SequencerConfig
 import com.digitalasset.canton.topology.ForceFlag
 import com.digitalasset.canton.topology.store.TimeQuery
 import com.digitalasset.canton.util.FutureInstances.*
+import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.canton.util.retry.{AllExceptionRetryPolicy, Pause, Success}
 import org.scalatest.EitherValues
 
@@ -64,19 +64,20 @@ private[topology] class AddSequencer(
 
     val observeIdentityDesc = s"check all owners observe identity"
     clueF(topologyChangeName)(observeIdentityDesc)(
-      getSynchronizerOwners(daId, referenceNode).forgetNE.toSeq.parTraverse { owner =>
-        Pause(logger, this, 20, 500.millis, observeIdentityDesc)(
-          Future.successful(
-            owner.topology.namespace_delegations
-              .list(
-                store = daId,
-                timeQuery = TimeQuery.Snapshot(env.environment.clock.now),
-                filterNamespace = sequencerToAdd.id.namespace.filterString,
-              )
-              .sizeCompare(1) == 0
-          ),
-          AllExceptionRetryPolicy,
-        )(Success.boolean, ec, errorLoggingContext.traceContext, implicitly)
+      MonadUtil.parTraverseUnbounded(getSynchronizerOwners(daId, referenceNode).forgetNE.toSeq) {
+        owner =>
+          Pause(logger, this, 20, 500.millis, observeIdentityDesc)(
+            Future.successful(
+              owner.topology.namespace_delegations
+                .list(
+                  store = daId,
+                  timeQuery = TimeQuery.Snapshot(env.environment.clock.now),
+                  filterNamespace = sequencerToAdd.id.namespace.filterString,
+                )
+                .sizeCompare(1) == 0
+            ),
+            AllExceptionRetryPolicy,
+          )(Success.boolean, ec, errorLoggingContext.traceContext, implicitly)
       }
     ).map { allResults =>
       require(

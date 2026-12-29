@@ -6,7 +6,6 @@ package com.digitalasset.canton.console.commands
 import cats.Applicative
 import cats.data.EitherT
 import cats.syntax.either.*
-import cats.syntax.parallel.*
 import com.digitalasset.canton.admin.api.client.data.{
   KnownPhysicalSynchronizerId,
   ListPartiesResult,
@@ -50,7 +49,7 @@ import com.digitalasset.canton.topology.{
   SynchronizerId,
 }
 import com.digitalasset.canton.tracing.TraceContext
-import com.digitalasset.canton.util.EitherTUtil
+import com.digitalasset.canton.util.{EitherTUtil, MonadUtil}
 import com.digitalasset.canton.version.{HashingSchemeVersion, ProtocolVersion}
 import com.digitalasset.canton.{SynchronizerAlias, config}
 import com.digitalasset.nonempty.NonEmpty
@@ -678,8 +677,10 @@ private[canton] class ExternalPartiesTestingAdministration(
 
     for {
       // The protocol key signature is only needed on the party to participant mapping, so we can sign only that
-      protocolSignatures <- protocolSigningKeys.toNEF
-        .parTraverse { protocolSigningKey =>
+      // Unbounded: test-only (global crypto exists only in TestEnvironment); one in-memory
+      // signature per key, no IO.
+      protocolSignatures <- MonadUtil
+        .parTraverseUnbounded(protocolSigningKeys.toNEF) { protocolSigningKey =>
           consoleEnvironment.tryGlobalCrypto.privateCrypto
             .sign(
               partyToParticipantTx.hash.hash,

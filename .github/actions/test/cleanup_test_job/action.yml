@@ -99,7 +99,7 @@ runs:
       shell: bash
       run: |
         echo "::group::Group test reports by subproject"
-        # A subproject may move its sbt target below target/ (daml-lf-snapshot uses target/scala), so
+        # A subproject may move its sbt target below target/ (daml-lf-integration-tests uses target/scala), so
         # match test-reports anywhere under target/, the same reach as the Datadog JUnit glob.
         for report_dir in `find . -path "./.ci-test-results" -prune -o -type d -name test-reports -path "*/target/*" -print`
         do

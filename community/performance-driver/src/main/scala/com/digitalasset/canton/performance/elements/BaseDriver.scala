@@ -6,7 +6,6 @@ package com.digitalasset.canton.performance.elements
 import cats.data.EitherT
 import cats.instances.future.*
 import cats.syntax.either.*
-import cats.syntax.parallel.*
 import cats.syntax.traverse.*
 import com.daml.grpc.adapter.ExecutionSequencerFactory
 import com.daml.ledger.api.v2.commands.Command.toJavaProto
@@ -394,25 +393,25 @@ abstract class BaseDriver(
       commands: Seq[SubCommand],
       duplicateSubmissionDelay: => Option[NonNegativeFiniteDuration],
   ): Future[Boolean] =
-    commands
-      .groupBy(_.synchronizerId)
-      .toSeq
-      .parTraverse { case (synchronizerId, commands) =>
-        val cmds = commands.map(_.command)
-        val baseDescription = commands.map(_.baseDesc).mkString("-")
-        val reference = "(" + commands.map(_.reference).mkString(",") + ")"
-        val fut = submitCommand(
-          baseDescription,
-          cmds.map(c => javaapi.data.Command.fromProtoCommand(toJavaProto(c))),
-          reference,
-          () => commands.foreach(_.failed()),
-          duplicateSubmissionDelay,
-          synchronizerId = Some(synchronizerId),
-        )
-        // complete the promised futures
-        fut.thereafter { res =>
-          commands.foreach(_.promise.complete(res))
-        }
+    // Unbounded: one submission per synchronizer, so at most one per command in this batch.
+    MonadUtil
+      .parTraverseUnbounded(commands.groupBy(_.synchronizerId).toSeq) {
+        case (synchronizerId, commands) =>
+          val cmds = commands.map(_.command)
+          val baseDescription = commands.map(_.baseDesc).mkString("-")
+          val reference = "(" + commands.map(_.reference).mkString(",") + ")"
+          val fut = submitCommand(
+            baseDescription,
+            cmds.map(c => javaapi.data.Command.fromProtoCommand(toJavaProto(c))),
+            reference,
+            () => commands.foreach(_.failed()),
+            duplicateSubmissionDelay,
+            synchronizerId = Some(synchronizerId),
+          )
+          // complete the promised futures
+          fut.thereafter { res =>
+            commands.foreach(_.promise.complete(res))
+          }
       }
       .map(_.forall(identity))
 

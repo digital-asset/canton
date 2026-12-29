@@ -12,10 +12,19 @@ import com.digitalasset.canton.config.RequireTypes.{
   PositiveInt,
 }
 import com.digitalasset.canton.config.TopologyConfigConverters.*
-import com.digitalasset.canton.topology.PartyId
+import com.digitalasset.canton.tea.AccountId
+import com.digitalasset.canton.topology.{PartyId, SynchronizerId}
 import com.digitalasset.nonempty.NonEmpty
 import com.digitalasset.nonempty.NonEmptyUtil.instances.*
-import pureconfig.generic.semiauto.{deriveReader, deriveWriter}
+import pureconfig.configurable.{genericMapReader, genericMapWriter}
+import pureconfig.error.CannotConvert
+import pureconfig.generic.ProductHint
+import pureconfig.generic.semiauto.{
+  deriveEnumerationReader,
+  deriveEnumerationWriter,
+  deriveReader,
+  deriveWriter,
+}
 import pureconfig.{ConfigReader, ConfigWriter}
 
 /** Base configuration for the user traffic enforcement in the participant node. Currently, only the
@@ -27,13 +36,11 @@ import pureconfig.{ConfigReader, ConfigWriter}
   *   unstable and is disabled by default. Enabling it in production environments is not
   *   recommended. Disabled by default
   * @param enforceCostOnSubmissions
-  *   Whether to enforce traffic cost on submissions. If enabled, the participant will validate that
-  *   the account associated with the submission is correctly permissioned and has sufficient
-  *   balance to cover the expected traffic cost. If the account has insufficient balance, the
-  *   submission will be rejected. For transactions needing reassignments, we check the estimated
-  *   request cost once before sending. We don't check the balance again for the reassignments or
-  *   transaction, so it can go negative. When enforcement is off, we still store the account to
-  *   debit before sending. Disabled by default.
+  *   Whether to reject submissions when the account balance can't cover the expected traffic cost.
+  *   For transactions needing reassignments, we check the estimated request cost once before
+  *   sending. We don't check the balance again for the reassignments or transaction, so it can go
+  *   negative. When enforcement is off, we still store the account to debit before sending.
+  *   Disabled by default.
   * @param rejectMultiPartySubmissions
   *   Whether to reject submissions that have several actAs parties and no `account_id`. By default
   *   the participant stores a no-account marker for such a submission, and it isn't debited (an
@@ -61,6 +68,14 @@ import pureconfig.{ConfigReader, ConfigWriter}
   * @param trafficEnforcementServer
   *   The configuration for the connection to the traffic server. Currently, only the internal,
   *   in-process server variant is supported.
+  * @param accountSynchronizerPermissions
+  *   Restricts which synchronizers an account can use. Keys are full account IDs, values an
+  *   `allowlist` or `denylist` of logical synchronizer IDs. An empty allowlist allows none, while
+  *   an empty denylist or no rule allows all. Submissions are rejected if a synchronizer they need
+  *   isn't allowed and has traffic control enabled. Applies whenever traffic accounting is enabled,
+  *   even if `enforceCostOnSubmissions` is off. Submissions using the admin fallback or no account
+  *   aren't checked. Changes require a restart. Rules match exact IDs, so a mistyped account ID or
+  *   denylisted synchronizer ID leaves the account unrestricted. Prefer allowlists.
   */
 final case class TrafficAccountingConfig(
     enabled: Boolean = false,
@@ -71,6 +86,7 @@ final case class TrafficAccountingConfig(
     estimateMultiplier: PositiveDouble = PositiveDouble.tryCreate(1.0),
     trafficEnforcementServer: TrafficEnforcementServerConfig =
       TrafficEnforcementServerConfig.Internal(),
+    accountSynchronizerPermissions: Map[AccountId, AccountSynchronizerRule] = Map.empty,
 ) {
   // PositiveDouble accepts infinity and NaN.
   require(
@@ -88,6 +104,37 @@ final case class TrafficAccountingConfig(
           case _: TopUpConfig.DamlCredit => true
         }
     })
+}
+
+final case class AccountSynchronizerRule(
+    mode: AccountSynchronizerRule.Mode,
+    synchronizers: Set[SynchronizerId],
+) {
+  def permits(synchronizerId: SynchronizerId): Boolean = mode match {
+    case AccountSynchronizerRule.Allowlist => synchronizers.contains(synchronizerId)
+    case AccountSynchronizerRule.Denylist => !synchronizers.contains(synchronizerId)
+  }
+}
+
+object AccountSynchronizerRule {
+  sealed trait Mode extends Product with Serializable
+  case object Allowlist extends Mode
+  case object Denylist extends Mode
+
+  private implicit val modeReader: ConfigReader[Mode] = deriveEnumerationReader[Mode]
+  private implicit val modeWriter: ConfigWriter[Mode] = deriveEnumerationWriter[Mode]
+  private implicit val hint: ProductHint[AccountSynchronizerRule] =
+    ProductHint(allowUnknownKeys = false)
+
+  implicit val reader: ConfigReader[AccountSynchronizerRule] = deriveReader
+  implicit val writer: ConfigWriter[AccountSynchronizerRule] = deriveWriter
+
+  implicit val mapReader: ConfigReader[Map[AccountId, AccountSynchronizerRule]] =
+    genericMapReader[AccountId, AccountSynchronizerRule](key =>
+      AccountId.create(key).left.map(CannotConvert(key, "AccountId", _))
+    )
+  implicit val mapWriter: ConfigWriter[Map[AccountId, AccountSynchronizerRule]] =
+    genericMapWriter[AccountId, AccountSynchronizerRule](_.unwrap)
 }
 
 sealed trait TrafficEnforcementServerConfig

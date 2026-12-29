@@ -12,7 +12,6 @@ import com.digitalasset.canton.data.TransactionViewDecompositionFactory.{
 import com.digitalasset.canton.metrics.{CommonMockMetrics, TransactionViewMetrics}
 import com.digitalasset.canton.protocol.*
 import com.digitalasset.canton.protocol.WellFormedTransaction.WithoutSuffixes
-import com.digitalasset.canton.util.LfTransactionUtil
 import com.digitalasset.canton.{
   BaseTest,
   ComparesLfTransactions,
@@ -38,7 +37,8 @@ final class TransactionViewDecompositionTest
     with BeforeAndAfterEach
     with HasExecutionContext
     with ComparesLfTransactions
-    with NeedsNewLfContractIds {
+    with NeedsNewLfContractIds
+    with TestWellFormedTransactionBuilder {
 
   private lazy val factory: TransactionViewDecompositionFactory =
     TransactionViewDecompositionFactoryImpl
@@ -362,6 +362,41 @@ final class TransactionViewDecompositionTest
 
     }
 
+    "there are deep transaction trees" can {
+
+      def testWith(singleParty: Boolean, size: Int): Seq[NewView] = {
+        val (deepTx, topology) = createDeepTransaction(size, signatory, singleParty = singleParty)
+
+        timeouts.default
+          .await("Decomposing test transaction")(
+            factory
+              .fromTransaction(
+                topology.build().topologySnapshot(),
+                deepTx,
+                RollbackScope.empty,
+                None,
+                limits = None,
+                metrics = transactionViewMetrics,
+              )
+              .value
+              .failOnShutdown
+          )
+          .value
+      }
+
+      "be constructed without stack overflow for many SameView decompositions" in {
+        val size = 10000
+        val decomposition = testWith(singleParty = true, size)
+        decomposition.loneElement.sameViews.size shouldBe size
+      }
+
+      "be constructed without stack overflow for many NewView decompositions" in {
+        val decomposition = testWith(singleParty = false, 2000)
+        decomposition.loneElement.childViews.size shouldBe 1
+      }
+
+    }
+
   }
 
   private def wftWithCreateNodes(
@@ -394,24 +429,6 @@ final class TransactionViewDecompositionTest
     toWellFormedUnsuffixedTransaction(tx)
 
   }
-
-  private def toWellFormedUnsuffixedTransaction(
-      tx: LfVersionedTransaction
-  ): WellFormedTransaction[WithoutSuffixes] =
-    WellFormedTransaction
-      .check(
-        tx,
-        TransactionMetadata(
-          CantonTimestamp.Epoch,
-          CantonTimestamp.Epoch,
-          tx.nodes.collect {
-            case (nid, node) if LfTransactionUtil.nodeHasSeed(node) => nid -> hasher()
-          },
-          Map.empty,
-        ),
-        WithoutSuffixes,
-      )
-      .value
 
 }
 

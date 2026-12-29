@@ -3,7 +3,6 @@
 
 package com.digitalasset.canton.synchronizer.data
 
-import cats.syntax.parallel.*
 import com.digitalasset.canton.crypto.TestHash
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.lifecycle.FutureUnlessShutdown
@@ -21,6 +20,7 @@ import com.digitalasset.canton.synchronizer.sequencer.store.SequencerStore
 import com.digitalasset.canton.topology.*
 import com.digitalasset.canton.topology.MediatorGroup.MediatorGroupIndex
 import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.canton.{BaseTest, FailOnShutdown, ProtocolVersionChecksAsyncWordSpec}
 import monocle.macros.syntax.lens.*
 import org.scalatest.matchers.should.Matchers
@@ -66,7 +66,7 @@ trait SequencerBlockStoreTest
       "hydrate a correct empty state when there have been no updates" in {
         val (sequencerStore, store) = mkBothStores()
         for {
-          _ <- allMembers.parTraverse(member =>
+          _ <- MonadUtil.parTraverseUnbounded(allMembers)(member =>
             sequencerStore.registerMember(member, CantonTimestamp.now())
           )
           headO <- store.readHeadUnbounded()
@@ -92,7 +92,7 @@ trait SequencerBlockStoreTest
         )
         val agg2a = agg2.extendWithValidButMaybeDuplicateAggregation(agg2Update)
         for {
-          _ <- allMembers.parTraverse(member =>
+          _ <- MonadUtil.parTraverseUnbounded(allMembers)(member =>
             sequencerStore.registerMember(member, CantonTimestamp.now())
           )
           _ <- addBlockUpdates(store)(
@@ -145,7 +145,7 @@ trait SequencerBlockStoreTest
           aggregatedSenders = carlos -> AggregationBySender(t3, Seq(Seq.empty)),
         )
         for {
-          _ <- allMembers.parTraverse(member =>
+          _ <- MonadUtil.parTraverseUnbounded(allMembers)(member =>
             sequencerStore.registerMember(member, CantonTimestamp.now())
           )
           _ <- addBlockUpdates(store)(
@@ -185,7 +185,7 @@ trait SequencerBlockStoreTest
         )
         val agg2a = agg2.extendWithValidButMaybeDuplicateAggregation(agg2Update)
         for {
-          _ <- allMembers.parTraverse(member =>
+          _ <- MonadUtil.parTraverseUnbounded(allMembers)(member =>
             sequencerStore.registerMember(member, CantonTimestamp.now())
           )
           _ <- addBlockUpdates(store)(
@@ -312,7 +312,7 @@ trait SequencerBlockStoreTest
           bob -> AggregationBySender(t2, Seq.empty),
         )
         for {
-          _ <- allMembers.parTraverse(member =>
+          _ <- MonadUtil.parTraverseUnbounded(allMembers)(member =>
             sequencerStore.registerMember(member, CantonTimestamp.now())
           )
           _ <- addBlockUpdates(store)(
@@ -380,7 +380,7 @@ trait SequencerBlockStoreTest
           None,
         )
         for {
-          _ <- allMembers.parTraverse(member =>
+          _ <- MonadUtil.parTraverseUnbounded(allMembers)(member =>
             sequencerStore.registerMember(member, CantonTimestamp.now())
           )
           _ <- store.setInitialState(initial)

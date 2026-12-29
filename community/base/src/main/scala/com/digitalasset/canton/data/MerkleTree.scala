@@ -140,7 +140,8 @@ trait MerkleTree[+A] extends Product with Serializable with PrettyPrintingFromCo
 
   def isBlinded: Boolean = unwrap.isLeft
 
-  lazy val isFullyUnblinded: Boolean = unwrap.isRight && subtrees.forall(_.isFullyUnblinded)
+  // Do not make lazy without considering stack overflow risk.
+  val isFullyUnblinded: Boolean = unwrap.isRight && subtrees.forall(_.isFullyUnblinded)
 
   lazy val hasAllLeavesBlinded: Boolean = unwrap.isRight && subtrees.collectFirst {
     case l: MerkleTreeLeaf[?] => l

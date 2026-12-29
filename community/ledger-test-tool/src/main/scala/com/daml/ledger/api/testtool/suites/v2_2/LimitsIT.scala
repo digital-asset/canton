@@ -80,8 +80,7 @@ final class LimitsIT extends LedgerTestSuite {
     "Create a transaction with a long chain of exercises",
     allocate(SingleParty),
   )(implicit ec => { case Participants(Participant(ledger, Seq(alice))) =>
-    // TODO(#26565) should handle at least depth=10000
-    val depth = 100
+    val depth = 10000
     for {
       contract: Tree.ContractId <- ledger.create(alice, new Tree(alice))(Tree.COMPANION)
       _ <- ledger.exercise(alice, contract.exerciseBuild(depth, 1))
@@ -115,8 +114,7 @@ final class LimitsIT extends LedgerTestSuite {
     "External submission with a long chain of exercises",
     allocate(SingleParty),
   )(implicit ec => { case Participants(Participant(ledger, Seq(alice))) =>
-    // TODO(#26565) should handle at least depth=10000
-    val depth = 100
+    val depth = 10000
     for {
       contract: Tree.ContractId <- ledger.create(alice, new Tree(alice))(Tree.COMPANION)
       prepareRequest = ledger.prepareSubmissionRequest(

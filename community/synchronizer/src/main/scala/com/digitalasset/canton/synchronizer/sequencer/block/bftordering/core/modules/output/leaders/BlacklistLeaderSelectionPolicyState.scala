@@ -184,7 +184,7 @@ object BlacklistLeaderSelectionPolicyState
     VersioningTable(
       ProtoVersion(30) ->
         VersionedProtoCodec(
-          ProtocolVersion.v36
+          ProtocolVersion.minimum
         )(v30.BlacklistLeaderSelectionPolicyState)(
           supportedProtoVersion(_)(fromProto30),
           _.toProto30,

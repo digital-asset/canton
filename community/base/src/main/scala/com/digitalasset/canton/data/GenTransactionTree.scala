@@ -6,7 +6,6 @@ package com.digitalasset.canton.data
 import cats.data.EitherT
 import cats.syntax.either.*
 import cats.syntax.eq.*
-import cats.syntax.parallel.*
 import cats.syntax.traverse.*
 import com.digitalasset.canton.*
 import com.digitalasset.canton.ProtoDeserializationError.InvariantViolation
@@ -24,7 +23,6 @@ import com.digitalasset.canton.serialization.ProtoConverter
 import com.digitalasset.canton.serialization.ProtoConverter.ParsingResult
 import com.digitalasset.canton.topology.client.TopologySnapshot
 import com.digitalasset.canton.tracing.TraceContext
-import com.digitalasset.canton.util.MonadUtil
 import com.digitalasset.canton.version.*
 import com.digitalasset.nonempty.NonEmpty
 import com.google.common.annotations.VisibleForTesting
@@ -32,6 +30,7 @@ import com.google.protobuf.ByteString
 import monocle.Lens
 import monocle.macros.GenLens
 
+import scala.annotation.tailrec
 import scala.collection.mutable
 import scala.concurrent.ExecutionContext
 
@@ -57,22 +56,22 @@ final case class GenTransactionTree private (
     // Check that every subtree has a unique root hash
     val usedHashes = mutable.Set[RootHash]()
 
-    def go(tree: MerkleTree[?]): Either[String, this.type] = {
-      val rootHash = tree.rootHash
+    @tailrec
+    def go(todo: List[MerkleTree[?]]): Either[String, Unit] =
+      todo match {
+        case Nil =>
+          Right(())
+        case tree :: _ if usedHashes.contains(tree.rootHash) =>
+          Left(
+            "A transaction tree must contain a hash at most once. " +
+              s"Found the hash ${tree.rootHash.toString} twice."
+          )
+        case tree :: rest =>
+          usedHashes.add(tree.rootHash).discard
+          go(tree.subtrees.toList ::: rest)
+      }
 
-      for {
-        _ <- Either.cond(
-          !usedHashes.contains(rootHash),
-          (),
-          "A transaction tree must contain a hash at most once. " +
-            s"Found the hash ${rootHash.toString} twice.",
-        )
-        _ = usedHashes.add(rootHash).discard
-        _ <- MonadUtil.sequentialTraverse(tree.subtrees)(go)
-      } yield this
-    }
-
-    go(this)
+    go(List(this)).map(_ => this)
   }
 
   /** DO NOT USE IN PRODUCTION, as it does not necessarily check object invariants. */
@@ -226,17 +225,30 @@ final case class GenTransactionTree private (
 
     // TODO(#23971) This is horribly inefficient as we're going over all recipients over and over again. We could fuse all this into a single tree traversal.
     for {
-      allViewsWithMetadata <- allTransactionViewTrees.parTraverse { tvt =>
-        val viewWitnesses = witnessMap(tvt.viewPosition)
-        val parentPosition = ViewPosition(tvt.viewPosition.position.drop(1))
-        val parentWitnessesO = witnessMap.get(parentPosition)
+      // Load the participants of all witnesses in one lookup instead of one lookup per view
+      participantsOfParties <- EitherT.right[Witnesses.InvalidWitnesses](
+        topologySnapshot.activeParticipantsOfParties(
+          witnessMap.values.flatMap(_.flatten).toSet.toSeq
+        )
+      )
+      allViewsWithMetadata <- EitherT.fromEither[FutureUnlessShutdown](
+        allTransactionViewTrees.traverse { tvt =>
+          val viewWitnesses = witnessMap(tvt.viewPosition)
+          val parentPosition = ViewPosition(tvt.viewPosition.position.drop(1))
+          val parentWitnessesO = witnessMap.get(parentPosition)
 
-        // We return the witnesses for testing purposes. We will use the recipients to derive our view encryption key.
-        for {
-          viewRecipients <- viewWitnesses.toRecipients(topologySnapshot)
-          parentRecipients <- parentWitnessesO.traverse(_.toRecipients(topologySnapshot))
-        } yield ViewWithWitnessesAndRecipients(tvt, viewWitnesses, viewRecipients, parentRecipients)
-      }
+          // We return the witnesses for testing purposes. We will use the recipients to derive our view encryption key.
+          for {
+            viewRecipients <- viewWitnesses.toRecipients(participantsOfParties)
+            parentRecipients <- parentWitnessesO.traverse(_.toRecipients(participantsOfParties))
+          } yield ViewWithWitnessesAndRecipients(
+            tvt,
+            viewWitnesses,
+            viewRecipients,
+            parentRecipients,
+          )
+        }
+      )
     } yield allViewsWithMetadata
   }
 

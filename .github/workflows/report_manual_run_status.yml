@@ -10,6 +10,7 @@ name: Report Manual Run Status
 on:
   workflow_run:
     workflows:
+      - "Manual Ad Hoc Daml Update"
       - "Manual Benchmark Transaction Snapshot"
       - "Manual Blackduck Scan"
       - "Manual CN Topology Snapshot Test"
@@ -17,17 +18,23 @@ on:
       - "Manual Generate Data Continuity Dumps"
       - "Manual KMS Tests"
       - "Manual Ledger API Compatibility Test"
+      - "Manual Model Based External Parties Test"
       - "Manual Model Based Test"
       - "Manual Nightly Integration Test"
+      - "Manual Nightly Test BFT Ordering"
+      - "Manual Nightly Test Sequencer"
       - "Manual Nightly Test Upgrades Matrix And Check"
       - "Manual Open Source Code Drop"
+      - "Manual Override Java Version for Tests"
       - "Manual Performance Runner Test"
+      - "Manual Postgres Conformance Tests"
       - "Manual Protocol Continuity Tests"
       - "Manual Release Test"
       - "Manual Sequential Test"
       - "Manual Smoke Test"
       - "Manual Snapshot Release"
       - "Manual Stability Crash Recovery Test"
+      - "Manual Stability Sequential Test"
       - "Manual Stability Test"
       - "Manual Start Release Process"
       - "Manual Test Many Times"
@@ -37,8 +44,10 @@ on:
       - "Manual Test Scala 3"
       - "Manually test Slack notifications to #team-qa-bot-tests"
       - "Manual Topology Chaos Test"
+      - "Manual Toxiproxy Slow Test"
       - "Manual Unstable Test"
       - "Manual Update Query Stats Postgres Image"
+      - "Manual Upload New Test Artifact DARs"
       - "Manual Variations Test"
     types:
       - requested

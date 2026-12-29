@@ -3,7 +3,6 @@
 
 package com.digitalasset.canton.integration.tests.manual.topology
 
-import cats.syntax.parallel.*
 import com.digitalasset.canton.admin.api.client.data.TrafficControlParameters
 import com.digitalasset.canton.concurrent.Threading
 import com.digitalasset.canton.config.RequireTypes.{
@@ -26,7 +25,7 @@ import com.digitalasset.canton.sequencing.TrafficControlParameters as InternalTr
 import com.digitalasset.canton.topology.Member
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.FutureInstances.*
-import com.digitalasset.canton.util.FutureUtil
+import com.digitalasset.canton.util.{FutureUtil, MonadUtil}
 import com.digitalasset.canton.{BaseTest, config}
 import com.digitalasset.nonempty.NonEmpty
 import org.scalactic.source.Position
@@ -138,7 +137,7 @@ class BalanceTopUpsChaos(override val logger: TracedLogger)
             maxSize = threshold + 8,
           )
 
-      val fut = subset.forgetNE.parTraverse_ { sequencer =>
+      val fut = MonadUtil.parTraverseUnbounded_(subset.forgetNE) { sequencer =>
         val message =
           s"to ${sequencer.name} for $member with serial = $serial, balance = $newBalance"
         Future {
@@ -181,8 +180,8 @@ class BalanceTopUpsChaos(override val logger: TracedLogger)
       val fut = Future {
         withOperation_("check balance serial")(s">= $serial for $member") {
           val (latestSerial, latestBalance) = BaseTest.eventually() {
-            val (currentSerialO, currentBalance) = snapshot.sequencers.forgetNE
-              .parTraverse { sequencer =>
+            val (currentSerialO, currentBalance) = MonadUtil
+              .parTraverseUnbounded(snapshot.sequencers.forgetNE) { sequencer =>
                 Future {
                   val (_, trafficState) = sequencer.traffic_control
                     .traffic_state_of_members(Seq(member))
@@ -252,8 +251,8 @@ class BalanceTopUpsChaos(override val logger: TracedLogger)
     val updaters = (startedParticipants ++ startedMediators).map(new BalanceUpdater(_))
 
     // Give members an initial top-up so they can start talking
-    updaters
-      .parTraverse(updater =>
+    MonadUtil
+      .parTraverseUnbounded(updaters)(updater =>
         updater.sendTopUp(Some(NonNegativeLong.tryCreate(InitialTopUp)), initialTopUp = true)
       )
       .futureValue
@@ -276,9 +275,11 @@ class BalanceTopUpsChaos(override val logger: TracedLogger)
     // connecting failed in `startParticipant`. Starting a participant alone can take ~10 seconds,
     // so be generous with the patience.
     val extraPatience = PatienceConfig(timeout = Span(10, Seconds), interval = Span(20, Millis))
-    reservations.exclusiveParticipants
-      .map(lp)
-      .parTraverse_ { p =>
+    MonadUtil
+      .parTraverseUnbounded_(
+        reservations.exclusiveParticipants
+          .map(lp)
+      ) { p =>
         Future {
           if (!p.health.is_running()) {
             logOperationStep("top-up finalization")(s"start participant ${p.name}")
@@ -302,9 +303,11 @@ class BalanceTopUpsChaos(override val logger: TracedLogger)
       .futureValue(extraPatience, Position.here)
 
     // Check final balances
-    balanceUpdaters.get.toSeq.parTraverse_ { updater =>
-      Future(updater.checkFinalBalance())
-    }.futureValue
+    MonadUtil
+      .parTraverseUnbounded_(balanceUpdaters.get.toSeq) { updater =>
+        Future(updater.checkFinalBalance())
+      }
+      .futureValue
   }
 
   private val trafficControlParameters = TrafficControlParameters(
@@ -365,8 +368,8 @@ class BalanceTopUpsChaos(override val logger: TracedLogger)
         }
 
         // Update the sequencer topology
-        synchronizerOwners.forgetNE.toSeq
-          .parTraverse { owner =>
+        MonadUtil
+          .parTraverseUnbounded(synchronizerOwners.forgetNE.toSeq) { owner =>
             Future {
               owner.topology.sequencers.propose(
                 synchronizerId = daId,
@@ -390,8 +393,8 @@ class BalanceTopUpsChaos(override val logger: TracedLogger)
     val (newSynchronizerSequencers, newThreshold) = getSynchronizerSequencers(daId, sequencer1)
     activeSequencers.set(ActiveSequencers(newSynchronizerSequencers, newThreshold))
 
-    synchronizerOwners.forgetNE.toSeq
-      .parTraverse { owner =>
+    MonadUtil
+      .parTraverseUnbounded(synchronizerOwners.forgetNE.toSeq) { owner =>
         Future {
           owner.topology.synchronizer_parameters.propose_update(
             synchronizerId = daId,
@@ -443,7 +446,7 @@ class BalanceTopUpsChaos(override val logger: TracedLogger)
     NonEmpty.from(balanceUpdaters.get) match {
       case Some(updatersNE) =>
         val subset = subsetOf(updatersNE.toSeq, 1, updatersNE.size)
-        subset.forgetNE.parTraverse_(_.sendTopUp())
+        MonadUtil.parTraverseUnbounded_(subset.forgetNE)(_.sendTopUp())
       case _ => Future.unit
     }
   }

@@ -3,11 +3,11 @@
 
 package com.digitalasset.canton.integration.tests.manual.topology
 
-import cats.syntax.parallel.*
 import com.digitalasset.canton.console.LocalSequencerReference
 import com.digitalasset.canton.integration.TestConsoleEnvironment
 import com.digitalasset.canton.logging.{ErrorLoggingContext, TracedLogger}
 import com.digitalasset.canton.util.FutureInstances.*
+import com.digitalasset.canton.util.MonadUtil
 
 import scala.concurrent.Future
 import scala.concurrent.duration.*
@@ -36,7 +36,9 @@ class RestartSequencerChaos(val logger: TracedLogger)
   ): Future[Unit] = {
     import env.*
 
-    sequencers.local.parTraverse_(sequencer => Future(restartSequencer(sequencer)))
+    MonadUtil.parTraverseUnbounded_(sequencers.local)(sequencer =>
+      Future(restartSequencer(sequencer))
+    )
   }
 }
 

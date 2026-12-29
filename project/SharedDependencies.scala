@@ -113,8 +113,6 @@ object SharedDependencies {
     "org.reactivestreams" % "reactive-streams-examples" % reactivestreams_version
   lazy val reactivestreams_tck =
     "org.reactivestreams" % "reactive-streams-tck" % reactivestreams_version
-  lazy val scalaz_scalacheck_binding =
-    "org.scalaz" % "scalaz-scalacheck-binding_2.13" % "7.2.36-scalacheck-1.15"
   lazy val org_slf4j_jul_to_slf4j = "org.slf4j" % "jul-to-slf4j" % "2.0.20"
 
   // Only daml consumes these, via the generated json. Nothing in this build declares or
